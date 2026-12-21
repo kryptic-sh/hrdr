@@ -135,6 +135,8 @@ async fn an_acp_agent_without_quota_says_tier_and_ledger_only() {
         billing: hrdr_app::ProviderBilling::Acp {
             tier: Some("Ultra".to_string()),
             pools: Vec::new(),
+            billing: None,
+            session_cost: std::collections::BTreeMap::new(),
         },
         ..card("agy", hrdr_app::ProviderAuthKind::Acp)
     }])
@@ -148,6 +150,37 @@ async fn an_acp_agent_without_quota_says_tier_and_ledger_only() {
     assert!(
         !rows.iter().any(|r| r.contains("no quota pools reported")),
         "an agent that reports no quota is not one that reported none: {page}"
+    );
+}
+
+/// An ACP agent that reports no quota but does report its cost says so on its
+/// source row, and its cost row is labelled by its billing.
+#[tokio::test]
+async fn an_acp_agent_reporting_cost_but_no_quota_says_both() {
+    let page = page_with(vec![hrdr_app::ProviderUsageSnapshot {
+        billing: hrdr_app::ProviderBilling::Acp {
+            tier: None,
+            pools: Vec::new(),
+            billing: Some(hrdr_agent::acp::AcpBilling::Subscription),
+            session_cost: std::collections::BTreeMap::from([("USD".to_string(), 2.0)]),
+        },
+        ..card("claude-acp", hrdr_app::ProviderAuthKind::Acp)
+    }])
+    .await;
+    let rows = card_rows(&page, "claude-acp");
+    assert_eq!(
+        rows[1],
+        "    remote usage: the agent's reported cost; tier and ledger otherwise (the agent reports no quota)",
+        "{page}"
+    );
+    assert!(
+        rows.iter().any(|r| r == "    billing: subscription"),
+        "{page}"
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r == "    agent session cost: $2.00 (API-equivalent, not counted as spend)"),
+        "{page}"
     );
 }
 
@@ -186,6 +219,14 @@ async fn every_card_says_where_its_remote_usage_comes_from() {
         hrdr_app::ProviderBilling::Acp {
             tier: None,
             pools: Vec::new(),
+            billing: None,
+            session_cost: std::collections::BTreeMap::new(),
+        },
+        hrdr_app::ProviderBilling::Acp {
+            tier: None,
+            pools: Vec::new(),
+            billing: Some(hrdr_agent::acp::AcpBilling::Metered),
+            session_cost: std::collections::BTreeMap::from([("USD".to_string(), 0.5)]),
         },
     ];
     let sources = [

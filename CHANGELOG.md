@@ -26,6 +26,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transcript prefix are removed (the button always reads Send), and
   `hrdr_agent::PromptDelivery::Steered` is renamed `Delivered`.
 
+- **A `[providers.<name>]` entry under a built-in ACP preset's name with no
+  `command` now overrides that preset instead of defining an HTTP provider.**
+  Such an entry (`agy`, `opencode-acp`, `gemini-acp`, `claude-acp`, `codex-acp`,
+  `command-code-acp`) may set only `billing` (and `kind = "acp"`); any other key
+  is refused. An HTTP provider under a preset's name now needs an explicit
+  `kind = "openai"`. In `hrdr-agent`, `ProviderConfig::kind` is now
+  `Option<ProviderProtocol>` (absent is not the same as `openai`; read it
+  through `ProviderConfig::protocol`), `ProviderProtocol` no longer implements
+  `Default`; `ProviderConfig` gains `billing`; `SessionUpdate::UsageUpdate`
+  gains `cost`; `AcpServerSpec`, `AcpLiveQuota` and `ProviderBilling::Acp` gain
+  `billing` (and the latter two `session_cost`); `PersistedAcpSession` gains
+  `reported_cost` and is no longer `Eq` (`crates/hrdr-agent`).
+
 - **`todo_list`, `todo_create` and `todo_update` replace the `todo` tool.** The
   old tool replaced the whole list on every call, so one call that left items
   out (a model rebuilding the list after a compaction, say) dropped them. Now
@@ -113,6 +126,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and credential, and any other 429 mark nothing. An exhausted pool from any
   provider now drops off the page and the bar once every one of its windows has
   reset. (`crates/hrdr-llm`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+
+- **`billing = "subscription" | "metered"` for ACP providers, and ACP cost.**
+  hrdr now reads the cumulative session cost an ACP agent sends in
+  `usage_update.cost` and charges each turn what it adds, as it arrives. A new
+  ACP session counts from nothing; a resumed or loaded one counts on from the
+  total saved with the session, so its earlier spend is not charged twice. On a
+  `metered` provider the USD cost is real spend: it joins the session cost (and
+  with it the session's `max_cost` cap, which is checked before each metered ACP
+  turn) and the usage ledger's `cost_usd`, also for a turn that fails or is
+  dropped after its agent reported the cost. A metered turn whose agent reports
+  no cost marks the session total as a floor (`≥ $X`), unless it failed before
+  streaming anything. On a `subscription` provider the cost is "API-equivalent":
+  the `/usage` card shows it as such and it counts toward none of them. A cost
+  in another currency is shown, never summed with USD. `claude-acp` and `agy`
+  default to `subscription`, `opencode-acp` and `command-code-acp` to `metered`;
+  and `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider without the
+  key default to `metered` provisionally, pending a decision.
+  `[providers.<preset>]` with only `billing` changes a built-in preset's billing
+  without restating it. Each ACP card on `/usage` shows its billing and the cost
+  its live session reported (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 - **Message seam trust tiers and verified peer framing.** `Origin` now models a
   user-like orchestrator instruction (`Origin::Orchestrator`, delivered to a

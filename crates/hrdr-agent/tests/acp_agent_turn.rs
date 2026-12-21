@@ -610,9 +610,9 @@ async fn cancelling_an_in_flight_acp_turn_sends_session_cancel() {
     server.await.expect("server observed session/cancel");
 }
 
-/// An ACP agent reports no per-call cost, so its own spend folds to unknown —
-/// never to $0, and never to the session total its `Usage` event still carries
-/// for the session's figure.
+/// An ACP agent that reports no cost leaves its own spend unknown — never $0,
+/// and never the session total its `Usage` event still carries for the
+/// session's figure.
 #[tokio::test]
 async fn an_acp_agents_own_cost_is_unknown_not_zero() {
     let (client, mut server_in, mut server_out) = make_duplex_pair();
@@ -702,6 +702,7 @@ async fn acp_agent_resumes_persisted_session_via_session_load_and_applies_model(
     let persisted = PersistedAcpSession {
         provider: "agy".to_string(),
         session_id: "sess-persisted".to_string(),
+        reported_cost: Default::default(),
     };
     agent.set_acp_session_binding(Some(persisted.clone()));
     assert_eq!(agent.acp_session_binding(), Some(persisted.clone()));
@@ -837,6 +838,7 @@ async fn acp_agent_prefers_session_resume_over_session_load_when_both_advertised
     let persisted = PersistedAcpSession {
         provider: "agy".to_string(),
         session_id: "sess-resume-pref".to_string(),
+        reported_cost: Default::default(),
     };
     agent.set_acp_session_binding(Some(persisted.clone()));
     agent.set_acp_client(client);
@@ -937,6 +939,7 @@ async fn acp_agent_falls_back_to_session_new_when_session_load_returns_rpc_error
     agent.set_acp_session_binding(Some(PersistedAcpSession {
         provider: "agy".to_string(),
         session_id: "sess-expired".to_string(),
+        reported_cost: Default::default(),
     }));
     agent.set_acp_client(client);
 
@@ -1042,6 +1045,7 @@ async fn acp_agent_falls_back_to_session_new_when_session_load_returns_rpc_error
         Some(PersistedAcpSession {
             provider: "agy".to_string(),
             session_id: "sess-fresh".to_string(),
+            reported_cost: Default::default(),
         })
     );
     server.await.expect("server task clean");
@@ -1055,6 +1059,7 @@ async fn acp_agent_preserves_pending_binding_and_propagates_error_on_session_loa
     let persisted = PersistedAcpSession {
         provider: "agy".to_string(),
         session_id: "sess-eof".to_string(),
+        reported_cost: Default::default(),
     };
     agent.set_acp_session_binding(Some(persisted.clone()));
     agent.set_acp_client(client);
@@ -1934,4 +1939,496 @@ async fn a_quota_exceeded_reply_is_a_turn_error_and_the_next_turn_reuses_the_ses
         .await
         .expect("the second turn runs on the kept session");
     server.await.expect("server task clean");
+}
+
+/// An agent on a custom ACP provider named `provider`, billed as `billing`,
+/// with the session's cost capped at `max_cost`.
+fn billed_acp_agent(provider: &str, billing: hrdr_agent::acp::AcpBilling, max_cost: f64) -> Agent {
+    let mut cfg = acp_agent_config(&format!("{provider}://model-a"), SandboxMode::Write);
+    cfg.max_cost = Some(max_cost);
+    cfg.providers.insert(
+        provider.to_string(),
+        hrdr_agent::ProviderConfig {
+            kind: Some(hrdr_agent::ProviderProtocol::Acp),
+            command: Some("never-spawned".to_string()),
+            billing: Some(billing),
+            ..Default::default()
+        },
+    );
+    Agent::new(cfg).expect("construct ACP agent")
+}
+
+/// Answer one `session/prompt` on `session_id`, first sending a
+/// `usage_update` per `(amount, currency)` in `costs`: the session's
+/// cumulative cost, as the ACP cost RFD sends it.
+async fn answer_prompt_with_costs<R, W>(
+    server_in: &mut R,
+    server_out: &mut W,
+    session_id: &str,
+    costs: &[(f64, &str)],
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let prompt = read_json_line(server_in).await.expect("prompt");
+    assert_eq!(prompt["method"], "session/prompt");
+    for (amount, currency) in costs {
+        send_json_line(
+            server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 1000,
+                        "size": 200000,
+                        "cost": { "amount": amount, "currency": currency }
+                    }
+                }
+            }),
+        )
+        .await;
+    }
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": prompt["id"],
+            "result": {
+                "stopReason": "end_turn",
+                "usage": { "inputTokens": 1000, "outputTokens": 10 }
+            }
+        }),
+    )
+    .await;
+}
+
+/// One turn of `agent`, its `Usage` events folded into `usage`.
+async fn run_turn(agent: &mut Agent, usage: &mut hrdr_agent::AgentUsage) -> anyhow::Result<()> {
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("go")));
+    agent.run(mailbox, |ev| usage.record_event(&ev)).await
+}
+
+/// The ledger's `cost_usd` for `provider`, summed over every entry.
+fn ledger_cost(provider: &str) -> f64 {
+    std::fs::read_to_string(hrdr_agent::usage_ledger_path())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<hrdr_agent::UsageLedgerEntry>(line).ok())
+        .filter(|entry| entry.provider == provider)
+        .map(|entry| entry.cost_usd)
+        .sum()
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+/// A metered agent's reported cost is real spend: each turn's delta of the
+/// cumulative cost reaches the session cost, the ledger and the `max_cost`
+/// cap; another currency is never summed with USD, and a new session counts
+/// from its own start.
+#[tokio::test]
+async fn a_metered_acp_agents_cost_is_session_spend_ledger_cost_and_capped() {
+    const PROVIDER: &str = "s5-metered-acp";
+    let mut agent = billed_acp_agent(PROVIDER, hrdr_agent::acp::AcpBilling::Metered, 2.0);
+    let mut usage = hrdr_agent::AgentUsage::default();
+
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-a", "model-a").await;
+        answer_prompt_with_costs(
+            &mut server_in,
+            &mut server_out,
+            "sess-a",
+            &[(0.25, "USD"), (0.40, "USD")],
+        )
+        .await;
+        answer_prompt_with_costs(
+            &mut server_in,
+            &mut server_out,
+            "sess-a",
+            &[(0.5, "EUR"), (1.0, "USD")],
+        )
+        .await;
+    });
+    run_turn(&mut agent, &mut usage).await.expect("turn 1");
+    assert!(
+        close(agent.session_cost(), 0.40),
+        "{}",
+        agent.session_cost()
+    );
+    run_turn(&mut agent, &mut usage).await.expect("turn 2");
+    server.await.expect("server a");
+    assert!(
+        close(agent.session_cost(), 1.0),
+        "the second turn adds only its delta, and no EUR: {}",
+        agent.session_cost()
+    );
+    assert!(close(usage.cost_usd, 1.0), "{}", usage.cost_usd);
+    assert!(close(usage.own_cost_usd, 1.0), "{}", usage.own_cost_usd);
+    assert!(!usage.own_cost_partial, "every turn was priced");
+    assert!(
+        close(ledger_cost(PROVIDER), 1.0),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+
+    // A new session: its cumulative 1.20 is all new cost, not 0.20 more.
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-b", "model-a").await;
+        answer_prompt_with_costs(&mut server_in, &mut server_out, "sess-b", &[(1.2, "USD")]).await;
+        // The capped turn sends no prompt.
+        assert!(read_json_line(&mut server_in).await.is_none());
+    });
+    run_turn(&mut agent, &mut usage).await.expect("turn 3");
+    assert!(close(agent.session_cost(), 2.2), "{}", agent.session_cost());
+    assert!(
+        close(ledger_cost(PROVIDER), 2.2),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+
+    let error = run_turn(&mut agent, &mut usage)
+        .await
+        .expect_err("the cap stops a metered agent");
+    assert!(
+        error.to_string().contains("cost budget exhausted"),
+        "{error}"
+    );
+    drop(agent);
+    server.await.expect("server b");
+}
+
+/// A subscription agent's reported cost is "API-equivalent": it reaches
+/// neither the session cost, nor the ledger, nor the `max_cost` cap.
+#[tokio::test]
+async fn a_subscription_acp_agents_cost_is_not_spend() {
+    const PROVIDER: &str = "s5-subscription-acp";
+    let mut agent = billed_acp_agent(PROVIDER, hrdr_agent::acp::AcpBilling::Subscription, 0.5);
+    let mut usage = hrdr_agent::AgentUsage::default();
+
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-s", "model-a").await;
+        answer_prompt_with_costs(&mut server_in, &mut server_out, "sess-s", &[(1.0, "USD")]).await;
+        answer_prompt_with_costs(&mut server_in, &mut server_out, "sess-s", &[(3.0, "USD")]).await;
+    });
+    run_turn(&mut agent, &mut usage).await.expect("turn 1");
+    run_turn(&mut agent, &mut usage)
+        .await
+        .expect("past the cap's figure, the turn still runs: nothing was counted");
+    server.await.expect("server");
+
+    assert_eq!(agent.session_cost(), 0.0);
+    assert_eq!(usage.cost_usd, 0.0);
+    assert!(usage.own_cost_partial, "its own spend is unknown, not $0");
+    assert_eq!(ledger_cost(PROVIDER), 0.0);
+    assert!(usage.tokens_in > 0, "the turns themselves were recorded");
+    let quota = agent.acp_quota().expect("live session");
+    assert_eq!(
+        quota.cached().session_cost.get("USD"),
+        Some(&3.0),
+        "the card still shows the agent's figure"
+    );
+}
+
+/// Send one `session/update` carrying `update` on `session_id`.
+async fn send_update<W: AsyncWrite + Unpin>(server_out: &mut W, session_id: &str, update: Value) {
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": session_id, "update": update }
+        }),
+    )
+    .await;
+}
+
+fn cost_update(amount: f64) -> Value {
+    json!({
+        "sessionUpdate": "usage_update",
+        "used": 1000,
+        "size": 200000,
+        "cost": { "amount": amount, "currency": "USD" }
+    })
+}
+
+/// A reattached session reports its whole stored cost again (OpenCode's is
+/// the stored session's); the cost saved with its binding is already in the
+/// restored session total, so only what the session adds is charged.
+#[tokio::test]
+async fn a_resumed_acp_session_charges_only_what_it_adds_to_its_saved_cost() {
+    const PROVIDER: &str = "s5-resumed-acp";
+    let mut agent = billed_acp_agent(PROVIDER, hrdr_agent::acp::AcpBilling::Metered, 10.0);
+    // The restored session total already holds the saved session's spend.
+    agent.set_session_cost(1.0);
+    agent.set_acp_session_binding(Some(PersistedAcpSession {
+        provider: PROVIDER.to_string(),
+        session_id: "sess-saved".to_string(),
+        reported_cost: std::collections::BTreeMap::from([("USD".to_string(), 1.0)]),
+    }));
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        let init = read_json_line(&mut server_in).await.expect("initialize");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true },
+                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+                }
+            }),
+        )
+        .await;
+        let load = read_json_line(&mut server_in).await.expect("session/load");
+        assert_eq!(load["method"], "session/load");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": load["id"],
+                "result": { "models": { "currentModelId": "model-a", "availableModels": [] } }
+            }),
+        )
+        .await;
+        answer_prompt_with_costs(
+            &mut server_in,
+            &mut server_out,
+            "sess-saved",
+            &[(1.25, "USD")],
+        )
+        .await;
+    });
+
+    let mut usage = hrdr_agent::AgentUsage::default();
+    run_turn(&mut agent, &mut usage).await.expect("turn");
+    server.await.expect("server");
+    assert!(
+        close(agent.session_cost(), 1.25),
+        "only the 0.25 the session added: {}",
+        agent.session_cost()
+    );
+    assert!(
+        close(ledger_cost(PROVIDER), 0.25),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+    assert_eq!(
+        agent
+            .acp_session_binding()
+            .expect("binding")
+            .reported_cost
+            .get("USD"),
+        Some(&1.25),
+        "the binding saves the new total for the next resume"
+    );
+}
+
+/// A turn whose transport dies after its agent reported a cost keeps that
+/// cost: the session cost, the agent's own cost and the ledger all have it.
+#[tokio::test]
+async fn a_failed_acp_turn_keeps_the_cost_its_agent_reported() {
+    const PROVIDER: &str = "s5-failed-acp";
+    let mut agent = billed_acp_agent(PROVIDER, hrdr_agent::acp::AcpBilling::Metered, 10.0);
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-dies", "model-a").await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_update(&mut server_out, "sess-dies", cost_update(0.3)).await;
+        // The agent dies mid-turn.
+    });
+
+    let mut usage = hrdr_agent::AgentUsage::default();
+    run_turn(&mut agent, &mut usage)
+        .await
+        .expect_err("the transport closed");
+    server.await.expect("server");
+    assert!(close(agent.session_cost(), 0.3), "{}", agent.session_cost());
+    assert!(close(usage.own_cost_usd, 0.3), "{}", usage.own_cost_usd);
+    assert!(close(usage.cost_usd, 0.3), "{}", usage.cost_usd);
+    assert_eq!(usage.tokens_in, 0, "a cost-only charge is no call");
+    assert_eq!(
+        usage.last_prompt_tokens, None,
+        "a cost-only charge does not read as an empty context"
+    );
+    assert!(
+        close(ledger_cost(PROVIDER), 0.3),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+}
+
+/// A turn refused for a spent quota (`-32003`) keeps the cost its agent
+/// reported before refusing.
+#[tokio::test]
+async fn a_quota_exceeded_acp_turn_keeps_the_cost_its_agent_reported() {
+    const PROVIDER: &str = "s5-quota-acp";
+    let mut agent = billed_acp_agent(PROVIDER, hrdr_agent::acp::AcpBilling::Metered, 10.0);
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-q", "model-a").await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        send_update(&mut server_out, "sess-q", cost_update(0.2)).await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "error": {
+                    "code": -32003,
+                    "message": "limit reached",
+                    "data": { "poolId": "plan", "meterId": "five_hour" }
+                }
+            }),
+        )
+        .await;
+        // Keep the transport open until the agent is done with it.
+        let _ = read_json_line(&mut server_in).await;
+    });
+
+    let mut usage = hrdr_agent::AgentUsage::default();
+    let error = run_turn(&mut agent, &mut usage)
+        .await
+        .expect_err("the quota refusal fails the turn");
+    assert!(error.to_string().contains("limit reached"), "{error}");
+    assert!(close(agent.session_cost(), 0.2), "{}", agent.session_cost());
+    assert!(close(usage.own_cost_usd, 0.2), "{}", usage.own_cost_usd);
+    assert!(
+        close(ledger_cost(PROVIDER), 0.2),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+    drop(agent);
+    server.await.expect("server");
+}
+
+/// A turn dropped mid-prompt (a cancel, `/clear`, a model switch, exit) keeps
+/// the cost its agent had already reported, in the ledger as well.
+#[tokio::test]
+async fn a_dropped_acp_turn_keeps_the_cost_its_agent_reported() {
+    const PROVIDER: &str = "s5-dropped-acp";
+    let mut agent = billed_acp_agent(PROVIDER, hrdr_agent::acp::AcpBilling::Metered, 10.0);
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-drop", "model-a").await;
+        let _prompt = read_json_line(&mut server_in).await.expect("prompt");
+        send_update(&mut server_out, "sess-drop", cost_update(0.4)).await;
+        // A chunk after the cost, so the turn has folded the cost once the
+        // client sees the text.
+        send_update(
+            &mut server_out,
+            "sess-drop",
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "working" }
+            }),
+        )
+        .await;
+        // Hold the turn open until the agent goes away.
+        while read_json_line(&mut server_in).await.is_some() {}
+    });
+
+    let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+    let turn = tokio::spawn(async move {
+        let mailbox = Mailbox::new();
+        mailbox.send(Envelope::user(Steer::plain("go")));
+        let mut seen_tx = Some(seen_tx);
+        let _ = agent
+            .run(mailbox, |ev| {
+                if matches!(ev, AgentEvent::Text(_))
+                    && let Some(tx) = seen_tx.take()
+                {
+                    let _ = tx.send(());
+                }
+            })
+            .await;
+    });
+    seen_rx.await.expect("the turn saw the text");
+    turn.abort();
+    let _ = turn.await;
+    server.await.expect("server");
+    assert!(
+        close(ledger_cost(PROVIDER), 0.4),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+}
+
+/// A metered agent that reports no USD cost ran uncounted, so the session
+/// total becomes a floor; a subscription's uncounted turn does not.
+#[tokio::test]
+async fn a_metered_acp_turn_without_a_usd_cost_makes_the_session_total_a_floor() {
+    for (provider, billing, partial) in [
+        (
+            "s5-uncosted-metered",
+            hrdr_agent::acp::AcpBilling::Metered,
+            true,
+        ),
+        (
+            "s5-uncosted-subscription",
+            hrdr_agent::acp::AcpBilling::Subscription,
+            false,
+        ),
+    ] {
+        let mut agent = billed_acp_agent(provider, billing, 10.0);
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        agent.set_acp_client(client);
+        let server = tokio::spawn(async move {
+            handle_init_and_session_new(&mut server_in, &mut server_out, "sess-nc", "model-a")
+                .await;
+            // Gemini CLI's shape: context size, no cost; and a EUR cost, which
+            // is never summed with USD.
+            answer_prompt_with_costs(&mut server_in, &mut server_out, "sess-nc", &[(0.5, "EUR")])
+                .await;
+        });
+        let mut usage = hrdr_agent::AgentUsage::default();
+        run_turn(&mut agent, &mut usage).await.expect("turn");
+        server.await.expect("server");
+        assert_eq!(agent.session_cost_partial(), partial, "{provider}");
+        assert_eq!(usage.cost_partial, partial, "{provider}");
+        assert_eq!(agent.session_cost(), 0.0, "{provider}");
+    }
+}
+
+/// A metered turn that fails before its agent does anything spent nothing,
+/// so the session total stays exact rather than becoming a floor.
+#[tokio::test]
+async fn a_metered_acp_turn_that_fails_before_any_work_leaves_the_total_exact() {
+    let mut agent = billed_acp_agent(
+        "s5-idle-failed-acp",
+        hrdr_agent::acp::AcpBilling::Metered,
+        10.0,
+    );
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-idle", "model-a").await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        // The agent dies before answering anything.
+    });
+    let mut usage = hrdr_agent::AgentUsage::default();
+    run_turn(&mut agent, &mut usage)
+        .await
+        .expect_err("the transport closed");
+    server.await.expect("server");
+    assert!(!agent.session_cost_partial(), "nothing ran uncounted");
 }

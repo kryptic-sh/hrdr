@@ -979,11 +979,10 @@ impl SubagentProfile {
 }
 
 /// Wire protocol spoken by a `[providers.<name>]` entry.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderProtocol {
     /// Standard OpenAI-compatible (or native Anthropic) HTTP API.
-    #[default]
     Openai,
     /// Agent Client Protocol (ACP) v1 JSON-RPC 2.0 over stdio.
     Acp,
@@ -993,9 +992,12 @@ pub enum ProviderProtocol {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
-    /// Wire protocol: `"openai"` (default) or `"acp"`.
+    /// Wire protocol: `"openai"` or `"acp"`. Absent means `openai`, except
+    /// under a built-in ACP preset's name with no `command`, where the entry
+    /// overrides that preset ([`Self::is_preset_override`]). Read it through
+    /// [`Self::protocol`].
     #[serde(default)]
-    pub kind: ProviderProtocol,
+    pub kind: Option<ProviderProtocol>,
     /// OpenAI-compatible base URL (including the `/v1` suffix). Required and
     /// non-empty for `kind = "openai"`; must be omitted/empty for `kind = "acp"`.
     #[serde(default)]
@@ -1036,6 +1038,80 @@ pub struct ProviderConfig {
     /// `https://<resource>.openai.azure.com/openai/deployments/<deployment>`).
     #[serde(default)]
     pub api_version: Option<String>,
+    /// How an ACP provider bills, which decides where the cost its agent
+    /// reports goes. ACP only; absent means the preset's default, or
+    /// [`crate::acp::PROVISIONAL_ACP_BILLING`] for a custom provider
+    /// ([`crate::acp::AcpBilling::default_for`]).
+    #[serde(default)]
+    pub billing: Option<crate::acp::AcpBilling>,
+}
+
+impl ProviderConfig {
+    /// Whether this entry, under `name`, only overrides a built-in ACP
+    /// preset: `name` is a preset's, and the entry sets no `command` and no
+    /// `kind` other than `acp`. Such an entry may set only `billing`, and it
+    /// changes the preset rather than replacing it.
+    pub fn is_preset_override(&self, name: &str) -> bool {
+        self.kind != Some(ProviderProtocol::Openai)
+            && self.command.is_none()
+            && crate::acp::builtin_acp_preset(ProviderName::new(name).as_str()).is_some()
+    }
+
+    /// The wire protocol this entry speaks under `name`: its `kind`, else
+    /// `acp` for a preset override, else `openai`.
+    pub fn protocol(&self, name: &str) -> ProviderProtocol {
+        match self.kind {
+            Some(kind) => kind,
+            None if self.is_preset_override(name) => ProviderProtocol::Acp,
+            None => ProviderProtocol::Openai,
+        }
+    }
+
+    /// The fields a preset override (see [`Self::is_preset_override`]) may
+    /// not set, by their config names.
+    fn fields_beyond_billing(&self) -> Vec<&'static str> {
+        let set = [
+            ("base_url", !self.base_url.is_empty()),
+            ("args", !self.args.is_empty()),
+            ("env", !self.env.is_empty()),
+            ("key_env", self.key_env.is_some()),
+            ("api_key", self.api_key.is_some()),
+            ("model", self.model.is_some()),
+            ("remote", self.remote.is_some()),
+            ("context_window", self.context_window.is_some()),
+            ("headers", !self.headers.is_empty()),
+            ("api_version", self.api_version.is_some()),
+        ];
+        set.into_iter()
+            .filter_map(|(field, is_set)| is_set.then_some(field))
+            .collect()
+    }
+
+    /// The spawn spec of a custom `kind = "acp"` entry running `command`,
+    /// named `canonical`.
+    fn custom_acp_spec(&self, canonical: &str, command: String) -> crate::acp::AcpServerSpec {
+        crate::acp::AcpServerSpec {
+            name: canonical.to_string(),
+            command,
+            args: self.args.clone(),
+            env: self
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            billing: self
+                .billing
+                .unwrap_or_else(|| crate::acp::AcpBilling::default_for(None)),
+        }
+    }
+
+    /// `preset` with this override's `billing` applied, when it sets one.
+    fn override_preset(&self, mut preset: crate::acp::AcpServerSpec) -> crate::acp::AcpServerSpec {
+        if let Some(billing) = self.billing {
+            preset.billing = billing;
+        }
+        preset
+    }
 }
 
 /// One user-defined shell guardrail from a `[[guardrails]]` config entry:
@@ -1569,7 +1645,18 @@ impl FileConfig {
         provider_names.sort();
         for name in provider_names {
             let p = &self.providers[name];
-            match p.kind {
+            if p.is_preset_override(name) {
+                for field in p.fields_beyond_billing() {
+                    errors.push(format!(
+                        "providers.{name}.{field} cannot be set here: an entry without `command` \
+                         overrides the built-in `{name}` preset and takes only `billing`; set \
+                         `command` to replace the preset, or `kind = \"openai\"` for an HTTP \
+                         provider under this name"
+                    ));
+                }
+                continue;
+            }
+            match p.protocol(name) {
                 ProviderProtocol::Openai => {
                     if p.base_url.trim().is_empty() {
                         errors.push(format!(
@@ -1589,6 +1676,11 @@ impl FileConfig {
                     if !p.env.is_empty() {
                         errors.push(format!(
                             "providers.{name}.env is only valid for kind = \"acp\""
+                        ));
+                    }
+                    if p.billing.is_some() {
+                        errors.push(format!(
+                            "providers.{name}.billing is only valid for kind = \"acp\""
                         ));
                     }
                 }
@@ -1810,31 +1902,35 @@ impl AgentConfig {
     ) -> Vec<crate::acp::AcpServerSpec> {
         let mut out = Vec::new();
         let mut shadowed: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Preset overrides change a detected preset instead of shadowing it.
+        let mut overrides: HashMap<String, &ProviderConfig> = HashMap::new();
 
         let mut names: Vec<&String> = self.providers.keys().collect();
         names.sort();
         for name in names {
             let canonical = ProviderName::new(name).as_str().to_string();
             let c = &self.providers[name];
+            if c.is_preset_override(name) {
+                overrides.entry(canonical).or_insert(c);
+                continue;
+            }
             if !shadowed.insert(canonical.clone()) {
                 continue;
             }
-            if c.kind == ProviderProtocol::Acp
+            if c.protocol(name) == ProviderProtocol::Acp
                 && let Some(cmd) = c.command.as_deref().filter(|s| !s.trim().is_empty())
             {
-                out.push(crate::acp::AcpServerSpec {
-                    name: canonical,
-                    command: cmd.to_string(),
-                    args: c.args.clone(),
-                    env: c.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                });
+                out.push(c.custom_acp_spec(&canonical, cmd.to_string()));
             }
         }
 
         for spec in crate::acp::detect_installed_acp_presets_in_path(path) {
             let canonical = ProviderName::new(&spec.name).as_str().to_string();
-            if shadowed.insert(canonical) {
-                out.push(spec);
+            if shadowed.insert(canonical.clone()) {
+                out.push(match overrides.get(&canonical) {
+                    Some(c) => c.override_preset(spec),
+                    None => spec,
+                });
             }
         }
         out
@@ -1964,13 +2060,15 @@ pub fn resolve_provider_in(
         .iter()
         .find(|(k, _)| ProviderName::new(k) == canonical)
     {
-        if c.kind == ProviderProtocol::Acp {
-            let spec = crate::acp::AcpServerSpec {
-                name: canonical.as_str().to_string(),
-                command: c.command.clone().unwrap_or_default(),
-                args: c.args.clone(),
-                env: c.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            };
+        if c.is_preset_override(canonical.as_str()) {
+            // Not a replacement: the preset as built in, with this entry's
+            // `billing`.
+            let mut resolved = builtin_provider(canonical.as_str())?;
+            resolved.acp = resolved.acp.map(|spec| c.override_preset(spec));
+            return Some(resolved);
+        }
+        if c.protocol(canonical.as_str()) == ProviderProtocol::Acp {
+            let spec = c.custom_acp_spec(canonical.as_str(), c.command.clone().unwrap_or_default());
             return Some(ResolvedProvider {
                 base_url: String::new(),
                 key_env: None,
@@ -2273,9 +2371,7 @@ pub fn is_chatgpt_provider_name(name: &str) -> bool {
 pub fn builtin_provider(name: &str) -> Option<ResolvedProvider> {
     let lowered = name.trim().to_ascii_lowercase();
     let Some(endpoint) = builtin_endpoint(&lowered) else {
-        let spec = crate::acp::builtin_acp_presets()
-            .into_iter()
-            .find(|s| s.name == lowered)?;
+        let spec = crate::acp::builtin_acp_preset(&lowered)?;
         return Some(ResolvedProvider {
             base_url: String::new(),
             key_env: None,
@@ -5428,7 +5524,7 @@ bogus_key = true
         shadowed.providers.insert(
             "agy".to_string(),
             ProviderConfig {
-                kind: ProviderProtocol::Acp,
+                kind: Some(ProviderProtocol::Acp),
                 command: Some("/custom/bin/agy".to_string()),
                 args: vec!["acp".to_string(), "--profile=work".to_string()],
                 ..Default::default()
@@ -5469,6 +5565,185 @@ bogus_key = true
         assert_eq!(agy.command, "/custom/bin/agy");
         let gemini = specs.iter().find(|s| s.name == "gemini-acp").unwrap();
         assert_eq!(gemini.command, "gemini");
+    }
+
+    #[test]
+    fn each_acp_preset_has_its_default_billing() {
+        use crate::acp::{AcpBilling, PROVISIONAL_ACP_BILLING};
+        let cfg = AgentConfig::default();
+        for (name, billing) in [
+            ("claude-acp", AcpBilling::Subscription),
+            ("agy", AcpBilling::Subscription),
+            ("command-code-acp", AcpBilling::Metered),
+            ("opencode-acp", AcpBilling::Metered),
+            ("gemini-acp", PROVISIONAL_ACP_BILLING),
+            ("codex-acp", PROVISIONAL_ACP_BILLING),
+        ] {
+            let spec = cfg.resolve_acp_provider(name).expect(name);
+            assert_eq!(spec.billing, billing, "{name}");
+        }
+        assert_eq!(PROVISIONAL_ACP_BILLING, AcpBilling::Metered);
+
+        // A custom ACP provider without `billing` gets the provisional
+        // default; one that sets it keeps it.
+        let doc = r#"
+[providers.mine]
+kind = "acp"
+command = "my-acp"
+
+[providers.theirs]
+kind = "acp"
+command = "their-acp"
+billing = "subscription"
+"#;
+        let fc: FileConfig = toml::from_str(doc).unwrap();
+        assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(
+            cfg.resolve_acp_provider("mine").unwrap().billing,
+            PROVISIONAL_ACP_BILLING
+        );
+        assert_eq!(
+            cfg.resolve_acp_provider("theirs").unwrap().billing,
+            AcpBilling::Subscription
+        );
+    }
+
+    #[test]
+    fn billing_is_refused_on_an_openai_provider_and_must_be_a_known_kind() {
+        let fc: FileConfig = toml::from_str(
+            r#"
+[providers.http]
+base_url = "https://example.invalid/v1"
+billing = "metered"
+"#,
+        )
+        .unwrap();
+        let errs = fc.validate(true);
+        assert!(
+            errs.iter().any(|e| e.contains("providers.http.billing")),
+            "{errs:?}"
+        );
+        assert!(
+            toml::from_str::<FileConfig>("[providers.claude-acp]\nbilling = \"prepaid\"\n")
+                .is_err(),
+            "an unknown billing kind is refused"
+        );
+    }
+
+    #[test]
+    fn a_billing_only_entry_overrides_a_preset_and_nothing_else() {
+        for doc in [
+            "[providers.claude-acp]\nbilling = \"metered\"\n",
+            "[providers.claude-acp]\nkind = \"acp\"\nbilling = \"metered\"\n",
+        ] {
+            let fc: FileConfig = toml::from_str(doc).unwrap();
+            let errs = fc.validate(true);
+            assert!(errs.is_empty(), "{doc}: {errs:?}");
+        }
+
+        // The same entry under a name that is no preset is no override.
+        let fc: FileConfig =
+            toml::from_str("[providers.not-a-preset]\nbilling = \"metered\"\n").unwrap();
+        let errs = fc.validate(true);
+        assert!(
+            errs.iter().any(|e| e.contains("not-a-preset.base_url")),
+            "{errs:?}"
+        );
+        let fc: FileConfig =
+            toml::from_str("[providers.not-a-preset]\nkind = \"acp\"\nbilling = \"metered\"\n")
+                .unwrap();
+        let errs = fc.validate(true);
+        assert!(
+            errs.iter().any(|e| e.contains("not-a-preset.command")),
+            "{errs:?}"
+        );
+
+        // An override takes only `billing`.
+        let fc: FileConfig = toml::from_str(
+            "[providers.claude-acp]\nbilling = \"metered\"\nmodel = \"opus\"\nargs = [\"-v\"]\n",
+        )
+        .unwrap();
+        let errs = fc.validate(true);
+        for field in ["model", "args"] {
+            assert!(
+                errs.iter().any(|e| {
+                    e.contains(&format!("providers.claude-acp.{field} cannot be set"))
+                        && e.contains("kind = \"openai\"")
+                }),
+                "{field}: {errs:?}"
+            );
+        }
+
+        // `kind = "openai"` under a preset name is an HTTP provider, still
+        // refused without a `base_url`.
+        let fc: FileConfig = toml::from_str("[providers.claude-acp]\nkind = \"openai\"\n").unwrap();
+        let errs = fc.validate(true);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("claude-acp.base_url must be non-empty")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn a_billing_only_entry_keeps_the_presets_command_and_flips_its_billing() {
+        use crate::acp::AcpBilling;
+        let fc: FileConfig =
+            toml::from_str("[providers.claude-acp]\nbilling = \"metered\"\n").unwrap();
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+
+        let resolved = cfg.resolve_provider("claude-acp").expect("resolves");
+        assert_eq!(
+            resolved.kind,
+            ResolvedProviderKind::BuiltIn,
+            "still the built-in preset"
+        );
+        let spec = resolved.acp.expect("ACP spec");
+        assert_eq!(spec.command, "claude-agent-acp");
+        assert_eq!(spec.billing, AcpBilling::Metered);
+
+        let bin_dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin_dir.path().join("claude-agent-acp");
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        std::fs::write(bin_dir.path().join("claude-agent-acp.exe"), b"").unwrap();
+        let specs = cfg.acp_server_specs_in_path(Some(bin_dir.path().as_os_str()));
+        assert_eq!(specs.len(), 1, "{specs:?}");
+        assert_eq!(specs[0].name, "claude-acp");
+        assert_eq!(specs[0].command, "claude-agent-acp");
+        assert_eq!(specs[0].billing, AcpBilling::Metered);
+
+        // An override does not make a preset that is not installed appear.
+        assert!(cfg.acp_server_specs_in_path(None).is_empty());
+
+        // An entry with `command` still replaces the preset.
+        let fc: FileConfig = toml::from_str(
+            "[providers.claude-acp]\nkind = \"acp\"\ncommand = \"/opt/claude-acp\"\n",
+        )
+        .unwrap();
+        assert!(fc.validate(true).is_empty());
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        let resolved = cfg.resolve_provider("claude-acp").expect("resolves");
+        assert_eq!(resolved.kind, ResolvedProviderKind::Custom);
+        let spec = resolved.acp.expect("ACP spec");
+        assert_eq!(spec.command, "/opt/claude-acp");
+        assert_eq!(
+            spec.billing,
+            crate::acp::PROVISIONAL_ACP_BILLING,
+            "a replacement is a custom provider, without the preset's default"
+        );
+        let specs = cfg.acp_server_specs_in_path(Some(bin_dir.path().as_os_str()));
+        assert_eq!(specs.len(), 1, "{specs:?}");
+        assert_eq!(specs[0].command, "/opt/claude-acp");
     }
 }
 

@@ -83,13 +83,18 @@ fn configured_providers(config: &AgentConfig, active: Option<&str>) -> Vec<Confi
         }
     };
 
-    // Custom providers are always in — the user defined them explicitly.
+    // Custom providers are always in — the user defined them explicitly. A
+    // preset override only changes a built-in preset's billing: it defines no
+    // provider, so the preset is in only where it is detected, as without it.
     for (name, c) in &config.providers {
+        if c.is_preset_override(name) {
+            continue;
+        }
         push(
             name.clone(),
             c.model.clone(),
             false,
-            c.kind == crate::ProviderProtocol::Acp,
+            c.protocol(name) == crate::ProviderProtocol::Acp,
         );
     }
     // Every built-in the machine is actually set up for. "Set up" is
@@ -1689,5 +1694,25 @@ mod tests {
         let out = choices_from(&ps, Some(&catalog()), &live, &HashMap::new());
         assert_eq!(out.len(), 1, "only fallback row, no HTTP catalog rows");
         assert_eq!(out[0].model, "default");
+    }
+
+    /// A preset override only changes a preset's billing, so it offers no row
+    /// of its own: an uninstalled preset stays out of the picker.
+    #[test]
+    fn a_preset_override_offers_no_provider_row() {
+        let mut cfg = crate::AgentConfig::default();
+        cfg.providers.insert(
+            "claude-acp".to_string(),
+            crate::ProviderConfig {
+                billing: Some(crate::acp::AcpBilling::Metered),
+                ..Default::default()
+            },
+        );
+        let ps = configured_providers(&cfg, None);
+        assert!(
+            !ps.iter().any(|p| p.name == "claude-acp"),
+            "{:?}",
+            ps.iter().map(|p| &p.name).collect::<Vec<_>>()
+        );
     }
 }

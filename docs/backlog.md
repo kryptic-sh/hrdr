@@ -565,7 +565,8 @@ only the list. Delete a line when its question is answered.
 - **Read OpenCode Go's usage route** (plan 29 decision 3 assumed none).
   _Behaviour decisions waiting on the owner._
 - **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
-  provider without `billing`. _Behaviour decisions waiting on the owner._
+  provider without `billing`, and whether a metered ACP agent that reports no
+  cost is refused under `max_cost`. _Behaviour decisions waiting on the owner._
 - **A failed OAuth token save goes unnoticed**, and the uncalled public
   `valid_access_token`. Pick how a refresh whose rotated token could not be
   saved is surfaced (a status line through the frontend, a returned warning, or
@@ -953,6 +954,14 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **`agent_usage` tool: expose `/usage` data to the orchestrator/main agent.**
   Requested 2026-12-18. [Plan 29](plan/29-usage-subscriptions.md) S9.
 
+- **Stop a metered ACP turn at the cap mid-turn.** `max_cost` is checked once
+  per ACP turn, before its prompt (`budget_cap_check` in `run_acp_turn`), so a
+  turn that starts under the cap runs to its end whatever its agent spends
+  ([usage.md](usage.md#acp-cost-and-billing)). Each `usage_update` cost is
+  charged as it arrives (`acp::cost::AcpTurnCost::report`), so the turn could
+  send `session/cancel` once the running total crosses the cap. Open: whether a
+  cancelled turn's partial output is kept, and the error the user sees.
+
 - **OpenRouter's weekly and monthly spend are calendar periods shown as rolling
   ones.** `collect_connected_provider_usage_with` replaces the card's ledger
   `weekly` / `monthly` `cost_usd` with `/api/v1/key`'s `usage_weekly` /
@@ -1096,19 +1105,32 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   refresh, beside the 429 capture (recommended: all three windows with their
   resets, from a documented route, using the key hrdr already holds); (b) keep
   decision 3 as it stands, 429 capture plus a "usage route not read" label.
-- **ACP billing defaults that plan 29 S5 cannot pick — raised 2026-12-21.** S5
-  adds `billing = "subscription" | "metered"` for ACP providers; a wrong
-  `subscription` lets real API-key spend skip `max_cost`, the session cost and
-  the ledger, and a wrong `metered` stops a subscription run at the `max_cost`
-  cap and books API-equivalent figures as spend. (1) `gemini-acp` and
-  `codex-acp` run on an API key or a subscription login: default `metered` (the
-  cap is safe; subscription users set the key), `subscription` (subscription
-  users need nothing; API-key users must remember the key), or no default (the
-  key is required). (2) A custom `kind = "acp"` provider without `billing`:
-  count its cost as metered, do not count it, or refuse the config without the
-  key. Also confirm or override the plan's own picks (`agy` subscription,
-  `command-code-acp` and `opencode-acp` metered, non-USD never summed with USD).
-  Options and context: [plan 29](plan/29-usage-subscriptions.md) S5.
+- **ACP billing defaults — raised 2026-12-21.**
+  `billing = "subscription" | "metered"` decides where an ACP agent's reported
+  cost goes ([usage.md](usage.md#acp-cost-and-billing)). A wrong `subscription`
+  lets real API-key spend skip `max_cost`, the session cost and the ledger; a
+  wrong `metered` stops a subscription run at the `max_cost` cap and books
+  API-equivalent figures as spend. Two defaults are open, both set provisionally
+  to `metered` in one place (`PROVISIONAL_ACP_BILLING`, used by
+  `AcpBilling::default_for` in `crates/hrdr-agent/src/acp/protocol.rs`):
+  1. `gemini-acp` and `codex-acp`, which run on an API key or a subscription
+     login: keep `metered` (the cap is safe; subscription users set the key),
+     switch to `subscription` (subscription users need nothing; API-key users
+     must remember the key), or no default (the key is required).
+  2. A custom `kind = "acp"` provider without `billing`: keep counting its cost
+     as metered, do not count it, or refuse the provider's config without the
+     key.
+
+  Also confirm or override plan 29's own picks, which shipped: `agy`
+  `subscription`, `command-code-acp` and `opencode-acp` `metered`, and a non-USD
+  cost shown and never summed with USD.
+
+  And: a metered ACP agent that reports no cost (Gemini CLI never does) runs
+  uncounted under `max_cost`; today hrdr only marks the session total a floor
+  (`cost_partial`). Should a metered ACP turn under `max_cost` without
+  `allow_unpriced` be refused, as a native unpriced model is in
+  `budget_preflight`, or warned about, or left as it is?
+
 - **How `/usage` and `/status` report cost and tokens per agent — raised
   2026-12-21.** Two questions left by the per-agent cost change
   (`AgentUsage::own_cost_usd`, `fmt_own_cost` in `app/commands.rs`):

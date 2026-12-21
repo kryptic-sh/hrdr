@@ -1467,7 +1467,13 @@ impl Agent {
                     {
                         Ok(loaded) => {
                             let tier = loaded.acp_tier();
-                            Some((saved.session_id, loaded.models, loaded.modes, tier))
+                            Some((
+                                saved.session_id,
+                                loaded.models,
+                                loaded.modes,
+                                tier,
+                                saved.reported_cost,
+                            ))
                         }
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
@@ -1492,7 +1498,13 @@ impl Agent {
                     {
                         Ok(loaded) => {
                             let tier = loaded.acp_tier();
-                            Some((saved.session_id, loaded.models, loaded.modes, tier))
+                            Some((
+                                saved.session_id,
+                                loaded.models,
+                                loaded.modes,
+                                tier,
+                                saved.reported_cost,
+                            ))
                         }
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
@@ -1513,14 +1525,21 @@ impl Agent {
             Some(_) | None => None,
         };
 
-        let (session_id, models, modes, tier) = match resumed {
-            Some((session_id, models, modes, tier)) => (session_id, models, modes, tier),
+        // A reattached session counts on from the cost saved with its binding.
+        let (session_id, models, modes, tier, reported_cost) = match resumed {
+            Some(resumed) => resumed,
             None => {
                 let created = client
                     .session_new_with_options(&self.ctx.cwd, mcp_servers, session_new_meta)
                     .await?;
                 let tier = created.acp_tier();
-                (created.session_id, created.models, created.modes, tier)
+                (
+                    created.session_id,
+                    created.models,
+                    created.modes,
+                    tier,
+                    std::collections::BTreeMap::new(),
+                )
             }
         };
 
@@ -1543,6 +1562,9 @@ impl Agent {
             modes,
             tier,
             available_commands: Vec::new(),
+            cost: Arc::new(std::sync::Mutex::new(acp::cost::AcpCostTracker::seeded(
+                reported_cost,
+            ))),
             _mcp_bridge: mcp_bridge,
         });
         Ok((client, session_id))
@@ -1583,6 +1605,16 @@ impl Agent {
             return Ok(());
         }
 
+        // A metered agent's cost is real spend on the shared counter, so the
+        // session's cap stops it like any priced call. A subscription's cost
+        // is never counted, so the cap does not apply to it.
+        if spec.billing == acp::AcpBilling::Metered
+            && let Err(error) = self.budget_cap_check()
+        {
+            on_event(AgentEvent::Notice(error.to_string()));
+            return Err(error);
+        }
+
         let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
         let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
         let ask_queue = self.ctx.ask.clone();
@@ -1601,6 +1633,16 @@ impl Agent {
         let mut latest_context_window: Option<u32> = None;
         let mut latest_used_tokens: Option<u32> = None;
         let mut latest_turn_usage: Option<acp::AcpUsage> = None;
+        let mut turn_cost = acp::cost::AcpTurnCost::new(
+            self.acp_session
+                .as_ref()
+                .map(|session| Arc::clone(&session.cost))
+                .unwrap_or_default(),
+            Arc::clone(&self.cost_total),
+            spec.billing,
+            self.provider_name().to_string(),
+            self.model_ref().model().to_string(),
+        );
         let mut latest_mode_id: Option<String> = None;
         let mut latest_available_commands: Option<Vec<acp::AcpCommandInfo>> = None;
 
@@ -1762,6 +1804,12 @@ impl Agent {
                         if let Some(turn_usage) = update.usage_update_turn_usage() {
                             latest_turn_usage = Some(turn_usage);
                         }
+                        if let acp::SessionUpdate::UsageUpdate {
+                            cost: Some(cost), ..
+                        } = update
+                        {
+                            turn_cost.report(&cost);
+                        }
                     }
                     acp::SessionUpdate::Plan { entries } => {
                         let todos = acp::session::acp_plan_entries_to_todos(&entries);
@@ -1793,6 +1841,17 @@ impl Agent {
             .await;
 
         cancel_guard.completed = true;
+        // The turn's cost was charged as it was reported; whatever the outcome,
+        // it is recorded below. A metered turn that succeeded, or streamed any
+        // text, thought or tool call, without reporting a USD cost ran
+        // uncounted, so the session total is only a floor from here on. One
+        // that failed before streaming anything spent nothing.
+        let cost_usd = turn_cost.settle();
+        let did_work = prompt_result.is_ok() || first_payload.is_some();
+        if spec.billing == acp::AcpBilling::Metered && cost_usd.is_none() && did_work {
+            self.cost_partial
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         // A spent quota (`-32003`) is the agent's answer, not a broken
         // transport: the session and its quota snapshot stay for the next turn,
         // so the turn's session state is applied and its tools settled before
@@ -1811,6 +1870,7 @@ impl Agent {
                 // Drop a broken ACP transport/subprocess so the next turn
                 // starts fresh instead of reusing a dead handle.
                 self.acp_session = None;
+                self.record_failed_acp_turn_cost(cost_usd, on_event);
                 return Err(err.into());
             }
         };
@@ -1851,7 +1911,10 @@ impl Agent {
 
         let result = match result {
             Ok(result) => result,
-            Err(quota_exceeded) => bail!(quota_exceeded),
+            Err(quota_exceeded) => {
+                self.record_failed_acp_turn_cost(cost_usd, on_event);
+                bail!(quota_exceeded)
+            }
         };
 
         let usage = result.usage.or(latest_turn_usage);
@@ -1889,7 +1952,7 @@ impl Agent {
             cached_prompt_tokens,
             cache_creation_tokens,
             reasoning_tokens,
-            None,
+            cost_usd,
         );
         on_event(AgentEvent::Usage {
             prompt_tokens,
@@ -1898,7 +1961,7 @@ impl Agent {
             cached_prompt_tokens,
             cache_creation_tokens,
             reasoning_tokens,
-            cost_usd: None,
+            cost_usd,
             session_cost_usd: (session_cost > 0.0).then_some(session_cost),
             cost_partial: self.session_cost_partial(),
             rate_limits: None,
@@ -1921,8 +1984,36 @@ impl Agent {
         Ok(())
     }
 
+    /// Record the cost a failed ACP turn's agent reported before it failed
+    /// (`cost_usd`, already charged to the session counter): a ledger entry and
+    /// a `Usage` event with no tokens, so the agent's own cost counts it too.
+    fn record_failed_acp_turn_cost<F>(&self, cost_usd: Option<f64>, on_event: &mut F)
+    where
+        F: FnMut(AgentEvent),
+    {
+        let Some(cost_usd) = cost_usd else {
+            return;
+        };
+        self.record_usage_ledger(0, 0, None, None, None, Some(cost_usd));
+        let session_cost = self.session_cost();
+        on_event(AgentEvent::Usage {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: Some(cost_usd),
+            session_cost_usd: (session_cost > 0.0).then_some(session_cost),
+            cost_partial: self.session_cost_partial(),
+            rate_limits: None,
+            quota: None,
+        });
+    }
+
     /// Record one completed model call's token and cost delta into the local
-    /// per-provider usage ledger. Zero-token calls are skipped.
+    /// per-provider usage ledger. Calls with no tokens and no cost are
+    /// skipped.
     pub(crate) fn record_usage_ledger(
         &self,
         prompt_tokens: u32,
@@ -1937,11 +2028,13 @@ impl Agent {
         let cache_read_tokens = u64::from(cached_prompt_tokens.unwrap_or(0));
         let cache_write_tokens = u64::from(cache_creation_tokens.unwrap_or(0));
         let reasoning_tokens = u64::from(reasoning_tokens.unwrap_or(0));
+        let cost_usd = cost_usd.filter(|c| c.is_finite() && *c > 0.0);
         if input_tokens == 0
             && output_tokens == 0
             && cache_read_tokens == 0
             && cache_write_tokens == 0
             && reasoning_tokens == 0
+            && cost_usd.is_none()
         {
             return;
         }
@@ -1953,9 +2046,7 @@ impl Agent {
             ts,
             provider: self.provider_name().to_string(),
             model: self.model_ref().model().to_string(),
-            cost_usd: cost_usd
-                .filter(|c| c.is_finite() && *c > 0.0)
-                .unwrap_or(0.0),
+            cost_usd: cost_usd.unwrap_or(0.0),
             input_tokens,
             output_tokens,
             cache_read_tokens,

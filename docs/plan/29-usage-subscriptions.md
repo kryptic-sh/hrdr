@@ -47,8 +47,8 @@ and the declined sources are in [usage.md](../usage.md).
 The session-cost display, which has shipped: the status line and `/session` show
 the session total whatever pane is focused, and per-agent cost comes from a
 per-agent counter beside the shared one (`AgentUsage::own_cost_usd` and
-`own_cost_partial`), with ACP turns unknown per agent. S5 and S9 build on that
-per-agent counter.
+`own_cost_partial`), with ACP turns unknown per agent unless a metered agent
+reports its cost. S9 builds on that per-agent counter.
 
 ## Current state, in brief
 
@@ -65,8 +65,11 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
   card and the status-line `quota` map through `AgentUsage::quota`, Go's card
   through `apply_refusal_quota`; and ACP agents that advertise `quota` (the ACP
   quota client, [usage.md](../usage.md#acp-agents)).
-- ACP turns send `cost_usd: None` and `rate_limits: None`, and
-  `SessionUpdate::UsageUpdate` ignores `cost`.
+- ACP cost has shipped: `usage_update.cost` is read as per-turn deltas and
+  charged by the provider's `billing` key (decisions 7 and 8; see
+  [usage.md](../usage.md#acp-cost-and-billing)). Its default for `gemini-acp`,
+  `codex-acp` and a custom ACP provider is provisionally `metered`, an open
+  question in the [backlog](../backlog.md).
 - Every `/usage` card has a `remote usage:` row naming its source or saying hrdr
   reads none, in neutral words unless a fact says more: `go` and `zen` "not read
   yet", naming the usage route each documents; `command-code` "none documented";
@@ -84,9 +87,9 @@ Verified 2026-12-21; detail in [usage.md](../usage.md#how-usage-is-fed-today).
 
 ## Slices
 
-Each slice is one coder/reviewer slice, testable offline. Order: S0, S5, S9.
-(S3, the `wham/usage` poll, is declined — decision 2; S10, hub carriage, lives
-in [plan 21](21-hub-tui-parity.md).)
+Each slice is one coder/reviewer slice, testable offline. Order: S0, S9 (S5, ACP
+cost and token usage, has shipped). (S3, the `wham/usage` poll, is declined —
+decision 2; S10, hub carriage, lives in [plan 21](21-hub-tui-parity.md).)
 
 ### S0 — Docs own the usage topic
 
@@ -97,90 +100,6 @@ in [plan 21](21-hub-tui-parity.md).)
 - Test: none (docs); `prettier --check` on the touched files.
 - Done when: the above lands and every usage-related backlog entry is either a
   pointer to a slice here or listed as out of scope in the coverage table below.
-
-### S5 — ACP cost and token usage
-
-- Parse `usage_update.cost {amount, currency}`. It is cumulative, so take
-  deltas, and reset on a new or loaded session.
-- Add the `billing` config key (decision 8): `"subscription" | "metered"` on ACP
-  presets and custom `kind = "acp"` providers (`[providers.<name>]`).
-  `claude-acp` defaults to `subscription`, and so does `grok-acp` when its
-  preset lands.
-- **Plan choice, which the owner can override:** the other presets' defaults.
-  `agy` defaults to `subscription` (its usual login is a Google AI plan);
-  `command-code-acp` and `opencode-acp` to `metered` (Command Code bills
-  credits; OpenCode's backends are mostly paid per use, though a Go subscription
-  also runs through it, so a Go user sets `subscription`).
-- **Setting `billing` on a built-in preset is a partial override** (chosen
-  because it is small). A `[providers.<name>]` entry replaces a built-in preset
-  entirely today, so changing one key would mean restating the whole provider. A
-  `billing`-only entry cannot be written today at all: `FileConfig::validate`
-  refuses `kind = "acp"` without a `command`; with no `kind` the entry defaults
-  to `ProviderProtocol::Openai` and is refused for an empty `base_url`; and even
-  unvalidated, `acp_server_specs_in_path` inserts the name into `shadowed`
-  before it checks the command, so the preset would be hidden. S5 needs:
-  1. **Validation:** in `FileConfig::validate`, an entry whose canonical name
-     (`ProviderName`) is a built-in ACP preset (`builtin_acp_presets`) and that
-     sets no `command` is a preset override: it may set `billing` and nothing
-     else. Every other entry is validated as today.
-  2. **No `kind` needed (recommended).** A preset override is written as just
-     `[providers.claude-acp] billing = "metered"`. The code makes this a little
-     more than a validation rule: `ProviderConfig::kind` is `#[serde(default)]`,
-     so an absent `kind` reads as `Openai` and cannot be told from an explicit
-     `kind = "openai"`. S5 makes it `Option<ProviderProtocol>` (absent means
-     `openai` for any other name) and updates every reader of `ProviderProtocol`
-     (in `hrdr-agent`, `hrdr-app` and `hrdr-tui`). An override that also says
-     `kind = "acp"` is accepted; `kind = "openai"` on a preset name without
-     `base_url` is still refused.
-  3. **Merge instead of shadow:** `acp_server_specs_in_path` and
-     `resolve_provider_in` (through `builtin_provider`) start from the preset's
-     spec for an override entry and take only `billing` from it, instead of
-     shadowing the preset. An entry that sets `command` still replaces the
-     preset, as today.
-
-  Tests: `FileConfig::validate` accepts a `billing`-only entry under a preset
-  name (with and without `kind = "acp"`) and still refuses the same entry under
-  a non-preset name; a `billing`-only `claude-acp` entry keeps the preset's
-  command in both `acp_server_specs_in_path` and `resolve_provider_in` and flips
-  its billing; an entry with `command` still shadows the preset.
-
-- Per decision 7, the cost's destination follows the billing kind:
-  - **`metered`:** the delta feeds the session's shared cost counter (so
-    `max_cost` and the session cost) and the ledger's `cost_usd`, like any
-    priced call.
-  - **`subscription`:** shown as "API-equivalent", apart from the session spend;
-    it feeds none of them.
-- **Open questions for the owner**, not decided here. For each, a wrong
-  `subscription` lets real API-key spend skip `max_cost`, the session cost and
-  the ledger; a wrong `metered` stops a subscription run at the `max_cost` cap
-  and books API-equivalent figures as spend.
-  - `gemini-acp` and `codex-acp` run on either an API key or a subscription
-    login. Their default: `metered` (the cap is safe, subscription users set the
-    key), `subscription` (subscription users need nothing, API-key users must
-    remember the key), or no default (the key is required).
-  - A custom ACP provider without the `billing` key: count its cost as metered,
-    do not count it, or require the key and refuse the provider's config without
-    it.
-- **Plan choice, which the owner can override:** a non-USD currency is shown and
-  never summed with USD.
-- Parse the draft `token_usage` session update only if S5 finds an agent hrdr
-  runs that sends it (none was verified); otherwise leave it out and say so in
-  `usage.md`. `SessionPromptResult.usage` and `_meta.antigravity.turnUsage` stay
-  the token sources.
-- Check first whether `claude-agent-acp`'s v1 core sends `cost` (only its v2
-  core was verified); if not, record that in `usage.md` and the slice still
-  ships the parser.
-- Test: fake ACP peer sequences: cumulative to delta, a currency change, a reset
-  on a new session (and `token_usage` beside `PromptResponse.usage` if it
-  ships); config tests for the `billing` key and each preset's default; and one
-  turn test per billing kind, asserting the session cost, the `max_cost` check
-  and the ledger's `cost_usd` move for `metered` and do not move for
-  `subscription`.
-- Done when: `billing` is a config key with preset defaults, a `billing`-only
-  entry overrides a built-in preset's billing, an ACP card shows its cost
-  labelled by billing kind, `metered` costs reach the session cost, `max_cost`
-  and the ledger, `subscription` costs reach none of them (all asserted), and
-  the open questions above are decided or still listed here.
 
 ### S9 — `agent_usage` tool and one shared report
 
@@ -212,6 +131,6 @@ Every usage-related backlog entry and plan item, re-verified 2026-12-21.
 | Plan 05's false Codex-headers claim                                                                                                     | S0 (corrected in place; the plan's deletion is tier 2 item 12)                                                                 |
 | Plan 05 order-of-work item 5, "provider quota/rate-limit fields, per provider"                                                          | Codex and ACP agents shipped                                                                                                   |
 | Plan 14's unmet promises (deleted plan): Claude/Codex OAuth windows                                                                     | Codex and Claude (through `claude-acp`, decision 4) shipped                                                                    |
-| Plan 14's unmet promise: map ACP `usage_update` / `AcpUsage` into the snapshot                                                          | S5                                                                                                                             |
+| Plan 14's unmet promise: map ACP `usage_update` / `AcpUsage` into the snapshot                                                          | ACP cost shipped ([usage.md](../usage.md#acp-cost-and-billing))                                                                |
 | "Grok (xAI) provider and CLI support", `grok-acp` subscription usage                                                                    | The ACP quota client covers it once the preset exists, if `grok-acp` advertises `quota` (not checked); the preset stays tier 3 |
 | `providers.md` § Usage sources                                                                                                          | S0 (moved to `usage.md`)                                                                                                       |

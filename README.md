@@ -625,24 +625,53 @@ prompts (or automatic approval under `--yolo`).
 
 Built-in presets are auto-detected when their binary is on `PATH`:
 
-| Preset             | Command                   |
-| ------------------ | ------------------------- |
-| `agy`              | `agy acp`                 |
-| `opencode-acp`     | `opencode acp`            |
-| `gemini-acp`       | `gemini --acp`            |
-| `claude-acp`       | `claude-agent-acp`        |
-| `codex-acp`        | `codex-acp`               |
-| `command-code-acp` | `cmd acp` (`cmdc` on Win) |
+| Preset             | Command                   | Default `billing` |
+| ------------------ | ------------------------- | ----------------- |
+| `agy`              | `agy acp`                 | `subscription`    |
+| `opencode-acp`     | `opencode acp`            | `metered`         |
+| `gemini-acp`       | `gemini --acp`            | `metered`\*       |
+| `claude-acp`       | `claude-agent-acp`        | `subscription`    |
+| `codex-acp`        | `codex-acp`               | `metered`\*       |
+| `command-code-acp` | `cmd acp` (`cmdc` on Win) | `metered`         |
 
-To configure a custom ACP binary (or override a built-in preset), add a
-`[providers.<name>]` table with `kind = "acp"`:
+To configure a custom ACP binary (or replace a built-in preset), add a
+`[providers.<name>]` table with `kind = "acp"` and a `command`:
 
 ```toml
 [providers.my-acp]
 kind = "acp"
 command = "my-agent-acp"
 args = ["--stdio"]
+billing = "metered"            # or "subscription"; unset = "metered"*
 ```
+
+`billing` says how an ACP provider bills, which decides where the cost its agent
+reports (`usage_update.cost`) goes. `metered` is real spend: it counts toward
+the session cost, `max_cost` and the usage ledger. The cap is checked before
+each metered ACP turn, not before each of the agent's own model calls, which
+hrdr does not see: a turn that starts under `max_cost` runs to its end, and the
+next one is refused. A metered agent that reports no cost (Gemini CLI does not)
+marks the session cost as a floor (`≥ $X`). `subscription` is a plan login: the
+cost is shown on its `/usage` card as "API-equivalent" and counts toward none of
+them. Only a USD cost is ever counted; another currency is shown, never summed
+with USD. To change only a built-in preset's billing, write an entry with
+`billing` and no `command` — it changes the preset instead of replacing it, and
+may set nothing else:
+
+```toml
+[providers.claude-acp]
+billing = "metered"            # this Claude login bills per use
+```
+
+An entry under a preset's name with no `command` and no `kind = "openai"` is
+such an override, so an HTTP provider under a preset's name needs
+`kind = "openai"`.
+
+\* Provisional: `gemini-acp` and `codex-acp` run on an API key or a subscription
+login, and a custom ACP provider says nothing about how it bills; all three
+default to `metered` (the safe choice, since it keeps `max_cost` protecting real
+spend) until that default is decided ([backlog](docs/backlog.md)). Set
+`billing = "subscription"` for a plan login.
 
 ### Context management
 

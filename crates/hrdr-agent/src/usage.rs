@@ -81,7 +81,8 @@ pub struct AgentUsage {
     #[serde(default)]
     pub own_cost_usd: f64,
     /// `true` once one of this agent's calls carried no price — an unpriced
-    /// model, or an ACP turn, whose agent reports no cost at all — so
+    /// model, or an ACP turn that is not counted as spend (a subscription's,
+    /// or a metered agent's that reported no USD cost) — so
     /// [`own_cost_usd`](Self::own_cost_usd) leaves it out. With nothing priced
     /// the agent's cost is unknown, not zero; with something priced it is a
     /// floor.
@@ -200,12 +201,16 @@ impl AgentUsage {
             ..
         } = ev
         {
-            self.record_call(*prompt_tokens, *completion_tokens);
-            self.record_cache(
-                *prompt_tokens,
-                *cached_prompt_tokens,
-                *cache_creation_tokens,
-            );
+            // No tokens: no call to count (a cost-only ACP charge, or a server
+            // reporting zeros), and no reason to read the context as empty.
+            if *prompt_tokens > 0 || *completion_tokens > 0 {
+                self.record_call(*prompt_tokens, *completion_tokens);
+                self.record_cache(
+                    *prompt_tokens,
+                    *cached_prompt_tokens,
+                    *cache_creation_tokens,
+                );
+            }
             match cost_usd {
                 Some(call) => self.own_cost_usd += *call,
                 None => self.own_cost_partial = true,

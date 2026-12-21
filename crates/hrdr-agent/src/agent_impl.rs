@@ -1764,6 +1764,7 @@ impl Agent {
             return Some(PersistedAcpSession {
                 provider: session.spec.name.clone(),
                 session_id: session.session_id.clone(),
+                reported_cost: session.reported_cost(),
             });
         }
         self.pending_acp_resume.clone()
@@ -1785,9 +1786,14 @@ impl Agent {
     /// quota snapshot — or `None` when no live ACP session is open. The returned
     /// handle reads and refreshes the quota without this agent's lock.
     pub fn acp_quota(&self) -> Option<acp::AcpQuota> {
-        self.acp_session
-            .as_ref()
-            .map(|s| acp::AcpQuota::new(s.tier.clone(), Arc::clone(&s.client)))
+        self.acp_session.as_ref().map(|s| {
+            acp::AcpQuota::new(
+                s.tier.clone(),
+                Arc::clone(&s.client),
+                s.spec.billing,
+                s.reported_cost(),
+            )
+        })
     }
 
     /// Return the slash commands advertised by the active ACP session via

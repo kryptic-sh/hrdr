@@ -38,9 +38,10 @@ impl Agent {
 
     /// Whether [`session_cost`](Self::session_cost) is only a floor: some call
     /// this session (this agent's or a sub-agent's) ran on an unpriced model
-    /// and was excluded from the total. Only ever true under
-    /// [`AgentConfig::allow_unpriced`](crate::AgentConfig::allow_unpriced); a
-    /// frontend that shows the total must flag it (`≥ $X`) when this is set.
+    /// and was excluded from the total — under
+    /// [`AgentConfig::allow_unpriced`](crate::AgentConfig::allow_unpriced), or
+    /// a turn of a metered ACP agent that reported no USD cost. A frontend
+    /// that shows the total must flag it (`≥ $X`) when this is set.
     pub fn session_cost_partial(&self) -> bool {
         self.cost_partial.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -85,19 +86,29 @@ impl Agent {
     /// The cap-exhausted check runs first and is model-agnostic: once priced
     /// usage reaches the cap, the run stops whatever model is next in force.
     pub(crate) async fn budget_preflight(&mut self) -> Result<()> {
+        self.budget_cap_check()?;
+        if self.max_cost.is_some()
+            && !self.allow_unpriced
+            && self.current_cost_rates().await.is_none()
+        {
+            let model = self.resolved.reference();
+            bail!(
+                "cost budget cannot be enforced for unpriced model {model}; \
+                 remove max_cost, pass --allow-unpriced, or choose a priced model"
+            );
+        }
+        Ok(())
+    }
+
+    /// The model-agnostic half of [`budget_preflight`](Self::budget_preflight):
+    /// an error once the session's spend has reached `max_cost`.
+    pub(crate) fn budget_cap_check(&self) -> Result<()> {
         let Some(cap) = self.max_cost else {
             return Ok(());
         };
         let spent = *self.cost_total.lock().unwrap_or_else(|p| p.into_inner());
         if spent >= cap {
             bail!("cost budget exhausted: est. ${spent:.2} ≥ cap ${cap:.2}");
-        }
-        if !self.allow_unpriced && self.current_cost_rates().await.is_none() {
-            let model = self.resolved.reference();
-            bail!(
-                "cost budget cannot be enforced for unpriced model {model}; \
-                 remove max_cost, pass --allow-unpriced, or choose a priced model"
-            );
         }
         Ok(())
     }

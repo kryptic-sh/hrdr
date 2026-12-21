@@ -23,7 +23,9 @@ Verified against the tree on 2026-12-21.
   later replaces both), or `none_documented`; absent, nothing is known, and the
   card claims nothing either way. `ProviderBilling` is
   `Subscription { tier, pools }`, `Prepaid { balances }`, `Metered` or
-  `Acp { tier, pools }`.
+  `Acp { tier, pools, billing, session_cost }` (the provider's `AcpBilling` and
+  the live session's reported cost per currency; see
+  [ACP cost and billing](#acp-cost-and-billing)).
 - **Pools and meters** follow the ACP quota RFD's shape (below), in hrdr's
   names, and live in `crates/hrdr-llm/src/quota.rs` (re-exported from
   `hrdr-agent` and `hrdr-app`) because a backend fills them. A `QuotaPool` is
@@ -48,9 +50,9 @@ Verified against the tree on 2026-12-21.
 - **The local ledger** is `usage_ledger_path()`
   (`$XDG_DATA_HOME/hrdr/usage-ledger.jsonl`), one `UsageLedgerEntry` per model
   call, appended by `Agent::record_usage_ledger` from the normal, compaction and
-  ACP turn paths. `aggregate_usage_ledger_at` reads the trailing
-  `USAGE_LEDGER_MAX_BYTES` and sums rolling `WEEK_WINDOW_SECS` and
-  `MONTH_WINDOW_SECS` totals.
+  ACP turn paths (an ACP turn's `cost_usd` only on a `metered` provider).
+  `aggregate_usage_ledger_at` reads the trailing `USAGE_LEDGER_MAX_BYTES` and
+  sums rolling `WEEK_WINDOW_SECS` and `MONTH_WINDOW_SECS` totals.
 - **Collection** is `collect_connected_provider_usage`. Candidates are the
   configured model's provider, every `[providers.*]` entry, every
   `BUILTIN_PROVIDERS` entry with a key or OAuth login, every provider in the
@@ -58,7 +60,8 @@ Verified against the tree on 2026-12-21.
   `Acp { tier, pools }` from its live session (`AcpLiveQuota`: the tier, the
   pools, when they arrived and any error; see ACP agents below, and
   `ProviderUsageSnapshot::apply_acp_live`), with source `acp` when the agent
-  reports quota or the request for it failed; the ChatGPT OAuth login becomes
+  reports quota or the request for it failed, and its billing from the live
+  session, else from the provider's config; the ChatGPT OAuth login becomes
   `Subscription` with the tier and pools of the live Codex `QuotaReport` passed
   in, if any, its `source` and `fetched_at` the report's own (`response_headers`
   or `stream_event`, and when it arrived), nothing fetched (before the first
@@ -159,10 +162,10 @@ Verified against the tree on 2026-12-21.
 
 ### Gaps in today's behaviour
 
-- **ACP turns carry no cost.** `run_acp_turn` sends `cost_usd: None` and
-  `rate_limits: None`, and records no cost in the ledger.
-  `SessionUpdate::UsageUpdate` parses `used`, `size` and `_meta` only, not
-  `cost`. The ACP reader loop in `acp/mod.rs` handles `session/update` and
+- **An ACP turn's cost is counted only when the agent reports one** and the
+  provider is `metered`; otherwise its `Usage` event carries no `cost_usd`, so
+  the agent's own cost reads as unknown. ACP turns carry no `rate_limits`. The
+  ACP reader loop in `acp/mod.rs` handles `session/update` and
   `quota/status_update` and drops every other notification.
 - **The ACP tier** is read from `_meta.antigravity.tier` only (`acp_tier()` on
   `SessionNewResult` / `SessionLoadResult`).
@@ -186,7 +189,7 @@ Verified against the tree on 2026-12-21.
 | `deepseek`                        | prepaid                            | `GET /user/balance`                                                                                                             | yes                                              |
 | `openrouter`                      | prepaid or metered                 | `GET /api/v1/key`                                                                                                               | yes, `usage_daily` as today's spend (this key's) |
 | `local`                           | none                               | none                                                                                                                            | ledger only                                      |
-| ACP presets and `kind = "acp"`    | per agent                          | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, token usage and quota              |
+| ACP presets and `kind = "acp"`    | per agent (`billing`)              | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, cost, tokens and quota             |
 
 ### ChatGPT OAuth (Codex)
 
@@ -320,14 +323,33 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
 
 - **`usage_update`** (ACP Session Context Size and Cost RFD) carries `used`,
   `size` and an optional `cost {amount, currency}`, the cumulative session cost
-  including descendant sessions. `claude-agent-acp` sends `cost` from its v2
-  core (`src/v2/reports.ts`,
-  `cost: { amount: total_cost_usd, currency: "USD" }`). Whether its v1 core,
-  which hrdr speaks (`ACP_PROTOCOL_VERSION = 1`), also sends `cost` was not
-  verified.
+  including descendant sessions. Which agents send `cost`, checked 2026-12-21 in
+  their published npm packages:
+  - `claude-agent-acp` 0.118.1 sends it from both cores. The v1 core, which hrdr
+    speaks (`ACP_PROTOCOL_VERSION = 1`), sends it on each `result` message
+    (`dist/v1/acp-agent.js`:
+    `cost: { amount: message.total_cost_usd, currency: "USD" }`, beside
+    `session.lastTotalCostUsd`), but only when the turn produced assistant usage
+    (`lastAssistantTotalUsage !== null`), so a turn without one reports no cost;
+    the v2 core does the same from `src/v2/reports.ts`. A `usage_update` after a
+    compaction carries no `cost`.
+  - OpenCode 1.19.3 (the `opencode` binary) sends
+    `cost: { amount: totalSessionCost, currency: "USD" }`.
+  - Command Code (`command-code` 1.100.1, `dist/cli.mjs`) sends
+    `cost: { amount: costUsd, currency: "USD" }` when it has a cost.
+  - Gemini CLI (`@google/gemini-cli` 0.74.1) sends `usage_update` with `used`
+    and `size` only.
+  - `agy` 1.6.0 and `codex-acp` 0.16.0 ship as native binaries; their strings
+    name `usage_update` but do not show whether they send `cost`. Not
+    determined.
 - **`token_usage`** is a draft session update (end-turn token usage RFD) that
-  would replace the unstable `PromptResponse.usage`, which hrdr reads today as
-  `SessionPromptResult.usage`. Not verified against a shipping agent.
+  would replace the unstable `PromptResponse.usage`. No agent hrdr runs sends
+  it: the string is absent from `claude-agent-acp` 0.118.1, Gemini CLI 0.74.1,
+  Command Code 1.100.1, OpenCode 1.19.3 and `agy` 1.6.0, and the `token_usage`
+  strings in `codex-acp` 0.16.0 are Codex's own turn metrics
+  (`codex.turn.token_usage.*`, `total_token_usage`), not an ACP update. hrdr
+  does not parse it; its token sources stay `SessionPromptResult.usage` and
+  `_meta.antigravity.turnUsage`.
 - **Quotas and Limits RFD**
   ([`docs/rfds/quotas-and-limits.mdx`](https://github.com/agentclientprotocol/agent-client-protocol/blob/9bad8d0ed7069e60554b6eed9df1db296e2941ce/docs/rfds/quotas-and-limits.mdx),
   read at `9bad8d0`; unstable, behind `unstable_quota` in both schema versions
@@ -386,13 +408,70 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
       its open tool calls settled as failed, and the session and its snapshot
       stay for the next turn. hrdr speaks ACP v1, where the RFD has the error
       arrive only as the prompt's error response.
-- **Nothing an agent sends tells hrdr how it bills.** `AcpServerSpec` holds only
-  the spawn command, and ACP pool ids are agent-chosen and not to be
-  interpreted, so a `plan` pool is no evidence of a subscription.
+- **Nothing an agent sends tells hrdr how it bills.** ACP pool ids are
+  agent-chosen and not to be interpreted, so a `plan` pool is no evidence of a
+  subscription; the provider's `billing` config key says it instead (below).
 - Whether `agy`, `gemini-acp`, `codex-acp`, `opencode-acp` or `command-code-acp`
   advertise `quota` was not checked. The RFD's own survey lists OpenCode as
   having no structured quota, and its plan names Claude Code, Codex and Gemini
   CLI adapters as the ones to map.
+
+### ACP cost and billing
+
+- **Billing** is `AcpBilling` (`subscription` or `metered`), carried on the
+  provider's `AcpServerSpec`. A provider's config sets it with `billing`;
+  absent, it is `AcpBilling::default_for`: `claude-acp` and `agy`
+  `subscription`, `opencode-acp` and `command-code-acp` `metered`, and
+  `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider
+  `PROVISIONAL_ACP_BILLING`, which is `metered`. That last default is
+  **provisional**: it is the safe choice, since a wrong `subscription` lets real
+  spend skip `max_cost`, and it stands until the owner answers the backlog's
+  "ACP billing defaults" question.
+- **A preset override.** A `[providers.<name>]` entry under a built-in preset's
+  canonical name with no `command`, and no `kind` other than `acp`, is a preset
+  override (`ProviderConfig::is_preset_override`): `FileConfig::validate` lets
+  it set `billing` and nothing else, and `resolve_provider_in` and
+  `acp_server_specs_in_path` start from the preset and take only its `billing`
+  instead of shadowing it; an override does not make an uninstalled preset
+  appear. An entry with `command` still replaces the preset, as a custom
+  provider. `ProviderConfig::kind` is an `Option` so an absent `kind` can be
+  told from `kind = "openai"`; `ProviderConfig::protocol` is how it is read.
+- **Deltas.** The ACP session keeps the last cumulative cost per currency
+  (`acp::cost::AcpCostTracker`, on `AcpSession`). A new session starts from
+  nothing; a loaded or resumed one starts from the totals saved with its binding
+  (`PersistedAcpSession::reported_cost`), because an agent may report the whole
+  stored session's cost again after a reattach (OpenCode's `totalSessionCost`
+  is), and that spend is already in the restored session total. A turn's cost is
+  how far each currency's total moved; a total below the last is a restarted
+  count and all new. A restarted count that has already passed the last total
+  when it first reports reads low: only the part above the old total is charged.
+- **Where it goes** (`acp::cost::AcpTurnCost`): each report is charged as it
+  arrives. On `metered`, the USD delta joins the shared session counter at once,
+  so the session cost and `max_cost` see it, and the turn's USD total is its
+  `cost_usd` in its `Usage` event and its ledger entry. A turn that fails (its
+  transport closes, or the agent refuses it for a spent quota) still records
+  that cost: a ledger entry and a `Usage` event with no tokens. A turn dropped
+  mid-prompt (a cancel, `/clear`, a model switch, exit) keeps the charge on the
+  session counter and writes the ledger entry as it is dropped; its `Usage`
+  event, and with it the agent's own cost, is lost. A metered turn whose agent
+  reported no USD cost ran uncounted, so it marks the session total a floor
+  (`cost_partial`, `≥ $X`), unless it failed before streaming anything; Gemini
+  CLI never reports one. On `subscription` nothing is charged and the cap is not
+  checked. A cost in another currency is never summed with USD, on either
+  billing.
+- **The cap is checked once per ACP turn**, before its prompt
+  (`Agent::budget_cap_check`), not before each model call as on the native path:
+  hrdr does not see an agent's own calls, so a metered ACP turn that starts
+  under `max_cost` runs to its end however far its reported cost goes past the
+  cap, and the next turn is refused. Unlike a native unpriced model, a metered
+  ACP agent is not refused under `max_cost` for reporting no cost.
+- **On `/usage`** each ACP card shows `billing:` and the live session's
+  `agent session cost:` per currency, labelled "API-equivalent, not counted as
+  spend" on a subscription and "counted as spend" (or "only USD is counted as
+  spend") on metered billing (`format_acp_cost_lines` in
+  `crates/hrdr-tui/src/app/commands.rs`). An agent with no quota but a reported
+  cost says so on its `remote usage:` row ("the agent's reported cost; tier and
+  ledger otherwise"); with neither, "tier and ledger only".
 
 ## Decisions (owner, 2026-12-21)
 
@@ -425,17 +504,21 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   cost and the spend ledger. Only a subscription run's figure is
   "API-equivalent", shown separately and not counted.
 - **A per-provider config key, `billing = "subscription" | "metered"`, says how
-  an ACP provider bills.** `claude-acp` and `grok-acp` default to
-  `subscription`. The other presets' defaults and a keyless custom provider are
-  open in [plan 29](plan/29-usage-subscriptions.md).
+  an ACP provider bills.** `claude-acp` and `grok-acp` (once its preset exists)
+  default to `subscription`. Plan 29 picked `agy` `subscription`,
+  `command-code-acp` and `opencode-acp` `metered`, and a non-USD cost shown and
+  never summed with USD; the owner can override those. The defaults for
+  `gemini-acp`, `codex-acp` and a custom provider without the key are open in
+  the [backlog](backlog.md), provisionally `metered`.
 - **Session cost display.** The status line, `/session` and `/usage` show the
   session total whatever pane is focused. Per-agent cost comes from a per-agent
   counter kept beside the shared session counter; an ACP turn's per-agent cost
-  is shown as unknown, not zero. The fact behind it: every agent in a session
-  charges one shared counter, held on `AgentRegistry`
-  (`AgentRegistry::session_spend`) and handed to each sub-agent as its
-  `cost_total` (`delegation.rs`), so `max_cost` already counts sub-agent spend.
-  The per-agent counter is `AgentUsage::own_cost_usd` and `own_cost_partial`.
+  is shown as unknown, not zero, unless the agent is metered and reported it.
+  The fact behind it: every agent in a session charges one shared counter, held
+  on `AgentRegistry` (`AgentRegistry::session_spend`) and handed to each
+  sub-agent as its `cost_total` (`delegation.rs`), so `max_cost` already counts
+  sub-agent spend. The per-agent counter is `AgentUsage::own_cost_usd` and
+  `own_cost_partial`.
 
 ## Considered and declined
 

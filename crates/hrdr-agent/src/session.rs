@@ -250,10 +250,15 @@ impl PersistedSubagentRun {
 /// Persisted remote ACP session binding so a resumed `hrdr` session can
 /// reattach to the same ACP server-side session via `session/resume` or
 /// `session/load`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersistedAcpSession {
     pub provider: String,
     pub session_id: String,
+    /// The session's last reported cumulative cost per currency
+    /// (`usage_update.cost`), so a reattached session's first report charges
+    /// only what it adds, not the spend already counted before the save.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub reported_cost: std::collections::BTreeMap<String, f64>,
 }
 
 /// The token counters the status bar shows, persisted so a resumed conversation
@@ -3524,6 +3529,7 @@ mod tests {
             Some(PersistedAcpSession {
                 provider: "agy".into(),
                 session_id: "sess-1".into(),
+                reported_cost: Default::default(),
             }),
         );
         assert_eq!(st.cwd, "/tmp/p");
@@ -3534,6 +3540,7 @@ mod tests {
             Some(PersistedAcpSession {
                 provider: "agy".into(),
                 session_id: "sess-1".into(),
+                reported_cost: Default::default(),
             })
         );
 
@@ -5693,6 +5700,7 @@ mod tests {
         let binding = PersistedAcpSession {
             provider: "agy".to_string(),
             session_id: "acp-sess-42".to_string(),
+            reported_cost: Default::default(),
         };
         let with = SessionState {
             acp_session: Some(binding.clone()),
@@ -5718,6 +5726,7 @@ mod tests {
             parent.acp_session = Some(PersistedAcpSession {
                 provider: "agy".to_string(),
                 session_id: "sess-parent".to_string(),
+                reported_cost: Default::default(),
             });
             let saved = crate::save_session(&parent, true)
                 .expect("save parent session")
@@ -5744,6 +5753,7 @@ mod tests {
                 Some(PersistedAcpSession {
                     provider: "agy".to_string(),
                     session_id: "sess-parent".to_string(),
+                    reported_cost: Default::default(),
                 }),
                 "parent session keeps its acp_session untouched"
             );
@@ -6638,6 +6648,7 @@ mod roundtrip_audit {
             acp_session: Some(PersistedAcpSession {
                 provider: "agy".into(),
                 session_id: "sess-remote-1".into(),
+                reported_cost: Default::default(),
             }),
             // Both are per-load scratch, not conversation state: a save describes
             // the attachments on the messages, and a load fills these in.

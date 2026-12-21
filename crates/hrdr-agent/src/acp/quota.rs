@@ -124,14 +124,27 @@ impl AcpQuotaStatus {
 pub struct AcpQuota {
     tier: Option<String>,
     client: Arc<AcpClient>,
+    billing: super::AcpBilling,
+    session_cost: BTreeMap<String, f64>,
 }
 
 impl AcpQuota {
-    pub(crate) fn new(tier: Option<String>, client: Arc<AcpClient>) -> Self {
-        Self { tier, client }
+    pub(crate) fn new(
+        tier: Option<String>,
+        client: Arc<AcpClient>,
+        billing: super::AcpBilling,
+        session_cost: BTreeMap<String, f64>,
+    ) -> Self {
+        Self {
+            tier,
+            client,
+            billing,
+            session_cost,
+        }
     }
 
-    /// What the connection holds now: the tier and the last snapshot, if any.
+    /// What the connection holds now: the tier, the last snapshot, if any,
+    /// and the session's billing and reported cost.
     pub fn cached(&self) -> AcpLiveQuota {
         let status = self.client.quota_snapshot();
         AcpLiveQuota {
@@ -139,6 +152,8 @@ impl AcpQuota {
             received_at: status.as_ref().map(|s| s.received_at),
             pools: status.map(|s| s.pools),
             error: None,
+            billing: Some(self.billing),
+            session_cost: self.session_cost.clone(),
         }
     }
 

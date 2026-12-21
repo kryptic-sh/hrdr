@@ -711,7 +711,7 @@ mod tests {
             cfg.providers.insert(
                 "my_acp".to_string(),
                 hrdr_agent::ProviderConfig {
-                    kind: hrdr_agent::ProviderProtocol::Acp,
+                    kind: Some(hrdr_agent::ProviderProtocol::Acp),
                     command: Some("fake-acp".to_string()),
                     args: vec!["--acp".to_string()],
                     ..Default::default()

@@ -26,6 +26,49 @@ pub const DEFAULT_ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default timeout for probing an ACP server's advertised models.
 pub const DEFAULT_ACP_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How an ACP provider bills, from its `billing` config key: it decides where
+/// the cost the agent reports goes (see `docs/usage.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpBilling {
+    /// A plan login: the reported cost is "API-equivalent", shown apart from
+    /// the session spend and counted toward none of it.
+    Subscription,
+    /// Paid per use: the reported cost is real spend, counted toward the
+    /// session cost, `max_cost` and the spend ledger.
+    Metered,
+}
+
+/// The billing an ACP provider gets when nothing says how it bills: the
+/// `gemini-acp` and `codex-acp` presets (which run on an API key or a
+/// subscription login) and a custom `kind = "acp"` provider without `billing`.
+///
+/// **Provisional, pending the owner's decision** (the backlog's "ACP billing
+/// defaults" question): `metered` is the safe choice, since a wrong
+/// `subscription` would let real spend skip `max_cost`.
+pub const PROVISIONAL_ACP_BILLING: AcpBilling = AcpBilling::Metered;
+
+impl AcpBilling {
+    /// The billing a provider named `preset` gets when its config sets no
+    /// `billing`: the built-in preset's default for a preset name, else
+    /// [`PROVISIONAL_ACP_BILLING`]. `None` is a custom provider.
+    pub fn default_for(preset: Option<&str>) -> Self {
+        match preset {
+            Some("claude-acp" | "agy") => Self::Subscription,
+            Some("command-code-acp" | "opencode-acp") => Self::Metered,
+            Some(_) | None => PROVISIONAL_ACP_BILLING,
+        }
+    }
+
+    /// The config spelling (`subscription`, `metered`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Subscription => "subscription",
+            Self::Metered => "metered",
+        }
+    }
+}
+
 /// Configuration describing how to spawn an ACP stdio server.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AcpServerSpec {
@@ -39,6 +82,8 @@ pub struct AcpServerSpec {
     /// Extra environment variables passed to the spawned process.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// How the provider bills, which decides where its reported cost goes.
+    pub billing: AcpBilling,
 }
 
 /// Structured JSON-RPC 2.0 error object returned by an ACP server.
@@ -442,6 +487,27 @@ pub struct AcpUsage {
     pub total_tokens: u64,
 }
 
+/// A `usage_update` cost: the session's cumulative spend in `currency` (an
+/// ISO 4217 code, as the agent sends it).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpCost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// Read a `usage_update` cost, or none when it is absent or malformed (not an
+/// object of a finite, non-negative `amount` and a non-blank `currency`): a
+/// bad cost must not cost the update its context size.
+fn lenient_cost<'de, D>(deserializer: D) -> Result<Option<AcpCost>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw
+        .and_then(|v| serde_json::from_value::<AcpCost>(v).ok())
+        .filter(|c| c.amount.is_finite() && c.amount >= 0.0 && !c.currency.trim().is_empty()))
+}
+
 /// Result of `session/prompt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -528,6 +594,11 @@ pub enum SessionUpdate {
         used: Option<u64>,
         #[serde(default)]
         size: Option<u64>,
+        /// The session's cumulative cost so far, descendant sessions included
+        /// (ACP Session Context Size and Cost RFD). A cost that does not parse
+        /// reads as none rather than failing the update.
+        #[serde(default, deserialize_with = "lenient_cost")]
+        cost: Option<AcpCost>,
         #[serde(rename = "_meta", default)]
         meta: Option<Value>,
     },
@@ -622,6 +693,59 @@ pub struct AcpProbeResult {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The cost a `usage_update` carries, or `None` for one that is not a
+    /// usable cost; the update's context size survives either way.
+    fn update_cost(cost: serde_json::Value) -> Option<AcpCost> {
+        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "usage_update",
+            "used": 10,
+            "size": 100,
+            "cost": cost,
+        }))
+        .expect("a bad cost does not fail the update");
+        let SessionUpdate::UsageUpdate { used, cost, .. } = update else {
+            panic!("a usage_update");
+        };
+        assert_eq!(used, Some(10), "the context size survives");
+        cost
+    }
+
+    #[test]
+    fn a_usage_update_cost_is_read_when_it_is_a_usable_cost() {
+        assert_eq!(
+            update_cost(serde_json::json!({ "amount": 0.25, "currency": "USD" })),
+            Some(AcpCost {
+                amount: 0.25,
+                currency: "USD".to_string()
+            })
+        );
+        assert_eq!(
+            update_cost(serde_json::json!({ "amount": 0.0, "currency": "EUR" })),
+            Some(AcpCost {
+                amount: 0.0,
+                currency: "EUR".to_string()
+            }),
+            "a zero cost is a cost"
+        );
+    }
+
+    #[test]
+    fn a_usage_update_cost_that_is_not_usable_reads_as_none() {
+        for bad in [
+            serde_json::json!({ "amount": -0.5, "currency": "USD" }),
+            // JSON has no non-finite number: one arrives as `null` or a string.
+            serde_json::json!({ "amount": f64::INFINITY, "currency": "USD" }),
+            serde_json::json!({ "amount": "NaN", "currency": "USD" }),
+            serde_json::json!({ "amount": 1.0, "currency": "" }),
+            serde_json::json!({ "amount": 1.0, "currency": "  " }),
+            serde_json::json!({ "amount": 1.0 }),
+            serde_json::json!("1.00 USD"),
+            serde_json::Value::Null,
+        ] {
+            assert_eq!(update_cost(bad.clone()), None, "{bad}");
+        }
+    }
 
     #[test]
     fn session_results_extract_acp_tier_from_string_or_object_meta() {

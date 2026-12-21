@@ -151,6 +151,15 @@ pub enum ProviderBilling {
         tier: Option<String>,
         #[serde(default)]
         pools: Vec<QuotaPool>,
+        /// How the provider bills (its `billing` config key), which says
+        /// whether [`session_cost`](ProviderBilling::Acp::session_cost) is
+        /// real spend or "API-equivalent".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing: Option<crate::acp::AcpBilling>,
+        /// The live ACP session's cost as its agent reported it, per currency
+        /// (`usage_update.cost`); empty when it reported none.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        session_cost: BTreeMap<String, f64>,
     },
 }
 
@@ -222,6 +231,10 @@ pub struct AcpLiveQuota {
     pub received_at: Option<u64>,
     /// Why asking for the quota failed, if it did.
     pub error: Option<String>,
+    /// How the provider bills: the live session's, else its config's.
+    pub billing: Option<crate::acp::AcpBilling>,
+    /// The live session's reported cost per currency.
+    pub session_cost: BTreeMap<String, f64>,
 }
 
 impl ProviderUsageSnapshot {
@@ -234,6 +247,8 @@ impl ProviderUsageSnapshot {
             pools,
             received_at,
             error,
+            billing,
+            session_cost,
         } = live;
         self.source = if pools.is_some() || error.is_some() {
             UsageSource::Acp
@@ -247,6 +262,8 @@ impl ProviderUsageSnapshot {
                 .filter(|t| !t.is_empty())
                 .map(str::to_string),
             pools: pools.unwrap_or_default(),
+            billing,
+            session_cost,
         };
         self.fetched_at = received_at;
         self.error = error;
@@ -677,6 +694,7 @@ struct ProviderCollectCandidate {
     monthly: PeriodTotals,
     acp: Option<AcpLiveQuota>,
     usage_facts: BuiltinUsageFacts,
+    acp_billing: Option<crate::acp::AcpBilling>,
 }
 
 async fn collect_connected_provider_usage_with(
@@ -712,8 +730,12 @@ async fn collect_connected_provider_usage_with(
 
     let mut candidate_names: BTreeSet<String> = BTreeSet::new();
     candidate_names.insert(cfg.model.provider().as_str().to_string());
-    for name in cfg.providers.keys() {
-        candidate_names.insert(ProviderName::new(name).as_str().to_string());
+    // A preset override defines no provider: its preset gets a card as any
+    // preset does, from the ledger or a live session.
+    for (name, c) in &cfg.providers {
+        if !c.is_preset_override(name) {
+            candidate_names.insert(ProviderName::new(name).as_str().to_string());
+        }
     }
     for &name in BUILTIN_PROVIDERS {
         if let Some(resolved) = resolve_provider_in(&cfg.providers, name) {
@@ -758,6 +780,10 @@ async fn collect_connected_provider_usage_with(
                 .filter(|r| r.kind == ResolvedProviderKind::BuiltIn)
                 .map(|_| builtin_usage_facts(&provider))
                 .unwrap_or_default();
+            let acp_billing = resolved
+                .as_ref()
+                .and_then(|r| r.acp.as_ref())
+                .map(|s| s.billing);
             let base_url = resolved
                 .map(|r| r.base_url)
                 .filter(|u| !u.trim().is_empty());
@@ -772,6 +798,7 @@ async fn collect_connected_provider_usage_with(
                 monthly,
                 acp,
                 usage_facts,
+                acp_billing,
             }
         })
         .collect();
@@ -787,6 +814,7 @@ async fn collect_connected_provider_usage_with(
                 mut monthly,
                 acp,
                 usage_facts,
+                acp_billing,
             } = cand;
             // Why a provider with a usage API was not asked, when it was not.
             let unfetched_error = if api_key.is_none() {
@@ -810,7 +838,9 @@ async fn collect_connected_provider_usage_with(
                         console_url: None,
                         usage_route: None,
                     };
-                    acp_snapshot.apply_acp_live(acp.unwrap_or_default());
+                    let mut live = acp.unwrap_or_default();
+                    live.billing = live.billing.or(acp_billing);
+                    acp_snapshot.apply_acp_live(live);
                     acp_snapshot
                 }
                 ProviderAuthKind::OAuth => {
@@ -1437,6 +1467,8 @@ mod tests {
                             ..QuotaMeter::default()
                         }],
                     }],
+                    billing: Some(crate::acp::AcpBilling::Subscription),
+                    session_cost: BTreeMap::from([("USD".to_string(), 1.25)]),
                 },
                 weekly: PeriodTotals::default(),
                 monthly: PeriodTotals::default(),
@@ -2095,7 +2127,7 @@ mod tests {
         cfg.providers.insert(
             "agy".into(),
             crate::ProviderConfig {
-                kind: crate::ProviderProtocol::Acp,
+                kind: Some(crate::ProviderProtocol::Acp),
                 command: Some("agy".into()),
                 args: vec!["acp".into()],
                 ..Default::default()
@@ -2216,6 +2248,10 @@ mod tests {
             ProviderBilling::Acp {
                 tier: Some("Ultra".into()),
                 pools: Vec::new(),
+                // `[providers.agy]` sets a `command`: a custom provider, which
+                // takes the custom default rather than the preset's.
+                billing: Some(crate::acp::PROVISIONAL_ACP_BILLING),
+                session_cost: BTreeMap::new(),
             }
         );
         assert_eq!(acp.source, UsageSource::None);
@@ -2228,6 +2264,67 @@ mod tests {
         assert_eq!(claude.billing, ProviderBilling::Metered);
         assert!((claude.weekly.cost_usd - 1.25).abs() < 1e-9);
         assert_eq!(claude.weekly.input_tokens, 10_000);
+    }
+
+    /// A preset override defines no provider, so it alone gives its preset
+    /// no `/usage` card; a live session does.
+    #[tokio::test]
+    async fn a_preset_override_alone_gets_no_usage_card() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ledger = tmp.path().join("usage-ledger.jsonl");
+        let mut cfg = AgentConfig::default();
+        cfg.providers.insert(
+            "claude-acp".to_string(),
+            crate::ProviderConfig {
+                billing: Some(crate::acp::AcpBilling::Metered),
+                ..Default::default()
+            },
+        );
+        let names = |snaps: &[ProviderUsageSnapshot]| -> Vec<String> {
+            snaps.iter().map(|s| s.provider.clone()).collect()
+        };
+        let none = collect_connected_provider_usage_with(
+            &cfg,
+            None,
+            &BTreeMap::new(),
+            &ledger,
+            2_000,
+            &test_http_client(),
+            false,
+        )
+        .await;
+        assert!(
+            !names(&none).contains(&"claude-acp".to_string()),
+            "{:?}",
+            names(&none)
+        );
+
+        let live = BTreeMap::from([("claude-acp".to_string(), AcpLiveQuota::default())]);
+        let with_live = collect_connected_provider_usage_with(
+            &cfg,
+            None,
+            &live,
+            &ledger,
+            2_000,
+            &test_http_client(),
+            false,
+        )
+        .await;
+        let card = with_live
+            .iter()
+            .find(|s| s.provider == "claude-acp")
+            .expect("a live session's card");
+        assert!(
+            matches!(
+                card.billing,
+                ProviderBilling::Acp {
+                    billing: Some(crate::acp::AcpBilling::Metered),
+                    ..
+                }
+            ),
+            "the override's billing: {:?}",
+            card.billing
+        );
     }
 
     /// A live ACP connection that reports quota fills its card's pools with
@@ -2257,6 +2354,8 @@ mod tests {
                 pools: Some(vec![pool.clone()]),
                 received_at: Some(1_000),
                 error: None,
+                billing: None,
+                session_cost: BTreeMap::from([("USD".to_string(), 0.5)]),
             },
         );
         acp_live.insert(
@@ -2290,6 +2389,9 @@ mod tests {
             ProviderBilling::Acp {
                 tier: Some("Max".to_string()),
                 pools: vec![pool],
+                // No live billing: the preset's default from the config.
+                billing: Some(crate::acp::AcpBilling::Subscription),
+                session_cost: BTreeMap::from([("USD".to_string(), 0.5)]),
             }
         );
 
@@ -2301,6 +2403,8 @@ mod tests {
             ProviderBilling::Acp {
                 tier: None,
                 pools: Vec::new(),
+                billing: Some(crate::acp::AcpBilling::Subscription),
+                session_cost: BTreeMap::new(),
             }
         );
     }

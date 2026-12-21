@@ -116,7 +116,7 @@ fn refreshable_providers(config: &AgentConfig) -> Vec<String> {
         }
     }
     for (name, c) in &config.providers {
-        if c.kind == crate::ProviderProtocol::Openai {
+        if c.protocol(name) == crate::ProviderProtocol::Openai {
             push(canonical_provider(name));
         }
     }

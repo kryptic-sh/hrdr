@@ -30,7 +30,21 @@ pub(crate) struct AcpSession {
     pub(crate) modes: Option<SessionModeState>,
     pub(crate) tier: Option<String>,
     pub(crate) available_commands: Vec<AcpCommandInfo>,
+    /// The session's reported cost so far, per currency, shared with the
+    /// running turn's [`super::cost::AcpTurnCost`].
+    pub(crate) cost: Arc<std::sync::Mutex<super::cost::AcpCostTracker>>,
     pub(crate) _mcp_bridge: Option<super::mcp_bridge::AcpMcpBridge>,
+}
+
+impl AcpSession {
+    /// The session's last reported cumulative cost per currency.
+    pub(crate) fn reported_cost(&self) -> std::collections::BTreeMap<String, f64> {
+        self.cost
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .totals()
+            .clone()
+    }
 }
 
 /// Drop guard that sends `session/cancel` to the ACP server if an in-flight

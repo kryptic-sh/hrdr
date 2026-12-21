@@ -314,6 +314,8 @@ impl super::App {
             return Some(std::borrow::Cow::Owned(hrdr_app::ProviderBilling::Acp {
                 tier: live.tier,
                 pools,
+                billing: live.billing,
+                session_cost: live.session_cost,
             }));
         }
         self.provider_usage_for(pane.provider())
@@ -381,7 +383,7 @@ impl super::App {
         if let Some(billing) = self.focused_quota_billing() {
             match billing.as_ref() {
                 hrdr_app::ProviderBilling::Subscription { tier, pools }
-                | hrdr_app::ProviderBilling::Acp { tier, pools } => {
+                | hrdr_app::ProviderBilling::Acp { tier, pools, .. } => {
                     if let Some(badge) = pools_badge(tier.as_deref(), pools, now_unix_secs()) {
                         return Some(badge);
                     }
@@ -543,7 +545,13 @@ impl super::App {
                             format_period_totals("30d", &snap.monthly)
                         ));
                     }
-                    hrdr_app::ProviderBilling::Acp { pools, .. } => {
+                    hrdr_app::ProviderBilling::Acp {
+                        pools,
+                        billing,
+                        session_cost,
+                        ..
+                    } => {
+                        lines.extend(format_acp_cost_lines(*billing, session_cost));
                         if pools.is_empty()
                             && snap.error.is_none()
                             && snap.source == hrdr_app::UsageSource::Acp
@@ -1298,17 +1306,22 @@ fn usage_source_line(snap: &hrdr_app::ProviderUsageSnapshot) -> &'static str {
         UsageSource::TooManyRequests => {
             "remote usage: only a limit a 429 named as used up; local ledger otherwise"
         }
-        UsageSource::None if matches!(snap.billing, hrdr_app::ProviderBilling::Acp { .. }) => {
-            "remote usage: none; tier and ledger only (the agent reports no quota)"
-        }
-        UsageSource::None => match snap.usage_route {
-            Some(hrdr_app::UsageRoute::Unread { .. }) => {
-                "remote usage: not read yet; local ledger only"
+        UsageSource::None => match &snap.billing {
+            hrdr_app::ProviderBilling::Acp { session_cost, .. } if session_cost.is_empty() => {
+                "remote usage: none; tier and ledger only (the agent reports no quota)"
             }
-            Some(hrdr_app::UsageRoute::NoneDocumented) => {
-                "remote usage: none documented; local ledger only"
+            hrdr_app::ProviderBilling::Acp { .. } => {
+                "remote usage: the agent's reported cost; tier and ledger otherwise (the agent reports no quota)"
             }
-            None => "remote usage: none read by hrdr; local ledger only",
+            _ => match snap.usage_route {
+                Some(hrdr_app::UsageRoute::Unread { .. }) => {
+                    "remote usage: not read yet; local ledger only"
+                }
+                Some(hrdr_app::UsageRoute::NoneDocumented) => {
+                    "remote usage: none documented; local ledger only"
+                }
+                None => "remote usage: none read by hrdr; local ledger only",
+            },
         },
     }
 }
@@ -1508,6 +1521,43 @@ fn format_currency_amount(amount: f64, currency: &str) -> String {
     } else {
         format!("{amount:.2} {currency}")
     }
+}
+
+/// An ACP card's billing and the cost its live session reported. A
+/// subscription's cost is "API-equivalent" and counts toward nothing; a
+/// metered one's USD is the session's spend, and another currency is shown but
+/// never summed with it.
+fn format_acp_cost_lines(
+    billing: Option<hrdr_agent::acp::AcpBilling>,
+    session_cost: &std::collections::BTreeMap<String, f64>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(billing) = billing {
+        lines.push(format!("    billing: {}", billing.as_str()));
+    }
+    if session_cost.is_empty() {
+        return lines;
+    }
+    let amounts = session_cost
+        .iter()
+        .map(|(currency, amount)| format_currency_amount(*amount, currency))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let note = match billing {
+        Some(hrdr_agent::acp::AcpBilling::Subscription) => {
+            "API-equivalent, not counted as spend".to_string()
+        }
+        Some(hrdr_agent::acp::AcpBilling::Metered) => {
+            if session_cost.keys().all(|c| c == "USD") {
+                "counted as spend".to_string()
+            } else {
+                "only USD is counted as spend".to_string()
+            }
+        }
+        None => "not counted as spend".to_string(),
+    };
+    lines.push(format!("    agent session cost: {amounts} ({note})"));
+    lines
 }
 
 fn format_prepaid_balance(b: &hrdr_app::PrepaidBalance) -> String {
@@ -3226,7 +3276,7 @@ mod acp_picker_tests {
         config.providers.insert(
             "agy".to_string(),
             hrdr_agent::ProviderConfig {
-                kind: hrdr_agent::ProviderProtocol::Acp,
+                kind: Some(hrdr_agent::ProviderProtocol::Acp),
                 command: Some("nonexistent-fake-agy-binary".to_string()),
                 args: vec!["acp".to_string()],
                 ..Default::default()
@@ -3302,7 +3352,7 @@ mod acp_picker_tests {
         config.providers.insert(
             "agy".to_string(),
             hrdr_agent::ProviderConfig {
-                kind: hrdr_agent::ProviderProtocol::Acp,
+                kind: Some(hrdr_agent::ProviderProtocol::Acp),
                 command: Some("nonexistent-fake-agy-binary".to_string()),
                 args: vec!["acp".to_string()],
                 ..Default::default()
@@ -3379,7 +3429,7 @@ mod acp_picker_tests {
         config.providers.insert(
             "agy".to_string(),
             hrdr_agent::ProviderConfig {
-                kind: hrdr_agent::ProviderProtocol::Acp,
+                kind: Some(hrdr_agent::ProviderProtocol::Acp),
                 command: Some("nonexistent-fake-agy-binary".to_string()),
                 args: vec!["acp".to_string()],
                 ..Default::default()

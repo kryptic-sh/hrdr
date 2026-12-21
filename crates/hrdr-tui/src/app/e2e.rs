@@ -5220,7 +5220,7 @@ async fn auto_resume_without_explicit_model_adopts_the_resumed_sessions_saved_mo
     config.providers.insert(
         "agy".to_string(),
         hrdr_agent::ProviderConfig {
-            kind: hrdr_agent::ProviderProtocol::Acp,
+            kind: Some(hrdr_agent::ProviderProtocol::Acp),
             command: Some("nonexistent-fake-agy-binary".to_string()),
             args: vec!["acp".to_string()],
             ..Default::default()
@@ -5296,7 +5296,7 @@ async fn auto_resume_with_explicit_model_keeps_the_cli_model_while_resuming_mess
     config.providers.insert(
         "agy".to_string(),
         hrdr_agent::ProviderConfig {
-            kind: hrdr_agent::ProviderProtocol::Acp,
+            kind: Some(hrdr_agent::ProviderProtocol::Acp),
             command: Some("nonexistent-fake-agy-binary".to_string()),
             args: vec!["acp".to_string()],
             ..Default::default()
@@ -20308,7 +20308,7 @@ async fn async_auto_resume_adopts_latest_session_and_preserves_explicit_model() 
     config.providers.insert(
         "agy".to_string(),
         hrdr_agent::ProviderConfig {
-            kind: hrdr_agent::ProviderProtocol::Acp,
+            kind: Some(hrdr_agent::ProviderProtocol::Acp),
             command: Some("nonexistent-fake-agy-binary".to_string()),
             args: vec!["acp".to_string()],
             ..Default::default()
@@ -20864,6 +20864,8 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
             billing: hrdr_app::ProviderBilling::Acp {
                 tier: Some("Ultra".to_string()),
                 pools: Vec::new(),
+                billing: Some(hrdr_agent::acp::AcpBilling::Subscription),
+                session_cost: std::collections::BTreeMap::from([("USD".to_string(), 1.5)]),
             },
             weekly: hrdr_app::PeriodTotals {
                 cost_usd: 0.0,
@@ -20929,6 +20931,12 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
     assert!(popup_text.contains("7d: $3.50"), "{popup_text}");
     assert!(popup_text.contains("30d: $14.25"), "{popup_text}");
     assert!(popup_text.contains("agy (acp) · Ultra"), "{popup_text}");
+    // A subscription agent's reported cost is labelled, not spend.
+    assert!(popup_text.contains("billing: subscription"), "{popup_text}");
+    assert!(
+        popup_text.contains("agent session cost: $1.50 (API-equivalent, not counted as spend)"),
+        "{popup_text}"
+    );
     assert!(
         popup_text.contains("error: OpenRouter key request failed with HTTP 503"),
         "{popup_text}"
@@ -21176,6 +21184,8 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             billing: hrdr_app::ProviderBilling::Acp {
                 tier: Some("Ultra".to_string()),
                 pools: Vec::new(),
+                billing: None,
+                session_cost: std::collections::BTreeMap::new(),
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),
@@ -21378,6 +21388,8 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
             billing: hrdr_app::ProviderBilling::Acp {
                 tier: Some("Max".to_string()),
                 pools,
+                billing: None,
+                session_cost: std::collections::BTreeMap::new(),
             },
             weekly: hrdr_app::PeriodTotals::default(),
             monthly: hrdr_app::PeriodTotals::default(),

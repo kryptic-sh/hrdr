@@ -4,6 +4,7 @@
 //! binary (`agy acp`, `opencode acp`, `gemini --acp`, `claude-agent-acp`,
 //! `codex-acp`, or a custom command).
 
+pub(crate) mod cost;
 pub(crate) mod mcp_bridge;
 pub mod protocol;
 pub mod quota;
@@ -29,14 +30,15 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 pub use protocol::{
-    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpCommandInfo, AcpError, AcpModeInfo, AcpModelInfo,
-    AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo, ClientInfo, ContentBlock,
-    DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult,
-    JsonRpcError, PermissionOption, PermissionOptionKind, PermissionOutcome,
-    PermissionRequestParams, PermissionResponse, SessionCancelParams, SessionLoadParams,
-    SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams, SessionNewResult,
-    SessionPromptParams, SessionPromptResult, SessionResumeParams, SessionSetModeParams,
-    SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
+    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpBilling, AcpCommandInfo, AcpCost, AcpError,
+    AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo, ClientInfo,
+    ContentBlock, DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams,
+    InitializeResult, JsonRpcError, PROVISIONAL_ACP_BILLING, PermissionOption,
+    PermissionOptionKind, PermissionOutcome, PermissionRequestParams, PermissionResponse,
+    SessionCancelParams, SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState,
+    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
+    SessionResumeParams, SessionSetModeParams, SessionSetModelParams, SessionUpdate,
+    SessionUpdateNotification,
 };
 pub use quota::{
     ACP_QUOTA_EXCEEDED_CODE, ACP_QUOTA_STATUS_TIMEOUT, AcpQuota, AcpQuotaMeter, AcpQuotaPool,
@@ -847,51 +849,35 @@ fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
-/// Built-in ACP server presets supported out of the box.
+/// Built-in ACP server presets supported out of the box, each with its
+/// default billing ([`AcpBilling::default_for`]).
 pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
     #[cfg(windows)]
     let command_code_bin = "cmdc";
     #[cfg(not(windows))]
     let command_code_bin = "cmd";
 
+    let preset = |name: &str, command: &str, args: &[&str]| AcpServerSpec {
+        name: name.to_string(),
+        command: command.to_string(),
+        args: args.iter().map(|a| (*a).to_string()).collect(),
+        env: BTreeMap::new(),
+        billing: AcpBilling::default_for(Some(name)),
+    };
     vec![
-        AcpServerSpec {
-            name: "agy".to_string(),
-            command: "agy".to_string(),
-            args: vec!["acp".to_string()],
-            env: BTreeMap::new(),
-        },
-        AcpServerSpec {
-            name: "opencode-acp".to_string(),
-            command: "opencode".to_string(),
-            args: vec!["acp".to_string()],
-            env: BTreeMap::new(),
-        },
-        AcpServerSpec {
-            name: "gemini-acp".to_string(),
-            command: "gemini".to_string(),
-            args: vec!["--acp".to_string()],
-            env: BTreeMap::new(),
-        },
-        AcpServerSpec {
-            name: "claude-acp".to_string(),
-            command: "claude-agent-acp".to_string(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        },
-        AcpServerSpec {
-            name: "codex-acp".to_string(),
-            command: "codex-acp".to_string(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        },
-        AcpServerSpec {
-            name: "command-code-acp".to_string(),
-            command: command_code_bin.to_string(),
-            args: vec!["acp".to_string()],
-            env: BTreeMap::new(),
-        },
+        preset("agy", "agy", &["acp"]),
+        preset("opencode-acp", "opencode", &["acp"]),
+        preset("gemini-acp", "gemini", &["--acp"]),
+        preset("claude-acp", "claude-agent-acp", &[]),
+        preset("codex-acp", "codex-acp", &[]),
+        preset("command-code-acp", command_code_bin, &["acp"]),
     ]
+}
+
+/// The built-in ACP preset named `name` (canonical, as
+/// [`crate::ProviderName`] spells it), if there is one.
+pub fn builtin_acp_preset(name: &str) -> Option<AcpServerSpec> {
+    builtin_acp_presets().into_iter().find(|s| s.name == name)
 }
 
 /// Return the subset of [`builtin_acp_presets`] whose executables are found on
@@ -2501,7 +2487,12 @@ mod tests {
         client.quota_status().await.expect("quota/status");
         server.await.expect("server task");
 
-        let quota = AcpQuota::new(Some("Max".to_string()), Arc::clone(&client));
+        let quota = AcpQuota::new(
+            Some("Max".to_string()),
+            Arc::clone(&client),
+            AcpBilling::Subscription,
+            BTreeMap::new(),
+        );
         let live = quota.refresh().await;
         assert!(live.error.is_some(), "the closed transport is reported");
         assert_eq!(live.tier.as_deref(), Some("Max"));
@@ -2582,8 +2573,14 @@ mod tests {
         }
 
         let sources = BTreeMap::from([
-            ("a".to_string(), AcpQuota::new(None, Arc::clone(&a))),
-            ("b".to_string(), AcpQuota::new(None, Arc::clone(&b))),
+            (
+                "a".to_string(),
+                AcpQuota::new(None, Arc::clone(&a), AcpBilling::Metered, BTreeMap::new()),
+            ),
+            (
+                "b".to_string(),
+                AcpQuota::new(None, Arc::clone(&b), AcpBilling::Metered, BTreeMap::new()),
+            ),
         ]);
         let refreshed = timeout(Duration::from_secs(2), quota::refresh_acp_quota(sources))
             .await
