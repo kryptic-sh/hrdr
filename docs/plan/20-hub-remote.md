@@ -14,36 +14,41 @@ on the tree before changing code.
 1. **Session identity collides across machines/projects.** TUI publishes the
    local file slug `session_id` (`crates/hrdr-tui/src/app/hub.rs:50-55`) and
    `HubServer` keys its registry only by `session_id`
-   (`crates/hrdr-agent/src/hub/server.rs:193,233-271`). A second machine with
-   the same project/session name overwrites the first; its events are dropped
-   (`server.rs:284-288`) and commands route to the latest connection. `machine`
-   is display-only and defaults from `HOSTNAME`/`/etc/hostname`.
+   (`crates/hrdr-agent/src/hub/server/state.rs`). A second machine with the same
+   project/session name overwrites the first; its events are dropped
+   (`crates/hrdr-agent/src/hub/server/state.rs`) and commands route to the
+   latest connection. `machine` is display-only and defaults from
+   `HOSTNAME`/`/etc/hostname`.
 2. **Node authentication fails open by default.** `HubServerConfig` sets
-   `allowed_node_fingerprints: None` (`server.rs:114`) and the Noise accept
-   callback accepts every remote key when `None` (`server.rs:555-563`).
-   `--allow-node` is optional; there is no CLI helper to print a node's own
-   Noise fingerprint to build the allowlist.
+   `allowed_node_fingerprints: None`
+   (`crates/hrdr-agent/src/hub/server/config.rs`) and the Noise accept callback
+   accepts every remote key when `None`
+   (`crates/hrdr-agent/src/hub/server/node.rs`). `--allow-node` is optional;
+   there is no CLI helper to print a node's own Noise fingerprint to build the
+   allowlist.
 3. **HTTP/TLS security gaps.** Hub serves plain HTTP on raw TCP
-   (`server.rs:423-427`); bearer mode can bind `0.0.0.0` with prompts/token in
-   cleartext. Tailscale mode trusts `Tailscale-User-Login` from any loopback
-   connection and accepts any user unless `--tailscale-user` is set
-   (`server.rs:848-859,1319-1332`; `apps/hrdr/src/hub_cli.rs:102-118`). At audit
-   time the old PWA sent `?token=` in SSE URLs (historical finding; the old
-   monolith was replaced by the Svelte 5 PWA under `crates/hrdr-agent/web/hub/`,
-   which streams with a header-authenticated `fetch` request). Remote input runs
+   (`crates/hrdr-agent/src/hub/server/http.rs`); bearer mode can bind `0.0.0.0`
+   with prompts/token in cleartext. Tailscale mode trusts `Tailscale-User-Login`
+   from any loopback connection and accepts any user unless `--tailscale-user`
+   is set (`crates/hrdr-agent/src/hub/server/lifecycle.rs`,
+   `crates/hrdr-agent/src/hub/server/auth.rs`;
+   `apps/hrdr/src/hub_cli.rs:102-118`). At audit time the old PWA sent `?token=`
+   in SSE URLs (historical finding; the old monolith was replaced by the Svelte
+   5 PWA under `crates/hrdr-agent/web/hub/`, which streams with a
+   header-authenticated `fetch` request). Remote input runs
    `submit_input_routed` (`apps/hrdr/src/hub.rs` / TUI), so a bearer token is
    shell-equivalent local control — this must be documented and hardened.
 4. **Approval API reports false success.** `HubCommand::ApprovalReply` is an
    explicit no-op in `crates/hrdr-tui/src/app/hub.rs:324-326`; the hub exposes
-   `POST /api/sessions/:id/approval/:req` (`server.rs:770-775,1090-1111`) and
-   the node reader acks before TUI execution (`client.rs:445-462`), yet
-   `HubCapabilities::approvals` defaults false (`protocol.rs:79-87`) and
-   `WaitingApproval` is never emitted. At audit time the old monolith's PWA
-   approval bar was unreachable/untested (historical finding; that monolith was
-   replaced by the Svelte 5 PWA under `crates/hrdr-agent/web/hub/`). Decide:
-   implement real guardrail approval state/modal and emit `WaitingApproval`, or
-   remove the dead approval API/bar and route guardrail approvals explicitly
-   through the `ask` path.
+   `POST /api/sessions/:id/approval/:req`
+   (`crates/hrdr-agent/src/hub/server/http.rs`) and the node reader acks before
+   TUI execution (`client.rs:445-462`), yet `HubCapabilities::approvals`
+   defaults false (`protocol.rs:79-87`) and `WaitingApproval` is never emitted.
+   At audit time the old monolith's PWA approval bar was unreachable/untested
+   (historical finding; that monolith was replaced by the Svelte 5 PWA under
+   `crates/hrdr-agent/web/hub/`). Decide: implement real guardrail approval
+   state/modal and emit `WaitingApproval`, or remove the dead approval API/bar
+   and route guardrail approvals explicitly through the `ask` path.
 
 ## High-severity reliability gaps
 
@@ -55,11 +60,11 @@ on the tree before changing code.
    backoff sleep.
 6. **Sequence resets and replay gaps.** `next_seq` starts at 1 per process
    (`client.rs:182-186,222-224`); reconnect/resume reuses sequence numbers and
-   server SSE filters `seq <= last_sent_seq` (`server.rs:1147-1175`), silently
-   dropping restarted session events. There is no `Last-Event-ID` handling,
-   replay gaps are not signalled (`Lagged` only comments), and the hub is
-   memory-only (no transcript/history endpoint; ring limits 256 client / 500
-   server).
+   server SSE filters `seq <= last_sent_seq`
+   (`crates/hrdr-agent/src/hub/server/sse.rs`), silently dropping restarted
+   session events. There is no `Last-Event-ID` handling, replay gaps are not
+   signalled (`Lagged` only comments), and the hub is memory-only (no
+   transcript/history endpoint; ring limits 256 client / 500 server).
 7. **Dead connections stay `connected`.** Server reads have no idle/read
    deadline (`read_hub_frame_unbounded`), no TCP keepalive; heartbeats update
    `last_seen_ts` only and never expire stale connections, causing 10s ack
@@ -73,7 +78,8 @@ on the tree before changing code.
    state locally.
 9. **Unbounded memory/registration and unchecked capabilities.** Connected
    sessions, event rings and channels are unbounded; `HubCapabilities` are
-   advertised but never enforced before dispatch (`server.rs:1040-1111`).
+   advertised but never enforced before dispatch
+   (`crates/hrdr-agent/src/hub/server/http.rs`).
 10. **Remote `steer`/`cancel` semantics are not what the API suggests.**
     `Prompt` and `Steer` both call `submit_input_routed(text, false)`
     (`hub.rs:294-296`) ignoring `steer`; remote `Cancel` cancels only model
