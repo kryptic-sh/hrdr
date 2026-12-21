@@ -250,22 +250,17 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   2026-12-20).** Main ↔ sub-agent (and sibling) messages use the in-memory
   transport; main ↔ main uses local IPC on one machine and the network transport
   across machines; the caller names an `Address` and one router picks the
-  transport. Today the `Transport` trait (`seam.rs`) has three impls —
-  `InProcess`, local IPC (`impl Transport for Messaging`, `messaging/mod.rs`)
-  and `NetworkTransport` (`messaging/network.rs`) — but `InProcess` is used only
-  in tests: production in-session routes bypass `Transport` through bespoke
-  `AgentRegistry` methods (`relay_subagent_to_main`, `enqueue`) that push onto
-  mailboxes directly; local IPC refuses any non-main recipient and drops
-  attachments, so same-session sub-agent messages are text-only (sub-agent
-  `session_message` with `target: "main"` or a sibling target rejects
-  `attachments`, and `AgentRegistry::relay_subagent_to_main` carries no peer
-  attachments); and no router chooses a transport from the address, so each
-  caller picks its path. Fix: route every message through one
-  address-to-transport router, move the in-session paths onto `InProcess`, and
-  carry attachments on every transport (or refuse them uniformly with one
-  error). Trust tiers, `peer_access` gating and wake behaviour stay where they
-  are, applied by the router rather than per path. Shares its transports with
-  the transport-agnostic agent seam (entry above).
+  transport. In-session sends already go through `Router`
+  (`crates/hrdr-agent/src/router.rs`), which applies their checks and wake once.
+  Left: the cross-session callers (`session_message`, the hub, the peer adapter)
+  still pick local IPC or the network transport themselves; local IPC refuses
+  any non-main recipient and drops attachments, so same-session sub-agent
+  messages are text-only (sub-agent `session_message` with `target: "main"` or a
+  sibling target rejects `attachments`, and
+  `AgentRegistry::relay_subagent_to_main` carries no peer attachments). Fix:
+  route cross-session sends through the same router by address, and carry
+  attachments on every transport (or refuse them uniformly with one error).
+  Shares its transports with the transport-agnostic agent seam (entry above).
 - **Seam review findings, 2026-12-20** (read-only pass over every seam; each
   path read in the source, items 2, 4 and 6 re-checked on the tree):
 - **Four hand-written copies of `AgentEvent`, and the hub gets a different
@@ -378,8 +373,8 @@ plan item that touches the usage page (its coverage table). It builds on tier
 **Tier 2 — refactors, in this order:**
 
 1. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
-   transport-agnostic in fact: one address router, in-session routes on
-   `InProcess`, attachments on every transport.
+   transport-agnostic in fact: cross-session routes through the in-session
+   router, attachments on every transport.
 2. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
    model or transcript go through one typed input queue with regular messages
    (entry: "Slash commands that interact with the model or transcript bypass the
@@ -564,6 +559,8 @@ only the list. Delete a line when its question is answered.
 
 - **Read OpenCode Go's usage route** (plan 29 decision 3 assumed none).
   _Behaviour decisions waiting on the owner._
+- **Attachments on every message route** (plan 26). _Behaviour decisions waiting
+  on the owner._
 - **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
   provider without `billing`, and whether a metered ACP agent that reports no
   cost is refused under `max_cost`. _Behaviour decisions waiting on the owner._
@@ -1068,6 +1065,25 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   it only if large-but-under-cap files show up in profiles.
 
 ## Behaviour decisions waiting on the owner
+
+- **Attachments on every message route: carry them or refuse uniformly? — raised
+  2026-12-21 ([plan 26](plan/26-messaging-router.md)).** Cross-session sends
+  already carry verified binary attachments over both local IPC and the network
+  (`Messaging::send_with_attachments_as`,
+  `NetworkTransport::send_with_attachments_as`, chunked and signed), but
+  `impl Transport for Messaging` sends `body.sent` only, and same-session
+  sub-agent messages are text-only (the sub-agent `session_message` rejects
+  `attachments`; `relay_subagent_to_main` and `relay_sibling_dm` carry none).
+  Options: (a) carry them everywhere — the router's local-IPC route uses the
+  existing chunked attachment frames (or a reference into a content-addressed
+  store, which saves copying bytes between sessions on one machine but adds a
+  store with its own lifetime and cleanup), and in-session sends put them on the
+  envelope, with the sender's read-sandbox check and the recipient model's media
+  check applied once at the router; (b) refuse uniformly with one error —
+  simplest, but it removes the working cross-session attachments users have
+  today. Trade-off: (a) costs the validation plumbing and an inbox budget that
+  still ignores attachment bytes (`MAX_INBOX_BYTES`); (b) is a regression.
+  Recommended: (a) with the existing chunk frames, no new store.
 
 - **Do goals and crons keep their own tools as they are? — raised 2026-12-20.**
   The todo tools were split into `todo_list` / `todo_create` / `todo_update`;

@@ -32,6 +32,7 @@ use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
 use crate::messaging::SendStatus;
+use crate::router::Refused;
 use crate::{Agent, Envelope, Mailbox, Origin};
 
 /// The session's own agent, in the same registry as every delegated one.
@@ -41,6 +42,20 @@ use crate::{Agent, Envelope, Mailbox, Origin};
 /// the same way for all of them: replay the agent's record. Keys from
 /// [`AgentRegistry::next_id`] start at 1, so this never collides.
 pub const MAIN_KEY: u64 = 0;
+
+/// What a same-session relay answers for a peer message with an empty body.
+const EMPTY_MESSAGE: &str = "message must not be empty";
+
+/// What a same-session relay answers when the sending key names no entry.
+const SENDER_UNREGISTERED: &str = "calling sub-agent is no longer registered";
+
+/// What a same-session relay answers for a body over the peer message limit.
+fn over_limit_message() -> String {
+    format!(
+        "the message is over the {}-byte limit",
+        crate::messaging::MAX_MESSAGE_BYTES
+    )
+}
 
 /// Queue presentation preserves peer provenance without exposing terminal controls.
 pub(crate) fn pending_display(envelope: &Envelope) -> String {
@@ -699,7 +714,7 @@ type TranscriptWriter = Arc<Mutex<crate::transcript_log::TranscriptLog>>;
 /// Record one event on an entry while the registry's entries lock is already
 /// held, returning the transcript writer and copied events when the entry has
 /// one so the caller can flush outside the lock.
-fn record_event_on_entry(
+pub(crate) fn record_event_on_entry(
     e: &mut AgentEntry,
     ev: &crate::AgentEvent,
 ) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
@@ -774,7 +789,7 @@ fn close_reasoning_stream(e: &mut AgentEntry) {
     }
 }
 
-fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
+pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
     let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for ev in to_write {
         match crate::transcript_log::Record::from_event(ev) {
@@ -2084,13 +2099,8 @@ impl AgentRegistry {
             let e = v.iter().find(|e| e.key == key)?;
             // A finished run retains the marker only while its own task is waiting;
             // without one there is nothing behind this entry to run a turn.
-            let linger = if e.running {
-                None
-            } else {
-                match (&e.retention.linger, &e.agent) {
-                    (Some(linger), Some(_)) => Some(Arc::clone(linger)),
-                    _ => return Some(PromptDelivery::Declined),
-                }
+            let Ok(linger) = crate::router::steerable(e) else {
+                return Some(PromptDelivery::Declined);
             };
             // The message's own cost, checked before the mailbox: an envelope over
             // the whole byte budget is refused on an empty queue too, so "wait for
@@ -2308,93 +2318,45 @@ impl AgentRegistry {
     /// `from_key` to the session's main agent, without ending the sub-agent's
     /// run.
     ///
-    /// Delivers an [`Envelope::subagent_to_main`] onto the registered main
-    /// mailbox (the [`MAIN_KEY`] entry's queue) and records one
-    /// [`crate::AgentEvent::PeerRelayed`] acceptance notice on [`MAIN_KEY`]
-    /// before the envelope becomes visible, then wakes an idle main agent
-    /// through [`Self::main_wake`]. Returns [`SendStatus::Unavailable`] when no
-    /// [`MAIN_KEY`] entry is registered. The sub-agent needs no `peer_access`
-    /// grant for this route; only sibling DMs and cross-session main traffic
-    /// are gated.
+    /// Sends an [`Envelope::subagent_to_main`] through the session's router,
+    /// which records the [`crate::AgentEvent::PeerRelayed`] acceptance notice on
+    /// [`MAIN_KEY`] and wakes an idle main agent through [`Self::main_wake`].
+    /// Returns [`SendStatus::Unavailable`] when no [`MAIN_KEY`] entry is
+    /// registered. The sub-agent needs no `peer_access` grant for this route;
+    /// only sibling DMs and cross-session main traffic are gated.
     pub fn relay_subagent_to_main(
         &self,
         from_key: u64,
         body: String,
     ) -> Result<SendStatus, String> {
-        if body.trim().is_empty() {
-            return Err("message must not be empty".to_string());
-        }
-        if body.len() > crate::messaging::MAX_MESSAGE_BYTES {
-            return Err(format!(
-                "the message is over the {}-byte limit",
-                crate::messaging::MAX_MESSAGE_BYTES
-            ));
-        }
-        let (sender, from_desc) = self.with(|v| {
-            let from = v
-                .iter()
-                .find(|e| e.key == from_key)
-                .ok_or_else(|| "calling sub-agent is no longer registered".to_string())?;
-            if from.owns_session() || from.is_view_only_restored() {
-                return Err(
-                    "only live background sub-agents can message their main agent".to_string(),
-                );
+        let router = self.router();
+        let delivered = router.sender(from_key).and_then(|sender| {
+            router.deliver(
+                crate::AgentId::Main,
+                Envelope::subagent_to_main(crate::PeerMessage {
+                    sender,
+                    body,
+                    content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
+                    attachments: Vec::new(),
+                }),
+            )
+        });
+        match delivered {
+            Ok(status) => Ok(status),
+            Err(Refused::EmptyBody) => Err(EMPTY_MESSAGE.to_string()),
+            Err(Refused::OverLimit) => Err(over_limit_message()),
+            Err(Refused::SenderUnregistered) => Err(SENDER_UNREGISTERED.to_string()),
+            Err(Refused::SenderNotSubagent) => {
+                Err("only live background sub-agents can message their main agent".to_string())
             }
-            let Some(from_bg_id) = from.bg_id else {
-                return Err(
-                    "only live background sub-agents can message their main agent".to_string(),
-                );
-            };
-            let from_desc = format!("task#{from_bg_id}");
-            let sender = crate::PeerIdentity {
-                session_id: "same-session".to_string(),
-                session_name: from.label.clone(),
-                cwd: String::new(),
-                agent: from_desc.clone(),
-                machine: None,
-                fingerprint: None,
-                harness: Some(hrdr_tools::local_ipc::Harness::Hrdr),
-            };
-            Ok((sender, from_desc))
-        })?;
-        let envelope = Envelope::subagent_to_main(crate::PeerMessage {
-            sender,
-            body: body.clone(),
-            content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
-            attachments: Vec::new(),
-        });
-        if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
-            return Ok(SendStatus::QueueFull);
+            Err(
+                Refused::Unregistered
+                | Refused::ViewOnly
+                | Refused::Retired
+                | Refused::NoPeerAccess
+                | Refused::SelfMessage,
+            ) => Ok(SendStatus::Unavailable),
         }
-        let event = crate::AgentEvent::PeerRelayed {
-            from: from_desc,
-            to: "main".to_string(),
-            text: body,
-        };
-        let mut transcript_out = None;
-        // Record the acceptance notice while the mailbox admits the envelope but
-        // before it becomes visible, then wake the main agent only after both
-        // are done: a woken or concurrently running main can therefore never
-        // emit PeerDelivered ahead of PeerRelayed.
-        let status = self.with(|entries| {
-            let Some(idx) = entries.iter().position(|e| e.key == MAIN_KEY) else {
-                return SendStatus::Unavailable;
-            };
-            let mailbox = Arc::clone(&entries[idx].mailbox);
-            let mut transcript = None;
-            let status = mailbox.send_with_before(envelope, || {
-                transcript = record_event_on_entry(&mut entries[idx], &event);
-            });
-            transcript_out = transcript;
-            status
-        });
-        if let Some((ts, to_write)) = transcript_out {
-            flush_transcript_events(&ts, &to_write);
-        }
-        if status == SendStatus::Accepted {
-            self.main_wake.notify_one();
-        }
-        Ok(status)
     }
 
     /// Grant or revoke same-session sibling peer DM access for live background
@@ -2473,10 +2435,10 @@ impl AgentRegistry {
     /// Relay a direct peer message from granted sub-agent `from_key` to live
     /// sibling sub-agent `task#<to_bg_id>`.
     ///
-    /// Checks `from_key` holds `peer_access == true`, delivers an
-    /// [`Envelope::peer`] onto the addressed sibling's [`Mailbox`] (waking its
-    /// retention `linger` under the entry lock, matching [`Self::send_prompt`]),
-    /// and — on [`SendStatus::Accepted`] — records one
+    /// Sends an [`Envelope::sibling_peer`] through the session's router, which
+    /// checks `from_key` holds `peer_access`, delivers onto the addressed
+    /// sibling's [`Mailbox`] (waking its retention `linger`, as
+    /// [`Self::send_prompt`] does) and records one
     /// [`crate::AgentEvent::PeerRelayed`] notice on [`MAIN_KEY`] without
     /// pushing anything into [`MAIN_KEY`]'s mailbox.
     pub fn relay_sibling_dm(
@@ -2485,108 +2447,37 @@ impl AgentRegistry {
         to_bg_id: u64,
         body: String,
     ) -> Result<SendStatus, String> {
-        if body.trim().is_empty() {
-            return Err("message must not be empty".to_string());
-        }
-        if body.len() > crate::messaging::MAX_MESSAGE_BYTES {
-            return Err(format!(
-                "the message is over the {}-byte limit",
-                crate::messaging::MAX_MESSAGE_BYTES
-            ));
-        }
-        let delivery = self.with(
-            |v| -> Result<(SendStatus, Option<(String, String)>), String> {
-                let from = v
-                    .iter()
-                    .find(|e| e.key == from_key)
-                    .ok_or_else(|| "calling sub-agent is no longer registered".to_string())?;
-                if from.owns_session() || from.is_view_only_restored() {
-                    return Err(
-                        "only live background sub-agents can send sibling peer DMs".to_string()
-                    );
-                }
-                let Some(from_bg_id) = from.bg_id else {
-                    return Err(
-                        "only live background sub-agents can send sibling peer DMs".to_string()
-                    );
-                };
-                if !from.peer_access {
-                    return Err(
-                    "peer access is not granted for this sub-agent; ask the main agent to grant \
-                     it with `agent_peer_access`"
-                        .to_string(),
-                );
-                }
-                let from_desc = format!("task#{from_bg_id}");
-                let sender = crate::PeerIdentity {
-                    session_id: "same-session".to_string(),
-                    session_name: from.label.clone(),
-                    cwd: String::new(),
-                    agent: from_desc.clone(),
-                    machine: None,
-                    fingerprint: None,
-                    harness: Some(hrdr_tools::local_ipc::Harness::Hrdr),
-                };
-
-                let target = v
-                    .iter()
-                    .find(|e| {
-                        e.bg_id == Some(to_bg_id) && !e.owns_session() && !e.is_view_only_restored()
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "no live sibling sub-agent task#{to_bg_id}; call `session_list` for the \
-                         current list"
-                        )
-                    })?;
-                if target.key == from_key {
-                    return Err("cannot send a peer DM to yourself".to_string());
-                }
-                let linger = if target.running {
-                    None
-                } else {
-                    match (&target.retention.linger, &target.agent) {
-                        (Some(linger), Some(_)) => Some(Arc::clone(linger)),
-                        _ => {
-                            return Err(format!(
-                                "sibling sub-agent task#{to_bg_id} is no longer accepting messages"
-                            ));
-                        }
-                    }
-                };
-                let envelope = Envelope::sibling_peer(crate::PeerMessage {
+        let router = self.router();
+        let delivered = router.sender(from_key).and_then(|sender| {
+            router.deliver(
+                crate::AgentId::Task(to_bg_id),
+                Envelope::sibling_peer(crate::PeerMessage {
                     sender,
-                    body: body.clone(),
+                    body,
                     content_type: crate::messaging::DEFAULT_CONTENT_TYPE.into(),
                     attachments: Vec::new(),
-                });
-                if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
-                    return Ok((SendStatus::QueueFull, None));
-                }
-                let status = target.mailbox.send(envelope);
-                if status == SendStatus::Accepted {
-                    if let Some(linger) = linger {
-                        linger.notify_one();
-                    }
-                    let to_desc = format!("task#{to_bg_id}");
-                    Ok((status, Some((from_desc, to_desc))))
-                } else {
-                    Ok((status, None))
-                }
-            },
-        )?;
-        let (status, relayed) = delivery;
-        if let Some((from_desc, to_desc)) = relayed {
-            self.record(
-                MAIN_KEY,
-                &crate::AgentEvent::PeerRelayed {
-                    from: from_desc,
-                    to: to_desc,
-                    text: body,
-                },
-            );
-        }
-        Ok(status)
+                }),
+            )
+        });
+        delivered.map_err(|refused| match refused {
+            Refused::EmptyBody => EMPTY_MESSAGE.to_string(),
+            Refused::OverLimit => over_limit_message(),
+            Refused::SenderUnregistered => SENDER_UNREGISTERED.to_string(),
+            Refused::SenderNotSubagent => {
+                "only live background sub-agents can send sibling peer DMs".to_string()
+            }
+            Refused::NoPeerAccess => "peer access is not granted for this sub-agent; ask the \
+                                      main agent to grant it with `agent_peer_access`"
+                .to_string(),
+            Refused::Unregistered | Refused::ViewOnly => format!(
+                "no live sibling sub-agent task#{to_bg_id}; call `session_list` for the current \
+                 list"
+            ),
+            Refused::SelfMessage => "cannot send a peer DM to yourself".to_string(),
+            Refused::Retired => {
+                format!("sibling sub-agent task#{to_bg_id} is no longer accepting messages")
+            }
+        })
     }
 
     /// Drop a settled, delivered background sub-agent from the registry on
@@ -2746,11 +2637,11 @@ impl Drop for RunGuard {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::AgentConfig;
 
-    fn entry(key: u64) -> AgentEntry {
+    pub(crate) fn entry(key: u64) -> AgentEntry {
         let agent = Agent::new(AgentConfig {
             // These tests drive turns against an endpoint nothing is listening
             // on — that unreachable endpoint IS the fixture. A refused

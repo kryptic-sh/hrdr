@@ -102,6 +102,7 @@ pub use events::*;
 pub mod acp;
 pub mod hub;
 pub mod messaging;
+mod router;
 pub mod seam;
 pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, PeerKind, Transport};
 pub mod session_tools;

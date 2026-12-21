@@ -1,8 +1,9 @@
 # 26 — Messaging through one transport router
 
-Status: **planned** — tier 2 in the [backlog priority order](../backlog.md);
-slice list to be confirmed against the seam review. Direction recorded
-2026-12-20.
+Status: **in progress** — tier 2 in the [backlog priority order](../backlog.md).
+The in-session router has shipped (see [messaging.md](../messaging.md), "Send
+Paths and Their Checks"); cross-session routes and attachments are left.
+Direction recorded 2026-12-20.
 
 **Direction (owner, 2026-12-20):** the messaging seam is agnostic to its
 transport in fact, not only in type. Main ↔ sub-agent and sibling messages use
@@ -11,23 +12,31 @@ network transport across machines. A sender names an `Address`; one router picks
 the transport. This is the pattern the agent seam ([plan 28](28-agent-seam.md))
 reuses.
 
-## Current-tree findings (verified 2026-12-20)
+## Current-tree findings (verified 2026-12-21)
 
 - `Transport` (`crates/hrdr-agent/src/seam.rs`) has three impls: `InProcess`
   (`seam.rs`), local IPC (`impl Transport for Messaging`,
   `crates/hrdr-agent/src/messaging/mod.rs`) and `NetworkTransport`
   (`messaging/network.rs`).
-- `InProcess` is used only in tests (`messaging/tests.rs`). Production
-  in-session routes bypass `Transport`: `AgentRegistry::enqueue` and
-  `AgentRegistry::relay_subagent_to_main` (`registry.rs`) push onto the target
-  `Mailbox` directly, each with its own checks (empty body, byte limit,
-  registration, view-only refusal, wake).
+- In-session sends go through `Router` (`crates/hrdr-agent/src/router.rs`),
+  whose routing table is the registry's entry list rather than an `InProcess`
+  map; `InProcess` is still used only in tests. The router's checks and every
+  send path's are listed in [messaging.md](../messaging.md), "Send Paths and
+  Their Checks". `Router::deliver(to: AgentId, envelope)` is synchronous and
+  takes no session: in-session delivery runs under the registry's entries lock,
+  its callers (the relays) are sync, and "this session" is never matched by
+  comparing session-id strings. `AgentRegistry::enqueue` (the owner's own queue)
+  checks registration only and stays outside the router.
+- `AgentRegistry::send_prompt` (main → own sub-agent, a sub-agent pane) is not
+  routed through `Router::deliver`: its answer is a `PromptDelivery`, not a
+  `SendStatus`, and it keeps its own `TooLarge` and registration policy. It
+  shares only the router's `steerable` rule.
 - Local IPC refuses any non-main recipient and sends only `envelope.body.sent`:
   attachments are dropped. That is why same-session sub-agent messages are
   text-only (backlog: "Same-session sub-agent messages are text-only").
-- No component chooses a transport from the address; each caller (the
-  `session_message` tool, the registry relay, the hub, the peer adapter) decides
-  its own path.
+- Cross-session callers (the `session_message` tool, the hub, the peer adapter)
+  still choose their own path; only in-session addresses resolve through the
+  router.
 
 ## Design
 
@@ -40,26 +49,29 @@ reuses.
   and the idle wake. The per-path copies of these checks in the registry go.
 - **Attachments** travel on every transport (the network transport already
   carries signed envelopes; local IPC gains an attachment frame) or are refused
-  by the router with one error, decided in slice 1.
+  by the router with one error (open decision, below).
 - The `Mailbox` merge rule and steering delivery (`drain_steering` in
   `Agent::run`) are unchanged.
 
 ## Slice order
 
-1. **Audit and router skeleton.** List every send path with its checks; add
-   `Router` with `InProcess` registration and route the in-session paths
-   (`enqueue`, `relay_subagent_to_main`, sibling DMs) through it with the same
-   checks and wake. Tests: every existing messaging test passes unchanged; a
-   check removed from a path is enforced by the router.
-2. **Local IPC and network through the router.** `session_message` and the peer
-   adapter name an address only. Tests: one address resolves to the right
-   transport in each case.
-3. **Attachments on every route** (or the uniform refusal), closing the
+1. **Local IPC and network through the router.** `session_message` and the peer
+   adapter name an address only. Cross-session delivery is async, so the router
+   gains an async send over a typed destination (this session's agent by
+   `AgentId`, or another session by id), handing the in-session case to the
+   synchronous `Router::deliver`. `AgentRegistry::send_prompt` moves onto the
+   router in this slice too: its `TooLarge` refusal and its `None` for an
+   unregistered key become router outcomes, and `PromptDelivery` maps from them.
+   Tests: each destination resolves to the right transport; a session whose id
+   is the `same-session` label is still another session; `send_prompt` keeps
+   every `PromptDelivery` answer.
+2. **Attachments on every route** (or the uniform refusal), closing the
    text-only sub-agent limitation.
 
 ## Open decisions
 
-- Attachments over local IPC: carry them (a frame or a content-addressed store
-  reference) or refuse uniformly.
+- Attachments on every route: carry them or refuse uniformly — waiting on the
+  owner, with the trade-off and a recommendation, in the
+  [backlog](../backlog.md) under "Behaviour decisions waiting on the owner".
 - Whether the hub's command path becomes a router transport here or waits for
   [plan 28](28-agent-seam.md).

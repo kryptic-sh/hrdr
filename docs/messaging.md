@@ -479,6 +479,115 @@ remote TCP):
    - Message bodies and secret tokens are omitted from debug and diagnostic
      logging.
 
+## Send Paths and Their Checks
+
+Every message ends on a `Mailbox` (`seam.rs`), which owns queueing: the count
+and byte bounds (`MAX_INBOX_MESSAGES`, `MAX_INBOX_BYTES`, refused as
+`QueueFull`), FIFO order and the merge rule for adjacent user-like envelopes.
+What differs between paths is everything before that: which checks run, and who
+is woken.
+
+### In-session: the router
+
+`Router` (`crates/hrdr-agent/src/router.rs`, `AgentRegistry::router`) is the one
+place an in-session message is checked, delivered and woken for. Its routing
+table is the registry's entry list: an agent is addressable exactly while it has
+an entry, with no second map of mailboxes to keep in step. Its entry point takes
+the recipient's `AgentId` (`Main` or `Task(n)`), not an `Address`: "this
+session" is a kind of destination, never a session id compared as a string, so
+no peer can claim it by choosing an id. The `session_id` stamped on a
+same-session sender's identity (`same-session`) is a display label only.
+
+`Router::deliver(to, envelope)` returns the mailbox's `SendStatus`, or a
+`Refused` reason the calling path turns into its own answer:
+
+- **Peer message body:** an `Origin::Peer` envelope must be non-empty after
+  trimming (`EmptyBody`) and within `MAX_MESSAGE_BYTES` (`OverLimit`).
+- **Registration:** `Main` resolves to the session's own entry, `Task(n)` to the
+  entry whose task id is `n` (`Unregistered`).
+- **View-only:** a restored run with no agent behind it is never a recipient
+  (`ViewOnly`).
+- **Retired:** a sub-agent must be running, or settled with its own turn still
+  waiting on its retention `linger` (`Retired`). The session's own agent has no
+  retention and is never refused this way. The rule is `router::steerable`,
+  which `AgentRegistry::send_prompt` also uses.
+- **Sibling sender:** a `SiblingToSibling` envelope needs its sender to hold
+  `peer_access` (`NoPeerAccess`) and not to be the recipient (`SelfMessage`,
+  compared by task id), read under the same lock as the delivery and checked
+  before the recipient is resolved, so an ungranted sender is told to ask for
+  `agent_peer_access` rather than that the sibling is missing.
+- **Notice:** a same-session peer message (`SubagentToMain`, `SiblingToSibling`)
+  is recorded as `PeerRelayed` on the session's own agent after the mailbox
+  admits it and before a receiver can take it, so the recipient's
+  `PeerDelivered` never lands first.
+- **Wake:** once accepted, a retained sub-agent's `linger` is notified (under
+  the entries lock, so the permit cannot be lost), and a message to the
+  session's own agent fires `AgentRegistry::main_wake`, which wakes an idle
+  frontend even when cross-session messaging is off.
+
+`Router::sender(from_key)` stamps a same-session sender's `PeerIdentity` from
+its registry entry, never from tool arguments: the key must be registered
+(`SenderUnregistered`) and name a live delegated sub-agent with a task id, not
+the session's own agent or a view-only row (`SenderNotSubagent`).
+
+The in-session paths:
+
+- **Owner queue** (`AgentRegistry::enqueue`, not through the router): the TUI
+  composer's message to the main agent, a hub `Prompt` (routed as local input,
+  which refuses an empty prompt first), and a delegated run's opening brief.
+  Checks registration only (`Unavailable`). Whoever queues drives the turn that
+  drains it, so nothing is woken and the agent's run state is not consulted; the
+  composer refuses an envelope over `MAX_INBOX_BYTES` itself, to say so rather
+  than report a full queue.
+- **Sub-agent → own main** (`AgentRegistry::relay_subagent_to_main`):
+  `Router::sender`, then `Router::deliver` to `Main` with
+  `Envelope::subagent_to_main`. No main entry answers `Unavailable`. No
+  `peer_access` needed.
+- **Sibling DM** (`AgentRegistry::relay_sibling_dm`): `Router::sender`, then
+  `Router::deliver` to `Task(n)` with `Envelope::sibling_peer`.
+- **Main → own sub-agent, and the user typing into a sub-agent's pane**
+  (`AgentRegistry::send_prompt`, reached from `session_message`'s `target`
+  through `send_subagent_instruction`): not through `Router::deliver`, because
+  its answer is a `PromptDelivery` (`Delivered`, `TooLarge` for an envelope over
+  `MAX_INBOX_BYTES`, `QueueFull`, `Declined`, or `None` when no entry holds the
+  key). It shares the router's `steerable` rule, so a view-only or retired run
+  is `Declined` and a retained one is woken. The envelope is
+  `Origin::Orchestrator` or `Origin::User` and may carry image/PDF attachments
+  validated against the sub-agent's model.
+- **Steering and the retained wait:** a delivered message is read by
+  `drain_steering` before the recipient's next request, and a settled run's task
+  waits in `AgentRegistry::await_steer` on the `linger` the router or
+  `send_prompt` notifies.
+
+The `session_message` tool checks the body (non-empty, within
+`MAX_MESSAGE_BYTES`) before choosing any route, and a sub-agent's tool refuses
+cross-session fields and attachments before it reaches the registry.
+
+### Cross-session: not through the router yet
+
+- **Local session** (`session_message` with `session_id` + `cwd`,
+  `Messaging::send_with_attachments_as`): the sender re-discovers live sessions
+  and verifies the `(session_id, cwd)` pair, refuses a body over
+  `MAX_MESSAGE_BYTES` and answers `Unavailable` once its runtime is closed. The
+  receiver (`admit_envelope`) refuses an over-limit body, an unparseable or
+  non-main recipient (`Unauthorized`), a failed signature or session mismatch
+  (`Unauthorized`) and a sender whose registration and process do not match; it
+  deduplicates by `request_id`, assembles attachments, queues `Envelope::peer`
+  (`MainToMain`) on the main mailbox and wakes the frontend through the
+  runtime's own arrival notify rather than `main_wake`. Neither side checks for
+  an empty body; only the tool does. `impl Transport for Messaging` carries
+  `body.sent` only, so attachments are dropped there.
+- **Network peer** (`session_message` with `peer`): the tool requires a
+  configured, paired peer; text goes through the durable outbox, attachments go
+  online-only through `NetworkTransport::send_with_attachments_as`. The receiver
+  refuses an over-limit body, a signature not from the pinned install key, an
+  unparseable or non-main recipient (`Unauthorized`), and delivers
+  `Envelope::peer` onto the local main mailbox.
+  `impl Transport for NetworkTransport` refuses a `Task` address as
+  `Unavailable` before opening a socket.
+- `peer_access` gates nothing cross-session: a sub-agent has no cross-session
+  route at all.
+
 ## Coverage gaps
 
 Coverage: no test sets `stopped_by`
