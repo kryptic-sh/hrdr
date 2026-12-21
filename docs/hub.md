@@ -29,12 +29,12 @@ after that fold outweigh it. When a run ends on a full ring it is folded into
 one event carrying the run's last `seq`; runs that ended while there was room
 are folded together once the ring fills, and the oldest events are evicted only
 if that is not enough (`HubSessionRecord::push_event` in
-`crates/hrdr-agent/src/hub/server.rs`). Without the fold one long reply filled
-the ring and a (re)connecting PWA replayed no tool cards. A `Last-Event-ID`
-inside a folded run gets only the text after it. Replayed `seq`s can therefore
-skip ahead with no `gap` control: a `gap` means events were evicted, a skip
-means they were folded into the next one. The node's own resend outbox
-(`HUB_REPLAY_CAPACITY`) does not fold; see the backlog.
+`crates/hrdr-agent/src/hub/server/store.rs`). Without the fold one long reply
+filled the ring and a (re)connecting PWA replayed no tool cards. A
+`Last-Event-ID` inside a folded run gets only the text after it. Replayed `seq`s
+can therefore skip ahead with no `gap` control: a `gap` means events were
+evicted, a skip means they were folded into the next one. The node's own resend
+outbox (`HUB_REPLAY_CAPACITY`) does not fold; see the backlog.
 
 ## API and stream behaviour offline
 

@@ -68,7 +68,7 @@ prologue `hrdr-hub-v3`, command domain `hrdr-hub-command-v3`):
   `crates/hrdr-agent/web/hub/` (Slice 1, 2026-12-20); the checked-in built
   static shell (`dist/index.html`, hashed `dist/assets/*`, `dist/sw.js`,
   manifest and icons) is embedded at compile time by
-  `crates/hrdr-agent/src/hub/server.rs` through `build.rs`/
+  `crates/hrdr-agent/src/hub/server/pwa.rs` through `build.rs`/
   `include_str!`/`include_bytes!`. Messages render through `marked` 18.4.2 +
   `DOMPurify` 3.5.1 (Slice 2, 2026-12-20) with per-entry caching, debounced
   streaming parses, windowed mounting and bounded retention; it polls

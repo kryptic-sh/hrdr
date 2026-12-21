@@ -455,7 +455,7 @@ where noted.
   link that drops during a long reply loses the events before its tail, tool
   calls among them (the hub reports "N event(s) did not reach the hub"). The
   hub's own replay ring folds delta runs (`HubSessionRecord::push_event` in
-  `hub/server.rs`); the outbox cannot fold the same way without the hub
+  `hub/server/store.rs`); the outbox cannot fold the same way without the hub
   accepting one upload for a range of producer `seq`s, which is a protocol
   change: decide whether it goes with the durable store's protocol work.
 - **Hub transcript is not backfilled on connect (live defect).** A session

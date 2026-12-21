@@ -27,7 +27,7 @@ hub and PWA are consumers of core capabilities, commands and audio abstractions.
   should follow these roots.
 - The TUI is `crates/hrdr-tui` (with `crates/hrdr-editor` for the vim/editor
   input path); headless `hrdr run` is in `apps/hrdr/src/headless.rs`; the hub
-  server/PWA are `crates/hrdr-agent/src/hub/server.rs` and the Svelte 5 app in
+  server/PWA are `crates/hrdr-agent/src/hub/server/` and the Svelte 5 app in
   `crates/hrdr-agent/web/hub/`.
 - The hub wire protocol is v3 (`HUB_PROTOCOL_VERSION`, `HubEvent`, `HubCommand`,
   `HubCapabilities`) and uses serde `deny_unknown_fields`, so adding speech

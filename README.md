@@ -1255,8 +1255,8 @@ and the built Svelte 5 PWA shell links `/icon-192.png` as both favicon and
 apple-touch-icon. The PWA source and build tooling live under
 `crates/hrdr-agent/web/hub/` (Vite + Svelte 5 + npm); its deterministic `dist/`
 output is checked in and embedded at compile time by `hrdr-agent`'s
-`build.rs`/`server.rs` (no runtime filesystem reads, no CDN). The built hashed
-JS/CSS bundles are served under `/assets/*` with
+`build.rs`/`server/pwa.rs` (no runtime filesystem reads, no CDN). The built
+hashed JS/CSS bundles are served under `/assets/*` with
 `Cache-Control: public, max-age=31536000, immutable` and `nosniff`, while `/`,
 `/index.html`, `/manifest.webmanifest`, the icons and `/sw.js` stay `no-cache`.
 The embedded `/sw.js` service worker is served unauthenticated as
