@@ -1192,6 +1192,19 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   (`read_to_string` rejects non-UTF-8 today) and a ring buffer for `-C`; worth
   it only if large-but-under-cap files show up in profiles.
 
+## Headless coder runs: issues to discuss
+
+Issues hrdr hit while running headless (`hrdr run --json`) as the coder on its
+own backlog (owner, 2026-12-21: log each, discuss later). The read-guard
+refusals of the first run are under Owed right now.
+
+- **`--json` reports the task prompt as a `steer` event.** Both CRLF runs
+  (2026-12-21) opened with `{"type":"steer","text":<the prompt>}`: the
+  prompt reaches the stream as `AgentEvent::Steered`, which `event_json` in
+  `apps/hrdr/src/main.rs` maps to `steer`. A consumer cannot tell the task
+  from a mid-run steer. Options: a `prompt` (or `user`) type for the opening
+  message, or document that the first `steer` is the task.
+
 ## Behaviour decisions waiting on the owner
 
 - **Queued `/compact` and the input queue — raised 2026-12-21
