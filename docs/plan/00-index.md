@@ -159,3 +159,6 @@ phase file says what is intended, in what order, and what is still open; the
   planned (tier 2) — the ratatui backend, event reader, terminal modes, title
   and cursor, Windows VT input and PTY tests move onto `ttyr 0.3`, then
   crossterm leaves the workspace; the cursor-flicker re-check rides on it
+- [31 — Split large files into modules](31-module-splits.md) — planned —
+  move-only slices along each large file's existing seams (tests out first, then
+  production modules), ordered around the tier-2 plans
