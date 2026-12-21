@@ -1368,11 +1368,11 @@ impl Agent {
         // The system prompt is rebuilt rather than cloned, for two reasons.
         //
         // The memory index must reflect notes saved during THIS session. It has
-        // to happen here specifically: the agent's own `memory` write is visible
-        // to it only as a tool exchange in the history, and compaction is the
-        // moment that exchange is summarized away. Cloning the old prompt forward
-        // would leave the note on disk, absent from the index, and no longer in
-        // the conversation — saved and then invisible.
+        // to happen here specifically: the agent's own `memory_write` call is
+        // visible to it only as a tool exchange in the history, and compaction
+        // is the moment that exchange is summarized away. Cloning the old
+        // prompt forward would leave the note on disk, absent from the index,
+        // and no longer in the conversation — saved and then invisible.
         //
         // The project docs — and the commands, skills and gate re-discovered
         // beside them — must be gathered from disk again, because compaction is a

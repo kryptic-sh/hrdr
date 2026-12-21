@@ -38,10 +38,10 @@ mod frag {
     /// reads dependency APIs like anyone else, and neither has a trigger phrase
     /// that would reliably precede the damage.
     pub const WRITE_MAIN: &str = include_str!("templates/write_main.md");
-    /// The `memory` tool is registered — how to save a durable fact. Its own
-    /// fragment rather than part of `WRITE`, because the tool is main-agent-only
-    /// and telling a sub-agent to "save it with the `memory` tool" would name a
-    /// tool it does not have.
+    /// `memory_write` is registered — how to save a durable fact. Its own
+    /// fragment rather than part of `WRITE`, because an agent can hold a write
+    /// tool without the memory tools (memory disabled), and telling it to "save
+    /// it with `memory_write`" would name a tool it does not have.
     pub const MEMORY: &str = include_str!("templates/memory.md");
     /// The jail-only search tools are registered — i.e. this is a jailed agent.
     /// Its own fragment because it is the ONLY guidance such an agent gets: with
@@ -563,18 +563,22 @@ fn name_description_listing<'a>(
 /// line is per-machine noise in a section every agent shares, and pushes bytes
 /// that cannot be cached across projects into the shared prefix. The `command`
 /// tool's own result names the source, where it costs nothing shared.
-/// How to save a durable fact — present only when the `memory` tool actually is.
+/// How to save a durable fact — present only when `memory_write` actually is.
 ///
-/// Sub-agents do not get that tool (memory is the main agent's concern: it has
-/// the conversation, and it is the one still around next session), so they must
-/// not get the instruction either. A prompt that tells a model to use a tool it
-/// was not given costs a refused call and a turn spent working out why.
+/// An agent without it (memory disabled, or a read-only agent, which keeps only
+/// `memory_view` and `memory_search`) must not get the instruction. A prompt
+/// that tells a model to use a tool it was not given costs a refused call and a
+/// turn spent working out why.
 ///
 /// Reading memory is unaffected and stays in the base prompt: the index is
 /// loaded for every agent, sub-agents included, as context they should let
 /// correct them.
 pub fn memory_section(tools: &ToolRegistry) -> String {
-    if !tools.defs().iter().any(|d| d.function.name == "memory") {
+    if !tools
+        .defs()
+        .iter()
+        .any(|d| d.function.name == "memory_write")
+    {
         return String::new();
     }
     format!("\n\n{}", frag::MEMORY.replace("\r\n", "\n").trim_end())
@@ -1882,11 +1886,12 @@ mod tests {
     ///
     /// The scan is automatic, and rests on the convention the fragments already
     /// follow: **a tool is named in backticks** (`fetch`, `search`, `watch`,
-    /// `memory`, …). Any backticked span that is also a registered tool name has to
-    /// survive the read-only prune, so naming a *new* tool up there fails this test
-    /// unless that tool is read-only. Backticked spans that are not tool names
-    /// (`.env`, `~/.aws/credentials`) are ignored, and the tail assertion keeps the
-    /// scan from going vacuous if a rewording drops the mentions altogether.
+    /// `memory_write`, …). Any backticked span that is also a registered tool
+    /// name has to survive the read-only prune, so naming a *new* tool up there
+    /// fails this test unless that tool is read-only. Backticked spans that are
+    /// not tool names (`.env`, `~/.aws/credentials`) are ignored, and the tail
+    /// assertion keeps the scan from going vacuous if a rewording drops the
+    /// mentions altogether.
     #[test]
     fn the_unconditional_prompt_names_only_tools_a_read_only_agent_has() {
         let all = ToolRegistry::with_defaults();
@@ -1896,7 +1901,7 @@ mod tests {
         // — which `with_defaults` only registers when one is on PATH, and a machine
         // without one must not silently pass a `shell` mention. Named with the
         // capability they carry, since this side of the registry cannot ask them.
-        let also_known: [(&str, bool); 6] = [
+        let also_known: [(&str, bool); 10] = [
             ("models", true),
             ("command", true),
             ("skill", true),
@@ -1911,7 +1916,11 @@ mod tests {
             // it back into `base.md`, the loop below fails.
             ("shell", false),
             ("agent", false),
-            ("memory", false),
+            ("memory_view", true),
+            ("memory_write", false),
+            ("memory_edit", false),
+            ("memory_delete", false),
+            ("memory_search", true),
         ];
         let is_tool = |n: &str| {
             registered.iter().any(|r| r == n) || also_known.iter().any(|(name, _)| *name == n)
@@ -2650,9 +2659,9 @@ mod tests {
     /// The two halves of memory are gated differently, and must be.
     ///
     /// RECALL is unconditional — every agent, sub-agents included, is handed the
-    /// index and told to let it correct them. SAVE follows the `memory` tool: a
-    /// sub-agent does not get that tool (`Agent::new` skips it when `delegated`),
-    /// so it must not be told to use one.
+    /// index and told to let it correct them. SAVE follows `memory_write`: an
+    /// agent without it — a read-only one keeps only `memory_view` and
+    /// `memory_search` — must not be told to use it.
     #[test]
     fn the_prompt_encourages_durable_memory() {
         let tools = ToolRegistry::with_defaults();
@@ -2669,12 +2678,19 @@ mod tests {
         assert!(!says(&write, "Save durable, reusable facts"), "{write}");
 
         let mut with_memory = ToolRegistry::with_defaults();
-        with_memory.register(std::sync::Arc::new(hrdr_tools::MemoryTool));
+        with_memory.register(std::sync::Arc::new(hrdr_tools::MemoryWriteTool));
         let s = memory_section(&with_memory);
         assert!(
-            says(&s, "Save durable, reusable facts with the `memory` tool"),
+            says(&s, "Save durable, reusable facts with `memory_write`"),
             "{s}"
         );
+
+        // The reading tools alone are a read-only agent's set: no instruction to
+        // save.
+        let mut reading = ToolRegistry::with_defaults();
+        reading.register(std::sync::Arc::new(hrdr_tools::MemoryViewTool));
+        reading.register(std::sync::Arc::new(hrdr_tools::MemorySearchTool));
+        assert!(memory_section(&reading).is_empty());
 
         // No tool, no instruction — a prompt that names a tool the agent was not
         // given costs a refused call and a turn spent working out why.

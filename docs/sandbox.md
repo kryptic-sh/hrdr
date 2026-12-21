@@ -116,30 +116,39 @@ open a bundle a user names by path. While the cap stands, a jailed agent sees no
 `skill` listing, so the "listing it cannot open" the grant was asked for cannot
 arise.
 
-## The memory tool and the sandbox
+## The memory tools and the sandbox
 
 **From the 2026-08-06 security audit.** One claim was demoted from a finding to
 hardening, with the trace that disproved the repro: the claim
-"`SandboxMode::Read` does not confine the `memory` tool's writes"
-(`MemoryTool::execute` uses bare `fs::write`/`remove_file`; in `Read` mode
+"`SandboxMode::Read` does not confine the `memory` tool's writes" (the writers
+use bare `fs::write`/`remove_file`; in `Read` mode
 `SandboxPolicy::writable_roots` is empty by construction). Traced unreachable in
 the default configuration: `effective_sandbox` floors a write-capable session's
 `read` request to `Write` (test-pinned by
 `effective_sandbox_matches_the_decision_table`), so `SandboxMode::Read` is only
 ever entered with `read_only = true` — and the read-only tool scoping withholds
-`memory` (a write tool; `Tool::read_only` defaults false, and `MemoryTool` never
-overrides it). Residual, recorded as hardening below.
+the writers (`memory_write`, `memory_edit`, `memory_delete` are write tools;
+`Tool::read_only` defaults false and they never override it). Residual, recorded
+as hardening below.
 
-- **The `memory` tool writes outside the sandbox roots in every mode**, by
-  design. The one path to it on a read-only agent — an explicit `tools:`
-  allow-list naming it — is closed (2026-10-15): a read-only agent's allow-list
-  can only narrow its read-only set (`Agent::new`; test
-  `a_read_only_allow_list_cannot_add_a_write_tool`).
+- **`memory_write`, `memory_edit` and `memory_delete` write outside the sandbox
+  roots in every mode**, by design. The one path to them on a read-only agent —
+  an explicit `tools:` allow-list naming one — is closed (2026-10-15): a
+  read-only agent's allow-list can only narrow its read-only set (`Agent::new`;
+  test `a_read_only_allow_list_cannot_add_a_write_tool`).
+
+- **`memory_view` and `memory_search` are read-only, so a read-only agent holds
+  them.** They read the store and change nothing in it or in the working tree
+  (the mtime cache's scratch probe in the store aside, which every turn's memory
+  recall already writes and removes); `Read` mode reads broadly, so reading a
+  store outside the roots is what that mode allows. Jail is different: it reads
+  only inside its roots, and its fixed `JAIL_TOOLS` set holds no memory tool at
+  all.
 
 - **`memory.rs` writing outside the sandbox roots is correct.** That is where
   memory lives, and routing it through `check_write` would break the feature.
   The audit framed this as a bypass to plug; it is not one. What was separable
-  was _authority_, and that is handled (`313eb0e`: `memory` is main-agent-only).
+  was _authority_, and that is handled by the read-only scoping above.
 
 ## Checked and correct as-is
 

@@ -1078,8 +1078,8 @@ persona and scope. An unknown name lists the available agents.
 
 ### Memory
 
-The agent has a **`memory` tool** for durable notes that persist across sessions
-— project conventions, decisions and their rationale, your stable preferences,
+The agent has **memory tools** for durable notes that persist across sessions —
+project conventions, decisions and their rationale, your stable preferences,
 gotchas — so it doesn't re-derive them next time. Two scopes:
 
 - **project** — this working directory (default).
@@ -1092,9 +1092,12 @@ memory copied from Claude Code (`MEMORY.md`) or an OKF bundle (`index.md`) loads
 without renaming. At session start the bounded index (≤200 lines / 25 KB, like
 Claude Code) is loaded into the prompt for each scope; the agent reads topic
 files on demand with `read`/`grep`, and the index re-loads after `/clear` and
-`/compact` so memory survives context resets. The tool actions are `view` (list
-a scope, or read a file), `write`, `append`, and `delete`; writes are confined
-to the memory store.
+`/compact` so memory survives context resets. The tools are `memory_view` (a
+scope's index, or one memory in full), `memory_write` (create or replace a
+memory), `memory_edit` (change the fields given), `memory_delete` and
+`memory_search` (rank memories by a query); writes are confined to the memory
+store. A read-only agent holds only `memory_view` and `memory_search`; a jailed
+one holds none.
 
 Override the storage location with `memory_dir` in config, `--memory-dir`, or
 `$HRDR_MEMORY_DIR` — point hrdr at another tool's memory store (the
@@ -1695,7 +1698,7 @@ own permissions:
   you do not trust**. Writes nothing, reads only its own working directory and
   its own output dir, and holds **only the read-only tools**: `read`, `grep`,
   `find`, `ls`, `tree`. No shell, no `verify`, no LSP, no `web_fetch`/
-  `web_search`, no MCP, no `agent`, no `memory`. _You read, you do not run._
+  `web_search`, no MCP, no `agent`, no memory tools. _You read, you do not run._
   With nothing that spawns a subprocess, the confinement is entirely in-process,
   so it needs no OS backend and works identically on every platform.
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no

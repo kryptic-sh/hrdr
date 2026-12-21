@@ -209,8 +209,8 @@ impl Agent {
                 live: registry.clone(),
             }));
         }
-        // Memory: expose the `memory` tool (registered before scoping so a
-        // read-only sub-agent drops the writer) and resolve its storage roots
+        // Memory: expose the memory tools (registered before scoping so a
+        // read-only sub-agent drops the writers) and resolve their storage roots
         // (used for the `ctx` below and the auto-loaded index).
         // Prefer explicit roots (a delegated sub-agent inherits the parent's, so
         // it shares the repo's project memory instead of keying by its own,
@@ -225,12 +225,18 @@ impl Agent {
                     .or_else(|| memory_dirs(&config.cwd, config.memory_dir.as_deref()))
             })
             .flatten();
-        // Any agent may keep memories — a sub-agent is still an agent. What it may
-        // *do* is bounded by its type and permissions, not by whether it was
-        // delegated: `memory` is a write tool, so the read-only scoping below
-        // already withholds it from a read-only agent.
+        // Any agent may keep memories — a sub-agent is still an agent. What it
+        // may *do* is bounded by its type and permissions, not by whether it
+        // was delegated: `memory_write`, `memory_edit` and `memory_delete` are
+        // write tools, so the read-only scoping below withholds them from a
+        // read-only agent, which keeps the read-only `memory_view` and
+        // `memory_search`.
         if config.memory {
-            tools.register(Arc::new(hrdr_tools::MemoryTool));
+            tools.register(Arc::new(hrdr_tools::MemoryViewTool));
+            tools.register(Arc::new(hrdr_tools::MemoryWriteTool));
+            tools.register(Arc::new(hrdr_tools::MemoryEditTool));
+            tools.register(Arc::new(hrdr_tools::MemoryDeleteTool));
+            tools.register(Arc::new(hrdr_tools::MemorySearchTool));
         }
         if config.ask_user && !config.delegated {
             tools.register(Arc::new(hrdr_tools::AskTool::new(config.max_ask_options)));
@@ -300,7 +306,7 @@ impl Agent {
         // wins; else, for a read-only agent, the plain read-only set.
         if let Some(allow) = &config.allowed_tools {
             // A read-only agent's allow-list can only narrow its read-only set,
-            // never add a write tool to it: `memory` writes outside every
+            // never add a write tool to it: `memory_write` writes outside every
             // sandbox root by design, so naming it on a read-only profile would
             // have been a write the "read-only" promise does not allow.
             let allow: Vec<String> = if config.read_only {

@@ -1,6 +1,7 @@
-//! The `memory` tool — durable, LLM-managed notes that persist across sessions,
-//! in two scopes: **project** (this working directory) and **global** (all
-//! projects). Storage roots are supplied by the caller via
+//! The memory tools (`memory_view`, `memory_write`, `memory_edit`,
+//! `memory_delete`, `memory_search`) — durable, LLM-managed notes that persist
+//! across sessions, in two scopes: **project** (this working directory) and
+//! **global** (all projects). Storage roots are supplied by the caller via
 //! [`ToolContext::memory_project`] / [`ToolContext::memory_global`].
 //!
 //! # Model
@@ -30,17 +31,18 @@
 //! Frontmatter is strict YAML, parsed and emitted with `serde-saphyr`, so a
 //! `description` holding a `: `, a quote or a newline survives the round trip.
 //! Frontmatter the parser rejects — an unquoted `description: repo: note`, or a
-//! `---` that never closes — is an **error**, never a silent empty memory: `view`
-//! and `edit` fail with the file name and the parser's own line/column, `write`
-//! still replaces the file (preserving the unparsable original as a `.bak`), and
-//! `load_memories` skips it while reporting the skip in the index, in
-//! `search`, and in the scope listing. A file with **no** frontmatter (legacy
-//! Claude Code / OKF notes) is a different, supported input, not malformed YAML:
-//! it is read as `type: reference`, with `description` inferred from its first
-//! non-empty line, so it still lists and searches.
+//! `---` that never closes — is an **error**, never a silent empty memory:
+//! `memory_view` and `memory_edit` fail with the file name and the parser's own
+//! line/column, `memory_write` still replaces the file (preserving the
+//! unparsable original as a `.bak`), and `load_memories` skips it while
+//! reporting the skip in the index, in `memory_search`, and in the scope
+//! listing. A file with **no** frontmatter (legacy Claude Code / OKF notes) is
+//! a different, supported input, not malformed YAML: it is read as
+//! `type: reference`, with `description` inferred from its first non-empty line, so it
+//! still lists and searches.
 //!
 //! A `description` may therefore contain newlines. The stored value keeps them;
-//! every line-oriented renderer (the `MEMORY.md` index, `search`, recall
+//! every line-oriented renderer (the `MEMORY.md` index, `memory_search`, recall
 //! headers) flattens through `flatten_line` at the point it prints.
 
 use std::collections::HashMap;
@@ -54,25 +56,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{Tool, ToolContext, truncate_saved};
-
-pub struct MemoryTool;
-
-#[derive(Deserialize)]
-struct MemoryArgs {
-    action: String,
-    #[serde(default)]
-    scope: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(rename = "type", default)]
-    mem_type: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    query: Option<String>,
-}
 
 /// The kinds of memory, in the order they appear in the index.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -134,225 +117,403 @@ struct Memory {
     body: String,
 }
 
+// ---- memory_view / _write / _edit / _delete / _search ----
+//
+// One tool per verb, each declaring exactly the fields it reads, so no call can
+// carry a field its verb ignores. They share the store: the scope argument, the
+// slug rules and the index rebuild below.
+
+pub struct MemoryViewTool;
+pub struct MemoryWriteTool;
+pub struct MemoryEditTool;
+pub struct MemoryDeleteTool;
+pub struct MemorySearchTool;
+
+/// `memory_view` / `memory_delete`: a scope and a memory's name.
+#[derive(Deserialize)]
+struct NamedArgs {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// `memory_write` / `memory_edit`: the scope, the name, and the fields a memory
+/// file carries.
+#[derive(Deserialize)]
+struct EntryArgs {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(rename = "type", default)]
+    mem_type: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// `memory_search`: a scope and the query.
+#[derive(Deserialize)]
+struct SearchArgs {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    query: Option<String>,
+}
+
+/// The `scope` property every memory tool declares.
+fn scope_property() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["project", "global"],
+        "description": "Which store — `project` (this repo, default) or `global` (all projects)."
+    })
+}
+
+/// The `type` property `memory_write` and `memory_edit` declare; `default_note`
+/// says what an absent `type` means for that tool.
+fn type_property(default_note: &str) -> Value {
+    json!({
+        "type": "string",
+        "enum": ["user", "feedback", "project", "reference"],
+        "description": format!("How to classify the memory. {default_note}")
+    })
+}
+
+/// The `name` property; `use_note` says what the name selects for that tool.
+fn name_property(use_note: &str) -> Value {
+    json!({
+        "type": "string",
+        "description": format!("The memory's name; slugified to its `<slug>.md` filename. {use_note}")
+    })
+}
+
+/// The `body` property `memory_write` and `memory_edit` declare.
+fn body_property(note: &str) -> Value {
+    json!({
+        "type": "string",
+        "description": format!("The memory's Markdown body (the detail). Use absolute dates. {note}")
+    })
+}
+
+/// The store a call addresses: its scope's canonical name and storage root.
+///
+/// An unknown scope is refused before anything else is checked, and a scope
+/// with no storage root means memory is disabled.
+fn store_root<'a>(scope: Option<&str>, ctx: &'a ToolContext) -> Result<(&'static str, &'a Path)> {
+    let (scope, root) = match scope.unwrap_or("project") {
+        "project" => ("project", ctx.memory_project.as_deref()),
+        "global" => ("global", ctx.memory_global.as_deref()),
+        other => bail!("unknown memory scope '{other}' (use `project` or `global`)"),
+    };
+    let root = root.ok_or_else(|| {
+        anyhow::anyhow!("memory is disabled (no storage directory) — enable it in config")
+    })?;
+    Ok((scope, root))
+}
+
+/// The memory type a `type` argument names, `None` when it is absent or blank.
+fn input_type(value: Option<&str>) -> Result<Option<MemType>> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(MemType::from_input)
+        .transpose()
+}
+
 #[async_trait]
-impl Tool for MemoryTool {
+impl Tool for MemoryViewTool {
     fn name(&self) -> &'static str {
-        "memory"
+        "memory_view"
     }
 
     fn description(&self) -> &'static str {
-        "Durable, self-managed memory that persists across sessions. One memory = one small \
-         file with a `name` (slug), a one-line `description` (what recall matches against), a \
-         `type`, and a Markdown body. Types: `user` (who the user is), `feedback` (a correction \
-         or stated preference), `project` (ongoing work or constraints not captured in the \
-         repo), `reference` (a pointer to a resource); default `reference`. Two scopes: \
-         `project` (this repo, default) and `global` (all projects). The `MEMORY.md` pointer \
-         index is generated for you after every change — never write it yourself.\n\
-         \n\
-         Save memory UNPROMPTED at natural moments: the user says \"remember this\", corrects \
-         you, states a durable preference, or a non-obvious project decision is made. Classify \
-         it by `type`. Before writing, check for an existing memory (`search`/`view`) and \
-         `edit` it instead of creating a duplicate. Prune (`delete`) a memory that a later fact \
-         contradicts. Do NOT store what the repo, git history, or AGENTS.md/CLAUDE.md already \
-         records, nor anything that only matters to this one conversation. Use absolute dates \
-         (2026-07-23), never \"today\"/\"yesterday\".\n\
-         \n\
-         Actions: `view` (no `name` = the pointer index; with `name` = that memory in full), \
-         `write` (create/replace a memory — needs `name` + `description`), `edit` (update only \
-         the given fields of an existing memory), `delete`, `search` (rank memories by `query`)."
+        "Read durable memory. With no `name`: the scope's `MEMORY.md` pointer index (one line \
+         per memory, grouped by type). With `name`: that memory's file in full. Two scopes: \
+         `project` (this repo, default) and `global` (all projects)."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "action": {
-                    "type": "string",
-                    "enum": ["view", "write", "edit", "delete", "search"],
-                    "description": "view (index, or one memory with `name`), write, edit, delete, or search."
-                },
-                "scope": {
-                    "type": "string",
-                    "enum": ["project", "global"],
-                    "description": "Which store — `project` (this repo, default) or `global` (all projects)."
-                },
-                "name": {
-                    "type": "string",
-                    "description": "The memory's name; slugified to its `<slug>.md` filename. Required for write/edit/delete; optional for view."
-                },
-                "type": {
-                    "type": "string",
-                    "enum": ["user", "feedback", "project", "reference"],
-                    "description": "How to classify the memory. Defaults to `reference` on write."
-                },
+                "scope": scope_property(),
+                "name": name_property("Leave out to get the pointer index instead.")
+            }
+        })
+    }
+
+    /// Reads the memory store and changes nothing in it or in the working tree
+    /// (the store's own mtime probe aside, which every turn's recall already
+    /// runs), so a read-only agent may hold it.
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
+        let a: NamedArgs = crate::tool_args(self.name(), args)?;
+        let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        let Some(name) = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
+            return Ok(view_index(scope, root, ctx.unix_style_paths));
+        };
+        let slug = safe_stem(name)?;
+        let file = resolve(root, &format!("{slug}.md"))?;
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| anyhow::anyhow!("no {scope} memory named '{slug}' ({e})"))?;
+        // The file is returned verbatim, so parsing here buys nothing for the
+        // happy path — it is how the user gets the parser's complaint about a
+        // file the store is skipping.
+        parse_memory(&text, &slug)
+            .map_err(|e| unreadable_memory(&file, &e, ctx.unix_style_paths))?;
+        Ok(truncate_saved(
+            &text,
+            ctx.max_output,
+            ctx.max_output_lines,
+            crate::TruncateSide::Head,
+            "memory",
+            ctx.unix_style_paths,
+        ))
+    }
+}
+
+#[async_trait]
+impl Tool for MemoryWriteTool {
+    fn name(&self) -> &'static str {
+        "memory_write"
+    }
+
+    fn description(&self) -> &'static str {
+        "Create or replace a durable memory that persists across sessions. One memory = one \
+         small file with a `name` (slug), a one-line `description` (what recall matches \
+         against), a `type`, and a Markdown body. Types: `user` (who the user is), `feedback` \
+         (a correction or stated preference), `project` (ongoing work or constraints not \
+         captured in the repo), `reference` (a pointer to a resource); default `reference`. \
+         Two scopes: `project` (this repo, default) and `global` (all projects). The \
+         `MEMORY.md` pointer index is regenerated for you after every change — never write \
+         it yourself.\n\
+         \n\
+         Save memory UNPROMPTED at natural moments: the user says \"remember this\", corrects \
+         you, states a durable preference, or a non-obvious project decision is made. Classify \
+         it by `type`. Before writing, check for an existing memory (`memory_search` / \
+         `memory_view`) and change it with `memory_edit` instead of creating a duplicate. \
+         Prune (`memory_delete`) a memory that a later fact contradicts. Do NOT store what \
+         the repo, git history, or AGENTS.md/CLAUDE.md already records, nor anything that \
+         only matters to this one conversation. Use absolute dates (2026-07-23), never \
+         \"today\"/\"yesterday\"."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "scope": scope_property(),
+                "name": name_property("An existing memory of that name is replaced."),
+                "type": type_property("Defaults to `reference`."),
                 "description": {
                     "type": "string",
-                    "description": "One line summarizing the memory — this is what recall matches against. Required on write."
+                    "description": "One line summarizing the memory — this is what recall matches against."
                 },
-                "body": {
-                    "type": "string",
-                    "description": "The memory's Markdown body (the detail). Use absolute dates."
-                },
-                "query": {
-                    "type": "string",
-                    "description": "Substring to rank memories by (for `search`)."
-                }
+                "body": body_property("Leave out for an empty body.")
             },
-            "required": ["action"]
+            "required": ["name", "description"]
         })
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
-        let a: MemoryArgs = crate::tool_args("memory", args)?;
-        let scope = a.scope.as_deref().unwrap_or("project");
-        let root = match scope {
-            "project" => ctx.memory_project.as_ref(),
-            "global" => ctx.memory_global.as_ref(),
-            other => bail!("unknown memory scope '{other}' (use `project` or `global`)"),
-        }
-        .ok_or_else(|| {
-            anyhow::anyhow!("memory is disabled (no storage directory) — enable it in config")
-        })?;
-
-        match a.action.as_str() {
-            "view" => match a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                None => Ok(view_index(scope, root, ctx.unix_style_paths)),
-                Some(name) => {
-                    let slug = safe_stem(name)?;
-                    let file = resolve(root, &format!("{slug}.md"))?;
-                    let text = std::fs::read_to_string(&file)
-                        .map_err(|e| anyhow::anyhow!("no {scope} memory named '{slug}' ({e})"))?;
-                    // `view` returns the file verbatim, so parsing here buys
-                    // nothing for the happy path — it is how the user gets the
-                    // parser's complaint about a file the store is skipping.
-                    parse_memory(&text, &slug)
-                        .map_err(|e| unreadable_memory(&file, &e, ctx.unix_style_paths))?;
-                    Ok(truncate_saved(
-                        &text,
-                        ctx.max_output,
-                        ctx.max_output_lines,
-                        crate::TruncateSide::Head,
-                        "memory",
-                        ctx.unix_style_paths,
-                    ))
-                }
-            },
-            "write" => {
-                let name = require_field(&a.name, "name")?;
-                let slug = safe_stem(name)?;
-                let description = require_field(&a.description, "description")?.to_string();
-                let mem_type = match a
-                    .mem_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(t) => MemType::from_input(t)?,
-                    None => MemType::Reference,
-                };
-                let mem = Memory {
-                    name: slug.clone(),
-                    description,
-                    mem_type,
-                    body: a.body.unwrap_or_default(),
-                };
-                let file = resolve(root, &format!("{slug}.md"))?;
-                std::fs::create_dir_all(root)?;
-                // An existing file that a hand-edit or sibling session drifted
-                // from the tool's format is preserved as a backup before the
-                // rewrite clobbers it.
-                let backup = if file.exists() {
-                    let existing = std::fs::read_to_string(&file)?;
-                    backup_if_drifted(&file, &existing, &slug)?
-                } else {
-                    None
-                };
-                std::fs::write(&file, emit_memory(&mem))?;
-                rebuild_index(root)?;
-                match backup {
-                    Some(bak) => Ok(format!(
-                        "saved {scope} memory '{slug}' (type: {}) — preserved a hand-edited file as {bak}",
-                        mem.mem_type.as_str()
-                    )),
-                    None => Ok(format!(
-                        "saved {scope} memory '{slug}' (type: {})",
-                        mem.mem_type.as_str()
-                    )),
-                }
-            }
-            "edit" => {
-                let name = require_field(&a.name, "name")?;
-                let slug = safe_stem(name)?;
-                let file = resolve(root, &format!("{slug}.md"))?;
-                let existing = std::fs::read_to_string(&file).map_err(|_| {
-                    anyhow::anyhow!(
-                        "no {scope} memory named '{slug}' to edit — use `write` to create it"
-                    )
-                })?;
-                // Parsed BEFORE the drift guard runs: an edit that is about to
-                // fail must not leave a backup file behind for a rewrite that
-                // never happens.
-                let mut mem = parse_memory(&existing, &slug)
-                    .map_err(|e| unreadable_memory(&file, &e, ctx.unix_style_paths))?;
-                let backup = backup_if_drifted(&file, &existing, &slug)?;
-                mem.name = slug.clone();
-                if let Some(d) = a.description.filter(|d| !d.trim().is_empty()) {
-                    mem.description = d;
-                }
-                if let Some(t) = a
-                    .mem_type
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    mem.mem_type = MemType::from_input(t)?;
-                }
-                if let Some(b) = a.body {
-                    mem.body = b;
-                }
-                std::fs::write(&file, emit_memory(&mem))?;
-                rebuild_index(root)?;
-                match backup {
-                    Some(bak) => Ok(format!(
-                        "updated {scope} memory '{slug}' — preserved a hand-edited file as {bak}"
-                    )),
-                    None => Ok(format!("updated {scope} memory '{slug}'")),
-                }
-            }
-            "delete" => {
-                let name = require_field(&a.name, "name")?;
-                let slug = safe_stem(name)?;
-                let file = resolve(root, &format!("{slug}.md"))?;
-                std::fs::remove_file(&file)
-                    .map_err(|e| anyhow::anyhow!("deleting {scope} memory '{slug}': {e}"))?;
-                rebuild_index(root)?;
-                Ok(format!("deleted {scope} memory '{slug}'"))
-            }
-            "search" => {
-                let query = require_field(&a.query, "query")?;
-                Ok(search(root, query))
-            }
-            other => bail!("unknown memory action '{other}'"),
+        let a: EntryArgs = crate::tool_args(self.name(), args)?;
+        let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        let name = require_field(self.name(), &a.name, "name")?;
+        let slug = safe_stem(name)?;
+        let description = require_field(self.name(), &a.description, "description")?.to_string();
+        let mem = Memory {
+            name: slug.clone(),
+            description,
+            mem_type: input_type(a.mem_type.as_deref())?.unwrap_or(MemType::Reference),
+            body: a.body.unwrap_or_default(),
+        };
+        let file = resolve(root, &format!("{slug}.md"))?;
+        std::fs::create_dir_all(root)?;
+        // An existing file that a hand-edit or sibling session drifted from the
+        // tool's format is preserved as a backup before the rewrite clobbers it.
+        let backup = if file.exists() {
+            let existing = std::fs::read_to_string(&file)?;
+            backup_if_drifted(&file, &existing, &slug)?
+        } else {
+            None
+        };
+        std::fs::write(&file, emit_memory(&mem))?;
+        rebuild_index(root)?;
+        let ty = mem.mem_type.as_str();
+        match backup {
+            Some(bak) => Ok(format!(
+                "saved {scope} memory '{slug}' (type: {ty}) — preserved a hand-edited file as {bak}"
+            )),
+            None => Ok(format!("saved {scope} memory '{slug}' (type: {ty})")),
         }
     }
 }
 
-/// The error `view` and `edit` report for a file they cannot read as a memory:
-/// the path plus [`parse_memory`]'s reason, which together are everything
-/// needed to fix the file by hand.
+#[async_trait]
+impl Tool for MemoryEditTool {
+    fn name(&self) -> &'static str {
+        "memory_edit"
+    }
+
+    fn description(&self) -> &'static str {
+        "Change an existing durable memory in place: only the fields given (`description`, \
+         `type`, `body`) change, the rest stay as stored. The memory must exist — create one \
+         with `memory_write`. The `MEMORY.md` pointer index is regenerated for you."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "scope": scope_property(),
+                "name": name_property("The memory to change."),
+                "type": type_property("Leave out to keep the stored type."),
+                "description": {
+                    "type": "string",
+                    "description": "A new one-line summary — what recall matches against. Leave out to keep the stored one."
+                },
+                "body": body_property("Replaces the whole body; leave out to keep the stored one.")
+            },
+            "required": ["name"]
+        })
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
+        let a: EntryArgs = crate::tool_args(self.name(), args)?;
+        let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        let name = require_field(self.name(), &a.name, "name")?;
+        let slug = safe_stem(name)?;
+        let file = resolve(root, &format!("{slug}.md"))?;
+        let existing = std::fs::read_to_string(&file).map_err(|_| {
+            anyhow::anyhow!(
+                "no {scope} memory named '{slug}' to edit — use `memory_write` to create it"
+            )
+        })?;
+        // Parsed BEFORE the drift guard runs: an edit that is about to fail must
+        // not leave a backup file behind for a rewrite that never happens.
+        let mut mem = parse_memory(&existing, &slug)
+            .map_err(|e| unreadable_memory(&file, &e, ctx.unix_style_paths))?;
+        let backup = backup_if_drifted(&file, &existing, &slug)?;
+        mem.name = slug.clone();
+        if let Some(d) = a.description.filter(|d| !d.trim().is_empty()) {
+            mem.description = d;
+        }
+        if let Some(t) = input_type(a.mem_type.as_deref())? {
+            mem.mem_type = t;
+        }
+        if let Some(b) = a.body {
+            mem.body = b;
+        }
+        std::fs::write(&file, emit_memory(&mem))?;
+        rebuild_index(root)?;
+        match backup {
+            Some(bak) => Ok(format!(
+                "updated {scope} memory '{slug}' — preserved a hand-edited file as {bak}"
+            )),
+            None => Ok(format!("updated {scope} memory '{slug}'")),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for MemoryDeleteTool {
+    fn name(&self) -> &'static str {
+        "memory_delete"
+    }
+
+    fn description(&self) -> &'static str {
+        "Delete a durable memory — one a later fact contradicts, or that no longer matters. \
+         The `MEMORY.md` pointer index is regenerated for you."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "scope": scope_property(),
+                "name": name_property("The memory to delete.")
+            },
+            "required": ["name"]
+        })
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
+        let a: NamedArgs = crate::tool_args(self.name(), args)?;
+        let (scope, root) = store_root(a.scope.as_deref(), ctx)?;
+        let name = require_field(self.name(), &a.name, "name")?;
+        let slug = safe_stem(name)?;
+        let file = resolve(root, &format!("{slug}.md"))?;
+        std::fs::remove_file(&file)
+            .map_err(|e| anyhow::anyhow!("deleting {scope} memory '{slug}': {e}"))?;
+        rebuild_index(root)?;
+        Ok(format!("deleted {scope} memory '{slug}'"))
+    }
+}
+
+#[async_trait]
+impl Tool for MemorySearchTool {
+    fn name(&self) -> &'static str {
+        "memory_search"
+    }
+
+    fn description(&self) -> &'static str {
+        "Rank durable memories by a case-insensitive substring `query` against each one's \
+         name and description (weighted high) and body (weighted low). Returns one pointer \
+         per match, best first; read one in full with `memory_view`."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "scope": scope_property(),
+                "query": {
+                    "type": "string",
+                    "description": "Substring to rank memories by."
+                }
+            },
+            "required": ["query"]
+        })
+    }
+
+    /// See [`MemoryViewTool::read_only`].
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<String> {
+        let a: SearchArgs = crate::tool_args(self.name(), args)?;
+        let (_, root) = store_root(a.scope.as_deref(), ctx)?;
+        let query = require_field(self.name(), &a.query, "query")?;
+        Ok(search(root, query))
+    }
+}
+
+/// The error `memory_view` and `memory_edit` report for a file they cannot read
+/// as a memory: the path plus [`parse_memory`]'s reason, which together are
+/// everything needed to fix the file by hand.
 fn unreadable_memory(file: &Path, reason: &str, unix_style_paths: bool) -> anyhow::Error {
     anyhow::anyhow!(
-        "{}: {reason}\n(`memory` write replaces it and keeps the current content as a .bak)",
+        "{}: {reason}\n(`memory_write` replaces it and keeps the current content as a .bak)",
         crate::display_path(file, unix_style_paths)
     )
 }
 
-fn require_field<'a>(value: &'a Option<String>, field: &str) -> Result<&'a str> {
+/// `value`, trimmed, or an error naming `tool` and `field` when it is absent or
+/// blank. The schema marks the field required; this also refuses a blank one,
+/// which a schema cannot.
+fn require_field<'a>(tool: &str, value: &'a Option<String>, field: &str) -> Result<&'a str> {
     value
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("this action needs a non-empty `{field}`"))
+        .ok_or_else(|| anyhow::anyhow!("`{tool}` needs a non-empty `{field}`"))
 }
 
 /// The longest slug a memory name may produce.
@@ -407,7 +568,7 @@ fn safe_stem(name: &str) -> Result<String> {
     // The two exact names the loader skips (`load_memories` — `MEMORY.md` is the
     // generated pointer index, `index.md` its sibling) — slugified, so the case
     // is already folded. Writing one of these would report success and then be
-    // invisible to the index, `search` and `recall` forever; and on a
+    // invisible to the index, `memory_search` and `recall` forever; and on a
     // case-insensitive filesystem a `memory` slug resolves to the same file as
     // the generated `MEMORY.md`, so the write stomps the index and `rebuild_index`
     // stomps the memory. Refuse, as loudly as the device names.
@@ -688,10 +849,10 @@ fn emit_memory(mem: &Memory) -> String {
 /// and appear in the index. `foo.<ts>.bak` has extension `bak` and is skipped.
 ///
 /// Content that does not PARSE cannot round-trip either, so it takes the same
-/// path: `write` over a file whose frontmatter YAML rejects always leaves a
-/// backup before replacing it. That is the whole reason `write` may proceed
-/// where `view` and `edit` refuse — nothing is lost by replacing a file that
-/// has been copied aside first.
+/// path: `memory_write` over a file whose frontmatter YAML rejects always
+/// leaves a backup before replacing it. That is the whole reason `memory_write`
+/// may proceed where `memory_view` and `memory_edit` refuse — nothing is lost
+/// by replacing a file that has been copied aside first.
 fn backup_if_drifted(file: &Path, content: &str, stem: &str) -> Result<Option<String>> {
     if parse_memory(content, stem).is_ok_and(|mem| emit_memory(&mem) == content) {
         return Ok(None);
@@ -828,8 +989,8 @@ fn invalidate_memory_cache(root: &Path) {
 /// A store with a broken file still works — one unreadable file must not take
 /// the scope down — but the skip is never silent: `skipped` carries the stems,
 /// and every surface built from a `Store` says so (the `MEMORY.md` index, the
-/// scope listing, `search`). The one deliberate exception is [`recall`], which
-/// is injected into every turn and is not a place to spend tokens on
+/// scope listing, `memory_search`). The one deliberate exception is [`recall`],
+/// which is injected into every turn and is not a place to spend tokens on
 /// maintenance chatter.
 struct Store {
     /// Shared with the cache, so a hit costs a reference count, not a copy.
@@ -847,7 +1008,7 @@ impl Store {
             return String::new();
         }
         format!(
-            "({} memory file{} skipped — not readable as a memory: {}. Run `memory` view with \
+            "({} memory file{} skipped — not readable as a memory: {}. Run `memory_view` with \
              one of those names for the parser's message.)\n",
             self.skipped.len(),
             if self.skipped.len() == 1 { "" } else { "s" },
@@ -970,7 +1131,7 @@ fn rebuild_index(root: &Path) -> Result<()> {
     invalidate_memory_cache(root);
     let store = load_memories(root);
     let mut out = String::from(
-        "# Memory\n\n<!-- Generated by the `memory` tool — edit the memory files, not this index. -->\n",
+        "# Memory\n\n<!-- Generated by the memory tools — edit the memory files, not this index. -->\n",
     );
     for ty in TYPE_ORDER {
         let mut group: Vec<&(String, Arc<Memory>)> = store
@@ -1006,8 +1167,8 @@ fn rebuild_index(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `view` with no name: return the generated pointer index, or a scope listing
-/// if none exists yet.
+/// `memory_view` with no name: return the generated pointer index, or a scope
+/// listing if none exists yet.
 fn view_index(scope: &str, root: &Path, unix_style_paths: bool) -> String {
     match std::fs::read_to_string(root.join("MEMORY.md")) {
         Ok(text) if !text.trim().is_empty() => text,
@@ -1019,7 +1180,7 @@ fn view_index(scope: &str, root: &Path, unix_style_paths: bool) -> String {
 fn list_scope(scope: &str, root: &Path, unix_style_paths: bool) -> String {
     let store = load_memories(root);
     if store.memories.is_empty() && store.skipped.is_empty() {
-        return format!("(no {scope} memory yet — save some with `memory` write)");
+        return format!("(no {scope} memory yet — save some with `memory_write`)");
     }
     let mut names: Vec<&str> = store
         .memories
@@ -1059,8 +1220,8 @@ impl Lowered {
 
     /// Case-insensitive relevance to an already-lowercased `needle`: substring
     /// match against name + description (weighted high) and body (weighted
-    /// low). `0` means no match. The weighting shared by `search` (whole-query
-    /// substring) and `recall` (per query token).
+    /// low). `0` means no match. The weighting shared by `memory_search`
+    /// (whole-query substring) and `recall` (per query token).
     fn score(&self, needle: &str) -> i32 {
         let mut score = 0;
         if self.name.contains(needle) {
@@ -1177,11 +1338,12 @@ fn recall_score(mem: &Memory, tokens: &[String]) -> i32 {
 ///
 /// This is per-turn **relevance recall**: the always-loaded pointer index tells
 /// the model *what* it knows; this hands it the full facts most relevant to the
-/// current message. Ranking reuses the same case-insensitive name/description/body
-/// weighting as the `search` action, applied per meaningful query token so a
-/// full-sentence user message matches the memories sharing its terms (an actual
-/// token match is required — unrelated memories are never returned). Best-effort
-/// throughout: an unreadable/unparsable file is skipped, never fails recall.
+/// current message. Ranking reuses the same case-insensitive
+/// name/description/body weighting as the `memory_search` tool, applied per
+/// meaningful query token so a full-sentence user message matches the memories
+/// sharing its terms (an actual token match is required — unrelated memories
+/// are never returned). Best-effort throughout: an unreadable/unparsable file
+/// is skipped, never fails recall.
 pub fn recall(
     project: Option<&Path>,
     global: Option<&Path>,
@@ -1200,7 +1362,7 @@ pub fn recall(
     // generated index files. Its report of unreadable files is deliberately
     // dropped here and nowhere else: this block is injected into every turn, and
     // a maintenance notice on that path costs tokens on turns that did not ask
-    // for it. The index, the scope listing and `search` all carry it.
+    // for it. The index, the scope listing and `memory_search` all carry it.
     let mut hits: Vec<(i32, Arc<Memory>)> = Vec::new();
     for root in [project, global].into_iter().flatten() {
         for (_, mem) in load_memories(root).memories {
@@ -1299,10 +1461,7 @@ mod tests {
 
         for unix_style_paths in [false, true] {
             ctx.unix_style_paths = unix_style_paths;
-            let out = MemoryTool
-                .execute(json!({"action": "view"}), &ctx)
-                .await
-                .unwrap();
+            let out = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
             let label = crate::display_path(&root, unix_style_paths);
             #[cfg(windows)]
             assert!(!label.contains(if unix_style_paths { '\\' } else { '/' }));
@@ -1337,18 +1496,20 @@ mod tests {
         let reason = parse_memory(&before, "handwritten").unwrap_err();
         for unix_style_paths in [false, true] {
             ctx.unix_style_paths = unix_style_paths;
-            for action in ["view", "edit"] {
-                let err = MemoryTool
-                    .execute(
-                        json!({"action": action, "name": "handwritten", "body": "replacement"}),
-                        &ctx,
-                    )
-                    .await
-                    .unwrap_err();
+            let refusals = [
+                MemoryViewTool
+                    .execute(json!({"name": "handwritten"}), &ctx)
+                    .await,
+                MemoryEditTool
+                    .execute(json!({"name": "handwritten", "body": "replacement"}), &ctx)
+                    .await,
+            ];
+            for refusal in refusals {
+                let err = refusal.unwrap_err();
                 assert_eq!(
                     err.to_string(),
                     format!(
-                        "{}: {reason}\n(`memory` write replaces it and keeps the current content as a .bak)",
+                        "{}: {reason}\n(`memory_write` replaces it and keeps the current content as a .bak)",
                         crate::display_path(&file, unix_style_paths),
                     )
                 );
@@ -1370,11 +1531,8 @@ mod tests {
         std::fs::write(root.join("note.md"), body).unwrap();
         for unix_style_paths in [false, true] {
             ctx.unix_style_paths = unix_style_paths;
-            for (args, expected) in [
-                (json!({"action": "view"}), index),
-                (json!({"action": "view", "name": "note"}), body),
-            ] {
-                assert_eq!(MemoryTool.execute(args, &ctx).await.unwrap(), expected);
+            for (args, expected) in [(json!({}), index), (json!({"name": "note"}), body)] {
+                assert_eq!(MemoryViewTool.execute(args, &ctx).await.unwrap(), expected);
             }
             assert_eq!(
                 std::fs::read(root.join("MEMORY.md")).unwrap(),
@@ -1404,7 +1562,7 @@ mod tests {
             assert_eq!(
                 unreadable_memory(file, reason, style).to_string(),
                 format!(
-                    "{label}: {reason}\n(`memory` write replaces it and keeps the current content as a .bak)"
+                    "{label}: {reason}\n(`memory_write` replaces it and keeps the current content as a .bak)"
                 )
             );
         }
@@ -1414,20 +1572,19 @@ mod tests {
     async fn write_creates_frontmattered_file_and_pointer() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({
-                "action": "write",
-                "name": "Prefers Tabs",
-                "type": "feedback",
-                "description": "User prefers tabs over spaces",
-                "body": "Established 2026-07-23."
-            }),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({
+                    "name": "Prefers Tabs",
+                    "type": "feedback",
+                    "description": "User prefers tabs over spaces",
+                    "body": "Established 2026-07-23."
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
         // The memory file has deterministic frontmatter and a slugged name.
         let file = dir.path().join("project").join("prefers-tabs.md");
@@ -1450,14 +1607,15 @@ mod tests {
     async fn write_requires_name_and_description() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         assert!(
-            tool.execute(json!({"action": "write", "description": "d"}), &ctx)
+            MemoryWriteTool
+                .execute(json!({"description": "d"}), &ctx)
                 .await
                 .is_err()
         );
         assert!(
-            tool.execute(json!({"action": "write", "name": "x"}), &ctx)
+            MemoryWriteTool
+                .execute(json!({"name": "x"}), &ctx)
                 .await
                 .is_err()
         );
@@ -1467,27 +1625,27 @@ mod tests {
     async fn edit_updates_field_in_place_and_resyncs_pointer() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({
-                "action": "write",
-                "name": "deploy",
-                "type": "project",
-                "description": "old description",
-                "body": "step one"
-            }),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({
+                    "name": "deploy",
+                    "type": "project",
+                    "description": "old description",
+                    "body": "step one"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
-        tool.execute(
-            json!({"action": "edit", "name": "deploy", "description": "new description"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryEditTool
+            .execute(
+                json!({"name": "deploy", "description": "new description"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
         // Body preserved, description updated in the file.
         let raw = std::fs::read_to_string(dir.path().join("project").join("deploy.md")).unwrap();
@@ -1505,9 +1663,8 @@ mod tests {
     async fn edit_missing_memory_errors() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
-        let r = tool
-            .execute(json!({"action": "edit", "name": "nope", "body": "x"}), &ctx)
+        let r = MemoryEditTool
+            .execute(json!({"name": "nope", "body": "x"}), &ctx)
             .await;
         assert!(r.is_err());
         assert!(format!("{}", r.unwrap_err()).contains("write"));
@@ -1517,17 +1674,15 @@ mod tests {
     async fn delete_removes_file_and_pointer() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({"action": "write", "name": "temp", "description": "throwaway"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "temp", "description": "throwaway"}), &ctx)
+            .await
+            .unwrap();
         assert!(dir.path().join("project").join("temp.md").exists());
 
-        tool.execute(json!({"action": "delete", "name": "temp"}), &ctx)
+        MemoryDeleteTool
+            .execute(json!({"name": "temp"}), &ctx)
             .await
             .unwrap();
         assert!(!dir.path().join("project").join("temp.md").exists());
@@ -1558,18 +1713,17 @@ mod tests {
     async fn edit_preserves_a_hand_edited_file_as_backup() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({
-                "action": "write",
-                "name": "deploy",
-                "description": "original description"
-            }),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({
+                    "name": "deploy",
+                    "description": "original description"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
         // A human appends a marker line directly to the file. The write had no
         // body, so the marker sits flush against the closing `---`; the tool's
@@ -1582,9 +1736,9 @@ mod tests {
 
         // A tool edit must not clobber the hand edit: it parses the current
         // content, so the marker survives, and the drifted original is backed up.
-        let out = tool
+        let out = MemoryEditTool
             .execute(
-                json!({"action": "edit", "name": "deploy", "description": "new description"}),
+                json!({"name": "deploy", "description": "new description"}),
                 &ctx,
             )
             .await
@@ -1609,14 +1763,11 @@ mod tests {
     async fn write_preserves_an_existing_hand_edited_file() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({"action": "write", "name": "deploy", "description": "old"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "deploy", "description": "old"}), &ctx)
+            .await
+            .unwrap();
 
         // Append a marker line directly to the file. The write had no body, so
         // the marker breaks the round-trip the guard checks.
@@ -1627,9 +1778,9 @@ mod tests {
 
         // Write has replace semantics: the file is overwritten, but the
         // hand-edited content is preserved in a backup.
-        let out = tool
+        let out = MemoryWriteTool
             .execute(
-                json!({"action": "write", "name": "deploy", "description": "brand new", "body": "replaced"}),
+                json!({"name": "deploy", "description": "brand new", "body": "replaced"}),
                 &ctx,
             )
             .await
@@ -1651,22 +1802,19 @@ mod tests {
     async fn no_backup_when_the_file_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({"action": "write", "name": "deploy", "description": "old", "body": "step one"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"name": "deploy", "description": "old", "body": "step one"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
         // A plain tool edit (no external change) round-trips through the
         // parser/emitter — the guard must not fire.
-        let out = tool
-            .execute(
-                json!({"action": "edit", "name": "deploy", "description": "new"}),
-                &ctx,
-            )
+        let out = MemoryEditTool
+            .execute(json!({"name": "deploy", "description": "new"}), &ctx)
             .await
             .unwrap();
         assert!(!out.contains("preserved a hand-edited file"), "{out}");
@@ -1680,14 +1828,14 @@ mod tests {
     async fn backup_files_are_not_loaded_as_memories() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({"action": "write", "name": "deploy", "description": "original description"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"name": "deploy", "description": "original description"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
         // Same hand edit as above: no body on the write, so the appended marker
         // trips the guard and leaves a backup behind.
@@ -1695,12 +1843,13 @@ mod tests {
         let mut hand_edited = std::fs::read_to_string(&file).unwrap();
         hand_edited.push_str("# hand edit\n");
         std::fs::write(&file, &hand_edited).unwrap();
-        tool.execute(
-            json!({"action": "edit", "name": "deploy", "description": "new description"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryEditTool
+            .execute(
+                json!({"name": "deploy", "description": "new description"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
         assert_eq!(backup_paths(&dir.path().join("project")).len(), 1);
 
         // The backup has extension `bak`, not `md`, so it is not loaded as a
@@ -1757,15 +1906,12 @@ mod tests {
     async fn two_drifted_edits_leave_two_backups() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
-        tool.execute(
-            json!({"action": "write", "name": "deploy", "description": "original"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "deploy", "description": "original"}), &ctx)
+            .await
+            .unwrap();
 
         let file = proj.join("deploy.md");
         for marker in ["# first hand edit", "# second hand edit"] {
@@ -1775,12 +1921,10 @@ mod tests {
             let mut hand_edited = std::fs::read_to_string(&file).unwrap();
             hand_edited.push_str(marker);
             std::fs::write(&file, &hand_edited).unwrap();
-            tool.execute(
-                json!({"action": "edit", "name": "deploy", "description": marker}),
-                &ctx,
-            )
-            .await
-            .unwrap();
+            MemoryEditTool
+                .execute(json!({"name": "deploy", "description": marker}), &ctx)
+                .await
+                .unwrap();
         }
 
         let backups = backup_paths(&proj);
@@ -1806,14 +1950,10 @@ mod tests {
     async fn windows_device_names_are_refused_as_memory_names() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         for name in ["con", "CON", "con.md", "aux", "NUL", "com1", "lpt9"] {
-            let r = tool
-                .execute(
-                    json!({"action": "write", "name": name, "description": "d"}),
-                    &ctx,
-                )
+            let r = MemoryWriteTool
+                .execute(json!({"name": name, "description": "d"}), &ctx)
                 .await;
             // `con.md` slugs to `con-md`, which is a fine file name — the rest
             // slug to the reserved stem itself.
@@ -1830,33 +1970,28 @@ mod tests {
 
         // Names that merely start with a reserved word are not reserved.
         for name in ["console", "com10", "auxiliary"] {
-            tool.execute(
-                json!({"action": "write", "name": name, "description": "d"}),
-                &ctx,
-            )
-            .await
-            .unwrap_or_else(|e| panic!("'{name}' is not a device name: {e}"));
+            MemoryWriteTool
+                .execute(json!({"name": name, "description": "d"}), &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("'{name}' is not a device name: {e}"));
         }
     }
 
-    /// `index` and `memory` are the two exact stems the loader skips (`index.md`
-    /// and the generated `MEMORY.md` pointer index). A `write` with either must
-    /// refuse loudly — the alternative is a memory that reports "saved" and then
-    /// never lists in the index, `search` or `recall` (or, on a case-insensitive
-    /// filesystem, stomps the generated `MEMORY.md` itself). Case is folded by
+    /// `index` and `memory` are the two exact stems the loader skips
+    /// (`index.md` and the generated `MEMORY.md` pointer index). A
+    /// `memory_write` with either must refuse loudly — the alternative is a
+    /// memory that reports "saved" and then never lists in the index,
+    /// `memory_search` or `recall` (or, on a case-insensitive filesystem,
+    /// stomps the generated `MEMORY.md` itself). Case is folded by
     /// slugification, so every spelling of the stem is caught.
     #[tokio::test]
     async fn reserved_index_and_memory_stems_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         for name in ["index", "INDEX", "Index", "memory", "MEMORY", "Memory"] {
-            let r = tool
-                .execute(
-                    json!({"action": "write", "name": name, "description": "d"}),
-                    &ctx,
-                )
+            let r = MemoryWriteTool
+                .execute(json!({"name": name, "description": "d"}), &ctx)
                 .await;
             let err = match r {
                 Err(e) => format!("{e}"),
@@ -1871,12 +2006,10 @@ mod tests {
         // Close spellings are not reserved — only the exact stems the loader
         // skips.
         for name in ["indexed", "memory-map", "memories"] {
-            tool.execute(
-                json!({"action": "write", "name": name, "description": "d"}),
-                &ctx,
-            )
-            .await
-            .unwrap_or_else(|e| panic!("'{name}' is not a reserved stem: {e}"));
+            MemoryWriteTool
+                .execute(json!({"name": name, "description": "d"}), &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("'{name}' is not a reserved stem: {e}"));
         }
     }
 
@@ -1884,23 +2017,24 @@ mod tests {
     async fn search_ranks_matches_and_reports_none() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
-        tool.execute(
-            json!({"action": "write", "name": "auth", "description": "OAuth login flow", "body": "uses PKCE"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            json!({"action": "write", "name": "misc", "description": "notes", "body": "mentions oauth once"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"name": "auth", "description": "OAuth login flow", "body": "uses PKCE"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"name": "misc", "description": "notes", "body": "mentions oauth once"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
-        let out = tool
-            .execute(json!({"action": "search", "query": "oauth"}), &ctx)
+        let out = MemorySearchTool
+            .execute(json!({"query": "oauth"}), &ctx)
             .await
             .unwrap();
         // Both match; the description hit (auth) outranks the body-only hit (misc).
@@ -1908,8 +2042,8 @@ mod tests {
         let misc_pos = out.find("misc —").unwrap();
         assert!(auth_pos < misc_pos, "{out}");
 
-        let none = tool
-            .execute(json!({"action": "search", "query": "zzz-nothing"}), &ctx)
+        let none = MemorySearchTool
+            .execute(json!({"query": "zzz-nothing"}), &ctx)
             .await
             .unwrap();
         assert_eq!(none.trim(), "(no matches)");
@@ -1919,7 +2053,6 @@ mod tests {
     async fn legacy_schemaless_file_lists_and_searches_as_reference() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         // Drop a frontmatter-less file directly (as Claude Code / OKF would).
         let proj = dir.path().join("project");
@@ -1931,12 +2064,10 @@ mod tests {
         .unwrap();
 
         // A mutation rebuilds the index; the legacy file appears under reference.
-        tool.execute(
-            json!({"action": "write", "name": "seed", "description": "seed"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "seed", "description": "seed"}), &ctx)
+            .await
+            .unwrap();
         let index = std::fs::read_to_string(proj.join("MEMORY.md")).unwrap();
         assert!(index.contains("## reference"), "{index}");
         assert!(
@@ -1945,8 +2076,8 @@ mod tests {
         );
 
         // And it is searchable by its body.
-        let out = tool
-            .execute(json!({"action": "search", "query": "vault"}), &ctx)
+        let out = MemorySearchTool
+            .execute(json!({"query": "vault"}), &ctx)
             .await
             .unwrap();
         assert!(out.contains("legacy.md"), "{out}");
@@ -1956,27 +2087,26 @@ mod tests {
     async fn view_index_and_view_named() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         // Empty scope: view returns the "none yet" listing.
-        let empty = tool.execute(json!({"action": "view"}), &ctx).await.unwrap();
+        let empty = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
         assert!(empty.contains("no project memory"), "{empty}");
 
-        tool.execute(
-            json!({"action": "write", "name": "who", "type": "user", "description": "is a Rustacean", "body": "prefers fish shell"}),
+        MemoryWriteTool.execute(
+            json!({"name": "who", "type": "user", "description": "is a Rustacean", "body": "prefers fish shell"}),
             &ctx,
         )
         .await
         .unwrap();
 
         // view (no name) returns the index.
-        let index = tool.execute(json!({"action": "view"}), &ctx).await.unwrap();
+        let index = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
         assert!(index.contains("# Memory"), "{index}");
         assert!(index.contains("## user"), "{index}");
 
         // view name returns the full memory (frontmatter + body).
-        let full = tool
-            .execute(json!({"action": "view", "name": "who"}), &ctx)
+        let full = MemoryViewTool
+            .execute(json!({"name": "who"}), &ctx)
             .await
             .unwrap();
         assert!(full.contains("type: user"), "{full}");
@@ -1987,13 +2117,9 @@ mod tests {
     async fn rejects_path_traversal() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         for bad in ["../escape", "/etc/passwd", "sub/../../x"] {
-            let r = tool
-                .execute(
-                    json!({"action": "write", "name": bad, "description": "x"}),
-                    &ctx,
-                )
+            let r = MemoryWriteTool
+                .execute(json!({"name": bad, "description": "x"}), &ctx)
                 .await;
             assert!(r.is_err(), "traversal '{bad}' must be rejected");
         }
@@ -2012,21 +2138,21 @@ mod tests {
     async fn global_and_project_scopes_are_separate() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
-        tool.execute(
-            json!({"action": "write", "scope": "global", "name": "g", "description": "global note"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"scope": "global", "name": "g", "description": "global note"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
         // Project scope stays empty.
-        let proj = tool
-            .execute(json!({"action": "view", "scope": "project"}), &ctx)
+        let proj = MemoryViewTool
+            .execute(json!({"scope": "project"}), &ctx)
             .await
             .unwrap();
         assert!(proj.contains("no project memory"), "{proj}");
-        let glob = tool
-            .execute(json!({"action": "view", "scope": "global"}), &ctx)
+        let glob = MemoryViewTool
+            .execute(json!({"scope": "global"}), &ctx)
             .await
             .unwrap();
         assert!(glob.contains("global note"), "{glob}");
@@ -2036,8 +2162,7 @@ mod tests {
     async fn disabled_when_no_root() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path()); // no memory dirs set
-        let tool = MemoryTool;
-        let r = tool.execute(json!({"action": "view"}), &ctx).await;
+        let r = MemoryViewTool.execute(json!({}), &ctx).await;
         assert!(r.is_err());
     }
 
@@ -2388,17 +2513,16 @@ mod tests {
         .unwrap();
     }
 
-    /// `view` on an unparsable file reports the file and the parser's message,
-    /// instead of handing back a memory nobody wrote.
+    /// `memory_view` on an unparsable file reports the file and the parser's
+    /// message, instead of handing back a memory nobody wrote.
     #[tokio::test]
     async fn view_on_an_unparsable_file_errors_with_the_parser_message() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         seed_unparsable(&dir.path().join("project"), "handwritten");
 
-        let err = tool
-            .execute(json!({"action": "view", "name": "handwritten"}), &ctx)
+        let err = MemoryViewTool
+            .execute(json!({"name": "handwritten"}), &ctx)
             .await
             .expect_err("view must not return an unreadable memory");
         let err = format!("{err}");
@@ -2407,23 +2531,19 @@ mod tests {
         assert!(err.contains("at line 3, column"), "{err}");
     }
 
-    /// `edit` refuses the same file — an edit re-emits the whole memory, so
-    /// editing one field of a file the parser could not read would drop the
+    /// `memory_edit` refuses the same file — an edit re-emits the whole memory,
+    /// so editing one field of a file the parser could not read would drop the
     /// rest. And it must leave no `.bak` behind for a rewrite that never ran.
     #[tokio::test]
     async fn edit_on_an_unparsable_file_errors_and_leaves_no_backup() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
         seed_unparsable(&proj, "handwritten");
         let before = std::fs::read_to_string(proj.join("handwritten.md")).unwrap();
 
-        let err = tool
-            .execute(
-                json!({"action": "edit", "name": "handwritten", "body": "replaced"}),
-                &ctx,
-            )
+        let err = MemoryEditTool
+            .execute(json!({"name": "handwritten", "body": "replaced"}), &ctx)
             .await
             .expect_err("edit must not rewrite a file it cannot read");
         let err = format!("{err}");
@@ -2442,21 +2562,20 @@ mod tests {
         );
     }
 
-    /// `write` is create-or-replace, so it still succeeds over an unparsable
-    /// file — and because such content cannot round-trip, the drift guard must
-    /// preserve it first. That backup is the whole reason `write` may proceed
-    /// where `view` and `edit` refuse.
+    /// `memory_write` is create-or-replace, so it still succeeds over an
+    /// unparsable file — and because such content cannot round-trip, the drift
+    /// guard must preserve it first. That backup is the whole reason
+    /// `memory_write` may proceed where `memory_view` and `memory_edit` refuse.
     #[tokio::test]
     async fn write_over_an_unparsable_file_succeeds_and_backs_it_up() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
         seed_unparsable(&proj, "handwritten");
 
-        let out = tool
+        let out = MemoryWriteTool
             .execute(
-                json!({"action": "write", "name": "handwritten", "description": "rewritten cleanly"}),
+                json!({"name": "handwritten", "description": "rewritten cleanly"}),
                 &ctx,
             )
             .await
@@ -2478,13 +2597,12 @@ mod tests {
 
     /// The store keeps working around a broken file — but the skip is reported
     /// everywhere a user reads the store: the generated index, the live scope
-    /// listing, and `search`. A silently missing memory is the failure mode this
-    /// whole shape exists to prevent.
+    /// listing, and `memory_search`. A silently missing memory is the failure
+    /// mode this whole shape exists to prevent.
     #[tokio::test]
     async fn a_skipped_file_is_named_in_the_index_the_listing_and_search() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
         seed_unparsable(&proj, "handwritten");
         seed_unparsable(&proj, "also-broken");
@@ -2494,27 +2612,25 @@ mod tests {
         assert_eq!(store.skipped.len(), 2, "{:?}", store.skipped);
 
         // The live listing (view with no name, before any index exists).
-        let listing = tool.execute(json!({"action": "view"}), &ctx).await.unwrap();
+        let listing = MemoryViewTool.execute(json!({}), &ctx).await.unwrap();
         assert!(listing.contains("2 memory files skipped"), "{listing}");
         assert!(listing.contains("handwritten"), "{listing}");
         assert!(listing.contains("also-broken"), "{listing}");
 
-        // `search` reads the directory live, and must not claim "(no matches)"
-        // over files it never searched.
-        let hits = tool
-            .execute(json!({"action": "search", "query": "sqeel"}), &ctx)
+        // `memory_search` reads the directory live, and must not claim "(no
+        // matches)" over files it never searched.
+        let hits = MemorySearchTool
+            .execute(json!({"query": "sqeel"}), &ctx)
             .await
             .unwrap();
         assert!(hits.contains("2 memory files skipped"), "{hits}");
         assert!(hits.contains("handwritten"), "{hits}");
 
         // And the generated index, which is what a session loads at start.
-        tool.execute(
-            json!({"action": "write", "name": "seed", "description": "seed"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "seed", "description": "seed"}), &ctx)
+            .await
+            .unwrap();
         let index = std::fs::read_to_string(proj.join("MEMORY.md")).unwrap();
         assert!(index.contains("## unreadable"), "{index}");
         assert!(index.contains("2 memory files skipped"), "{index}");
@@ -2531,22 +2647,19 @@ mod tests {
     async fn a_healthy_store_reports_no_skipped_files() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
-        tool.execute(
-            json!({"action": "write", "name": "seed", "description": "seed"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "seed", "description": "seed"}), &ctx)
+            .await
+            .unwrap();
         // A frontmatter-less legacy file is NOT a skipped file.
         std::fs::write(proj.join("legacy.md"), "# Old note\nbody\n").unwrap();
 
         let index = std::fs::read_to_string(proj.join("MEMORY.md")).unwrap();
         assert!(!index.contains("skipped"), "{index}");
-        let hits = tool
-            .execute(json!({"action": "search", "query": "seed"}), &ctx)
+        let hits = MemorySearchTool
+            .execute(json!({"query": "seed"}), &ctx)
             .await
             .unwrap();
         assert!(!hits.contains("skipped"), "{hits}");
@@ -2570,30 +2683,28 @@ mod tests {
 
     /// The bug this fix removes: a `description` with a newline was written
     /// across two lines and read back as its first line only. It must now
-    /// survive a `write`, an `edit` and the reload in between — and reach the
-    /// index as ONE pointer line, flattened.
+    /// survive a `memory_write`, an `memory_edit` and the reload in between —
+    /// and reach the index as ONE pointer line, flattened.
     #[tokio::test]
     async fn a_multiline_description_survives_write_edit_and_the_index() {
         const DESCRIPTION: &str = "first line of the description\nsecond line that used to vanish";
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
-        tool.execute(
-            json!({"action": "write", "name": "multi", "description": DESCRIPTION, "body": "body one"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"name": "multi", "description": DESCRIPTION, "body": "body one"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
         // An edit that does not touch the description re-emits it from the
         // parsed file — the step that used to persist the truncation.
-        tool.execute(
-            json!({"action": "edit", "name": "multi", "body": "body two"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryEditTool
+            .execute(json!({"name": "multi", "body": "body two"}), &ctx)
+            .await
+            .unwrap();
 
         let raw = std::fs::read_to_string(proj.join("multi.md")).unwrap();
         let mem = parse_memory(&raw, "multi").unwrap();
@@ -2608,9 +2719,9 @@ mod tests {
             "the pointer must carry the whole description, flattened: {index}"
         );
 
-        // `search` is line-oriented too.
-        let hits = tool
-            .execute(json!({"action": "search", "query": "used to vanish"}), &ctx)
+        // `memory_search` is line-oriented too.
+        let hits = MemorySearchTool
+            .execute(json!({"query": "used to vanish"}), &ctx)
             .await
             .unwrap();
         assert_eq!(
@@ -2627,27 +2738,23 @@ mod tests {
     async fn a_multiline_description_does_not_churn_backups() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
-        tool.execute(
-            json!({
-                "action": "write",
-                "name": "multi",
-                "description": "first line\nsecond line",
-                "body": "body one"
-            }),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({
+                    "name": "multi",
+                    "description": "first line\nsecond line",
+                    "body": "body one"
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
 
         for (n, body) in ["body two", "body three"].iter().enumerate() {
-            let out = tool
-                .execute(
-                    json!({"action": "edit", "name": "multi", "body": body}),
-                    &ctx,
-                )
+            let out = MemoryEditTool
+                .execute(json!({"name": "multi", "body": body}), &ctx)
                 .await
                 .unwrap();
             assert!(
@@ -2670,21 +2777,16 @@ mod tests {
         const DESCRIPTION: &str = "\"ship it\"";
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
-        tool.execute(
-            json!({"action": "write", "name": "slogan", "description": DESCRIPTION}),
-            &ctx,
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            json!({"action": "edit", "name": "slogan", "body": "added later"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": "slogan", "description": DESCRIPTION}), &ctx)
+            .await
+            .unwrap();
+        MemoryEditTool
+            .execute(json!({"name": "slogan", "body": "added later"}), &ctx)
+            .await
+            .unwrap();
 
         let raw = std::fs::read_to_string(proj.join("slogan.md")).unwrap();
         assert_eq!(
@@ -2702,26 +2804,23 @@ mod tests {
         const BODY: &str = "---\nkey: value\n---\n\nnot frontmatter: really";
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
-        tool.execute(
-            json!({
-                "action": "write",
-                "name": "tricky",
-                "description": "a body full of fences",
-                "body": BODY
-            }),
-            &ctx,
-        )
-        .await
-        .unwrap();
-        tool.execute(
-            json!({"action": "edit", "name": "tricky", "description": "still fine"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({
+                    "name": "tricky",
+                    "description": "a body full of fences",
+                    "body": BODY
+                }),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        MemoryEditTool
+            .execute(json!({"name": "tricky", "description": "still fine"}), &ctx)
+            .await
+            .unwrap();
 
         let raw = std::fs::read_to_string(proj.join("tricky.md")).unwrap();
         let mem = parse_memory(&raw, "tricky").unwrap();
@@ -2773,40 +2872,179 @@ mod tests {
         }
     }
 
-    /// The argument-shaped refusals: an action or scope the tool does not have.
-    /// Both are `bail!` arms that no other test reaches, and both must name what
-    /// was wrong rather than doing something arbitrary.
+    /// Every memory tool, each with arguments that satisfy its schema — so a call
+    /// refused with them was refused for something else.
+    fn every_tool_with_valid_args() -> Vec<(Box<dyn Tool>, Value)> {
+        vec![
+            (Box::new(MemoryViewTool), json!({})),
+            (
+                Box::new(MemoryWriteTool),
+                json!({"name": "x", "description": "d"}),
+            ),
+            (Box::new(MemoryEditTool), json!({"name": "x"})),
+            (Box::new(MemoryDeleteTool), json!({"name": "x"})),
+            (Box::new(MemorySearchTool), json!({"query": "x"})),
+        ]
+    }
+
+    /// A scope the store does not have is refused by every memory tool, naming
+    /// the valid ones — and before the tool touches anything.
     #[tokio::test]
-    async fn unknown_action_and_unknown_scope_are_refused() {
+    async fn an_unknown_scope_is_refused_by_every_memory_tool() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
-
-        let err = tool
-            .execute(json!({"action": "forget", "name": "x"}), &ctx)
-            .await
-            .expect_err("'forget' is not an action");
-        assert!(format!("{err}").contains("unknown memory action"), "{err}");
-
-        let err = tool
-            .execute(json!({"action": "view", "scope": "team"}), &ctx)
-            .await
-            .expect_err("'team' is not a scope");
-        let err = format!("{err}");
-        assert!(err.contains("unknown memory scope"), "{err}");
+        for (tool, mut args) in every_tool_with_valid_args() {
+            args["scope"] = json!("team");
+            let err = tool
+                .execute(args, &ctx)
+                .await
+                .expect_err("'team' is not a scope");
+            let err = format!("{err}");
+            assert!(
+                err.contains("unknown memory scope 'team'"),
+                "{}: {err}",
+                tool.name()
+            );
+            assert!(
+                err.contains("`project` or `global`"),
+                "{}: the error must name the valid scopes: {err}",
+                tool.name()
+            );
+        }
         assert!(
-            err.contains("project"),
-            "the error must name the valid scopes: {err}"
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "a refused scope must not create a store"
         );
+    }
+
+    /// Each tool's schema lists exactly the fields it reads, and requires exactly
+    /// the ones it refuses to run without.
+    #[test]
+    fn each_memory_tool_declares_exactly_the_fields_it_reads() {
+        let expect: [(&dyn Tool, &[&str], &[&str]); 5] = [
+            (&MemoryViewTool, &["name", "scope"], &[]),
+            (
+                &MemoryWriteTool,
+                &["body", "description", "name", "scope", "type"],
+                &["description", "name"],
+            ),
+            (
+                &MemoryEditTool,
+                &["body", "description", "name", "scope", "type"],
+                &["name"],
+            ),
+            (&MemoryDeleteTool, &["name", "scope"], &["name"]),
+            (&MemorySearchTool, &["query", "scope"], &["query"]),
+        ];
+        for (tool, properties, required) in expect {
+            let schema = tool.parameters();
+            let mut declared: Vec<&str> = schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            declared.sort_unstable();
+            assert_eq!(declared, properties, "{} properties", tool.name());
+            let mut needs: Vec<&str> = schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|r| r.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            needs.sort_unstable();
+            assert_eq!(needs, required, "{} required", tool.name());
+        }
+    }
+
+    /// A required field left out — or sent blank, which a schema cannot refuse —
+    /// is refused by name, and nothing is written.
+    #[tokio::test]
+    async fn a_missing_or_blank_required_field_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx_with_memory(dir.path());
+        let cases: [(&dyn Tool, Value, &str); 8] = [
+            (&MemoryWriteTool, json!({"description": "d"}), "name"),
+            (&MemoryWriteTool, json!({"name": "x"}), "description"),
+            (
+                &MemoryWriteTool,
+                json!({"name": "x", "description": "  "}),
+                "description",
+            ),
+            (&MemoryEditTool, json!({"body": "b"}), "name"),
+            (&MemoryEditTool, json!({"name": " "}), "name"),
+            (&MemoryDeleteTool, json!({}), "name"),
+            (&MemorySearchTool, json!({}), "query"),
+            (&MemorySearchTool, json!({"query": ""}), "query"),
+        ];
+        for (tool, args, field) in cases {
+            let err = tool
+                .execute(args.clone(), &ctx)
+                .await
+                .expect_err("a required field is missing");
+            assert_eq!(
+                err.to_string(),
+                format!("`{}` needs a non-empty `{field}`", tool.name()),
+                "{args}"
+            );
+        }
+        assert!(
+            !dir.path().join("project").exists(),
+            "a refused call must not create the store"
+        );
+    }
+
+    /// The old single `memory` tool is gone without an alias: a call to it gets
+    /// the registry's unknown-tool answer, which lists the five that replaced it,
+    /// and a leftover `action` key is refused rather than ignored.
+    #[tokio::test]
+    async fn the_old_memory_tool_and_its_action_key_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx_with_memory(dir.path());
+        let mut registry = crate::ToolRegistry::new();
+        for (tool, _) in every_tool_with_valid_args() {
+            registry.register(std::sync::Arc::from(tool));
+        }
+        let err = registry
+            .execute("memory", json!({"action": "view"}), &ctx)
+            .await
+            .expect_err("`memory` is not a tool any more")
+            .to_string();
+        assert!(err.contains("unknown tool `memory`"), "{err}");
+        for name in [
+            "memory_view",
+            "memory_write",
+            "memory_edit",
+            "memory_delete",
+            "memory_search",
+        ] {
+            assert!(err.contains(name), "the hint must list `{name}`: {err}");
+        }
+
+        let err = registry
+            .execute("memory_view", json!({"action": "view"}), &ctx)
+            .await
+            .expect_err("`action` is not a memory_view argument")
+            .to_string();
+        assert!(err.contains("unknown key `action`"), "{err}");
+    }
+
+    /// Reading the store is read-only (and so may run beside other reads); every
+    /// call that rewrites it is not.
+    #[test]
+    fn only_the_reading_memory_tools_are_read_only() {
+        for (tool, _) in every_tool_with_valid_args() {
+            let reads = matches!(tool.name(), "memory_view" | "memory_search");
+            assert_eq!(tool.read_only(), reads, "{} read_only", tool.name());
+            assert_eq!(tool.concurrent(), reads, "{} concurrent", tool.name());
+        }
     }
 
     #[tokio::test]
     async fn delete_on_a_missing_memory_errors() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
-        let err = tool
-            .execute(json!({"action": "delete", "name": "never-existed"}), &ctx)
+        let err = MemoryDeleteTool
+            .execute(json!({"name": "never-existed"}), &ctx)
             .await
             .expect_err("deleting nothing is not a success");
         assert!(format!("{err}").contains("never-existed"), "{err}");
@@ -2819,18 +3057,18 @@ mod tests {
     async fn every_type_writes_and_the_index_groups_them_in_order() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
         // Written in the reverse of TYPE_ORDER, so an index that merely echoed
         // insertion order would come out backwards.
         for ty in TYPE_ORDER.iter().rev() {
-            tool.execute(
-                json!({"action": "write", "name": ty.as_str(), "type": ty.as_str(), "description": "d"}),
-                &ctx,
-            )
-            .await
-            .unwrap_or_else(|e| panic!("type '{}' must be accepted: {e}", ty.as_str()));
+            MemoryWriteTool
+                .execute(
+                    json!({"name": ty.as_str(), "type": ty.as_str(), "description": "d"}),
+                    &ctx,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("type '{}' must be accepted: {e}", ty.as_str()));
             let raw = std::fs::read_to_string(proj.join(format!("{}.md", ty.as_str()))).unwrap();
             assert_eq!(parse_memory(&raw, ty.as_str()).unwrap().mem_type, *ty);
         }
@@ -2850,9 +3088,9 @@ mod tests {
         );
 
         // A type outside the set is a typo, not a new category.
-        let err = tool
+        let err = MemoryWriteTool
             .execute(
-                json!({"action": "write", "name": "odd", "type": "urgent", "description": "d"}),
+                json!({"name": "odd", "type": "urgent", "description": "d"}),
                 &ctx,
             )
             .await
@@ -2869,14 +3107,13 @@ mod tests {
         );
     }
 
-    /// `edit` updates only what it was given. Each field is checked with the
-    /// OTHER two left out, so a bug that reset a field to its default on any
-    /// single-field edit is caught wherever it lives.
+    /// `memory_edit` updates only what it was given. Each field is checked with
+    /// the OTHER two left out, so a bug that reset a field to its default on
+    /// any single-field edit is caught wherever it lives.
     #[tokio::test]
     async fn edit_preserves_every_field_it_was_not_given() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
         let proj = dir.path().join("project");
 
         let read = |stem: &str| {
@@ -2884,23 +3121,22 @@ mod tests {
             parse_memory(&raw, stem).unwrap()
         };
         let seed_one = async |stem: &str| {
-            tool.execute(
-                json!({"action": "write", "name": stem, "type": "feedback",
+            MemoryWriteTool
+                .execute(
+                    json!({"name": stem, "type": "feedback",
                        "description": "the original description", "body": "the original body"}),
-                &ctx,
-            )
-            .await
-            .unwrap();
+                    &ctx,
+                )
+                .await
+                .unwrap();
         };
 
         // Body only: description and type survive.
         seed_one("body-only").await;
-        tool.execute(
-            json!({"action": "edit", "name": "body-only", "body": "a new body"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryEditTool
+            .execute(json!({"name": "body-only", "body": "a new body"}), &ctx)
+            .await
+            .unwrap();
         let mem = read("body-only");
         assert_eq!(mem.body.trim(), "a new body");
         assert_eq!(mem.description, "the original description");
@@ -2908,12 +3144,13 @@ mod tests {
 
         // Description only: body and type survive.
         seed_one("desc-only").await;
-        tool.execute(
-            json!({"action": "edit", "name": "desc-only", "description": "a new description"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryEditTool
+            .execute(
+                json!({"name": "desc-only", "description": "a new description"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
         let mem = read("desc-only");
         assert_eq!(mem.description, "a new description");
         assert_eq!(mem.body.trim(), "the original body");
@@ -2921,12 +3158,10 @@ mod tests {
 
         // Type only: description and body survive.
         seed_one("type-only").await;
-        tool.execute(
-            json!({"action": "edit", "name": "type-only", "type": "project"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryEditTool
+            .execute(json!({"name": "type-only", "type": "project"}), &ctx)
+            .await
+            .unwrap();
         let mem = read("type-only");
         assert_eq!(mem.mem_type, MemType::Project);
         assert_eq!(mem.description, "the original description");
@@ -2939,15 +3174,15 @@ mod tests {
     async fn the_same_name_in_both_scopes_does_not_collide() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         for (scope, description) in [("project", "the project one"), ("global", "the global one")] {
-            tool.execute(
-                json!({"action": "write", "scope": scope, "name": "notes", "description": description}),
-                &ctx,
-            )
-            .await
-            .unwrap();
+            MemoryWriteTool
+                .execute(
+                    json!({"scope": scope, "name": "notes", "description": description}),
+                    &ctx,
+                )
+                .await
+                .unwrap();
         }
 
         for (scope, mine, theirs) in [
@@ -2957,8 +3192,8 @@ mod tests {
             let raw = std::fs::read_to_string(dir.path().join(scope).join("notes.md")).unwrap();
             assert_eq!(parse_memory(&raw, "notes").unwrap().description, mine);
 
-            let view = tool
-                .execute(json!({"action": "view", "scope": scope}), &ctx)
+            let view = MemoryViewTool
+                .execute(json!({"scope": scope}), &ctx)
                 .await
                 .unwrap();
             assert!(view.contains(mine), "{scope}: {view}");
@@ -2969,12 +3204,10 @@ mod tests {
         }
 
         // Deleting one leaves the other in place.
-        tool.execute(
-            json!({"action": "delete", "scope": "project", "name": "notes"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryDeleteTool
+            .execute(json!({"scope": "project", "name": "notes"}), &ctx)
+            .await
+            .unwrap();
         assert!(!dir.path().join("project").join("notes.md").exists());
         assert!(dir.path().join("global").join("notes.md").exists());
     }
@@ -2986,14 +3219,10 @@ mod tests {
     async fn a_name_with_no_usable_slug_or_a_path_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         for name in ["!!!", "...", "   ", "—", "\\", "notes\\deploy"] {
-            let err = match tool
-                .execute(
-                    json!({"action": "write", "name": name, "description": "d"}),
-                    &ctx,
-                )
+            let err = match MemoryWriteTool
+                .execute(json!({"name": name, "description": "d"}), &ctx)
                 .await
             {
                 Err(e) => format!("{e}"),
@@ -3013,11 +3242,8 @@ mod tests {
         // 36)` names neither the tool nor the memory. (Found by this test: the
         // cap did not exist and the errno reached the caller.)
         let too_long = "a".repeat(MAX_SLUG_LEN + 1);
-        let err = match tool
-            .execute(
-                json!({"action": "write", "name": too_long, "description": "d"}),
-                &ctx,
-            )
+        let err = match MemoryWriteTool
+            .execute(json!({"name": too_long, "description": "d"}), &ctx)
             .await
         {
             Err(e) => format!("{e}"),
@@ -3031,12 +3257,10 @@ mod tests {
         // A name AT the limit is fine, so the cap is a boundary and not a ban on
         // long names.
         let at_limit = "b".repeat(MAX_SLUG_LEN);
-        tool.execute(
-            json!({"action": "write", "name": at_limit, "description": "d"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(json!({"name": at_limit, "description": "d"}), &ctx)
+            .await
+            .unwrap();
         assert!(proj.join(format!("{at_limit}.md")).exists());
     }
 
@@ -3057,39 +3281,40 @@ mod tests {
         assert!(recall(Some(&proj), None, "what can you deploy", 4096).is_some());
     }
 
-    /// `view` of one memory goes through `truncate_saved`, so an oversized file
-    /// comes back bounded instead of blowing the call's output budget.
+    /// `memory_view` of one memory goes through `truncate_saved`, so an
+    /// oversized file comes back bounded instead of blowing the call's output
+    /// budget.
     #[tokio::test]
     async fn view_truncates_an_oversized_memory() {
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = ctx_with_memory(dir.path());
-        let tool = MemoryTool;
 
         let body = "line of text\n".repeat(400);
-        tool.execute(
-            json!({"action": "write", "name": "big", "description": "a big one", "body": body}),
-            &ctx,
-        )
-        .await
-        .unwrap();
+        MemoryWriteTool
+            .execute(
+                json!({"name": "big", "description": "a big one", "body": body}),
+                &ctx,
+            )
+            .await
+            .unwrap();
         let raw = std::fs::read_to_string(dir.path().join("project").join("big.md")).unwrap();
 
         // Under a tight cap the output is bounded and says it was cut…
         ctx.max_output = 300;
         ctx.max_output_lines = 20;
-        let cut = tool
-            .execute(json!({"action": "view", "name": "big"}), &ctx)
+        let cut = MemoryViewTool
+            .execute(json!({"name": "big"}), &ctx)
             .await
             .unwrap();
         assert!(cut.len() < raw.len(), "not truncated: {} bytes", cut.len());
         assert!(cut.contains('…'), "no truncation marker: {cut}");
 
         // …and with room, the same call returns the file whole, so the assertion
-        // above is about the cap and not about `view` always truncating.
+        // above is about the cap and not about `memory_view` always truncating.
         ctx.max_output = 1 << 20;
         ctx.max_output_lines = 10_000;
-        let whole = tool
-            .execute(json!({"action": "view", "name": "big"}), &ctx)
+        let whole = MemoryViewTool
+            .execute(json!({"name": "big"}), &ctx)
             .await
             .unwrap();
         assert_eq!(whole, raw);

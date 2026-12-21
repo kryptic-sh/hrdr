@@ -766,7 +766,7 @@ pub struct AgentConfig {
     /// to a fresh sub-agent. Default `true`; forced `false` inside a sub-agent so
     /// it can't spawn its own (bounding recursion to one level).
     pub subagents: bool,
-    /// Expose the `memory` tool and auto-load saved notes into the system prompt.
+    /// Expose the memory tools and auto-load saved notes into the system prompt.
     /// Default `true`; `$HRDR_MEMORY`. Storage lives under the XDG data dir
     /// (project-scoped by cwd, plus a shared global scope).
     pub memory: bool,

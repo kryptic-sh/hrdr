@@ -120,9 +120,8 @@ directory's files may then do:
   is read back as project conventions on the parent's next prompt rebuild
   (`/clear`, `set_cwd`, a new agent) without the trust question being asked
   again. Left open on purpose: `AGENTS.md` is how a project legitimately carries
-  instructions, and restricting it to the main agent (the `memory` tool's
-  treatment) would cost that. A `// NOTE:` sits on the push site in
-  `build_system_prompt_sections`.
+  instructions, and restricting it to the main agent would cost that. A
+  `// NOTE:` sits on the push site in `build_system_prompt_sections`.
 
 - **A jailed session cannot `/cwd` into another untrusted directory.** The hole
   is closed — `/cwd` refuses a directory nobody has answered for, so a trusted

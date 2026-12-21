@@ -55,7 +55,9 @@ pub use lsp::{
     default_lsp_servers, uri_to_path,
 };
 pub use mcp::McpClient;
-pub use memory::MemoryTool;
+pub use memory::{
+    MemoryDeleteTool, MemoryEditTool, MemorySearchTool, MemoryViewTool, MemoryWriteTool,
+};
 pub use presentation::display_path;
 pub use proc::{
     CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
@@ -744,10 +746,11 @@ pub struct ToolContext {
     /// loop that re-ran one test suite six times. Bounded to
     /// [`SPOOL_MEMORY`] entries, newest-wins per base.
     pub spooled_commands: Arc<Mutex<std::collections::VecDeque<(String, PathBuf)>>>,
-    /// Storage root for **project-scoped** [`MemoryTool`] notes (this cwd).
+    /// Storage root for **project-scoped** memory notes (this cwd), read and
+    /// written by the memory tools ([`MemoryViewTool`] and its siblings).
     /// `None` disables project memory.
     pub memory_project: Option<PathBuf>,
-    /// Storage root for **global** [`MemoryTool`] notes (all projects).
+    /// Storage root for **global** memory notes (all projects).
     /// `None` disables global memory.
     pub memory_global: Option<PathBuf>,
     /// Detached background sub-agents (`task` with `background: true`), shared so
@@ -2494,10 +2497,13 @@ pub(crate) fn timeout_floor_note(asked: u64, used: u64) -> String {
 /// What is absent is the point. `web_fetch`, `web_search` and MCP tools run **in
 /// the hrdr parent process, outside the sandbox**, so an agent holding them has a
 /// fully working network egress no filesystem confinement touches. `task`
-/// launders anything through a child in a laxer mode. `memory` writes outside the
-/// roots by design. `shell` spawns subprocesses the in-process read
-/// guard cannot see inside of — and their absence is what makes jail's
-/// confinement complete on every platform with no OS backend at all.
+/// launders anything through a child in a laxer mode. The memory tools reach
+/// outside the roots by design: `memory_write`, `memory_edit` and
+/// `memory_delete` write there, and even the read-only `memory_view` and
+/// `memory_search` read a store jail's read guard does not cover. `shell`
+/// spawns subprocesses the in-process read guard cannot see inside of — and
+/// their absence is what makes jail's confinement complete on every platform
+/// with no OS backend at all.
 ///
 /// This belongs to the **mode**, not to a profile: put it in one profile only,
 /// and the next agent someone writes with `sandbox: jail` silently gets a network.

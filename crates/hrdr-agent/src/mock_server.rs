@@ -5554,7 +5554,7 @@ async fn compact_retries_transient_error_on_summarization_request() {
 
 /// REGRESSION: a note saved *during* a session must survive compaction.
 ///
-/// The agent's own `memory` write is visible to it only as a tool
+/// The agent's own `memory_write` call is visible to it only as a tool
 /// exchange in the history — and compaction is precisely the moment that
 /// exchange is summarized away. The system prompt used to be cloned
 /// forward verbatim, so the note ended up on disk, absent from the index,
@@ -5597,7 +5597,7 @@ async fn compaction_carries_a_note_saved_this_session_into_the_prompt() {
         "precondition: the note is not in the prompt yet"
     );
 
-    // The agent saves a note, the way the `memory` tool writes one.
+    // The agent saves a note, the way `memory_write` writes one.
     std::fs::write(
         proj.join("MEMORY.md"),
         "- [Pin](pin.md) — SAVED_MID_SESSION\n",

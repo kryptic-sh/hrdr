@@ -834,12 +834,11 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   slices raised it on 2026-12-21 alone. Derive the window from the measured
   fixed cost instead of a literal.
 
-- **Split `goal` and `memory` into `prefix_subcommand` tools.** The owner
-  decided on 2026-12-21 that a tool whose subcommands are verbs is one tool per
-  verb ([tools.md](tools.md#tool-interface-shape)). `goal` still takes an `op`
-  enum and `memory` an `action` enum. Each splits into one tool per verb with
-  its own exact schema, no alias for the old name, and a Breaking changelog
-  entry.
+- **Split `goal` into `prefix_subcommand` tools.** The owner decided on
+  2026-12-21 that a tool whose subcommands are verbs is one tool per verb
+  ([tools.md](tools.md#tool-interface-shape)). `goal` still takes an `op` enum.
+  It splits into one tool per verb with its own exact schema, no alias for the
+  old name, and a Breaking changelog entry.
 
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
   visibility slice to land** (both touch `delegation.rs` / `usage_report.rs`):

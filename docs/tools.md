@@ -20,10 +20,11 @@ decisions, and tool designs already declined.
   - _Separate `prefix_subcommand` tools_ — a tool whose subcommands are verbs is
     one tool per verb, each with its own exact schema and no `op` or `action`
     selector (owner, 2026-12-21): `cron_create` / `cron_cancel` / `cron_list`,
-    the todo tools, `agent_cancel`. No alias keeps the old name before 1.0. One
-    mega-schema would leave most fields meaningless per verb — that is the real
-    hallucination trap. Two tools still carry a selector until their splits
-    land: `goal` (its `op` enum) and `memory` (its `action` enum).
+    the memory tools (`memory_view`, `memory_write`, …), the todo tools,
+    `agent_cancel`. No alias keeps the old name before 1.0. One mega-schema
+    would leave most fields meaningless per verb — that is the real
+    hallucination trap. `goal` still carries a selector (its `op` enum) until
+    its split lands.
   - _CLI args-array passthrough_ — reserved for wrapping an **existing,
     well-known** CLI behind an allowlist (the removed `git` tool was the one
     case). Never the shape for a bespoke tool. A model that wants raw CLI
@@ -148,7 +149,7 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   in a `replace` pattern matches CRLF, both tools write an existing file in its
   dominant ending, and a new file is written as given.
 
-## Memory tool
+## Memory tools
 
 - **The no-frontmatter path stays.** A file with no `---` block at all (legacy
   Claude Code / OKF notes) is a different supported input, not malformed YAML,
@@ -157,11 +158,11 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   YAML and is not.
 - **`recall` says nothing about skipped files**, by decision — it is injected
   into every turn and is not a place to spend tokens on maintenance chatter. The
-  skip is reported in the `MEMORY.md` index, the scope listing and `search`, all
-  of which a user reads deliberately.
-- **`write` may proceed where `view`/`edit` refuse.** Unparseable content cannot
-  round-trip, so `backup_if_drifted` always copies it aside first; nothing is
-  lost by replacing a file that has been backed up.
+  skip is reported in the `MEMORY.md` index, the scope listing and
+  `memory_search`, all of which a user reads deliberately.
+- **`memory_write` may proceed where `memory_view`/`memory_edit` refuse.**
+  Unparseable content cannot round-trip, so `backup_if_drifted` always copies it
+  aside first; nothing is lost by replacing a file that has been backed up.
 - **Frontmatter is handed to the parser including its opening `---`**, which
   YAML accepts as a document-start marker. That is what makes the reported
   `line L column C` count from the top of the file rather than from inside the

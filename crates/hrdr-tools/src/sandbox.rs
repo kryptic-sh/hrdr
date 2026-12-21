@@ -53,7 +53,7 @@ pub enum SandboxMode {
     /// Read only within the readable roots (its working directory and its own
     /// output dir), write nowhere, and hold **only the read-only tools** — no
     /// `shell`, no LSP, no `web_fetch`/`web_search`, no MCP, no
-    /// `task`, no `memory`. *You read, you do not run.*
+    /// `task`, no memory tools. *You read, you do not run.*
     ///
     /// The strongest confinement hrdr has, and **opt-in** (`sandbox = "jail"`).
     /// It exists for one job: inspecting third-party code you are unwilling to

@@ -8,6 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **The `memory` tool is split into `memory_view`, `memory_write`,
+  `memory_edit`, `memory_delete` and `memory_search`.** Each takes only the
+  fields its old `action` used and declares the ones it needs as required:
+  `memory_view` takes `scope` and an optional `name`; `memory_write` takes
+  `name` and `description` (required) plus `type`, `body` and `scope`;
+  `memory_edit` takes `name` (required) plus `description`, `type`, `body` and
+  `scope`; `memory_delete` takes `name` (required) and `scope`; `memory_search`
+  takes `query` (required) and `scope`. Results, errors and the `MEMORY.md`
+  index behave as the old actions did. There is no `action` argument and no
+  `memory` alias: a call to `memory` gets the unknown-tool answer listing the
+  new names. `memory_view` and `memory_search` are read-only, so a read-only
+  agent (`explore`, `review`, `plan`, a `read_only: true` profile) now holds
+  those two, where before it had no memory tool; a jailed agent still holds
+  none. A custom agent profile whose `tools:` list names `memory` no longer gets
+  any memory tool, and a recorded sub-agent run whose allow-list names it can no
+  longer be revived — list the new names instead.
+
 - **The hub's steer option is removed; `prompt` is its one message route.** A
   queued message already reaches the model at the earliest point one can, so
   steering added no behaviour. `POST /api/sessions/:hub_session_id/prompt` takes

@@ -1196,7 +1196,7 @@ pub struct Agent {
     /// Persona appended to the system prompt (a sub-agent's role); re-applied
     /// when the prompt is rebuilt on `clear`/`set_cwd`. `None` for the main agent.
     agent_prompt: Option<String>,
-    /// Whether the `memory` tool + auto-loaded memory index are active; drives
+    /// Whether the memory tools + auto-loaded memory index are active; drives
     /// re-resolving the memory roots on `clear`/`set_cwd`.
     memory_enabled: bool,
     /// Base-directory override for memory storage (see [`AgentConfig::memory_dir`]),
@@ -1412,8 +1412,8 @@ fn project_memory_section(memory: Option<&str>, global_present: bool) -> String 
 
 /// What the memory block means, stated once. Whichever memory section comes
 /// first carries it.
-const MEMORY_PREAMBLE: &str = "Durable notes you saved in earlier sessions (via the `memory` \
-     tool). Trust them but verify against the code before acting; update or prune entries as \
+const MEMORY_PREAMBLE: &str = "Durable notes you saved in earlier sessions (via the memory \
+     tools). Trust them but verify against the code before acting; update or prune entries as \
      things change. Detail lives in topic files you can `read`/`grep`.";
 
 /// The registered shell tool's name, if this build has one at all.
@@ -1497,8 +1497,7 @@ fn build_system_prompt_sections(
     // `set_cwd`, a new agent). Left open deliberately: AGENTS.md is also how a
     // project legitimately carries instructions and prompt-processing detail, and
     // narrowing it would cost that. Revisit if the injection path ever matters
-    // more than the feature — the `memory` tool went the other way (main agent
-    // only) because it had no such second use.
+    // more than the feature.
     p.push(
         SECTION_PROJECT_AGENTS_MD,
         prompt::project_agent_docs_section(docs.project.as_deref()),
@@ -1514,8 +1513,8 @@ fn build_system_prompt_sections(
     for (name, body) in prompt::capability_sections(tools, delegated) {
         p.push(name, prompt::section_text(body));
     }
-    // 7. how to SAVE a durable fact — gated on the `memory` tool being registered,
-    // which a delegated agent's is not. Reading memory is separate: the index sits
+    // 7. how to SAVE a durable fact — gated on `memory_write` being registered,
+    // which a read-only agent's is not. Reading memory is separate: the index sits
     // in sections 3 and 5 and every agent gets it.
     p.push(SECTION_MEMORY, prompt::memory_section(tools));
     // 8. what the `command` tool can load — names and one-liners, no bodies. Gated
@@ -1799,6 +1798,15 @@ mod tests {
     use crate::mock_server::assistant_with_calls;
     use crate::model_ref::{r, spec};
     use hrdr_tools::Tool;
+
+    /// The memory tools `Agent::new` registers when memory is on.
+    const MEMORY_TOOLS: [&str; 5] = [
+        "memory_view",
+        "memory_write",
+        "memory_edit",
+        "memory_delete",
+        "memory_search",
+    ];
 
     /// Serializes every test that mutates process-global environment variables:
     /// `std::env::set_var`/`remove_var` are `unsafe` because a concurrent reader
@@ -2797,9 +2805,9 @@ mod tests {
     /// tools it removes are the ones that would make the confinement a fiction.
     /// `web_fetch`/`web_search`/MCP run in the hrdr parent process, *outside* the
     /// sandbox, so an agent holding them has a working network egress no filesystem
-    /// rule touches; `task` launders work through a child in a laxer mode; `memory`
-    /// writes outside the roots by design; `shell` spawns children the in-process
-    /// read guard cannot see into.
+    /// rule touches; `task` launders work through a child in a laxer mode; the
+    /// memory tools reach outside the roots by design; `shell` spawns children
+    /// the in-process read guard cannot see into.
     ///
     /// Asserted through an explicit `tools:` allow-list that *asks* for `shell`,
     /// because that is the shape of the mistake: a profile is one edit away from
@@ -2810,6 +2818,7 @@ mod tests {
         let base = AgentConfig {
             cwd: dir.path().to_path_buf(),
             read_only: true,
+            memory: true,
             sandbox: hrdr_tools::SandboxMode::Jail,
             ..Default::default()
         };
@@ -2824,21 +2833,19 @@ mod tests {
         expected.sort();
         assert_eq!(names, expected, "jail holds exactly the fixed set");
 
-        // A profile asking for a shell — and for the tools that carry a network —
-        // gets the cap anyway.
+        // A profile asking for a shell — and for the tools that carry a network,
+        // or reach a memory store outside the roots — gets the cap anyway.
+        let mut asked = vec!["shell", "read", "web_fetch", "agent"];
+        asked.extend(MEMORY_TOOLS);
         let widened = Agent::new(AgentConfig {
-            allowed_tools: Some(vec![
-                "shell".to_string(),
-                "read".to_string(),
-                "web_fetch".to_string(),
-                "agent".to_string(),
-                "memory".to_string(),
-            ]),
+            allowed_tools: Some(asked.iter().map(|t| t.to_string()).collect()),
             ..base
         })
         .unwrap();
         let widened: Vec<String> = widened.tools().into_iter().map(|(n, _)| n).collect();
-        for forbidden in ["shell", "web_fetch", "web_search", "agent", "memory"] {
+        let mut forbidden = vec!["shell", "web_fetch", "web_search", "agent"];
+        forbidden.extend(MEMORY_TOOLS);
+        for forbidden in forbidden {
             assert!(
                 !widened.iter().any(|n| n == forbidden),
                 "`{forbidden}` must not be reachable in jail: {widened:?}"
@@ -2848,37 +2855,36 @@ mod tests {
     }
 
     /// A read-only agent's `tools:` allow-list narrows its read-only set and
-    /// cannot add a write tool back. `memory` above all: it writes outside every
-    /// sandbox root by design, so the sandbox would not stop it.
+    /// cannot add a write tool back. The memory writers above all: they write
+    /// outside every sandbox root by design, so the sandbox would not stop them.
     #[test]
     fn a_read_only_allow_list_cannot_add_a_write_tool() {
         let dir = tempfile::tempdir().unwrap();
+        let mut asked = vec!["read", "write"];
+        asked.extend(MEMORY_TOOLS);
         let agent = Agent::new(AgentConfig {
             cwd: dir.path().to_path_buf(),
             read_only: true,
             memory: true,
-            allowed_tools: Some(vec![
-                "read".to_string(),
-                "memory".to_string(),
-                "write".to_string(),
-            ]),
+            allowed_tools: Some(asked.iter().map(|t| t.to_string()).collect()),
             ..Default::default()
         })
         .unwrap();
-        let names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, vec!["read".to_string()], "{names:?}");
+        let mut names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+        names.sort();
+        assert_eq!(names, ["memory_search", "memory_view", "read"], "{names:?}");
 
         // A write-capable agent's allow-list is untouched.
         let writer = Agent::new(AgentConfig {
             cwd: dir.path().to_path_buf(),
             memory: true,
-            allowed_tools: Some(vec!["read".to_string(), "memory".to_string()]),
+            allowed_tools: Some(vec!["read".to_string(), "memory_write".to_string()]),
             ..Default::default()
         })
         .unwrap();
         let mut names: Vec<String> = writer.tools().into_iter().map(|(n, _)| n).collect();
         names.sort();
-        assert_eq!(names, vec!["memory".to_string(), "read".to_string()]);
+        assert_eq!(names, ["memory_write", "read"]);
     }
 
     /// The delegation guidance reaches an agent that can actually delegate.
@@ -3965,47 +3971,63 @@ mod tests {
 
     /// A sub-agent is an agent: it keeps the main agent's capabilities. What it
     /// may *do* is bounded by its type and permissions — a read-only agent has no
-    /// write tools, memory included — never by the bare fact that it was delegated.
+    /// write tools, the memory writers included — never by the bare fact that it
+    /// was delegated.
     #[test]
     fn a_sub_agents_capabilities_are_bounded_by_permissions_not_by_being_a_sub_agent() {
         use super::subagent_base_config;
+        let memory_tools = |agent: &Agent| -> Vec<String> {
+            let mut names: Vec<String> = agent
+                .tools
+                .defs()
+                .into_iter()
+                .map(|d| d.function.name)
+                .filter(|n| n.starts_with("memory"))
+                .collect();
+            names.sort();
+            names
+        };
+        let mut all_five: Vec<&str> = MEMORY_TOOLS.to_vec();
+        all_five.sort_unstable();
+
         let main = Agent::new(AgentConfig {
             memory: true,
             ..Default::default()
         })
         .unwrap();
-        assert!(
-            main.tools
-                .defs()
-                .iter()
-                .any(|d| d.function.name == "memory"),
-            "the session's agent can write memories"
+        assert_eq!(
+            memory_tools(&main),
+            all_five,
+            "the session's agent can read and write memories"
         );
         assert!(!main.delegated, "the session's agent is not a sub-agent");
 
-        // A delegated sub-agent keeps it — being delegated is not a permission.
+        // A delegated sub-agent keeps them — being delegated is not a permission.
         let sub = Agent::new(subagent_base_config(&AgentConfig {
             memory: true,
             ..Default::default()
         }))
         .unwrap();
         assert!(sub.delegated);
-        assert!(
-            sub.tools.defs().iter().any(|d| d.function.name == "memory"),
+        assert_eq!(
+            memory_tools(&sub),
+            all_five,
             "a sub-agent is still an agent"
         );
 
-        // A *read-only* sub-agent does not — because `memory` is a write tool, and
-        // its permissions say no. That is the axis features are gated on.
+        // A *read-only* sub-agent keeps only the readers — because the writers
+        // are write tools, and its permissions say no. That is the axis features
+        // are gated on.
         let mut ro_cfg = subagent_base_config(&AgentConfig {
             memory: true,
             ..Default::default()
         });
         ro_cfg.read_only = true;
         let ro = Agent::new(ro_cfg).unwrap();
-        assert!(
-            !ro.tools.defs().iter().any(|d| d.function.name == "memory"),
-            "a read-only agent has no write tools, memory included"
+        assert_eq!(
+            memory_tools(&ro),
+            ["memory_search", "memory_view"],
+            "a read-only agent reads memory and writes none"
         );
     }
 
@@ -5016,8 +5038,8 @@ mod tests {
     }
 
     #[test]
-    fn memory_tool_present_only_when_enabled() {
-        let has_memory = |memory: bool| {
+    fn memory_tools_present_only_when_enabled() {
+        let names = |memory: bool| -> Vec<String> {
             let cfg = AgentConfig {
                 memory,
                 ..Default::default()
@@ -5025,11 +5047,65 @@ mod tests {
             Agent::new(cfg)
                 .unwrap()
                 .tools()
-                .iter()
-                .any(|(n, _)| n == "memory")
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
         };
-        assert!(has_memory(true));
-        assert!(!has_memory(false));
+        let enabled = names(true);
+        for tool in MEMORY_TOOLS {
+            assert!(enabled.iter().any(|n| n == tool), "{tool}: {enabled:?}");
+        }
+        let disabled = names(false);
+        assert!(
+            !disabled.iter().any(|n| n.starts_with("memory")),
+            "{disabled:?}"
+        );
+    }
+
+    /// The single `memory` tool is gone from every tool set the built-in agent
+    /// profiles get, and its five replacements stand where it stood: all five
+    /// for a write agent, the two readers for a read-only one, none in jail.
+    #[test]
+    fn every_builtin_profile_holds_the_memory_tools_its_permissions_allow() {
+        use crate::{builtin_subagent_profiles, config_for_agent_profile};
+        let dir = tempfile::tempdir().unwrap();
+        let base = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            memory: true,
+            ..Default::default()
+        };
+        // Which of the three tool sets the loop met, so it cannot pass vacuously.
+        let mut met = [false; 3];
+        for profile in builtin_subagent_profiles() {
+            let agent = Agent::new(config_for_agent_profile(&base, &profile).unwrap()).unwrap();
+            let names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+            assert!(
+                !names.iter().any(|n| n == "memory"),
+                "{}: {names:?}",
+                profile.name
+            );
+            let (kind, expected): (usize, &[&str]) =
+                if agent.sandbox_mode == hrdr_tools::SandboxMode::Jail {
+                    (0, &[])
+                } else if profile.is_read_only() {
+                    (1, &["memory_view", "memory_search"])
+                } else {
+                    (2, &MEMORY_TOOLS)
+                };
+            met[kind] = true;
+            for tool in MEMORY_TOOLS {
+                assert_eq!(
+                    names.iter().any(|n| n == tool),
+                    expected.contains(&tool),
+                    "{}: {tool} in {names:?}",
+                    profile.name
+                );
+            }
+        }
+        assert_eq!(
+            met, [true; 3],
+            "a jailed, a read-only and a write profile are all built in"
+        );
     }
 
     /// Explicit `memory_roots` override the cwd-derived scope — a delegated
@@ -5299,7 +5375,7 @@ mod tests {
         agent.ctx.memory_global = Some(glob.clone());
         agent.messages = Arc::new(vec![ChatMessage::system("stale prompt".to_string())]);
 
-        // A note saved mid-session, the way the `memory` tool writes one.
+        // A note saved mid-session, the way `memory_write` writes one.
         std::fs::write(
             proj.join("MEMORY.md"),
             "- [Pin](pin.md) — this project pins hjkl 0.33.6\n",
@@ -5885,6 +5961,11 @@ mod tests {
             "cron_list",
             "fetch",
             "goal",
+            // The memory readers: they read the store and write nothing, so a
+            // read-only agent consults memory too. Their writing siblings
+            // (`memory_write`, `memory_edit`, `memory_delete`) are pruned.
+            "memory_search",
+            "memory_view",
             "models",
             "read",
             "search",
@@ -5908,6 +5989,9 @@ mod tests {
         // A general sub-agent has the full set, shell included…
         let general = tools("general");
         for t in ["shell", "edit", "write", "replace", "read", "todo_update"] {
+            assert!(general.contains(&t.to_string()), "general should have {t}");
+        }
+        for t in MEMORY_TOOLS {
             assert!(general.contains(&t.to_string()), "general should have {t}");
         }
         // …and not the tools that were cut: `shell` is how you copy, move, delete,
