@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-21
+
 ### Breaking
 
 - **`write` creates new files only; overwriting an existing path is refused.** A
@@ -55,7 +57,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory. After upgrading, sessions saved before are gone from the session
   picker and from auto-resume, and `/resume <id>` for one answers
   `no session matching '<id>'`. Opening one by file path is refused too, with an
-  error naming its folder, as a backstop. The `memory` tool and the auto-loaded
+  error naming its folder, as a backstop. The memory tools and the auto-loaded
   memory index no longer see project memories saved before. Session files
   written directly under `sessions/` by much older releases are no longer listed
   either. Nothing is moved, and retention treats old sessions as it always has
@@ -179,9 +181,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Hub protocol v5 with view-only child sessions and no steer command.**
   `HUB_PROTOCOL_VERSION` is now `5`, the Noise IK prologue is `hrdr-hub-v5`, and
   the Ed25519 command signing domain is `hrdr-hub-command-v5`; nodes and hubs of
-  every older version, v4 builds from main included, are incompatible and are
-  refused at the handshake, so upgrade the hub and every node together.
-  `HubCommand` loses `Steer` (above). `HubFrame` adds
+  v0.32.0's protocol 3 and older are incompatible and are refused at the
+  handshake (v4 never shipped in a release), so upgrade the hub and every node
+  together. `HubCommand` loses `Steer` (above). `HubFrame` adds
   `ChildRegister(HubChildRegistration)` (`child_id`, `label`, `provider`,
   `model`, `run_state`), `ChildRetire { child_id }` and `ChildSyncComplete`;
   `HubRunState` adds `Finished` (`"finished"`), which a child reports once its
@@ -201,8 +203,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `child_label`. `HubClient::start_with_children` atomically preloads initial
   children before the client task spawns; `HubClientHandle` adds
   `register_child` (live updates), `retire_child` and `send_child_event`.
-  Wire/server/client only; TUI forwarding and PWA child UI follow in plan 21
-  Slice 6 and durable child history in Slices 7/8/9. (`crates/hrdr-agent`).
+  Wire/server/client only. (`crates/hrdr-agent`).
 
 - **A built-in tool call with an unknown argument key is refused instead of
   having the key silently dropped.** `ToolRegistry::execute`, and the ACP MCP
@@ -249,7 +250,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   otherwise unchanged for other commands. On `--json`, the first input is
   `{"type":"prompt","text":…}` while later queued input stays `steer`. Scripts
   branching on the old status `0`, `1`, or `2`, or the `steer` opening event,
-  must update (`apps/hrdr/src/main.rs`).
+  must update (`apps/hrdr/src/run_exit.rs`, `apps/hrdr/src/headless.rs`).
+
+- **`hrdr_agent::sanitize_session_name` is renamed `sanitize_display_label` and
+  moved to `hrdr-tools`.** The function lives in
+  `hrdr_tools::sanitize_display_label` and is re-exported from
+  `hrdr_agent::session` (so `hrdr_agent::sanitize_display_label` still resolves
+  via its `pub use session::*`) and from `hrdr_agent::messaging`.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
+- **`AgentUsage` is no longer `Copy`, and `collect_connected_provider_usage`
+  takes `Option<&QuotaReport>` and `&BTreeMap<String, AcpLiveQuota>` in place of
+  `Option<&RateLimits>` and `&BTreeMap<String, String>`.** (`crates/hrdr-llm`,
+  `crates/hrdr-agent`, `crates/hrdr-app`).
+
+- **`QuotaWindow` and `quota_windows_from_rate_limits` are gone.**
+  `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry `QuotaPool`s
+  of `QuotaMeter`s, shaped like ACP's quota RFD (pool state `available` /
+  `exhausted` / `unavailable`, an unknown state read as `unavailable`; meter
+  status `ok` / `warning` / `exceeded`, an unknown status shown as neutral), and
+  `ProviderUsageSnapshot` names its `source`. The pool types now live in
+  `hrdr-llm` (re-exported from `hrdr-agent` and `hrdr-app` as before), and the
+  ChatGPT OAuth card is filled from the Codex response's own report (Fixed,
+  below), not from `RateLimits`. (`crates/hrdr-llm`, `crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
+
+- **`BackgroundTask::next_id`, `AgentRegistry::next_key` and
+  `hrdr_tools::next_id` are replaced by `ToolContext::ids` and
+  `AgentRegistry::next_id`.** (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
+- **`hrdr_app::endpoint_health_warning` takes only the agent.** Its `model` and
+  `base_url` arguments are removed. (`crates/hrdr-app`).
 
 ### Added
 
@@ -388,7 +420,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the main turn. `BudgetCapReached`, `UnpricedBudgetRefusal`,
   `UserPromptHookBlocked` and `TurnEndReason` give callers typed signals to
   classify without matching message text. The exit-code table is documented in
-  `docs/sessions.md`, the README and `hrdr run --help` (`apps/hrdr/src/main.rs`,
+  `docs/sessions.md`, the README and `hrdr run --help`
+  (`apps/hrdr/src/run_exit.rs`, `apps/hrdr/src/headless.rs`,
   `crates/hrdr-agent`).
 
 ### Changed
@@ -442,10 +475,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AgentEvent::Usage` and `AgentUsage` gain `quota`
   (`Option<Arc<hrdr_llm::QuotaReport>>`, read off the client with
   `Client::quota_report`) beside the Anthropic `rate_limits`, so every
-  constructor of `AgentEvent::Usage` names it; `AgentUsage` is no longer `Copy`.
-  `collect_connected_provider_usage` takes `Option<&QuotaReport>` in place of
-  `Option<&RateLimits>`. (`crates/hrdr-llm`, `crates/hrdr-agent`,
-  `crates/hrdr-app`).
+  constructor of `AgentEvent::Usage` names it. (`crates/hrdr-llm`,
+  `crates/hrdr-agent`, `crates/hrdr-app`).
 
 - **Every `/usage` card says where its remote figures come from.** A
   `remote usage:` row names the source (model responses, the agent's ACP quota
@@ -469,19 +500,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   arrived from it, `none` only for a provider hrdr reads none from.
   (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
 
-- **Provider usage is modelled as quota pools and meters.** `QuotaWindow` is
-  gone: `ProviderBilling::Subscription` and `ProviderBilling::Acp` carry
-  `QuotaPool`s of `QuotaMeter`s, shaped like ACP's quota RFD (pool state
-  `available` / `exhausted` / `unavailable`, an unknown state read as
-  `unavailable`; meter status `ok` / `warning` / `exceeded`, an unknown status
-  shown as neutral), and `ProviderUsageSnapshot` names its `source`. The pool
-  types now live in `hrdr-llm` (re-exported from `hrdr-agent` and `hrdr-app` as
-  before), and `quota_windows_from_rate_limits` is gone: the ChatGPT OAuth card
-  is filled from the Codex response's own report (Fixed, below), not from
-  `RateLimits`, and ACP quota is still to come. `/usage` lists every pool and
-  meter (state, description, URL, bar, used/limit and a `warning` or `exceeded`
-  status), the status bar's badge adds the worst trouble to its first two
-  meters, the meters of an unavailable pool are hidden from the bar, and a
+- **Provider usage is modelled as quota pools and meters.** `/usage` lists every
+  pool and meter (state, description, URL, bar, used/limit and a `warning` or
+  `exceeded` status), the status bar's badge adds the worst trouble to its first
+  two meters, the meters of an unavailable pool are hidden from the bar, and a
   subscription card whose source reported no quota says "no quota pools
   reported". The status-line `quota` map keys each meter by its meter id, or by
   `pool/meter` when an earlier pool already used that id (a ChatGPT account's
@@ -583,9 +605,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file carry the same number. The session file records the counter's high-water
   mark (`last_id`), and a resume seeds the counter above every persisted id
   (todos, crons, sub-agent runs, running background tasks), so an id from before
-  a restart never names something new. `BackgroundTask::next_id`,
-  `AgentRegistry::next_key` and `hrdr_tools::next_id` are replaced by
-  `ToolContext::ids` and `AgentRegistry::next_id`. (`crates/hrdr-tools`,
+  a restart never names something new. (`crates/hrdr-tools`,
   `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Removed
@@ -615,13 +635,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   three, so a request timeout or a Cloudflare origin timeout that reached it
   without a typed status ended the turn (`hrdr-llm`).
 
-- **`write` and `replace` preserve an existing file's dominant line ending.** In
-  a CRLF-dominant file a `\n` in a `replace` pattern matches its CRLF line
-  breaks (an explicit `\r\n` pattern still matches as written), a `\n` in the
-  replacement is written as CRLF, and every line the replacement does not touch
-  keeps its bytes. A `write` built from `read` output (which strips `\r`) no
-  longer turns every line into a diff. New files are written exactly as given
-  (`crates/hrdr-tools`).
+- **`replace` preserves an existing file's dominant line ending, as `edit`
+  already did.** In a CRLF-dominant file a `\n` in a `replace` pattern matches
+  its CRLF line breaks (an explicit `\r\n` pattern still matches as written), a
+  `\n` in the replacement is written as CRLF, and every line the replacement
+  does not touch keeps its bytes; the LF form is tried only when the raw text
+  matches nothing. `write`, which creates new files only, writes them exactly as
+  given (`crates/hrdr-tools`).
 
 - **A queued `/compact` now runs before the messages sent after it.** A
   `/compact` typed while a turn runs waits for the turn to end, but a message
@@ -744,14 +764,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fully priced resumed session could show `≥ $X`. The total and floor mark are
   now both seeded from the resumed session, before its transcript attaches
   (`AgentRegistry::seed_session_spend`; `crates/hrdr-agent`, `crates/hrdr-tui`).
-- **A sub-agent run lingering at exit is recorded as settled.** A settled run
-  waits out its retention window for one more prompt, and its persisted record
-  was stamped `finished_at` only when that wait ended; a process that exited
-  during the wait left the record unstamped, so a resume read the run as
-  interrupted and could re-adopt it past its window. The settle now stamps the
-  record with the settle time (`AgentRegistry::continue_or_finish`), a prompt
-  that reopens the run clears it, and the window a resume counts is the one
-  counted from the settle (`crates/hrdr-agent`).
 - **A tool call Ctrl+Enter moves to the background no longer looks killed.** The
   flush kept a running `shell`, web or MCP call going in the background and
   handed its result to the agent when it exited, but its transcript block was
@@ -793,12 +805,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `agent_release` and `agent_peer_access` refused `"26"` with "needs an integer
   `id`", so a model copying `#26` or `task#26` out of tool output got stuck, and
   a finished run it failed to release stayed retained. Every argument that names
-  an id — those three, `cron`'s `id`, `todo_update`'s `id`, the todo tools'
-  `waits_on`, and a sub-agent's `session_message` `target` — now reads `26`,
-  `"26"`, `"#26"` and `"task#26"` through one parser (`hrdr_tools::parse_id`),
-  and refuses anything else with the JSON type and value it received. A todo
-  `waits_on` that is not an id is refused instead of silently dropped.
-  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+  an id — those three, `cron_cancel`'s `id`, `todo_update`'s `id`, the todo
+  tools' `waits_on`, and a sub-agent's `session_message` `target` — now reads
+  `26`, `"26"`, `"#26"` and `"task#26"` through one parser
+  (`hrdr_tools::parse_id`), and refuses anything else with the JSON type and
+  value it received. A todo `waits_on` that is not an id is refused instead of
+  silently dropped. (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
 - **The session cost includes sub-agents as their calls land.** Every agent in a
   session already added its spend to one shared counter (the one `max_cost` is
@@ -839,14 +851,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deferred connect runs once auto-resume settles, including when a pending or
   in-flight auto-resume is cancelled by user input, `/new`, or an explicit
   resume. (`crates/hrdr-tui`).
-- **A resumed session keeps its own context window.** The startup context-window
-  probe asks about the launch model; when startup `auto_resume` swapped a saved
-  session onto a different model (a 1M-window one, say) while that probe was in
-  flight, its late answer overwrote the resumed window on the status bar and on
-  the agent, so auto-compaction fired at the launch model's threshold (around
-  184k tokens on a 1M model) for the rest of the session. A probe answer now
-  names the model it was asked about and is dropped wherever the pane or the
-  agent has moved to another model. (`crates/hrdr-tui`).
 - **A resumed session's context window is re-derived for its model.** The window
   saved in a session file outranked a freshly derived one: resuming it set that
   figure on the agent and the status bar and never asked the catalog or the
@@ -867,19 +871,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   OAuth, left `https://api.openai.com/v1` (or the launch endpoint) on screen
   while the agent talked to the Codex backend. Every switch now reports the
   endpoint the agent adopted. (`crates/hrdr-app`).
-- **Startup checks run for the session that was resumed.** The endpoint health
-  check, the context-window probe and the `session_start` hooks started at
-  launch, against the launch model, while startup `auto_resume` was still
-  looking for a saved session — so a session resumed onto another model was
-  health-checked, probed and announced to its hooks as the launch model. They
-  now wait until auto-resume settles (it finds nothing, adopts a session and
-  that session's model switch lands, or user input, `/new`, `/resume` or `/cwd`
-  cancels it) and run for the session then in place. The health check (and
-  `/doctor`'s endpoint line) now checks the model and endpoint the agent is
-  actually on, so a resumed session whose model switch was refused no longer
-  draws a warning about an endpoint nothing is talking to.
-  `hrdr_app::endpoint_health_warning` takes only the agent. (`crates/hrdr-tui`,
-  `crates/hrdr-app`).
+- **Startup checks and the context-window probe run for the session that was
+  resumed.** The endpoint health check, the context-window probe and the
+  `session_start` hooks started at launch, against the launch model, while
+  startup `auto_resume` was still looking for a saved session — so a session
+  resumed onto another model was health-checked, probed and announced to its
+  hooks as the launch model. They now wait until auto-resume settles (it finds
+  nothing, adopts a session and that session's model switch lands, or user
+  input, `/new`, `/resume` or `/cwd` cancels it) and run for the session then in
+  place. A probe answer names the model it was asked about, and is dropped
+  wherever the pane or the agent has moved to another model — including a model
+  switch made after startup — so a late answer never overwrites the resumed
+  window on the status bar and on the agent, where it made auto-compaction fire
+  at the launch model's threshold (around 184k tokens on a 1M model) for the
+  rest of the session. The health check (and `/doctor`'s endpoint line) now
+  checks the model and endpoint the agent is actually on, so a resumed session
+  whose model switch was refused no longer draws a warning about an endpoint
+  nothing is talking to. (`crates/hrdr-tui`, `crates/hrdr-app`).
 - **`fetch` keeps the whole page retrievable.** A page longer than the output
   cap (`max_chars` bytes, defaulting to the context's output cap) used to be cut
   and the rest discarded; it is now cut in bytes at a line boundary, the full
@@ -909,22 +917,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the agent is still running. An interactive session wakes on its delivery
   and reconsiders the goal then; a headless run does not wait for background
   commands. (`crates/hrdr-agent`).
-- **Sub-agent run records get the right `finished_at`.** Releasing a finished
-  sub-agent (`agent_release`) now stamps its persisted run with the time it
-  settled, instead of leaving it unstamped because the release aborted the
-  worker before its own stamp; cancelling a background command, cron fire or
-  detached call no longer stamps a sub-agent record that carries the same id;
-  and a record adopted from an earlier process is never stamped by this one.
-  (`crates/hrdr-agent`).
-- **"Changed on disk" names the right command.** A background `shell` command
-  claimed every change to a tracked file made during its lifetime, so an `edit`
-  refusal could say "modified by `gh run watch …`" for a file a foreground
-  `prettier` run had rewritten. A background command now never overwrites an
-  attribution already on record, notes only a file that is still stale, and
-  words its note as "changed while background command `…` was running".
-  Shortening a long compound command for that message also keeps the stage
-  naming the changed file (`… && prettier --write README.md`) instead of cutting
-  it off. (`crates/hrdr-tools`).
+- **Sub-agent run records get the right `finished_at`.** A settled run waits out
+  its retention window for one more prompt, and its persisted record was stamped
+  only when that wait ended; a process that exited during the wait left it
+  unstamped, so a resume read the run as interrupted and could re-adopt it past
+  its window. The settle now stamps it with the settle time
+  (`AgentRegistry::continue_or_finish`), a prompt that reopens the run clears
+  it, and the window a resume counts is the one counted from the settle.
+  Releasing a finished sub-agent (`agent_release`) now stamps its persisted run
+  with the time it settled, instead of leaving it unstamped because the release
+  aborted the worker before its own stamp; cancelling a background command, cron
+  fire or detached call no longer stamps a sub-agent record that carries the
+  same id; and a record adopted from an earlier process is never stamped by this
+  one. (`crates/hrdr-agent`).
 
 ## [0.32.0] - 2026-12-20
 
@@ -10782,7 +10787,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/kryptic-sh/hrdr/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/kryptic-sh/hrdr/compare/v0.30.0...v0.31.0
 [0.30.0]: https://github.com/kryptic-sh/hrdr/compare/v0.29.0...v0.30.0
