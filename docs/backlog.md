@@ -778,11 +778,15 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     (`App::cancel_model_turn`, `Mailbox::drain_all`, the hub's Cancel and
     `/clear`). The goal split's held reword turn is not user input — its `/goal`
     already set the goal — so it is dropped, as that slice does.
-  - **A draft is split by line on submit.** A draft mixing messages and
-    queueable slash commands queues as the same shape: each line that is a
-    queueable command becomes a queued command, and each run of other lines
-    becomes one message, all in order. Restoring on cancel writes them back in
-    that shape, so submit and restore round-trip.
+  - **A draft is split by line on submit.** Each line starting with `/` (a slash
+    command) or `!` (a shell escape, `:!` too) is one queued item, and each run
+    of consecutive other lines is one message, however many lines it spans;
+    items keep their order. The owner's example: two message lines,
+    `/some command`, `! some cli command`, one more message line — four items
+    (the two-line message, the command, the shell escape, the last message). A
+    `!` while a turn runs is queued in order like the rest (today `App::submit`
+    runs it at once, detached). Restoring on cancel writes the items back in
+    that shape, so submit and restore round-trip. Tests pin the example.
   - **Messages never merge across a command** (kept, current behaviour,
     `Mailbox::take_due_command`).
   - **Peer messages wait behind a queued command too**, so the order is total
