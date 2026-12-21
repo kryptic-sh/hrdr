@@ -38,15 +38,23 @@ env:
     Enable PowerShell completions: add 'hrdr --completions powershell |
     Out-String | Invoke-Expression' to your $PROFILE.
 
-# Only a pull request's superseded run is cancelled. Every push (each merge
-# to main among them) is its own group, so it runs to the end, the release
-# rehearsal included: a shared group cancels a queued run even without
-# cancel-in-progress.
+# A superseded run is cancelled only where that is safe. Each pull request has
+# one group and pushes to main share another, so a newer push cancels the older
+# queued or running one: superseded pushes to main used to hold the shared
+# runners for hours. A newer push to main cancels the bump commit's run too, so
+# push nothing to main between a release's bump commit and its tag (see
+# docs/release.md). A tag push is the release and must finish, and a
+# workflow_dispatch is started by hand, so both keep their own group per ref
+# and sha and are never cancelled.
 concurrency:
-  group:
-    ci-${{ github.workflow }}-${{ github.event.pull_request.number ||
-    format('{0}-{1}', github.ref, github.sha) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
+    github.event.pull_request.number || (github.event_name == 'push' &&
+    github.ref_type == 'branch' && github.ref) || format('{0}-{1}',
+    github.ref, github.sha) }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' &&
+    github.ref_type == 'branch') }}
 
 jobs:
   # A pull request runs only the job groups its changed files need

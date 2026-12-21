@@ -55,6 +55,11 @@ and v2.2.2 is still `step-security`'s newest.
   is `BREW_DESCRIPTION`, the capitalized form of `APK_DESCRIPTION`, because
   `brew style` refuses a description that starts in lower case.
 
+- **Nothing is pushed to `main` between a release's bump commit and its tag**
+  (2026-12-21): a newer push to `main` cancels an older `main` run (the
+  `concurrency` block in `ci.yml`), so a push in between would cancel the bump
+  commit's run before it can go green.
+
 ## Publishing crates
 
 - **`publish-crates` against the old publish script.** The old job skipped any
