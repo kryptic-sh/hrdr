@@ -527,8 +527,6 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
-- **Unknown tool names in a custom agent profile.** Silently dropped today;
-  refuse, warn, or keep. _Behaviour decisions waiting on the owner._
 - **Queued `/compact` and the input queue (plan 27): cancel drops it, messages
   never merge across a command, peers skip the hold.** Three calls on behaviour
   already implemented provisionally. _Behaviour decisions waiting on the owner._
@@ -758,6 +756,23 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   spawn on `ETXTBSY`, or create it before any test forks.
 
 ## Owed right now
+
+- **Agent profile tool names: alias other harnesses', refuse the rest** (owner,
+  2026-12-21). A profile's `tools:` list is matched exactly against hrdr's names
+  (`ToolRegistry::retain_only`), so a shared Claude Code profile
+  (`tools: Read, Grep, Bash`, kept as written by `agents_dir.rs`) silently loads
+  with no tools at all, and after the 2026-12-21 renames an hrdr profile naming
+  `memory`, `cron`, `goal` or `agent` silently loses them. Build: one documented
+  alias table from Claude Code's and opencode's tool names to hrdr's (`Read` →
+  `read`, `Grep` → `grep`, `Glob` → `find`, `LS` → `ls`, `Bash` → `shell`,
+  `Edit`/`MultiEdit` → `edit`, `Write` → `write`, `WebFetch` → `fetch`,
+  `TodoWrite` → the `todo_*` tools, `Task` → `agent_spawn`, and opencode's
+  equivalents — check each against the harness's current tool list), applied to
+  every profile hrdr loads, `[[subagent]]` config included; then refuse a
+  profile naming anything still unknown, with an error naming the file, each
+  unknown name and the nearest hrdr tools (the registry's `nearest_name`), and
+  saying when a name has no hrdr equivalent. A restored run's allow-list already
+  fails closed (`rebuild_restored_agent`); keep the two consistent.
 
 - **The model-switch e2e window tracks the prompt's size by hand.**
   `switched_identity_reaches_autosave_after_agent_unlock`
@@ -1136,15 +1151,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Behaviour decisions waiting on the owner
 
-- **Unknown tool names in a custom agent profile — raised 2026-12-21.** A
-  profile's `tools:` list naming a tool that does not exist is silently dropped
-  (`ToolRegistry::retain_only` via `allowed_tools` in `agent_impl.rs`), so after
-  today's renames (`goal`, `cron`, `memory`, `agent`, `session_message`'s
-  fields) an old profile quietly loses those tools; only a restored sub-agent
-  run's allow-list fails closed (`rebuild_restored_agent`). Options: (a) refuse
-  the profile with a message naming each unknown tool and the nearest real name
-  (consistent with the registry's unknown-tool hint and the restored-run rule);
-  (b) load it and warn once; (c) keep silent. Recommended: (a).
 - **Queued `/compact` and the input queue — raised 2026-12-21
   ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
   queue").** A busy `/compact` is now a `QueuedCommand` held on the session
