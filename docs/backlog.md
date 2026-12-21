@@ -542,9 +542,6 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
-- **Queued `/compact` and the input queue (plan 27): cancel drops it, messages
-  never merge across a command, peers skip the hold.** Three calls on behaviour
-  already implemented provisionally. _Behaviour decisions waiting on the owner._
 - **A failed OAuth token save goes unnoticed**, and the uncalled public
   `valid_access_token`. Pick how a refresh whose rotated token could not be
   saved is surfaced (a status line through the frontend, a returned warning, or
@@ -771,6 +768,26 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   spawn on `ETXTBSY`, or create it before any test forks.
 
 ## Owed right now
+
+- **Owner input queue: cancel returns everything, one queue in order, drafts
+  split by line** (owner, 2026-12-21; [plan 27](plan/27-input-queue.md),
+  [messaging.md](messaging.md) "Owner queue").
+  - **Cancel puts every queued item back in the input box**, messages and queued
+    commands alike (`/compact <instructions>` back as typed), in submission
+    order, one item per line, instead of dropping commands
+    (`App::cancel_model_turn`, `Mailbox::drain_all`, the hub's Cancel and
+    `/clear`). The goal split's held reword turn is not user input — its `/goal`
+    already set the goal — so it is dropped, as that slice does.
+  - **A draft is split by line on submit.** A draft mixing messages and
+    queueable slash commands queues as the same shape: each line that is a
+    queueable command becomes a queued command, and each run of other lines
+    becomes one message, all in order. Restoring on cancel writes them back in
+    that shape, so submit and restore round-trip.
+  - **Messages never merge across a command** (kept, current behaviour,
+    `Mailbox::take_due_command`).
+  - **Peer messages wait behind a queued command too**, so the order is total
+    (`Mailbox::send` today lets a peer turn run first, and a steady peer stream
+    can starve the command).
 
 - **Dedicated exit codes for `hrdr run`** (owner, 2026-12-21). Today a
   step-limited run exits 0 like a finished one, and provider errors, the cost
@@ -1215,39 +1232,6 @@ own backlog (owner, 2026-12-21: log each, discuss later). The read-guard
 refusals of the first run are under Owed right now.
 
 ## Behaviour decisions waiting on the owner
-
-- **Queued `/compact` and the input queue — raised 2026-12-21
-  ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
-  queue").** A busy `/compact` is now a `QueuedCommand` held on the session
-  agent's `Mailbox`, in order with the messages around it. Three behaviours were
-  implemented without an owner call and are provisional:
-  - **(i) Cancel drops a queued `/compact`.** `App::cancel_model_turn` drops it
-    with the queue and says "Dropped N queued command(s) on cancellation." (the
-    hub's Cancel and `/clear` say so too). Before plan 27 it survived the cancel
-    and ran after whichever turn ended next. Options: (a) drop it (current); (b)
-    keep it queued, which needs something to run it on the idle agent, since no
-    turn will end to ask `InputQueue::take_due` — run it straight after the
-    cancel, which makes Esc start work; (c) hand it back to the input box as
-    `/compact <instructions>`, which works only when no messages come back with
-    it, because a joined draft starting with a message is sent as one message.
-    Recommended: (a) — cancel stops, and the user can type `/compact` again.
-  - **(ii) Messages never merge across a command.** Plan 27 proposed no; it is
-    implemented as no by construction: a command runs only once nothing is
-    queued ahead of it, so the messages before it have had their turn before the
-    ones after it are released (`Mailbox::take_due_command`). Options: (a) keep
-    (current); (b) let messages either side of a command share one turn after
-    it, which means the earlier ones wait for the compaction. Recommended: (a) —
-    (b) contradicts scenario (b), where only the later messages wait.
-  - **(iii) Peer messages skip the hold.** A peer delivery goes onto the queue
-    (`Mailbox::send`), not behind a held command, so a peer message arriving
-    after a queued `/compact` gets a turn before it (`Due::Turn` wins), and a
-    steady peer stream can keep the `/compact` from ever running. That departs
-    from "one queue in submission order". Options: (a) keep (current): peers are
-    the earliest-delivery channel, not the user's input; (b) hold peers behind a
-    queued command too, so the user's order is total, at the cost of peers
-    waiting on a compaction they did not ask for; (c) keep (a) but run the
-    command first once it has waited one turn. Recommended: (b) — it is what the
-    direction says, and a compaction delays a peer by one summary call.
 
 - **Servers that reuse tool-call ids across turns.** A server that numbers its
   calls per response (`call_0` every turn) makes a tool call parked by
