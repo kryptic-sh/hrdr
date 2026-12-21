@@ -4,8 +4,13 @@ Status: **in progress** — Slice 1 (seam audit and WASM architecture) done
 2026-12-21: the inventory, measurements and the decisions they settle are in
 [transcript-core.md](../transcript-core.md) and the durable file contract in
 [sessions.md](../sessions.md#on-disk-layout). The six owner calls were answered
-2026-12-21 ([transcript-core.md](../transcript-core.md#decisions)); Slice 2 is
-next.
+2026-12-21 ([transcript-core.md](../transcript-core.md#decisions)). Slice 2 is
+cut into sub-slices: 2a-1 (done) created the `hrdr-transcript` crate and moved
+the entry model, the reducer and the transcript queries into it, with a wasm32
+check in CI; 2a-2 (next) moves `Record` and its fold. The core still reads
+`Timestamp::now()` (`Entry::now`, the reducer's `ToolStart` arm and
+`finish_open_reasoning_at`): it builds for wasm32 but would trap at runtime
+there until the injected-time step lands.
 
 The transcript is currently implemented twice: the TUI uses the Rust
 `hrdr_agent::transcript` model, while the hub PWA receives wire events and

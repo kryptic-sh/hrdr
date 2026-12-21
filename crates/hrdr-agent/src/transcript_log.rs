@@ -2458,4 +2458,126 @@ mod tests {
         let full_kinds: Vec<_> = full.iter().map(|e| &e.kind).collect();
         assert_eq!(tail_kinds, full_kinds);
     }
+
+    /// A `Record` line is a durable contract: every variant, with and without its
+    /// optional fields, reads back and writes out byte for byte as the checked-in
+    /// lines, so a transcript written by any build stays readable by every other.
+    #[test]
+    fn record_lines_round_trip_byte_for_byte() {
+        let sender = crate::PeerIdentity {
+            session_id: "s1".into(),
+            session_name: "worker".into(),
+            cwd: "/repo".into(),
+            agent: "main".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        let full_sender = crate::PeerIdentity {
+            machine: Some("box".into()),
+            fingerprint: Some("ab12".into()),
+            harness: Some(hrdr_tools::local_ipc::Harness::Claude),
+            ..sender.clone()
+        };
+        let built = [
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 0,
+            },
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 1_700_000_001,
+            },
+            Record::Reasoning { text: "hmm".into() },
+            Record::Text {
+                chunk: "hello \"quoted\" ✓\n".into(),
+            },
+            Record::ToolStart {
+                id: "t1".into(),
+                name: "edit".into(),
+                args: r#"{"path":"src/main.rs"}"#.into(),
+            },
+            Record::ToolOutput {
+                id: "t1".into(),
+                chunk: "out".into(),
+            },
+            Record::ToolEnd {
+                id: "t1".into(),
+                name: "edit".into(),
+                result: "ok".into(),
+                ok: true,
+            },
+            Record::ToolEnd {
+                id: "t2".into(),
+                name: "shell".into(),
+                result: "boom".into(),
+                ok: false,
+            },
+            Record::Notice {
+                msg: "retrying".into(),
+            },
+            Record::PeerDelivered {
+                sender,
+                text: "hi".into(),
+            },
+            Record::PeerDelivered {
+                sender: full_sender,
+                text: "hi".into(),
+            },
+            Record::PeerRelayed {
+                from: "task#1".into(),
+                to: "task#2".into(),
+                text: "check line 42".into(),
+            },
+            Record::Steered {
+                text: "stop".into(),
+            },
+            Record::Error {
+                msg: "old".into(),
+                ts: 0,
+            },
+            Record::Error {
+                msg: "boom".into(),
+                ts: 1_700_000_002,
+            },
+            Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: 0,
+            },
+            Record::End {
+                status: EndStatus::Failed,
+                bytes: 3,
+                ts: 1_700_000_003,
+            },
+            Record::End {
+                status: EndStatus::Panicked,
+                bytes: 0,
+                ts: 0,
+            },
+            Record::End {
+                status: EndStatus::Cancelled,
+                bytes: 0,
+                ts: 0,
+            },
+            Record::Cost(TranscriptCost::default()),
+            Record::Cost(TranscriptCost::from_usd(0.75, true)),
+        ];
+        let lines: Vec<&str> = include_str!("golden_records.jsonl").lines().collect();
+        assert_eq!(
+            lines.len(),
+            built.len(),
+            "one fixture line per built record"
+        );
+        for (line, record) in lines.iter().zip(&built) {
+            assert_eq!(&serde_json::to_string(record).unwrap(), line);
+            let parsed: Record = serde_json::from_str(line).unwrap();
+            assert_eq!(&parsed, record);
+            assert_eq!(&serde_json::to_string(&parsed).unwrap(), line);
+        }
+    }
 }

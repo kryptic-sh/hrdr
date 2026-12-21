@@ -1,0 +1,10 @@
+{"kind":"header","time":1700000000}
+{"kind":"user","data":"hi","time":1700000000}
+{"kind":"assistant","data":"hello \"quoted\" ✓\n","time":1700000000}
+{"kind":"reasoning","data":{"text":"hmm","took_ms":null},"time":1700000000}
+{"kind":"reasoning","data":{"text":"hmm","took_ms":1200},"time":1700000000}
+{"kind":"tool","data":{"id":"t1","name":"edit","args":"{\"path\":\"a\"}","result":"","ok":true,"done":false},"time":1700000000}
+{"kind":"system","data":"note","time":1700000000}
+{"kind":"notice","data":"resumed","time":1700000000}
+{"kind":"stats","data":"1.2s","time":1700000000}
+{"kind":"diff","data":"--- a\n+++ b","time":-1}

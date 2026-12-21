@@ -82,7 +82,7 @@ jobs:
           {
             echo "### Job groups for this $GITHUB_EVENT_NAME run"
             echo
-            echo '- `rust` (rustfmt, clippy, machete, test, leak-guard, smoke, gui-guidance):' \
+            echo '- `rust` (rustfmt, clippy, machete, wasm32, test, leak-guard, smoke, gui-guidance):' \
               "$(sed -n 's/^rust=//p' "$RUNNER_TEMP/selected")"
             echo '- `deps` (cargo-deny, cargo-audit):' \
               "$(sed -n 's/^deps=//p' "$RUNNER_TEMP/selected")"
@@ -153,6 +153,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: kryptic-sh/actions/machete@v0.6.3
+
+  # The transcript core is meant to run in the hub PWA as WebAssembly, so it
+  # must keep building for the browser target: no I/O, no dependency that does
+  # not build there.
+  wasm:
+    name: hrdr-transcript (wasm32)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+        with:
+          targets: wasm32-unknown-unknown
+          cache-key: wasm32
+          build-warnings: ''
+      - run:
+          cargo check -p hrdr-transcript --target wasm32-unknown-unknown
+          --locked
 
   deny:
     name: cargo-deny
@@ -432,6 +451,7 @@ jobs:
         fmt,
         clippy,
         machete,
+        wasm,
         deny,
         audit,
         test,
@@ -672,6 +692,7 @@ jobs:
         fmt,
         clippy,
         machete,
+        wasm,
         deny,
         audit,
         test,
@@ -961,6 +982,7 @@ jobs:
         fmt,
         clippy,
         machete,
+        wasm,
         deny,
         audit,
         test,
@@ -999,6 +1021,7 @@ jobs:
         fmt,
         clippy,
         machete,
+        wasm,
         deny,
         audit,
         test,

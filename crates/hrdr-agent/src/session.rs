@@ -3483,18 +3483,13 @@ mod tests {
     #[test]
     fn restoring_rebuilds_the_render_hashes() {
         let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
+        // As they arrive from serde: content present, hash zeroed.
+        let mut first = Entry::at(EntryKind::User("first".into()), t);
+        first.content_hash = 0;
+        let mut second = Entry::at(EntryKind::User("second".into()), t);
+        second.content_hash = 0;
         let raw = SessionState {
-            transcript: vec![
-                // As they arrive from serde: content present, hash zeroed.
-                Entry {
-                    content_hash: 0,
-                    ..Entry::at(EntryKind::User("first".into()), t)
-                },
-                Entry {
-                    content_hash: 0,
-                    ..Entry::at(EntryKind::User("second".into()), t)
-                },
-            ],
+            transcript: vec![first, second],
             ..Default::default()
         };
         let st = raw.restored();

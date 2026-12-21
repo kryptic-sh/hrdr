@@ -97,15 +97,16 @@ sudo rpm -i hrdr-*.rpm
 
 ## Workspace
 
-| Crate         | Role                                                            |
-| ------------- | --------------------------------------------------------------- |
-| `hrdr-llm`    | OpenAI-compatible client: types, streaming, tool-call assembly. |
-| `hrdr-tools`  | The tool set + registry.                                        |
-| `hrdr-agent`  | The agent loop + system-prompt assembly.                        |
-| `hrdr-editor` | FSM-agnostic hjkl embedding (`EditorEngine` seam).              |
-| `hrdr-app`    | UI-agnostic app core: shared slash commands, sessions, status.  |
-| `hrdr-tui`    | Ratatui UI: transcript + vim input pane, live streaming.        |
-| `hrdr`        | Binary: TUI by default, `hrdr run <task>` for headless.         |
+| Crate             | Role                                                            |
+| ----------------- | --------------------------------------------------------------- |
+| `hrdr-llm`        | OpenAI-compatible client: types, streaming, tool-call assembly. |
+| `hrdr-tools`      | The tool set + registry.                                        |
+| `hrdr-transcript` | Transcript model + event reducer; pure, builds for wasm32.      |
+| `hrdr-agent`      | The agent loop + system-prompt assembly.                        |
+| `hrdr-editor`     | FSM-agnostic hjkl embedding (`EditorEngine` seam).              |
+| `hrdr-app`        | UI-agnostic app core: shared slash commands, sessions, status.  |
+| `hrdr-tui`        | Ratatui UI: transcript + vim input pane, live streaming.        |
+| `hrdr`            | Binary: TUI by default, `hrdr run <task>` for headless.         |
 
 ## Usage
 

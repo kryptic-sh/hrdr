@@ -10,6 +10,11 @@ refactors already weighed and declined.
   forks. Do not ask "how should sub-agents behave"; they behave exactly like the
   main agent because it is the same code.
 
+- **The transcript model lives in `hrdr-transcript`** (`Entry`, `EntryKind`, the
+  `apply_event` reducer over `TranscriptEvent`, the transcript queries): a pure
+  crate that also builds for wasm32. hrdr-agent re-exports it and folds
+  `AgentEvent`s into it through `AgentEvent::as_transcript`.
+
 ## Terminal-only
 
 - **hrdr is terminal-only.** Decided 2026-08-02 by the owner: the web server,

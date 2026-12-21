@@ -183,6 +183,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **New crate `hrdr-transcript`**, published at the workspace version: the
+  transcript model (`Entry`, `EntryKind`), the reducer that folds events into it
+  (`apply_event`, now over a borrowed `TranscriptEvent`), and the transcript
+  queries, as pure data with no I/O so it also builds for
+  `wasm32-unknown-unknown`. `hrdr-agent` and `hrdr-app` re-export every item
+  under its old path, and `hrdr_agent::apply_event` still takes an `AgentEvent`;
+  `AgentEvent::as_transcript` gives an event's transcript view.
+
 - **The parent agent is told what a sub-agent is doing.** A `session_message` to
   `task#<id>` now answers with the sub-agent's tool call in flight and each
   background command it is running, with how long each has run and the last line

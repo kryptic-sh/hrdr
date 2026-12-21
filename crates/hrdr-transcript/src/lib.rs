@@ -1,0 +1,20 @@
+//! `hrdr-transcript` — hrdr's transcript model, shared by every frontend.
+//!
+//! The [`Entry`] model, the reducer that folds [`TranscriptEvent`]s into it
+//! ([`apply_event`]), and the queries over a transcript. Pure data and rules:
+//! no file, network, terminal or DOM access, so the same code builds natively
+//! and for `wasm32-unknown-unknown`.
+
+// Every test in this crate — including one written tomorrow by someone who read none
+// of this — runs with `$HOME` and the XDG roots pointed at a throwaway directory. The
+// `extern crate` is what links `hrdr-test-support`'s life-before-main ctor into this
+// test binary; rustc drops a dependency nothing references, and a dropped ctor is a
+// test writing the developer's real sessions. Do not remove it.
+#[cfg(test)]
+extern crate hrdr_test_support;
+
+mod event;
+mod transcript;
+
+pub use event::TranscriptEvent;
+pub use transcript::*;

@@ -1,0 +1,21 @@
+{"t":"start","model":"m","label":"l","prompt":"p"}
+{"t":"start","model":"m","label":"l","prompt":"p","ts":1700000001}
+{"t":"reasoning","text":"hmm"}
+{"t":"text","chunk":"hello \"quoted\" ✓\n"}
+{"t":"tool_start","id":"t1","name":"edit","args":"{\"path\":\"src/main.rs\"}"}
+{"t":"tool_output","id":"t1","chunk":"out"}
+{"t":"tool_end","id":"t1","name":"edit","result":"ok","ok":true}
+{"t":"tool_end","id":"t2","name":"shell","result":"boom","ok":false}
+{"t":"notice","msg":"retrying"}
+{"t":"peer_delivered","sender":{"session_id":"s1","session_name":"worker","cwd":"/repo","agent":"main"},"text":"hi"}
+{"t":"peer_delivered","sender":{"session_id":"s1","session_name":"worker","cwd":"/repo","agent":"main","machine":"box","fingerprint":"ab12","harness":"claude"},"text":"hi"}
+{"t":"peer_relayed","from":"task#1","to":"task#2","text":"check line 42"}
+{"t":"steered","text":"stop"}
+{"t":"error","msg":"old"}
+{"t":"error","msg":"boom","ts":1700000002}
+{"t":"end","status":"ok","bytes":0}
+{"t":"end","status":"failed","bytes":3,"ts":1700000003}
+{"t":"end","status":"panicked","bytes":0}
+{"t":"end","status":"cancelled","bytes":0}
+{"t":"cost","cost_micro_usd":0}
+{"t":"cost","cost_micro_usd":750000,"cost_partial":true}

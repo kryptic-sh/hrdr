@@ -1496,6 +1496,7 @@ dependencies = [
  "hjkl-xdg",
  "hrdr-llm",
  "hrdr-tools",
+ "hrdr-transcript",
  "ignore",
  "jiff",
  "rand 0.10.5",
@@ -1605,6 +1606,14 @@ dependencies = [
  "tokio",
  "which",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hrdr-transcript"
+version = "0.32.0"
+dependencies = [
+ "jiff",
+ "serde",
 ]
 
 [[package]]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Reads a pull request's changed paths, one per line, on stdin and prints the
 # CI job groups they need, as GitHub step outputs:
-#   rust=true  formatting, lints, unused dependencies, tests and the smoke build
+#   rust=true  formatting, lints, unused dependencies, the wasm32 check, tests
+#              and the smoke build
 #   deps=true  the dependency audits (cargo-deny, cargo-audit)
 #   pwa=true   the hub PWA build-freshness, Vitest and Playwright E2E job
 # Every job runs workspace-wide, so the groups follow the kind of file changed,

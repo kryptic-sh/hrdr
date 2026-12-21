@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/hrdr-transcript",
     "crates/hrdr-llm",
     "crates/hrdr-tools",
     "crates/hrdr-agent",
@@ -21,6 +22,7 @@ authors = ["mxaddict <mxaddict@kryptic.sh>"]
 
 [workspace.dependencies]
 # internal
+hrdr-transcript = { path = "crates/hrdr-transcript", version = "0.32.0" }
 hrdr-llm = { path = "crates/hrdr-llm", version = "0.32.0" }
 hrdr-tools = { path = "crates/hrdr-tools", version = "0.32.0" }
 hrdr-agent = { path = "crates/hrdr-agent", version = "0.32.0" }
