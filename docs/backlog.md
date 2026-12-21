@@ -1230,6 +1230,20 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   (`read_to_string` rejects non-UTF-8 today) and a ring buffer for `-C`; worth
   it only if large-but-under-cap files show up in profiles.
 
+## Headless coder runs: issues to discuss
+
+Issues hrdr hits running headless (`hrdr run --json`) as the coder on its own
+backlog (owner, 2026-12-21: log each, discuss later).
+
+- **A build under `gatr` outlives the shell tool's default timeout.** In the
+  2026-12-21 edit-match-only run, a foreground `gatr job -- cargo clippy …` was
+  killed at the default 300 s ("command timed out after 300s; process killed")
+  while it waited for or ran a build; the model then re-ran it. `base.md`
+  already says a command that may wait on a lock runs in the background, and the
+  model did not follow it. Options: a longer default timeout for commands that
+  start with `gatr`, the timeout error suggesting `background: true`, or leave
+  it to the prompt.
+
 ## Behaviour decisions waiting on the owner
 
 - **Servers that reuse tool-call ids across turns.** A server that numbers its
