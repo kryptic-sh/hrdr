@@ -52,6 +52,70 @@ attached yet and no block matches it: it settles nothing. Both are open in
   `deny_unknown_fields`, so an old file still loads. Relevant every time a
   record type loses a variant — as `Record::EscalationDecided` just did.
 
+## On-disk layout
+
+The durable contract every writer of session files has to match (read on the
+tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
+`attachment_store.rs`, `paths.rs`, `delegation.rs`):
+
+- **Root:** `sessions_dir()` — `hjkl_xdg::data_dir("hrdr")/sessions`, falling
+  back to the temp dir's `hrdr/sessions`. Hard-wired: nothing takes a root as a
+  parameter.
+- **Per-cwd directory:** `session_dir(cwd)` = `<root>/<cwd_slug(cwd)>`, where
+  `cwd_slug` is the flattened path plus `-<16 hex>` of a `DefaultHasher` hash of
+  the cwd string. The cwd is the machine's own path, so two machines with the
+  same path share a slug.
+- **Session snapshot:** `<sanitize_name(id)>.json` (`session_file_path`),
+  written whole by `Session::save` through `write_atomic` (owner-only sibling
+  temp, fsync, rename, then a directory fsync on Unix only). Body is
+  `SessionBody`: `version` (`SESSION_VERSION`), `created`, `updated` (unix
+  seconds of the last agent interaction, which retention reads), `attachments`
+  (omitted when empty) and the flattened `SessionState` (`name`,
+  `named_by_user`, `read_only`, `model`, `base_url`, `cwd`, `messages` through
+  `persisted_messages`, `todos`, `goals`, `crons`, `usage`, `turn_in_progress`,
+  `active_background_tasks`, `clean_shutdown`, `subagent_runs`, `last_id`,
+  `acp_session`). `SessionState.transcript` is never serialized
+  (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
+  bytes included.
+- **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
+  `transcript_log::Record` per line, tagged by `t` in snake case. Written by
+  `TranscriptLog`: owner-only (`owner_only_options`, directory through
+  `create_dir_owner_only`); a line lands whole or is rolled back with `set_len`,
+  and a file that already ends mid-line (`ends_mid_line`) gets a leading newline
+  so the fragment stays one bad line; streamed deltas coalesce per kind (and per
+  tool id for output) up to `COALESCE_BYTES` or `COALESCE_AGE`, flushed at
+  boundaries, at a turn end and on `Drop`. Readers split on bytes, decode
+  lossily and skip lines that do not parse (`fold_lines`), so one torn line
+  never truncates a resume. The main agent's log is opened with
+  `TranscriptLog::append` (stable across resumes); a sub-agent's with
+  `TranscriptLog::create` (exclusive: a taken id is `AlreadyExists`, also when
+  only its `.zst` exists).
+- **Records carry no entry ids and no per-event time.** Only `Start`, `Error`
+  and `End` carry `ts` (unix seconds; `0` means absent), and `Record::Cost`
+  carries the session total. A fold rebuilds entries with the time of the fold,
+  which is why restored thoughts settle as `took_ms: Some(0)`
+  (`settle_restored_entries`).
+- **Tail-first reads** (`read_transcript_tail`) scan backward in
+  `REVERSE_READ_CHUNK_BYTES` chunks for `Start` lines, fold the newest
+  `DEFAULT_TAIL_RESUME_TURNS` turns, and hand the skipped prefix back as a byte
+  offset (`BackfillSpec { path, end_offset }`, `read_transcript_prefix`); the
+  last `cost` line is found backward too (`last_cost_before`). Tail reads work
+  on plaintext only: a `.jsonl.zst` folds whole.
+- **Compression:** retention zstd-compresses (level 3, atomic) an idle
+  `<id>.json` and `<id>.jsonl` to `<…>.zst`; readers resolve plaintext first,
+  then `.zst` (`resolve_transcript_path`), and `TranscriptLog::append`
+  decompresses a `.jsonl.zst` back into place before appending.
+- **Sub-agents:** `<cwd-slug>/subagents/<sanitize_name(session-id)>/`
+  (`child_transcript_dir`), one `<NNN-label>.jsonl` per run
+  (`child_transcript_id`: a zero-padded id from the session counter plus a slug
+  of the label, capped at 32 chars) and an optional settled snapshot
+  `<NNN-label>.json`. The parent points at each run with a
+  `PersistedSubagentRun` whose `transcript_dir` and `cwd` are absolute paths on
+  the writing machine.
+- **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks
+  (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed
+  attachment store `blobs/` (`blob_dir_in`).
+
 ## Session ids
 
 - **One counter names everything the model or the user refers to** (owner

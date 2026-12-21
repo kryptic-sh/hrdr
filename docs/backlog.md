@@ -276,8 +276,8 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   but only the registry log and `.jsonl` see that order — the hub gets the raw
   order. Fix: one shared transcript-event stage that every consumer reads, then
   one canonical serde event (`Record` = event + framing; `HubEvent` and
-  `event_json` embed it). Goes in plan 24 Slices 1–2; the fold stays separate
-  (its decline still holds).
+  `event_json` embed it). Goes in plan 24 Slice 2; the fold stays separate (its
+  decline still holds).
 - **Back-compat paths that break "no migration before 1.0".** `SessionState`'s
   hand-written `Deserialize` folding v1 sessions plus `provider_unset` and its
   TUI handling (`adopt_state`); the embedded-transcript fallback in
@@ -350,7 +350,8 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `resolve_transcript_path`, `inspect_transcript_retention`;
   `PersistedSubagentRun` keys runs by `transcript_dir: PathBuf` plus stem; four
   parallel event stores (`AgentEntry.events`, the `.jsonl`, the hub client
-  replay, the hub server ring). Plan 24 Slice 1 audit and Slice 2.
+  replay, the hub server ring). Audited in
+  [transcript-core.md](transcript-core.md#behaviour-inventory); plan 24 Slice 2.
 
 ## Priority order — decided 2026-12-20
 
@@ -552,6 +553,11 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
+- **Shared transcript core (plan 24): crate boundary, WASM path and CSP, the hub
+  wire's transcript shape (plan 21 decision 8), the hub `--state-dir` layout and
+  machine-bound paths, persisted record time, activity-section contents.** Six
+  calls before the core is extracted. _Behaviour decisions waiting on the
+  owner._
 - **Read OpenCode Go's usage route** (the 2026-12-21 Go decision assumed none).
   _Behaviour decisions waiting on the owner._
 - **Attachments on every message route** (plan 26). _Behaviour decisions waiting
@@ -1086,6 +1092,94 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `InProcess`'s mailbox map duplicates the registry's entry list that `Router`
   already routes over.
 
+- **Transcript core: a new published crate? — raised 2026-12-21
+  ([plan 24](plan/24-transcript-core.md)).** `hrdr-agent` cannot build for
+  `wasm32-unknown-unknown` (`mio` through `tokio` `full`, `getrandom` through
+  `rand`), while verbatim copies of `transcript.rs`, `Record` and the TUI
+  grouping rules build for it with `serde`, `serde_json` and `jiff` only
+  ([transcript-core.md](transcript-core.md#compiling-for-the-browser)). Options:
+  (a) a new workspace crate (say `hrdr-transcript`) with only pure dependencies,
+  published with the workspace's version like the others, `hrdr-agent` and
+  `hrdr-app` re-exporting what they export today; (b) a feature-gated module in
+  `hrdr-agent`, which means making `tokio`, `reqwest`, `rand`, `snow` and the
+  rest optional across the crate. Trade-off: (a) adds a crate to publish and a
+  public API to keep; (b) adds a feature matrix to a large crate and CI.
+  Recommended: (a).
+- **Transcript core in the hub PWA: WASM, which bridge, or none? — raised
+  2026-12-21 ([plan 24](plan/24-transcript-core.md)).** Any WASM needs
+  `'wasm-unsafe-eval'` in the PWA's `script-src`, `application/wasm` serving and
+  an artifact policy (pinned rustc, path remapping, Rust in the `pwa` job); the
+  evidence is in [transcript-core.md](transcript-core.md#measurements). Options:
+  (a) a hand-written raw ABI — no new crate, a few dozen lines of loader JS, but
+  `unsafe` at the pointer/length boundary; (b) `wasm-bindgen` — direct
+  dependencies on `wasm-bindgen` and through it `cfg-if`, `rustversion`,
+  `wasm-bindgen-macro`, `wasm-bindgen-macro-support`, `wasm-bindgen-shared`,
+  `bumpalo` and `unicode-ident` (all already in `Cargo.lock` for other crates'
+  wasm targets), plus a CLI pinned to the crate's exact version in CI; (c) no
+  WASM, the hub projecting a view natively — no CSP change, but a hub-side
+  projection and no offline fold. (a) and (b) measured alike in size and speed.
+  Recommended: (a) with a checked-in, pinned-toolchain artifact.
+- **What the hub's wire carries for transcripts — raised 2026-12-21
+  ([plan 24](plan/24-transcript-core.md); this is plan 21's open decision 8,
+  "SSE wire shape in protocol v4").** Plan 21 lists (a) canonical entry upserts,
+  (b) semantic deltas plus a client reducer, (c) a hybrid; its Slices 3 and 7
+  still describe per-field chunking and persisting canonical entries. The shared
+  core needs the wire, history pages, backfill and the offline cache to carry
+  the canonical transcript records (the `.jsonl` lines), folded by the core
+  wherever a renderer runs: that is (b) with the Rust core as the only reducer,
+  and it rules out (a), whose entries would be a second, pre-folded format the
+  hub stores and the TUI never writes
+  ([transcript-core.md](transcript-core.md#decisions)). Trade-off: (b) keeps one
+  format and one reducer but needs WASM (or a projection) in every client and
+  makes a client fold history before showing it; (a) lets a thin client render
+  directly but puts transcript semantics in the hub. Recommended: (b) as
+  canonical records, with large tool payloads split into continuation records
+  rather than truncated per field.
+- **Hub `--state-dir` layout and machine-bound paths — raised 2026-12-21
+  ([plan 24](plan/24-transcript-core.md)).** The hub has to write the TUI's
+  session tree ([sessions.md](sessions.md#on-disk-layout)), but the same cwd on
+  two machines gives the same `cwd_slug`, session ids are unique only per
+  machine, `sessions_dir()` takes no root, and `PersistedSubagentRun` stores
+  `transcript_dir` and `cwd` as absolute paths on the writing machine. Layout
+  options: (a) `<state-dir>/nodes/<node-fingerprint>/sessions/…` (the TUI tree
+  per node) with hub-only state under `<state-dir>/hub/`; (b) one shared tree
+  with a node component in the slug or the id, which changes the file names the
+  TUI writes. Path options: (1) store sub-agent run locations relative to the
+  session directory (a format change, no migration before 1.0); (2) keep
+  absolute paths and have the hub rewrite them on ingest. Trade-off: (a) and (1)
+  keep files byte-compatible across machines at the cost of a root parameter
+  through `session.rs`; (b) and (2) touch less code but make hub copies differ
+  from TUI files. Recommended: (a) and (1).
+- **Persist a sequence number and a time on every transcript record? — raised
+  2026-12-21 ([plan 24](plan/24-transcript-core.md)).** Records carry no entry
+  ids and no per-event time (only `Start`/`Error`/`End` have `ts`), so restored
+  thoughts settle as `Thought for 0s` and live, reloaded and hub views cannot
+  share entry keys without byte offsets. The core also must not read a clock: in
+  a browser jiff's `Timestamp::now()` traps
+  ([transcript-core.md](transcript-core.md#the-clock-is-an-input)). Options: (a)
+  stamp each canonical event with a per-agent sequence and unix milliseconds
+  where it is produced, persist both on every line (the first event's when
+  deltas coalesce), key entries by (agent, opening sequence) and compute
+  thinking time from event times — reverses the recorded rule that `took_ms` is
+  display-only ([architecture.md](architecture.md#the-transcript-model)), and
+  older files without them show no thinking time (no migration before 1.0); (b)
+  keep records as they are and inject the fold-time clock only — restored
+  thinking time stays unknown and stable keys need another scheme. Recommended:
+  (a).
+- **What an activity section holds and counts — raised 2026-12-21
+  ([plan 24](plan/24-transcript-core.md)).** Today a non-empty thought ends a
+  tool group, `edit`/`replace` never join one, and the summary counts calls per
+  tool (`tool_group_summary` in `crates/hrdr-tui/src/ui.rs`); the queued
+  follow-up asks for thoughts and calls in one section with "read N files,
+  edited N files". Decide: (1) whether `edit`/`replace` join the section (folded
+  behind the summary) or keep breaking it and rendering in full; (2) whether
+  file counts are distinct paths or calls. Trade-off: folding `edit`/`replace`
+  makes a section one line but hides the diffs that are the point of those calls
+  (the reason they are always full today); distinct paths read as the follow-up
+  asks but need a path extractor per tool (and none for MCP tools), while call
+  counts need nothing new. Recommended: keep `edit`/`replace` breaking the
+  section and rendering in full, and count distinct paths for the built-in file
+  tools, calls for everything else.
 - **Attachments on every message route: carry them or refuse uniformly? — raised
   2026-12-21 ([plan 26](plan/26-messaging-router.md)).** Cross-session sends
   already carry verified binary attachments over both local IPC and the network

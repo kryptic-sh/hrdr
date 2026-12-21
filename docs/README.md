@@ -57,6 +57,9 @@ below when it is added; `plan/` holds one file per phase, listed in
   know-how and stated coverage gaps.
 - [tools.md](tools.md): tool interface shapes, tool behaviour decisions and
   declined tool designs.
+- [transcript-core.md](transcript-core.md): which transcript behaviour lives
+  where, the shared core's shape, and the WebAssembly, CSP and artifact
+  measurements behind it.
 - [tui.md](tui.md): TUI behaviour by design, vim hosting, and terminal-specific
   diagnoses.
 - [usage.md](usage.md): where usage, cost and quota figures come from, what each

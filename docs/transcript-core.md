@@ -1,0 +1,361 @@
+# Transcript core
+
+The shared transcript core: which transcript behaviour lives where today, what
+moves into one pure-Rust core used natively by the TUI and as WebAssembly by the
+hub PWA (and later desktop and mobile hub renderers), and the measurements and
+decisions behind its shape. The durable file contract it has to keep is in
+[sessions.md](sessions.md#on-disk-layout).
+
+Everything here was read on the tree or measured on 2026-12-21. The measurements
+were taken on scratch copies of the code, not on a product build.
+
+## Behaviour inventory
+
+"Core" means pure data and rules: no I/O, no clock, no terminal, no DOM.
+"Storage" means the native storage backend (the JSONL files today). "Bespoke"
+stays with each renderer. "Hub-only" is network-stack state.
+
+### `crates/hrdr-agent/src/transcript.rs`
+
+- **Core:** `Entry` and `EntryKind` (every variant, and the
+  `{"kind","data","time"}` serde shape); `apply_event` and `TranscriptMutation`
+  (text and reasoning coalescing onto the open tail entry, empty deltas opening
+  nothing, any non-reasoning event closing an open thought,
+  `ToolOutput`/`ToolEnd` landing on the newest open call with that id through
+  `open_tool`, unknown ids ignored, `Notice`/`PeerDelivered` as `System`,
+  `PeerRelayed` as a `[peer DM a → b]` notice, `Steered` as `User`,
+  `Usage`/`Quota`/`History`/`TurnDone`/`TodoUpdated` folding to nothing);
+  `finish_open_reasoning(_at)` (thinking time); `settle_restored_entries`,
+  `settle_restored_entries_with_reason`, `settle_interrupted_entries` and
+  `settle_open_entries`; the queries `message_text`, `find_hits` and
+  `transcript_to_text`; tool classification `tool_display`, `ToolDisplay`,
+  `ToolBody`, `extract_shell_command`, `arg_details`, `detail_value` and
+  `read_args_summary`.
+- **Changes on the way in:** the reducer reads the wall clock
+  (`Timestamp::now()` in `Entry::now`, `apply_event`'s `ToolStart` arm and
+  `finish_open_reasoning_at`), which panics in a browser (see
+  [the clock](#the-clock-is-an-input)); `tool_display` formats paths through
+  `hrdr_tools::display_path`, which picks separators by `cfg!(windows)`, the
+  platform of the process doing the rendering, where it has to be the platform
+  of the machine the agent ran on.
+- **Replaced:** `EntryId` (a process-global `AtomicU64`, never persisted) by a
+  stable key; see [identity](#stable-identity-and-time).
+- **Bespoke:** `content_hash`, `kind_hash`, `refresh_hash` and
+  `fold_content_hash`, which are the TUI's render-cache keys (a `DefaultHasher`
+  over content, process-local).
+- **Dead:** `TRANSCRIPT_TOOL_BODY_MAX` has no user in the tree.
+
+### `crates/hrdr-agent/src/transcript_log.rs`
+
+- **Core:** `Record`, `EndStatus`, `TranscriptCost` (minus `apply_to`, which
+  reaches into `AgentUsage`), `Record::from_event`, `Record::as_event`,
+  `Record::timestamp`, the coalescing rule `merge`/`delta_len` (which deltas
+  fold to the same transcript as their concatenation), and the parse-skip-fold
+  loop `fold_lines`.
+- **Storage:** `TranscriptLog` (exclusive `create`, resuming `append`, the
+  `COALESCE_BYTES`/`COALESCE_AGE` buffer, `append_line`'s whole-line-or-rollback
+  write, the `torn` flag, flush on `Drop`), `append_all`, `ends_mid_line`, the
+  `.zst` paths and `decompress_zst_to_path`, `inspect_transcript_retention`,
+  `text_lines`, `read_transcript_tail`, `visit_lines_rev`, `last_cost_before`,
+  `read_transcript_prefix`, `read_transcript(_with_cost)`.
+- **Leaks to move behind the storage interface:** the byte offset in
+  `TailTranscriptLoad.prefix_end_offset` and `BackfillSpec`, and the tail budget
+  counted in turns (`DEFAULT_TAIL_RESUME_TURNS`) where the hub needs a size
+  budget.
+
+### Elsewhere in `hrdr-agent`
+
+- **Core:** the aside ordering in `log_event_on_entry` and
+  `close_reasoning_stream` (`registry.rs`): a `Notice` or `PeerRelayed` that
+  lands mid-thought is held and written before the event that closes the
+  thought, so the thought is not split. Only the registry log and the `.jsonl`
+  see that order today; the hub forwarding gets the raw order. The delegation
+  rule in `apply_replayed` (`pane.rs`): a `task` call's streamed output is not
+  shown in the parent and its result reads `↳ delegated to <label>`.
+- **Storage:** `session.rs` (snapshot schema, `persisted_messages`, locks,
+  `load_path_tail_first`, `fork`, `list_sessions`, retention and the sub-agent
+  sweep) and `attachment_store.rs`. The schema types hold `hrdr-llm` messages,
+  so they cannot join a browser build; the browser never needs them.
+- **Bespoke (TUI view window):** `Pane::prune_transcript`, `prepend_transcript`,
+  `replace_transcript`.
+
+### `crates/hrdr-tui`
+
+- **Core:** the grouping and summary rules in `ui.rs` — `is_always_full_tool`,
+  `is_groupable_tool`, `group_absorbs`, `tool_group_end`, `tool_group_head`,
+  `tool_action`, `plural`, `tool_group_summary` and `human_duration` — and the
+  count of empty assistant turns a group absorbs (message numbering for
+  `/find`). Today a non-empty thought ends a tool group and `edit`/`replace`
+  never join one.
+- **Bespoke:** `thinking_summary_lines` (marks, colours, wrapping, and the live
+  "Thinking for Ns" elapsed it computes from the wall clock),
+  `tool_group_summary_block`, `tool_call_block`, `entry_block_kind`,
+  `lighten_block_bg`, the assembly walk, the expansion state
+  (`active_tool_group_is_open`, `tool_groups`, `thinking_open`, `/verbose`,
+  `/thinking`), `App::prune_scrollback` (which keeps the leading
+  `Header`/`Notice` intro), and every `App::push_entry` chrome entry.
+- **Replaced:** `App::forward_agent_event_to_hub` (`app/hub.rs`), which drops
+  `Steered`, `PeerDelivered`, `PeerRelayed`, `TodoUpdated`, `TurnDone` and most
+  `Usage` fields.
+
+### Hub PWA (`crates/hrdr-agent/web/hub/src`)
+
+- **Core (today a second implementation):** `renderHubEvent` and
+  `getOrCreateToolCard` in `App.svelte` — `activeAssistantId` and
+  `activeReasoningId` play the reducer's open-tail role, `toolItemByKey` its
+  `open_tool`.
+- **Drift from the Rust reducer, found in the read:** output or an end for an
+  unknown tool id creates a new card (Rust ignores it); a card keeps streamed
+  output and the final result side by side (Rust replaces the result); thoughts
+  carry no timing; a `notice` that lands mid-thought splits it; nothing groups;
+  a user turn appears only when this PWA sends it (`sendPrompt` adds a `user`
+  item locally), because `HubEvent::UserMessage` is produced only in tests and
+  `renderHubEvent` has no `user_message` case, so turns typed in the TUI or
+  another client never show.
+- **Bespoke:** `TranscriptItem.svelte` and `TranscriptRow.svelte`, Markdown
+  (`markdown.js`, `MarkdownText.svelte`), windowing and retention (`window.js`,
+  `trimTranscript`, `MAX_RETAINED_ITEMS`), scroll anchoring, the
+  `transcript-notice` item, turn dividers, usage pills, status and ask cards.
+- **Transport, not transcript:** `stream-core.js` (`applyStreamEnvelope` epoch
+  and sequence dedupe, `applyStreamControl`, retry, auth), `presentation.js`.
+
+### Hub server and client (`crates/hrdr-agent/src/hub`)
+
+- **Uses core rules under another name:** the replay ring's delta-run folding
+  (`continues_delta`, `fold_delta_run`, `HubSessionRecord::push_event`) is the
+  same "consecutive deltas fold to their concatenation" rule as `merge`.
+- **Leaks to remove:** `HubEvent` as a second transcript schema;
+  `bound_hub_event`'s per-field truncation, so hub history differs from the
+  transcript; `HubServerState::record_event` injecting a `HubEvent::Notice` for
+  missing events beside the `Gap` control frame; the ring standing in for
+  history.
+- **Hub-only:** stream epochs and cursors, producer cursors, child records
+  (`derive_child_hub_session_id`, `child_label`, `children`), connection and
+  registration state.
+
+The hub keeps no durable store today: nothing in `crates/hrdr-agent/src/hub`
+writes a file, and `hrdr hub` has no `--state-dir`.
+
+## Measurements
+
+A scratch crate held verbatim copies of `transcript.rs`, `Record` with its
+`merge`/`fold_lines`, and the TUI grouping functions, with a stand-in
+`AgentEvent` that keeps the transcript-bearing variants. Toolchain: rustc
+1.100.1, `wasm32-unknown-unknown`, wasm-bindgen CLI 0.2.126, Node 24.8.0.
+
+### Compiling for the browser
+
+- **`hrdr-agent` does not build for `wasm32-unknown-unknown`.**
+  `cargo check -p hrdr-agent --target wasm32-unknown-unknown --keep-going` fails
+  in `mio` (tokio's `net`, via the workspace's `tokio` `full`) and in
+  `getrandom` (needs its `wasm_js` feature, via `rand`); everything above them
+  never gets checked. Feature-gating the transcript out of `hrdr-agent` would
+  mean making `tokio`, `reqwest`, `rand`, `snow` and the rest optional across
+  the crate.
+- **The candidate core does.** The copies above build for the target with only
+  `serde`, `serde_json` and `jiff`, unchanged except for the two redirected
+  paths.
+
+### The clock is an input
+
+The verbatim reducer compiles for the browser and traps when it runs: folding
+any record ends in `RuntimeError: unreachable`, because jiff's
+`Timestamp::now()` panics on `wasm32-unknown-unknown` unless its `js` feature is
+on (jiff 1.1.1 `src/now.rs`). Turning `js` on pulls `wasm-bindgen` and `js-sys`
+and grew the module from 133,634 to 287,906 bytes (`opt-level = "s"`). Passing
+the time in from the host instead costs nothing and makes the reducer
+deterministic. **Decided:** the core never reads a clock; every event carries
+its time, and only a renderer reads the wall clock (to tick a live "Thinking for
+Ns").
+
+### Size
+
+Release builds with `lto = true`, `codegen-units = 1`, `panic = "abort"`,
+`strip = true`; bytes, then `gzip -9`. jiff with or without default features
+made no material difference (raw ABI, `z`: 135,258 vs 134,923).
+
+| Variant                                        | `opt-level` 3     | `s`              | `z`              |
+| ---------------------------------------------- | ----------------- | ---------------- | ---------------- |
+| Raw ABI, JSON boundary, clock injected         | 195,037 / 63,186  | 145,615 / 47,589 | 134,923 / 47,697 |
+| Raw ABI, binary boundary (no JSON at the edge) | 35,535 / 12,996   | 29,787 / 12,196  | 29,997 / 12,405  |
+| wasm-bindgen, JSON strings, jiff `js` clock    | 417,301 / 117,424 | 287,906 / 92,648 | 272,160 / 90,850 |
+| wasm-bindgen, JSON strings, clock injected     | —                 | 133,634 / 45,589 | —                |
+
+wasm-bindgen's generated JS glue was 7,873 bytes (2,292 gzipped) with the jiff
+clock and 6,850 (1,991) without; it contains no `eval` or `new Function`. The
+raw ABI needs a hand-written loader of a few dozen lines. With the clock
+injected, wasm-bindgen itself adds nothing measurable to the module; the JSON
+boundary costs roughly 100 KB, and it is the format the records are already in.
+`wasm-opt` was not available, so none of these figures is post-`wasm-opt`.
+
+### Boundary cost
+
+Node 24.8.0, under the gatr perf lock (load average 6.5 before the drain).
+Fixtures of synthetic turns (a user turn, two reasoning lines, four tool calls
+with output, a reply):
+
+| Records | JSONL bytes | Snapshot, raw ABI | Snapshot, wasm-bindgen | View JSON bytes | Incremental, raw ABI     | Patch bytes |
+| ------- | ----------- | ----------------- | ---------------------- | --------------- | ------------------------ | ----------- |
+| 160     | 70,139      | 0.32 ms           | 0.41 ms                | 53,591          | 5.7 µs/record (0.91 ms)  | 98,308      |
+| 1,600   | 702,749     | 2.24 ms           | 2.50 ms                | 536,523         | 3.6 µs/record (5.80 ms)  | 986,180     |
+| 8,000   | 3,520,349   | 8.51 ms           | 11.22 ms               | 2,686,437       | 2.5 µs/record (20.21 ms) | 4,945,093   |
+
+"Snapshot" folds the whole log and returns the whole view; "incremental" folds
+one record into held state and returns the entries from the earliest changed
+index. Both are fast enough for live streaming. The incremental patches outweigh
+the snapshot because a delta re-sends the whole entry it grew, which is
+quadratic over a long streamed reply; the incremental boundary should send
+append operations for text, reasoning and tool output, not whole entries.
+
+### Reproducible artifact
+
+Two builds in two directories on one machine gave byte-identical `.wasm` and
+wasm-bindgen output. The raw-ABI module still embeds 12 absolute paths (panic
+locations): the user's Cargo registry, the rustup toolchain source and
+`/rustc/<commit>/`. A different `$HOME` or CI runner would therefore produce
+different bytes. `--remap-path-prefix` removed the home paths; the
+`/rustc/<commit>` paths remain, so the bytes also depend on the exact rustc. CI
+installs a floating stable toolchain (`kryptic-sh/actions/rust-setup`), and the
+`pwa` job installs no Rust at all. A checked-in artifact with a freshness check
+therefore needs a pinned rustc for the WASM build, path remapping for
+`$CARGO_HOME` and the toolchain sysroot, and Rust in the job that checks it.
+
+### Browser: CSP and MIME
+
+Headless Chromium 161.0.8219.4 (Playwright 1.66.1), serving a module under the
+hub's own `HUB_PWA_CSP` and then with `'wasm-unsafe-eval'` added to
+`script-src`:
+
+- Under the current policy, `WebAssembly.instantiate`, `WebAssembly.compile` and
+  `instantiateStreaming` all fail with
+  `CompileError: … violates the following Content Security policy directive because 'unsafe-eval' is not an allowed source of script … "script-src 'self'"`.
+  **Any WASM in the PWA needs a CSP change.**
+- With `script-src 'self' 'wasm-unsafe-eval'` all three succeed.
+  `'wasm-unsafe-eval'` allows WebAssembly compilation only, not JavaScript
+  `eval` (MDN, `Content-Security-Policy: script-src`, "Unsafe WebAssembly
+  execution"). Browser support from MDN browser-compat-data: Chrome and Edge 97,
+  Firefox 102, Safari 16, mobile versions the same.
+- `instantiateStreaming` refuses a response that is not `application/wasm`
+  (`TypeError: … Incorrect response MIME type. Expected 'application/wasm'.`,
+  matching MDN's `WebAssembly.instantiateStreaming()` "Exceptions").
+  `pwa_asset_content_type` in `crates/hrdr-agent/build.rs` maps unknown
+  extensions to `application/octet-stream`, and `scripts/serve-dist.mjs` has no
+  `.wasm` entry either; both need `application/wasm`.
+
+### Embedding and offline
+
+Read, not exercised: `build.rs` embeds every file under `web/hub/dist/assets/`
+and `scripts/build.mjs` precaches every `dist/assets/*` path in the service
+worker's `SHELL_PATHS`, so a hashed `.wasm` placed there is embedded, served and
+precached with no new mechanism; a new artifact needs a bump of
+`SERVICE_WORKER_CACHE_NAME` only if the shell's caching rules change. Whether
+Vite emits a `.wasm` referenced through `new URL(…, import.meta.url)` under a
+deterministic hashed name was not tried.
+
+## Decisions
+
+Settled by the evidence above; the owner's calls are in
+[backlog.md](backlog.md#behaviour-decisions-waiting-on-the-owner).
+
+- **No clock in the core** ([above](#the-clock-is-an-input)).
+- **The boundary carries JSON.** The durable records are JSON lines already; a
+  binary edge format would be a second serialization of the same records to keep
+  in step, for a smaller module (about 30 KB against 135 KB) and no speed the
+  measurements show is needed. This holds if the PWA runs the core as WASM (an
+  owner call, backlog).
+- **Incremental across the boundary, snapshots for cold loads.** Live events go
+  in one at a time and come back as patches (append operations for streamed
+  text); a history page or an offline cache is folded in one call. This holds if
+  the PWA runs the core as WASM and the hub's wire carries canonical records
+  (both owner calls, backlog).
+- **Path style is data.** `tool_display` takes the agent machine's path style as
+  an argument instead of reading `cfg!(windows)`.
+
+Depends on owner calls: **what the wire carries.** This design needs the hub to
+carry the canonical records themselves (the same lines the `.jsonl` holds) on
+the live stream, in history pages, in backfill and in the PWA's offline cache,
+with the core folding them wherever a renderer runs, so the hub keeps no
+projection or second reducer. That is closest to the "semantic deltas plus a
+reducer" option of the hub's open SSE wire-shape decision, with the core as the
+one reducer, and it rules out persisting or sending pre-folded entries. It also
+assumes the PWA runs the core as WebAssembly; without WASM the hub would have to
+project a view. Both are in the backlog's wire-shape and WASM questions.
+
+## Stable identity and time
+
+Proposed for the extraction (not built): every canonical event gets a per-agent
+sequence number and a unix-millisecond time where it is produced, before it
+reaches the log, the hub or a pane; each record line keeps the sequence and time
+of its first event when deltas coalesce. An entry's key is (agent, sequence of
+the event that opened it), so live, reloaded, backfilled and cached views agree
+on keys without byte offsets; thinking time is the next event's time minus the
+thought's first, computed the same way live and restored. Byte offsets stay
+inside the JSONL backend as its cursor. Persisting the time reverses the earlier
+rule that `took_ms` is display-only
+([architecture.md](architecture.md#the-transcript-model)), which is why it is an
+owner call.
+
+## Proposed API
+
+```rust
+// crate hrdr-transcript: serde + serde_json only; builds natively and for wasm32.
+pub struct Event { pub seq: u64, pub at_ms: i64, pub body: EventBody }
+pub enum EventBody { Reasoning(String), Text(String), ToolStart { .. }, ToolOutput { .. },
+    ToolEnd { .. }, Notice(String), PeerDelivered { .. }, PeerRelayed { .. }, Steered(String) }
+pub enum Record { Start { .. }, Event(Event), Error { .. }, End { .. }, Cost(TranscriptCost) }
+
+pub struct Transcript { /* entries, open-tail state, held asides */ }
+impl Transcript {
+    pub fn apply(&mut self, ev: &Event) -> Patch;        // live
+    pub fn fold(records: impl Iterator<Item = Record>) -> Self; // cold load
+    pub fn view(&self, opts: &ViewOptions) -> View;     // groups + summaries
+}
+pub struct ViewOptions { pub path_style: PathStyle }
+pub struct View { pub items: Vec<ViewItem> }            // Entry | Group { key, members, summary }
+pub struct GroupSummary { pub thought_ms: Option<u64>, pub calls: Vec<(String, usize)>,
+    pub files_read: usize, pub files_edited: usize, pub running: bool, pub all_ok: bool,
+    pub text: String }
+
+pub trait TranscriptStore {                              // native backends only
+    type Cursor;
+    fn append(&mut self, rec: &Record) -> io::Result<()>;
+    fn read_range(&self, from: Option<Self::Cursor>, budget_bytes: usize)
+        -> io::Result<(Vec<Record>, Option<Self::Cursor>)>;
+    fn read_tail(&self, budget_bytes: usize) -> io::Result<(Vec<Record>, Option<Self::Cursor>)>;
+}
+```
+
+What waits on which owner call: `Event { seq, at_ms }`, `Record::Event` and
+`GroupSummary.thought_ms` on persisting a sequence and time per record;
+`GroupSummary`'s file counts and section membership on the activity-section
+call; the crate name and its publishing on the crate-boundary call; the WASM
+bridge below on the WASM call; feeding `Transcript::apply` from hub frames on
+the wire-shape call. `TranscriptStore` as sketched is synchronous only and
+covers one log; it still lacks session listing, session metadata (name, cost,
+timestamps), sub-agent run records and retention (compression, purge), all of
+which a database backend would do differently.
+
+The WASM bridge is a thin crate over `Transcript`: create, `apply` (JSON event
+in, JSON patch out), `fold` (JSONL in, JSON view out), `view`, free. A future
+desktop or mobile shell either links the crate natively or loads the same
+module; nothing in the contract names Svelte or the DOM.
+
+## Hub state directory
+
+One option for the owner's state-directory call (backlog), not decided:
+`--state-dir` holds the same tree as a local data dir, partitioned by node, plus
+hub-only state kept apart:
+
+```text
+<state-dir>/nodes/<node-fingerprint>/sessions/<cwd-slug>/<id>.json
+                                                         <id>.jsonl
+                                                         subagents/<id>/<NNN-label>.jsonl
+<state-dir>/hub/…   # epochs, cursors, child records, retention bookkeeping
+```
+
+The node partition is needed because the same cwd on two machines produces the
+same `cwd_slug`, and session ids are unique only per machine. Two parts of the
+current schema do not survive the move between machines:
+`PersistedSubagentRun.transcript_dir` and `cwd` are absolute paths on the
+writer, and `sessions_dir()` takes no root. The hub is the only writer under its
+state directory, so the TUI and the hub never append to the same file.

@@ -1029,6 +1029,13 @@ trade-off so the owner can answer without re-deriving the research.
    whether session-list/state updates ride a hub-wide SSE stream or separate
    lists stream, and how online/offline transitions are signalled to open
    streams. Trade-off: consistency and bandwidth vs protocol/reducer simplicity.
+   The transcript-shape half is now asked in the backlog ("What the hub's wire
+   carries for transcripts", under Behaviour decisions waiting on the owner):
+   the shared transcript core ([plan 24](24-transcript-core.md)) needs (b) with
+   the Rust core (compiled to WASM, or a hub-side projection under the no-WASM
+   option) as the one reducer and canonical transcript records as the frames,
+   which would also replace the per-field chunking and persisted canonical
+   entries described in Slices 3 and 7.
 9. **Browser E2E testing dependency (Slice 1/17) — resolved 2026-12-20.** Owner
    approved Playwright: `@playwright/test` 1.66.1 headless Chromium is installed
    in the `pwa` CI job and drives the real built Svelte app in
