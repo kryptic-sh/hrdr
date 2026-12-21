@@ -913,12 +913,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `<name> (fork)` but copies `named_by_user`, so `rename_session` refuses to
   rename it; clear the pin on the fork.
 
-- **`write` and `replace` keep a file's dominant line ending** (owner,
-  2026-12-21; [tools.md](tools.md#line-endings)). A `\n` in a `replace` pattern
-  matches CRLF; both tools write an existing file in its dominant ending, the
-  way `edit` does (`is_crlf_dominant` in `edit.rs`); a new file is written as
-  given.
-
 - **Owner-only DACL on Windows credential and session files** (owner,
   2026-12-21; [security.md](security.md#hardening-notes)). Build the DACL in
   `hrdr-llm` through `windows-sys` (a new dependency of that crate) for the

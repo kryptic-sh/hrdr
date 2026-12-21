@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -6,6 +8,7 @@ use serde_json::json;
 use crate::{Tool, ToolContext};
 
 use super::MAX_LINE;
+use super::edit::{is_crlf_dominant, lf_to_crlf};
 
 // ---- write ----
 
@@ -98,8 +101,16 @@ impl Tool for WriteTool {
             String::new()
         };
         super::ensure_parent_dir(&path, ctx.unix_style_paths).await?;
-        let bytes = a.content.len();
-        let fc = super::mutation::apply_file_change(ctx, &path, "write", &a.content).await?;
+        // `read` strips `\r`, so content copied from it carries bare `\n`s.
+        // Write an existing CRLF-dominant file in its dominant ending; a new
+        // file is written exactly as given.
+        let content: Cow<str> = if existed && is_crlf_dominant(&old) {
+            Cow::Owned(lf_to_crlf(&a.content))
+        } else {
+            Cow::Borrowed(&a.content)
+        };
+        let bytes = content.len();
+        let fc = super::mutation::apply_file_change(ctx, &path, "write", content.as_ref()).await?;
         ctx.mark_read(&path); // the model authored (or just saw) this content
         let warn = fc.formatted_notes();
         let label = crate::display_path(&path, ctx.unix_style_paths);
@@ -388,5 +399,107 @@ mod tests {
             .await
             .expect("an unconfined context writes anywhere");
         assert!(target.exists());
+    }
+
+    /// `read` strips `\r` (via `str::lines()`), so a model rewriting a CRLF file
+    /// copies its content with bare `\n`s. `write` must restore the existing
+    /// file's dominant ending instead of turning every line into a diff.
+    #[tokio::test]
+    async fn write_of_lf_content_over_an_existing_crlf_file_keeps_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crlf.txt");
+        std::fs::write(&path, "line1\r\nline2\r\nline3\r\n").unwrap();
+        let c = ToolContext::new(dir.path());
+        c.mark_read(&path);
+
+        WriteTool
+            .execute(
+                json!({
+                    "path": path.to_str().unwrap(),
+                    "content": "line1\nreplaced2\nline3\n",
+                }),
+                &c,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "line1\r\nreplaced2\r\nline3\r\n",
+            "an existing CRLF file keeps CRLF endings"
+        );
+    }
+
+    /// A file that does not exist yet is written exactly as given — no ending
+    /// is inferred or normalised.
+    #[tokio::test]
+    async fn write_of_a_new_file_keeps_the_content_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ToolContext::new(dir.path());
+
+        for (name, content) in [("lf.txt", "one\ntwo\n"), ("crlf.txt", "one\r\ntwo\r\n")] {
+            let path = dir.path().join(name);
+            WriteTool
+                .execute(
+                    json!({"path": path.to_str().unwrap(), "content": content}),
+                    &c,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                content,
+                "a new file is written exactly as given"
+            );
+        }
+    }
+
+    /// An LF file stays LF through `write` — no CRLF is ever introduced.
+    #[tokio::test]
+    async fn write_leaves_an_lf_file_lf() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        ctx.mark_read(&path);
+
+        WriteTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "content": "again\nagain\n"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(on_disk, "again\nagain\n", "LF stays LF through write");
+        assert!(!on_disk.contains('\r'), "no CR byte: {on_disk:?}");
+    }
+
+    /// A `write` whose content already carries CRLF over an existing CRLF file
+    /// keeps those endings byte for byte — no `\r\r\n` is ever produced.
+    #[tokio::test]
+    async fn write_of_crlf_content_over_a_crlf_file_does_not_double_cr() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crlf.txt");
+        std::fs::write(&path, "line1\r\nline2\r\n").unwrap();
+        let c = ToolContext::new(dir.path());
+        c.mark_read(&path);
+
+        WriteTool
+            .execute(
+                json!({
+                    "path": path.to_str().unwrap(),
+                    "content": "line1\r\nline2\r\n",
+                }),
+                &c,
+            )
+            .await
+            .unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            on_disk, "line1\r\nline2\r\n",
+            "CRLF content stays as written"
+        );
+        assert!(!on_disk.contains("\r\r\n"), "no doubled CR: {on_disk:?}");
     }
 }

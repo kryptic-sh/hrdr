@@ -10,6 +10,8 @@
 //! and returns a unified diff per file so the change is visible in the
 //! transcript. `dry_run: true` reports what *would* change without writing.
 
+use std::borrow::Cow;
+
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -17,7 +19,7 @@ use serde_json::json;
 
 use crate::{Tool, ToolContext};
 
-use super::edit::MAX_EDIT_OUTPUT_BYTES;
+use super::edit::{MAX_EDIT_OUTPUT_BYTES, is_crlf_dominant, lf_to_crlf};
 use super::mutation::apply_file_change;
 use super::write::unified_diff;
 
@@ -168,56 +170,66 @@ impl Tool for ReplaceTool {
             let Ok(before) = tokio::fs::read_to_string(&path).await else {
                 continue; // binary or unreadable: not ours to rewrite
             };
-            let (after, hits) = if a.literal {
-                let hits = re.find_iter(&before).count();
-                if hits == 0 {
+            let crlf = is_crlf_dominant(&before);
+            // Match the raw text first, so a pattern that names `\r` (a literal
+            // `\r\n`, a regex `\r\n`) still matches exactly as written. Only
+            // when raw matching finds nothing do we retry against the LF form
+            // of a CRLF-dominant file: `read` strips `\r`, so a pattern copied
+            // from it carries bare `\n`s.
+            let (input, offsets): (Cow<str>, Option<Vec<usize>>) = if re.is_match(&before) {
+                (Cow::Borrowed(before.as_str()), None)
+            } else if crlf {
+                let lf = before.replace("\r\n", "\n");
+                if !re.is_match(&lf) {
                     continue;
                 }
-                if planned.len() >= MAX_FILES {
-                    bail!(
-                        "more than {MAX_FILES} files match {:?} — narrow the sweep with `glob` \
-                         or `path`",
-                        a.pattern
-                    );
-                }
-                if a.replace.len() > a.pattern.len() {
-                    let projected = before
-                        .len()
-                        .saturating_add(hits.saturating_mul(a.replace.len() - a.pattern.len()));
-                    if projected > MAX_EDIT_OUTPUT_BYTES {
-                        bail!(
-                            "replacing {:?} in {} would produce ~{projected} bytes; narrow \
-                             `pattern` or the sweep",
-                            a.pattern,
-                            super::rel_display(&path, &ctx.cwd, ctx.unix_style_paths)
-                        );
-                    }
-                }
-                (before.replace(&a.pattern, &a.replace), hits)
+                (Cow::Owned(lf), Some(lf_offsets(&before)))
             } else {
-                let (after, hits) =
-                    match bounded_regex_replace(&re, &a.replace, &before, MAX_EDIT_OUTPUT_BYTES) {
-                        Ok(replaced) => replaced,
-                        Err(len) => bail!(
-                            "replacing {:?} in {} would produce ~{len}+ bytes; narrow `pattern` or \
-                         the sweep",
-                            a.pattern,
-                            super::rel_display(&path, &ctx.cwd, ctx.unix_style_paths)
-                        ),
-                    };
-                if hits == 0 {
-                    continue;
-                }
-                if planned.len() >= MAX_FILES {
-                    bail!(
-                        "more than {MAX_FILES} files match {:?} — narrow the sweep with `glob` \
-                         or `path`",
-                        a.pattern
-                    );
-                }
-                (after, hits)
+                continue;
             };
-            if after == before {
+            if planned.len() >= MAX_FILES {
+                bail!(
+                    "more than {MAX_FILES} files match {:?} — narrow the sweep with `glob` \
+                     or `path`",
+                    a.pattern
+                );
+            }
+            // Splice the replacement into the original text so every byte the
+            // match did not cover stays exactly as it was, and apply the size
+            // cap to the bytes that will actually be written (including CRLF
+            // growth).
+            let replaced = if a.literal {
+                literal_replace_spliced(
+                    &re,
+                    &a.replace,
+                    input.as_ref(),
+                    &before,
+                    offsets.as_deref(),
+                    crlf,
+                    MAX_EDIT_OUTPUT_BYTES,
+                )
+            } else {
+                regex_replace_spliced(
+                    &re,
+                    &a.replace,
+                    input.as_ref(),
+                    &before,
+                    offsets.as_deref(),
+                    crlf,
+                    MAX_EDIT_OUTPUT_BYTES,
+                )
+            };
+            let (after, hits) = match replaced {
+                Ok(replaced) => replaced,
+                Err(len) => bail!(
+                    "replacing {:?} in {} would produce ~{len}{} bytes; narrow `pattern` or \
+                     the sweep",
+                    a.pattern,
+                    super::rel_display(&path, &ctx.cwd, ctx.unix_style_paths),
+                    if a.literal { "" } else { "+" }
+                ),
+            };
+            if hits == 0 || after == before {
                 continue;
             }
             total += hits;
@@ -370,60 +382,170 @@ fn collect_files(
     Ok((out, oversized))
 }
 
-/// [`regex::Regex::replace_all`] with an output ceiling, so a template whose
-/// capture references (`$1`, `${name}`, `$0`) expand the matched text can't
-/// drive an unbounded allocation and OOM the process.
+/// Map each byte offset in the LF form of `original` (`\r\n` collapsed to
+/// `\n`) back to its byte offset in `original`, with a final entry mapping
+/// `lf.len()` to `original.len()`. A match that ends just before a `\n` maps to
+/// just before that newline's `\r`, so the `\r\n` pair stays whole.
+fn lf_offsets(original: &str) -> Vec<usize> {
+    let bytes = original.as_bytes();
+    let mut offsets = Vec::with_capacity(bytes.len() + 1);
+    let mut i = 0;
+    while i < bytes.len() {
+        offsets.push(i);
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    offsets.push(bytes.len());
+    offsets
+}
+
+/// Translate a span in `input` into the byte range of `original`: identity
+/// without an offset map, or through `lf_offsets` when the match ran on the
+/// LF form of a CRLF file.
+fn original_span(offsets: Option<&[usize]>, start: usize, end: usize) -> (usize, usize) {
+    match offsets {
+        Some(map) => (map[start], map[end]),
+        None => (start, end),
+    }
+}
+
+/// Splice a verbatim literal replacement into `original` at each match found
+/// in `input`, applying the template's CRLF translation to each inserted copy
+/// and checking `cap` against the bytes actually written.
+fn literal_replace_spliced(
+    re: &regex::Regex,
+    replacement: &str,
+    input: &str,
+    original: &str,
+    offsets: Option<&[usize]>,
+    crlf: bool,
+    cap: usize,
+) -> std::result::Result<(String, usize), usize> {
+    let inserted: Cow<str> = if crlf {
+        Cow::Owned(lf_to_crlf(replacement))
+    } else {
+        Cow::Borrowed(replacement)
+    };
+    let mut count = 0usize;
+    let mut removed = 0usize;
+    for m in re.find_iter(input) {
+        let (os, oe) = original_span(offsets, m.start(), m.end());
+        removed = removed.saturating_add(oe - os);
+        count += 1;
+    }
+    let projected = original
+        .len()
+        .saturating_sub(removed)
+        .saturating_add(count.saturating_mul(inserted.len()));
+    if projected > cap {
+        return Err(projected);
+    }
+    let mut out = String::with_capacity(projected);
+    let mut last_orig = 0usize;
+    for m in re.find_iter(input) {
+        let (os, oe) = original_span(offsets, m.start(), m.end());
+        out.push_str(&original[last_orig..os]);
+        out.push_str(&inserted);
+        last_orig = oe;
+    }
+    out.push_str(&original[last_orig..]);
+    Ok((out, count))
+}
+
+/// Splice a regex replacement into `original` at each match found in `input`,
+/// applying its CRLF translation to each inserted copy and checking `cap`
+/// against the bytes actually written.
 ///
-/// Byte-for-byte identical to `replace_all` for the in-bounds case: matches are
-/// taken non-overlapping and left-to-right, the gap before each match is copied
-/// verbatim, and the template is expanded by the regex crate's own
-/// [`regex::Captures::expand`] — the very `$`-expansion `replace_all` uses. The
-/// only added behaviour is the ceiling: this returns `Err(len)` (a lower bound
-/// on the true output) instead of finishing the allocation once the output
-/// would pass `cap`. On success, the returned count is collected while building
-/// the replacement, so callers do not need a separate match-counting pass.
+/// This is [`regex::Regex::replace_all`] with an output ceiling, so a template
+/// whose capture references (`$1`, `${name}`, `$0`) expand the matched text
+/// can't drive an unbounded allocation and OOM the process.
+///
+/// For an LF file (`offsets` `None`, `crlf` false) it produces the same
+/// replacement as `replace_all`: matches are taken non-overlapping and
+/// left-to-right, the gap before each match is copied verbatim from `original`,
+/// and the template is expanded by the regex crate's own
+/// [`regex::Captures::expand`] — the very `$`-expansion `replace_all` uses.
+/// Splicing into `original` (rather than `input`) is what keeps bytes outside
+/// the match exact — the LF-fallback path matches `input` while writing back
+/// into the CRLF `original`. The only added behaviour is the ceiling: this
+/// returns `Err(len)` — an upper-bound estimate of the output as bytes written
+/// so far, the next gap, and the worst-case expansion of that match (or, after
+/// the loop, the trailing gap) — instead of finishing the allocation once that
+/// estimate would pass `cap`. On success, the returned count is collected while
+/// building the replacement, so callers do not need a separate match-counting
+/// pass.
 ///
 /// The ceiling is checked BEFORE each `expand`, against a per-match upper bound —
 /// the gap plus the template length plus (number of `$` references × this
 /// match's length), since each `$N` reference expands to at most the whole
-/// match. Bounding pre-expansion is what makes a *single* pathological match
-/// safe: a lone `(a+)` over 2 MiB with a template repeating `$1` thousands of
-/// times would expand to gigabytes in one `expand` call, so a post-expand check
-/// would already have allocated it. Here that match is refused before `expand`
-/// runs, so `out` never grows more than one bounded gap past `cap`.
-fn bounded_regex_replace(
+/// match, plus CRLF growth on the template's and capture's newlines. Bounding
+/// pre-expansion is what makes a *single* pathological match safe: a lone
+/// `(a+)` over 2 MiB with a template repeating `$1` thousands of times would
+/// expand to gigabytes in one `expand` call, so a post-expand check would
+/// already have allocated it. Here that match is refused before `expand` runs,
+/// so `out` never grows more than one bounded gap past `cap`.
+fn regex_replace_spliced(
     re: &regex::Regex,
     template: &str,
     input: &str,
+    original: &str,
+    offsets: Option<&[usize]>,
+    crlf: bool,
     cap: usize,
 ) -> std::result::Result<(String, usize), usize> {
     // Conservative count of expansion sites: every `$` could begin a capture
     // reference. `$$` (a literal `$`) is counted too — that only over-estimates,
     // which is safe (it can never let an over-cap expansion through).
     let refs = template.matches('$').count();
-    let mut out = String::new();
-    let mut last_end = 0;
-    let mut matches = 0;
+    let template_newlines = template.matches('\n').count();
+    let mut out = String::with_capacity(original.len());
+    let mut last_orig = 0usize;
+    let mut count = 0usize;
     for caps in re.captures_iter(input) {
-        matches += 1;
+        count += 1;
         let m = caps.get(0).expect("group 0 always participates in a match");
-        let gap = m.start() - last_end;
+        let (os, oe) = original_span(offsets, m.start(), m.end());
         let match_len = m.end() - m.start();
-        // Upper bound on what this iteration appends, computed without expanding.
+        // Upper bound on what this iteration appends, computed without
+        // expanding: each `$` reference expands to at most the whole match, and
+        // each newline in the expansion becomes CRLF when the file is CRLF.
+        let expansion_bound = template
+            .len()
+            .saturating_add(refs.saturating_mul(match_len));
+        let newline_bound = if crlf {
+            template_newlines.saturating_add(refs.saturating_mul(m.as_str().matches('\n').count()))
+        } else {
+            0
+        };
         let projected = out
             .len()
-            .saturating_add(gap)
-            .saturating_add(template.len())
-            .saturating_add(refs.saturating_mul(match_len));
+            .saturating_add(os - last_orig)
+            .saturating_add(expansion_bound)
+            .saturating_add(newline_bound);
         if projected > cap {
             return Err(projected);
         }
-        out.push_str(&input[last_end..m.start()]);
-        caps.expand(template, &mut out);
-        last_end = m.end();
+        out.push_str(&original[last_orig..os]);
+        if crlf {
+            let mut expanded = String::with_capacity(expansion_bound);
+            caps.expand(template, &mut expanded);
+            out.push_str(&lf_to_crlf(&expanded));
+        } else {
+            caps.expand(template, &mut out);
+        }
+        last_orig = oe;
     }
-    out.push_str(&input[last_end..]);
-    Ok((out, matches))
+    let projected = out
+        .len()
+        .saturating_add(original.len().saturating_sub(last_orig));
+    if projected > cap {
+        return Err(projected);
+    }
+    out.push_str(&original[last_orig..]);
+    Ok((out, count))
 }
 
 #[cfg(test)]
@@ -1035,6 +1157,38 @@ mod tests {
         );
     }
 
+    /// The size cap is checked against the bytes actually written, including
+    /// CRLF growth and the untouched original bytes around the match.
+    #[test]
+    fn replace_splicing_caps_count_crlf_growth() {
+        let original = "a\r\n";
+        let lf = "a\n";
+        let offsets = lf_offsets(original);
+        assert_eq!(offsets.len(), lf.len() + 1);
+
+        let re = regex::Regex::new("a").unwrap();
+        let (out, hits) =
+            literal_replace_spliced(&re, "\n", lf, original, Some(&offsets), true, 4).unwrap();
+        assert_eq!(hits, 1);
+        assert_eq!(out, "\r\n\r\n");
+        assert_eq!(
+            literal_replace_spliced(&re, "\n", lf, original, Some(&offsets), true, 3).unwrap_err(),
+            4,
+            "literal cap sees the written CRLF bytes"
+        );
+
+        let re = regex::Regex::new("(a)").unwrap();
+        let (out, hits) =
+            regex_replace_spliced(&re, "$1\n", lf, original, Some(&offsets), true, 5).unwrap();
+        assert_eq!(hits, 1);
+        assert_eq!(out, "a\r\n\r\n");
+        assert_eq!(
+            regex_replace_spliced(&re, "$1\n", lf, original, Some(&offsets), true, 4).unwrap_err(),
+            5,
+            "regex cap sees the written CRLF bytes"
+        );
+    }
+
     /// A regex template that repeats a capture (`$1$1…`) expands each match far
     /// beyond `replace.len()`, so the literal projection would under-count it.
     /// The incremental ceiling must trip on the *real* output size and stop
@@ -1043,14 +1197,15 @@ mod tests {
     /// one match's expansion past the cap — proof the walk aborted mid-stream
     /// instead of allocating the full output.
     #[test]
-    fn bounded_regex_replace_aborts_early_on_capture_expansion() {
+    fn regex_replace_spliced_aborts_early_on_capture_expansion() {
         let re = regex::Regex::new("(a)").unwrap();
         // 100_000 single-char matches, each expanding to 1_000 bytes → ~100 MB
         // if run to completion.
         let template = "$1".repeat(1_000);
         let input = "a".repeat(100_000);
         let cap = 1024;
-        let err = bounded_regex_replace(&re, &template, &input, cap).unwrap_err();
+        let err =
+            regex_replace_spliced(&re, &template, &input, &input, None, false, cap).unwrap_err();
         assert!(err > cap, "must report a size past the ceiling: {err}");
         assert!(
             err < cap + 2_000,
@@ -1067,12 +1222,13 @@ mod tests {
     /// The pre-expand projection refuses it up front, so `out` never holds the
     /// blow-up: the call returns an `Err` far above `cap` essentially instantly.
     #[test]
-    fn bounded_regex_replace_refuses_a_single_giant_match_before_expanding() {
+    fn regex_replace_spliced_refuses_a_single_giant_match_before_expanding() {
         let re = regex::Regex::new("(a+)").unwrap(); // one match over the whole input
         let template = "$1".repeat(1_000);
         let input = "a".repeat(200_000); // one 200k capture × 1000 refs ≈ 200 MB
         let cap = 1024;
-        let err = bounded_regex_replace(&re, &template, &input, cap).unwrap_err();
+        let err =
+            regex_replace_spliced(&re, &template, &input, &input, None, false, cap).unwrap_err();
         assert!(
             err > 100_000_000,
             "must report the projected blow-up ({err}) and refuse before expanding"
@@ -1083,15 +1239,23 @@ mod tests {
     /// in-bounds replacement with a capture reference — the ceiling only changes
     /// behaviour when it is actually crossed. A no-match input round-trips too.
     #[test]
-    fn bounded_regex_replace_matches_replace_all() {
+    fn regex_replace_spliced_matches_replace_all() {
         let re = regex::Regex::new(r"(\w+)").unwrap();
         let input = "foo bar_baz qux\nlonger line with words\n";
         // `${1}` is braced: a bare `$1_x` would name group `1_x` (nonexistent)
         // and expand to nothing — the exact gotcha `replace_all` also has.
         let template = "${1}_x";
         let expected = re.replace_all(input, template).into_owned();
-        let (got, matches) =
-            bounded_regex_replace(&re, template, input, MAX_EDIT_OUTPUT_BYTES).unwrap();
+        let (got, matches) = regex_replace_spliced(
+            &re,
+            template,
+            input,
+            input,
+            None,
+            false,
+            MAX_EDIT_OUTPUT_BYTES,
+        )
+        .unwrap();
         assert_eq!(matches, 7);
         assert_eq!(got, expected);
         assert_eq!(
@@ -1100,8 +1264,16 @@ mod tests {
         );
 
         let none = "!!! ??? ...";
-        let (none_replaced, none_matches) =
-            bounded_regex_replace(&re, template, none, MAX_EDIT_OUTPUT_BYTES).unwrap();
+        let (none_replaced, none_matches) = regex_replace_spliced(
+            &re,
+            template,
+            none,
+            none,
+            None,
+            false,
+            MAX_EDIT_OUTPUT_BYTES,
+        )
+        .unwrap();
         assert_eq!(none_matches, 0);
         assert_eq!(
             none_replaced,
@@ -1139,6 +1311,238 @@ mod tests {
             read(&dir.path().join("big.txt")).await,
             input,
             "the file must be left exactly as it was — the sweep aborted"
+        );
+    }
+
+    /// `read` strips `\r`, so a pattern copied from it carries bare `\n`s. In a
+    /// CRLF-dominant file a `\n` in the pattern matches the CRLF ending.
+    #[tokio::test]
+    async fn replace_pattern_with_lf_newline_matches_a_crlf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        write(&dir.path().join("a.txt"), "line1\r\nline2\r\nline3\r\n").await;
+
+        let out = ReplaceTool
+            .execute(
+                json!({"pattern": "line1\nline2", "replace": "joined"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(
+            read(&dir.path().join("a.txt")).await,
+            "joined\r\nline3\r\n",
+            "the LF pattern matched the CRLF line break"
+        );
+    }
+
+    /// A `\n` in the replacement is written as the file's CRLF ending rather
+    /// than leaving mixed endings behind.
+    #[tokio::test]
+    async fn replace_replacement_with_lf_newline_writes_crlf_into_a_crlf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        write(&dir.path().join("a.txt"), "alpha\r\nomega\r\n").await;
+
+        ReplaceTool
+            .execute(json!({"pattern": "alpha", "replace": "one\ntwo"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&dir.path().join("a.txt")).await,
+            "one\r\ntwo\r\nomega\r\n",
+            "the replacement takes the file's CRLF ending"
+        );
+    }
+
+    /// An LF file is left with LF endings through `replace` — no CRLF is ever
+    /// introduced.
+    #[tokio::test]
+    async fn replace_leaves_an_lf_file_lf() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let path = dir.path().join("a.txt");
+        write(&path, "one\ntwo\n").await;
+
+        ReplaceTool
+            .execute(json!({"pattern": "two", "replace": "2\n2b"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(read(&path).await, "one\n2\n2b\n");
+    }
+
+    /// A match that does not span a line break leaves every other line's bytes
+    /// alone — including bare-LF lines in a CRLF-dominant file.
+    #[tokio::test]
+    async fn replace_preserves_untouched_bare_lf_lines_in_a_crlf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let path = dir.path().join("a.txt");
+        write(&path, "a\r\nb\r\nc\nd\r\n").await;
+
+        let out = ReplaceTool
+            .execute(json!({"pattern": "b", "replace": "B"}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(
+            read(&path).await,
+            "a\r\nB\r\nc\nd\r\n",
+            "the untouched bare-LF line keeps its exact bytes"
+        );
+    }
+
+    /// A lone `\r` before a `\r\n` elsewhere in the file is not consumed by a
+    /// replacement that never touches that line.
+    #[tokio::test]
+    async fn replace_preserves_a_lone_cr_outside_the_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let path = dir.path().join("a.txt");
+        write(&path, "x\r\r\ny\r\nz\r\n").await;
+
+        let out = ReplaceTool
+            .execute(json!({"pattern": "y", "replace": "Y"}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(
+            read(&path).await,
+            "x\r\r\nY\r\nz\r\n",
+            "the untouched `\\r\\r\\n` keeps its exact bytes"
+        );
+    }
+
+    /// A literal pattern that names `\r\n` still matches the raw CRLF file.
+    #[tokio::test]
+    async fn literal_crlf_pattern_still_matches_a_crlf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let path = dir.path().join("a.txt");
+        write(&path, "p\r\nq\r\n").await;
+
+        let out = ReplaceTool
+            .execute(
+                json!({"pattern": "p\r\nq", "replace": "X", "literal": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(read(&path).await, "X\r\n");
+    }
+
+    /// A regex pattern that names `\r\n` still matches the raw CRLF file.
+    #[tokio::test]
+    async fn regex_crlf_pattern_still_matches_a_crlf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        write(&dir.path().join("a.txt"), "p\r\nq\r\n").await;
+        write(&dir.path().join("b.txt"), "a\r\nb\r\n").await;
+
+        let out = ReplaceTool
+            .execute(
+                json!({"pattern": r"p\r\nq", "replace": "X", "glob": "a.txt"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(read(&dir.path().join("a.txt")).await, "X\r\n");
+
+        ReplaceTool
+            .execute(
+                json!({"pattern": r"\r\n", "replace": "|", "glob": "b.txt"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&dir.path().join("b.txt")).await,
+            "a|b|",
+            "regex `\\r\\n` replaces the raw CRLF endings"
+        );
+    }
+
+    /// A replacement that already carries `\r\n` is inserted as-is, never
+    /// doubled into `\r\r\n` — on both the raw and the LF-fallback match paths.
+    #[tokio::test]
+    async fn replace_replacement_with_crlf_is_not_doubled() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let raw_path = dir.path().join("raw.txt");
+        write(&raw_path, "a\r\nb\r\n").await;
+
+        ReplaceTool
+            .execute(
+                json!({"pattern": "a\r\nb", "replace": "one\r\ntwo", "literal": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let raw = read(&raw_path).await;
+        assert_eq!(raw, "one\r\ntwo\r\n", "explicit CRLF replacement kept");
+        assert!(!raw.contains("\r\r\n"), "no doubled CR: {raw:?}");
+
+        let lf_path = dir.path().join("lf.txt");
+        write(&lf_path, "alpha\r\nomega\r\n").await;
+        ReplaceTool
+            .execute(
+                json!({"pattern": "alpha\nomega", "replace": "one\r\ntwo", "literal": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let lf = read(&lf_path).await;
+        assert_eq!(
+            lf, "one\r\ntwo\r\n",
+            "LF-fallback match inserts the CRLF replacement unchanged"
+        );
+        assert!(!lf.contains("\r\r\n"), "no doubled CR: {lf:?}");
+    }
+
+    /// `dry_run` on a CRLF file reports the same diff a real run writes and
+    /// does not perturb untouched lines.
+    #[tokio::test]
+    async fn dry_run_on_a_crlf_file_reports_what_a_real_run_would_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let path = dir.path().join("a.txt");
+        let before = "keep\r\nold\r\ntail\nkeep2\r\n";
+        write(&path, before).await;
+
+        let dry = ReplaceTool
+            .execute(
+                json!({"pattern": "old", "replace": "new", "dry_run": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(
+            dry.starts_with("Would replace 1 occurrence across 1 file"),
+            "{dry}"
+        );
+        assert_eq!(read(&path).await, before, "dry_run writes nothing");
+
+        let real = ReplaceTool
+            .execute(json!({"pattern": "old", "replace": "new"}), &ctx)
+            .await
+            .unwrap();
+        assert!(
+            real.starts_with("Replaced 1 occurrence across 1 file"),
+            "{real}"
+        );
+        assert_eq!(read(&path).await, "keep\r\nnew\r\ntail\nkeep2\r\n");
+        assert_eq!(
+            dry.split_once('\n').unwrap().1,
+            real.split_once('\n').unwrap().1,
+            "dry_run reports the same body the real run does"
+        );
+        let body = dry.split_once('\n').unwrap().1;
+        assert!(
+            !body.contains("-tail") && !body.contains("+tail"),
+            "the untouched bare-LF line is not in the diff:\n{dry}"
         );
     }
 }

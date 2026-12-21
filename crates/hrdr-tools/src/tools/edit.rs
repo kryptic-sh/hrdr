@@ -21,11 +21,13 @@ pub(crate) const MAX_EDIT_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 /// `\r\n` pair, and at least as many of those as bare (non-`\r`-preceded)
 /// `\n`s. `read`'s `str::lines()` strips `\r`, so a model reading a CRLF file
 /// only ever sees `\n`-separated lines and copies `old_string` accordingly —
-/// this lets `edit` recover the match instead of failing forever. Files with
-/// no CRLF at all (`crlf == 0`) are never treated as CRLF, and a file that's
-/// mostly LF with a few stray `\r\n`s is left to the exact-match path as-is,
-/// so a minority CRLF region can't be corrupted by a wholesale translation.
-fn is_crlf_dominant(text: &str) -> bool {
+/// this lets `edit` recover the match instead of failing forever, and lets
+/// `write` and `replace` write an existing file in its dominant ending. Files
+/// with no CRLF at all (`crlf == 0`) are never treated as CRLF, and a file
+/// that's mostly LF with a few stray `\r\n`s is left to the exact-match path
+/// as-is, so a minority CRLF region can't be corrupted by a wholesale
+/// translation.
+pub(crate) fn is_crlf_dominant(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut crlf = 0usize;
     let mut lf_only = 0usize;
@@ -44,7 +46,7 @@ fn is_crlf_dominant(text: &str) -> bool {
 /// Translate bare `\n` to `\r\n`, leaving any `\n` already preceded by `\r`
 /// untouched — so a `\r\n` already present in the input is never doubled into
 /// `\r\r\n`.
-fn lf_to_crlf(s: &str) -> String {
+pub(crate) fn lf_to_crlf(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     for (i, ch) in s.char_indices() {

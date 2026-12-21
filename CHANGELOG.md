@@ -500,6 +500,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   text fallback had needles for the other transient statuses but not these
   three, so a request timeout or a Cloudflare origin timeout that reached it
   without a typed status ended the turn (`hrdr-llm`).
+
+- **`write` and `replace` preserve an existing file's dominant line ending.** In
+  a CRLF-dominant file a `\n` in a `replace` pattern matches its CRLF line
+  breaks (an explicit `\r\n` pattern still matches as written), a `\n` in the
+  replacement is written as CRLF, and every line the replacement does not touch
+  keeps its bytes. A `write` built from `read` output (which strips `\r`) no
+  longer turns every line into a diff. New files are written exactly as given
+  (`crates/hrdr-tools`).
+
 - **A queued `/compact` now runs before the messages sent after it.** A
   `/compact` typed while a turn runs waits for the turn to end, but a message
   sent after it could still steer that turn, or open the next turn ahead of the

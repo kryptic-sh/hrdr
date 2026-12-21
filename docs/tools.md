@@ -139,15 +139,17 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 
 ## Line endings
 
-- **`write` and `replace` will preserve an existing file's dominant line ending,
-  as `edit` does** (owner, 2026-12-21; not built). `edit` recovers a CRLF file
-  (`is_crlf_dominant` in `edit.rs`); `replace` and `write` do not today: a `\n`
-  in a `replace` pattern never matches a CRLF file, a `\n` in its replacement
-  leaves mixed endings, and `read` presents lines without `\r`, so a `write`
-  built from a read turns a CRLF file into LF with every line changed — the
-  normal state of a Windows checkout with `core.autocrlf=true`. Decided: a `\n`
-  in a `replace` pattern matches CRLF, both tools write an existing file in its
-  dominant ending, and a new file is written as given.
+- **`write` and `replace` preserve an existing file's dominant line ending, as
+  `edit` does** (owner, 2026-12-21). `is_crlf_dominant` in `edit.rs` is shared
+  by all three tools: a CRLF-dominant file is matched and written with CRLF, so
+  a `\n` in a `replace` pattern matches its CRLF ending, an explicit `\r\n`
+  pattern still matches as written, a `\n` in the replacement is written as
+  CRLF, and lines the replacement does not touch keep their bytes. A `write`
+  built from `read` output (which strips `\r`) keeps the file's CRLF instead of
+  turning every line into a diff. A new file is written exactly as given. The LF
+  form is tried only when the raw text matches nothing, so in a mixed-ending
+  file a pattern that matches a bare-LF line as written does not also match the
+  CRLF lines.
 
 ## Memory tools
 
