@@ -217,7 +217,7 @@ jobs:
       - uses: kryptic-sh/actions/rust-setup@v0.6.3
         with:
           build-warnings: ''
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest
       # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
@@ -444,7 +444,7 @@ jobs:
         run:
           cargo clippy --workspace --all-targets --all-features --locked -- -D
           warnings
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         with:
           tool: nextest
@@ -673,7 +673,7 @@ jobs:
           version: '0.15.1'
       - name: Install cargo-zigbuild
         if: matrix.zig == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-zigbuild
       - name: Build binary (zigbuild)
@@ -736,7 +736,7 @@ jobs:
           cargo run --locked -q -p hrdr -- --man > pkgext/hrdr.1
       - name: Install cargo-deb
         if: matrix.deb == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deb
       - name: Build .deb (dry run; publishes on v* tags)
@@ -748,7 +748,7 @@ jobs:
           sha256sum "$(basename "$DEB_FILE")" > "$(basename "$DEB_FILE").sha256"
       - name: Install cargo-generate-rpm
         if: matrix.rpm == 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-generate-rpm
       - name: Build .rpm (dry run; publishes on v* tags)
