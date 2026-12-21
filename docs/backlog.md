@@ -807,7 +807,12 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   non-screen evidence test by test.
 - **A shell timeout test fails its `TimedOut` kind assertion:**
   `proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
-  (`proc.rs`), still unexplained.
+  (`proc.rs`). Seen 2026-12-21 under the leak guard's workspace run as
+  `SpawnFailed` with no status or output, so the script it had just written
+  never started; the same test passed in that gate's nextest run. Suspected, not
+  confirmed: `ETXTBSY`, a sibling test's fork still holding the script open for
+  writing when it is executed. Fix to try: write the script, then retry the
+  spawn on `ETXTBSY`, or create it before any test forks.
 
 ## Owed right now
 
