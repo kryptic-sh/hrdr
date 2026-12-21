@@ -778,10 +778,12 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `apps/hrdr/src/main.rs`). Give each class its own code: success, tool-round
   limit reached, cost cap reached, provider/model error, and config or usage
   error before the run (clap's own usage error keeps 2). Name them as constants
-  in one place, list them in `hrdr run --help`, and put the same class on the
-  `--json` stream (`done` gets `reason`; `error` gets `kind`). Tests pin each
-  code through a mock provider. Evidence: the four deliberate runs recorded
-  under "Headless coder runs".
+  in one place, so the exit status alone says why the run ended; document the
+  table (code, meaning, matching `--json` reason) in `docs/sessions.md`
+  "Headless runs" and the README's `hrdr run` section, and list it in
+  `hrdr run --help`, and put the same class on the `--json` stream (`done` gets
+  `reason`; `error` gets `kind`). Tests pin each code through a mock provider.
+  Evidence: the four deliberate runs recorded under "Headless coder runs".
 
 - **Scope every CLI flag to the commands that use it** (owner, 2026-12-21).
   Every flag is shared between the TUI and `hrdr run` (and offered beside
