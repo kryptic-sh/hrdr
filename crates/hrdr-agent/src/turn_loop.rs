@@ -527,6 +527,18 @@ pub(crate) fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
+/// The wait a retry notice names: whole seconds, as the backoff schedule is
+/// written, or [`format_duration`]'s milliseconds below one second, so a
+/// server's sub-second hint (`250ms`, `0.4s`) does not read as `0s`. Shared by
+/// every retry notice so their wording cannot drift.
+fn retry_delay_label(delay: std::time::Duration) -> String {
+    if delay < std::time::Duration::from_secs(1) {
+        format_duration(delay)
+    } else {
+        format!("{:.0}s", delay.as_secs_f64())
+    }
+}
+
 /// One tool call's measured outcome: its wall-clock duration and result.
 type TimedResult = (std::time::Duration, Result<String>);
 
@@ -2651,9 +2663,9 @@ impl Agent {
                     let retried = budget
                         .retry(&e, &mut |a: RetryAttempt| {
                             on_event(AgentEvent::Notice(format!(
-                                "stream interrupted — retrying in {:.0}s \
+                                "stream interrupted — retrying in {} \
                                  (attempt {}/{})",
-                                a.delay.as_secs_f64(),
+                                retry_delay_label(a.delay),
                                 a.attempt,
                                 a.max_attempts
                             )));
@@ -2751,8 +2763,8 @@ impl Agent {
                     if budget
                         .retry(&e, &mut |a: RetryAttempt| {
                             on_event(AgentEvent::Notice(format!(
-                                "network error — retrying in {:.0}s (attempt {}/{})",
-                                a.delay.as_secs_f64(),
+                                "network error — retrying in {} (attempt {}/{})",
+                                retry_delay_label(a.delay),
                                 a.attempt,
                                 a.max_attempts
                             )));
@@ -2811,6 +2823,19 @@ impl Agent {
 mod tests {
     use super::*;
     use hrdr_llm::{ChatChunk, ChunkChoice, Delta};
+
+    /// A retry notice names a sub-second wait in milliseconds rather than
+    /// rounding it to `0s`, and keeps whole seconds from one second up.
+    #[test]
+    fn a_retry_notice_names_a_sub_second_wait_in_milliseconds() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(retry_delay_label(ms(250)), "250ms");
+        assert_eq!(retry_delay_label(ms(400)), "400ms");
+        assert_eq!(retry_delay_label(ms(999)), "999ms");
+        assert_eq!(retry_delay_label(ms(1_000)), "1s");
+        assert_eq!(retry_delay_label(ms(5_312)), "5s");
+        assert_eq!(retry_delay_label(ms(60_000)), "60s");
+    }
 
     /// The turn-end nudge lists only goals that are still pending: a paused
     /// goal is kept for the popup but must not stand in the way of ending a

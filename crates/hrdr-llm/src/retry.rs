@@ -249,11 +249,14 @@ pub fn is_transient(e: &anyhow::Error) -> bool {
             "connection",
             "reset",
             "broken pipe",
+            "returned 408", // Request Timeout
             "returned 429", // rate limited
             "returned 500",
             "returned 502",
             "returned 503",
             "returned 504",
+            "returned 522",      // Cloudflare "Connection Timed Out" (origin)
+            "returned 524",      // Cloudflare "A Timeout Occurred" (origin)
             "returned 529",      // Anthropic "Overloaded"
             "overloaded",        // Anthropic mid-stream overloaded_error
             "incomplete stream", // stream truncated without terminal marker
@@ -449,11 +452,9 @@ pub fn unsupported_param(e: &anyhow::Error) -> Option<UnsupportedParam> {
     })
 }
 
-/// The server-requested wait from a `Retry-After` header, if the client embedded
-/// one in the error as `retry-after: <seconds>s` (see the client's rate-limit
-/// error formatting). Clamped to [`MAX_BACKOFF`] so a hostile/oversized value
-/// can't stall the turn. Only the integer-seconds form is parsed (the HTTP-date
-/// form is ignored).
+/// The server-requested wait an error names, if it names one. Clamped to
+/// [`MAX_BACKOFF`] so a hostile/oversized value can't stall the turn; a zero
+/// or already-elapsed wait is `None`, so the caller's own backoff applies.
 ///
 /// Checks the typed [`ChatError`](crate::ChatError) first; falls back to a text
 /// scan of the display string for errors that predate the typed form — and for
@@ -462,22 +463,161 @@ pub fn unsupported_param(e: &anyhow::Error) -> Option<UnsupportedParam> {
 /// `Retry-After` header to read, and the delay a gateway asked for lives only in
 /// the message text. A typed error that *does* carry a delay still wins outright
 /// — a header the server sent beats a number parsed out of prose.
+///
+/// The text scan reads the delay that follows one of `DELAY_MARKERS`: the
+/// client's own ` (retry-after: Ns)` suffix, or a provider's prose (`Please try
+/// again in 1.5s`, `please retry after 12 seconds`, `try again in 7m12s`). The
+/// delay is an absolute time (RFC 3339 or an HTTP IMF-fixdate, measured from
+/// now) or a number with a unit from `DELAY_UNITS`. A number anywhere else in
+/// the message is never read, and in prose a number with no unit is not a
+/// delay either.
 pub fn retry_after_hint(e: &anyhow::Error) -> Option<Duration> {
+    retry_after_hint_at(e, crate::client::now_unix())
+}
+
+/// [`retry_after_hint`] with the clock passed in as Unix seconds, so an
+/// absolute time can be tested against a fixed `now`.
+fn retry_after_hint_at(e: &anyhow::Error, now: u64) -> Option<Duration> {
     if let Some(d) = e
         .downcast_ref::<crate::ChatError>()
         .and_then(|ce| ce.retry_after)
     {
         return Some(d);
     }
-    let msg = e.to_string().to_ascii_lowercase();
-    let after = msg.split("retry-after:").nth(1)?;
-    let secs: u64 = after
-        .trim_start()
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()?;
-    (secs > 0).then(|| Duration::from_secs(secs.min(MAX_BACKOFF.as_secs())))
+    let delay = text_retry_delay(&e.to_string(), now)?;
+    (!delay.is_zero()).then(|| delay.min(MAX_BACKOFF))
+}
+
+/// Phrases after which a message names when to come back, each with whether a
+/// bare number after it counts as seconds. Only `retry-after:` — the header's
+/// own name, which the client's error suffix reuses — says so: its value is
+/// delta-seconds by definition. After prose, a number with no unit is just as
+/// likely a count (`retry after 3 attempts`), so it is not read as a delay.
+/// The earliest-listed marker that yields a delay wins when a message carries
+/// more than one (see [`text_retry_delay`]).
+const DELAY_MARKERS: &[(&str, bool)] = &[
+    ("retry-after:", true),
+    ("retry after", false),
+    ("retry in", false),
+    ("try again in", false),
+    ("try again after", false),
+    ("try again at", false),
+];
+
+/// The unit words a relative delay may carry, with the milliseconds in one.
+const DELAY_UNITS: &[(&[&str], u64)] = &[
+    (&["ms", "msec", "msecs", "millisecond", "milliseconds"], 1),
+    (&["s", "sec", "secs", "second", "seconds"], 1_000),
+    (&["m", "min", "mins", "minute", "minutes"], 60_000),
+    (&["h", "hr", "hrs", "hour", "hours"], 3_600_000),
+];
+
+/// The width of an IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), which RFC
+/// 7231 §7.1.1.1 fixes.
+const IMF_FIXDATE_LEN: usize = 29;
+
+/// The delay a [`DELAY_MARKERS`] phrase in `msg` is followed by, before the
+/// clamp and the zero floor [`retry_after_hint_at`] applies. Markers are tried
+/// in the order they are listed, the earliest-listed one that yields a delay
+/// winning; every occurrence of a marker in `msg` is tried before the next
+/// marker is.
+fn text_retry_delay(msg: &str, now: u64) -> Option<Duration> {
+    // ASCII lowercasing keeps every byte offset, so a marker found in `lower`
+    // slices `msg` at the same place; the date parsers read the original case.
+    let lower = msg.to_ascii_lowercase();
+    DELAY_MARKERS.iter().find_map(|&(marker, bare_is_secs)| {
+        lower.match_indices(marker).find_map(|(at, _)| {
+            let rest = msg[at + marker.len()..].trim_start();
+            absolute_delay(rest, now).or_else(|| relative_delay(rest, bare_is_secs))
+        })
+    })
+}
+
+/// The wait until the absolute time `rest` starts with — an IMF-fixdate or an
+/// RFC 3339 timestamp — measured from `now`. A time already past is a zero
+/// wait, never a negative or wrapped one.
+fn absolute_delay(rest: &str, now: u64) -> Option<Duration> {
+    let at = rest
+        .get(..IMF_FIXDATE_LEN)
+        .and_then(crate::client::imf_fixdate_unix)
+        .or_else(|| {
+            let token = rest
+                .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '"'))
+                .next()?
+                .trim_end_matches('.');
+            crate::ratelimit::rfc3339_unix(token)
+        })?;
+    Some(Duration::from_secs(at.saturating_sub(now)))
+}
+
+/// The relative delay `rest` starts with: one or more `<number><unit>` parts
+/// (`12s`, `1.5 seconds`, `7m12s`), each unit from [`DELAY_UNITS`]. A bare
+/// number is seconds only when `bare_is_secs`; an unknown unit word is no delay.
+fn relative_delay(rest: &str, bare_is_secs: bool) -> Option<Duration> {
+    let mut total_ms: u64 = 0;
+    let mut rest = rest;
+    loop {
+        let int_len = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        if int_len == 0 {
+            return None;
+        }
+        // All ASCII digits, so the parse can only fail by overflowing; an
+        // absurd number saturates and is clamped like any oversized one.
+        let int: u64 = rest[..int_len].parse().unwrap_or(u64::MAX);
+        rest = &rest[int_len..];
+        // A fraction only when a digit follows the point: `in 5.` ends a
+        // sentence, it does not start one.
+        let frac = rest
+            .strip_prefix('.')
+            .filter(|f| f.starts_with(|c: char| c.is_ascii_digit()))
+            .map(|f| {
+                let len = f.find(|c: char| !c.is_ascii_digit()).unwrap_or(f.len());
+                rest = &f[len..];
+                &f[..len]
+            });
+        let after_space = rest.strip_prefix(' ').unwrap_or(rest);
+        let word_len = after_space
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after_space.len());
+        let word = &after_space[..word_len];
+        let unit_ms = if word.is_empty() {
+            // A bare number: seconds after `retry-after:`, and only as the
+            // whole value — `5s2` is not a delay.
+            if !(bare_is_secs && total_ms == 0) {
+                return None;
+            }
+            rest = "";
+            1_000
+        } else {
+            rest = &after_space[word_len..];
+            DELAY_UNITS
+                .iter()
+                .find(|(words, _)| words.iter().any(|w| w.eq_ignore_ascii_case(word)))?
+                .1
+        };
+        total_ms = total_ms
+            .saturating_add(int.saturating_mul(unit_ms))
+            .saturating_add(frac.map_or(0, |f| fraction_ms(f, unit_ms)));
+        // `7m12s` continues straight into the next part; anything else ends it.
+        if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+            return Some(Duration::from_millis(total_ms));
+        }
+    }
+}
+
+/// The milliseconds a decimal fraction's `digits` (`5` of `1.5`) add to a unit
+/// of `unit_ms`. Digits past the millisecond are dropped.
+fn fraction_ms(digits: &str, unit_ms: u64) -> u64 {
+    digits
+        .bytes()
+        .take(3)
+        .zip([100, 10, 1])
+        .map(|(d, place)| u64::from(d - b'0') * place)
+        .sum::<u64>()
+        .saturating_mul(unit_ms)
+        / 1_000
 }
 
 #[cfg(test)]
@@ -869,6 +1009,108 @@ mod tests {
         );
     }
 
+    /// A fixed clock for the absolute-time cases: 2025-12-12T05:00:00Z.
+    const NOW: u64 = 1_765_515_600;
+
+    fn hint(msg: &str) -> Option<Duration> {
+        retry_after_hint_at(&anyhow::anyhow!("{msg}"), NOW)
+    }
+
+    /// The phrasings providers write their delay in, each read as the wait it
+    /// names, below the clamp: milliseconds, seconds and minutes, whole and
+    /// fractional, one compound delay, and Gemini's `retry in`. The compound
+    /// and hour forms the clamp would hide are covered before it, in
+    /// `text_retry_delay_sums_compound_parts_with_each_units_multiplier`.
+    #[test]
+    fn retry_after_hint_reads_a_delay_in_prose() {
+        for (msg, expected) in [
+            (
+                "Rate limit reached. Please try again in 12s.",
+                Duration::from_secs(12),
+            ),
+            ("Please try again in 1.5s", Duration::from_millis(1_500)),
+            ("please try again in 250ms", Duration::from_millis(250)),
+            ("Please try again in 0m45s", Duration::from_secs(45)),
+            // Gemini's 429, and OpenRouter passing it through.
+            ("Please retry in 39.6s.", Duration::from_millis(39_600)),
+            ("please retry after 12 seconds", Duration::from_secs(12)),
+            (
+                "rate limit exceeded, retry after 20s",
+                Duration::from_secs(20),
+            ),
+            (
+                "Too many requests. Try again after 30 secs.",
+                Duration::from_secs(30),
+            ),
+            ("Try Again In 0.5 Minutes", Duration::from_secs(30)),
+        ] {
+            assert_eq!(hint(msg), Some(expected), "{msg}");
+        }
+    }
+
+    /// The parsed value before the clamp, for the forms the clamp would
+    /// otherwise hide: a compound delay is the sum of its parts, and each unit
+    /// carries its own multiplier.
+    #[test]
+    fn text_retry_delay_sums_compound_parts_with_each_units_multiplier() {
+        for (msg, expected) in [
+            ("Please try again in 7m12s", Duration::from_secs(432)),
+            ("Please try again in 1m26.4s", Duration::from_millis(86_400)),
+            ("try again in 1h", Duration::from_secs(3_600)),
+            ("try again in 1 hour", Duration::from_secs(3_600)),
+            ("try again in 2 minutes", Duration::from_secs(120)),
+            ("try again in 0m45s", Duration::from_secs(45)),
+        ] {
+            assert_eq!(text_retry_delay(msg, NOW), Some(expected), "{msg}");
+        }
+    }
+
+    /// An absolute time is a wait measured from now, in both forms a server
+    /// writes one: RFC 3339 and the HTTP IMF-fixdate.
+    #[test]
+    fn retry_after_hint_reads_an_absolute_time() {
+        for msg in [
+            "quota resets; try again at 2025-12-12T05:00:30Z.",
+            "please retry after 2025-12-12T06:00:30+01:00",
+            "rate limited (retry-after: Fri, 12 Dec 2025 05:00:30 GMT)",
+            "Try again after Fri, 12 Dec 2025 05:00:30 GMT",
+        ] {
+            assert_eq!(hint(msg), Some(Duration::from_secs(30)), "{msg}");
+        }
+        // Far in the future: clamped like any oversized delay.
+        assert_eq!(hint("try again at 2026-01-01T00:00:00Z"), Some(MAX_BACKOFF));
+    }
+
+    /// The negative half: a number that is not a delay must not become one,
+    /// and a time already past must not become a wrapped or negative wait.
+    #[test]
+    fn retry_after_hint_refuses_numbers_that_are_not_a_delay() {
+        for msg in [
+            // Numbers with no delay phrase in front of them.
+            "expected 12 items, got 11",
+            "parse error at line 12",
+            "model gpt-4o-2024-08-06 is not available",
+            "chat endpoint returned 429 Too Many Requests: slow down",
+            // A delay phrase followed by something that is not a delay.
+            "retry after 3 attempts",
+            "please retry in a moment",
+            "retry in 3 attempts",
+            "please try again in a moment",
+            "try again in 12",
+            "try again in 2024-08-06",
+            "retry after 5x",
+            // Past times, and the moment itself.
+            "try again at 2025-12-12T04:59:00Z",
+            "try again at 1970-01-01T00:00:00Z",
+            "retry-after: Thu, 11 Dec 2025 05:00:00 GMT",
+            "try again at 2025-12-12T05:00:00Z",
+            // Zero is "come back now", which the backoff already covers.
+            "try again in 0s",
+        ] {
+            assert_eq!(hint(msg), None, "{msg}");
+        }
+    }
+
     #[test]
     fn is_transient_more_variants() {
         for msg in [
@@ -888,28 +1130,13 @@ mod tests {
         }
     }
 
-    /// Every status [`crate::client::classify_status`] calls transient, paired
-    /// with whether the substring scan in [`is_transient`] would **also** catch
-    /// it once the typed error is out of the picture.
-    ///
-    /// The two covers do not line up. The scan's needles include
-    /// `returned 429`/`500`/`502`/`503`/`504`/`529` and `overloaded`, but
-    /// nothing for 408, 522 or 524 — so for those three the `classify_status`
-    /// arm is the *only* thing making them retryable. They are exactly what a
-    /// Cloudflare-fronted gateway emits when its origin stalls, so losing one of
-    /// those arms turns a retryable stall into a terminal error that kills the
-    /// turn, with no other code path to notice.
-    const TRANSIENT_STATUS_HAS_TEXT_FALLBACK: &[(u16, bool)] = &[
-        (408, false),
-        (429, true),
-        (500, true),
-        (502, true),
-        (503, true),
-        (504, true),
-        (522, false),
-        (524, false),
-        (529, true),
-    ];
+    /// Every status [`crate::client::classify_status`] calls transient. The
+    /// substring scan in [`is_transient`] must catch each of them too once the
+    /// typed error is out of the picture: an untyped error that reaches the
+    /// fallback — a 408, or a Cloudflare 522/524 from a gateway whose origin
+    /// stalled — would otherwise be a terminal error that kills the turn, with
+    /// no other code path to notice.
+    const TRANSIENT_STATUSES: &[u16] = &[408, 429, 500, 502, 503, 504, 522, 524, 529];
 
     /// The message shape `error_from_response` builds, as an *untyped*
     /// `anyhow::Error` — what [`is_transient`]'s fallback alone would see. The
@@ -921,37 +1148,49 @@ mod tests {
     }
 
     #[test]
-    fn three_transient_statuses_have_no_text_fallback_safety_net() {
+    fn every_transient_status_has_a_text_fallback() {
         use crate::client::classify_status;
 
-        for &(status, has_net) in TRANSIENT_STATUS_HAS_TEXT_FALLBACK {
-            assert_eq!(
-                classify_status(status),
-                ChatErrorKind::Transient,
-                "{status} must stay in the transient table"
-            );
-            let untyped = untyped_status_error(status);
-            assert_eq!(
-                is_transient(&untyped),
-                has_net,
-                "text-fallback coverage for {status} changed: {untyped}"
-            );
-        }
+        // Derived from `classify_status` itself, so a transient arm added
+        // without a matching needle fails below rather than going unnoticed.
+        let transient: Vec<u16> = (100..=599)
+            .filter(|&status| classify_status(status) == ChatErrorKind::Transient)
+            .collect();
+        assert_eq!(
+            transient, TRANSIENT_STATUSES,
+            "the transient table changed; the text fallback must follow it"
+        );
 
-        // Derived from the scan's actual behaviour, not re-read off the table
-        // above, and compared with the three spelled out by name. Adding a
-        // `returned 408`-style needle should fail here so the claim gets
-        // updated; deleting a `classify_status` arm fails the loop above.
-        let unprotected: Vec<u16> = TRANSIENT_STATUS_HAS_TEXT_FALLBACK
-            .iter()
-            .filter(|&&(status, _)| !is_transient(&untyped_status_error(status)))
-            .map(|&(status, _)| status)
+        // Derived from the scan's actual behaviour, not re-read off the table.
+        let unprotected: Vec<u16> = transient
+            .into_iter()
+            .filter(|&status| !is_transient(&untyped_status_error(status)))
             .collect();
         assert_eq!(
             unprotected,
-            vec![408, 522, 524],
-            "these three are retryable only because `classify_status` says so"
+            Vec::<u16>::new(),
+            "these are retryable only because `classify_status` says so"
         );
+    }
+
+    /// The timeout needles read the client's `returned <code>` shape, never
+    /// the bare status number, which turns up in unrelated text all the time.
+    #[test]
+    fn a_status_number_outside_the_returned_shape_is_not_transient() {
+        for msg in [
+            "chat endpoint returned 408 Request Timeout: upstream said no",
+            "chat endpoint returned 522 <unknown status code>: origin unreachable",
+            "chat endpoint returned 524 <unknown status code>: origin did not answer",
+        ] {
+            assert!(is_transient(&anyhow::anyhow!("{msg}")), "{msg}");
+        }
+        for msg in [
+            "expected 408 items, got 407",
+            "line 522: invalid json",
+            "model id 524-preview is unknown",
+        ] {
+            assert!(!is_transient(&anyhow::anyhow!("{msg}")), "{msg}");
+        }
     }
 
     #[test]

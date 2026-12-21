@@ -444,6 +444,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A rate limit that names its delay in prose is now waited out as asked.**
+  `retry_after_hint` read only the literal `retry-after: Ns`, so a mid-stream
+  rate limit (which arrives inside a 200, with no `Retry-After` header) that
+  said `Please try again in 1.5s`, `please retry after 12 seconds`,
+  `Please retry in 39.6s` (Gemini), `try again in 7m12s` or gave an absolute
+  time (RFC 3339 or HTTP-date) was retried on hrdr's own backoff instead. Those
+  forms are now read too, with `ms`/`s`/`min`/`h` units, clamped to
+  `MAX_BACKOFF` as before; a number that does not follow a delay phrase, a
+  unitless number in prose, and a time already past are still not a delay
+  (`hrdr-llm`). A retry notice now names a wait under one second in milliseconds
+  (`retrying in 250ms`) rather than `0s`.
+- **An untyped `408`, `522` or `524` error is now retried.** `is_transient`'s
+  text fallback had needles for the other transient statuses but not these
+  three, so a request timeout or a Cloudflare origin timeout that reached it
+  without a typed status ended the turn (`hrdr-llm`).
 - **A queued `/compact` now runs before the messages sent after it.** A
   `/compact` typed while a turn runs waits for the turn to end, but a message
   sent after it could still steer that turn, or open the next turn ahead of the

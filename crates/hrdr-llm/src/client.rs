@@ -428,7 +428,7 @@ fn parse_imf_fixdate(raw: &str) -> Option<std::time::Duration> {
 
 /// Parse an IMF-fixdate per RFC 7231 §7.1.1.1 into Unix seconds. Returns
 /// `None` on parse failure and for a date before the epoch.
-fn imf_fixdate_unix(raw: &str) -> Option<u64> {
+pub(crate) fn imf_fixdate_unix(raw: &str) -> Option<u64> {
     // Format: `wkday "," SP date SP time SP "GMT"`
     // date = day SP month SP year, e.g. `06 Nov 1994`
     // time = hour ":" minute ":" second, e.g. `08:49:37`

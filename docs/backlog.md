@@ -917,16 +917,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `discover_commands` / `discover_skills`, a project-root entry whose name is a
   built-in's is dropped with a notice naming its path, and the built-in stays.
 
-- **`is_transient`: text needles for 408, 522 and 524** (owner, 2026-12-21;
-  [providers.md](providers.md#retry-and-stop-reason-behaviour)). The test that
-  derives the unprotected set from real behaviour changes with it.
-
-- **Widen `retry_after_hint`** (owner, 2026-12-21;
-  [providers.md](providers.md#retry-and-stop-reason-behaviour)) beyond the
-  literal `retry-after:` to `try again in 12s`, `please retry after 12 seconds`
-  and an absolute time, with false-positive tests (a number in unrelated text
-  must not become a delay).
-
 - **Key the `reasoning_content` replay on the field** (owner, 2026-12-21;
   [providers.md](providers.md#reasoning-replay-diagnosis)) for any provider that
   streams it, not on DeepSeek's host or model name (`Client::body_json`). The

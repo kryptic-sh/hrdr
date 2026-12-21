@@ -22,17 +22,24 @@ vendor-doc facts.
 
 ## Retry and stop-reason behaviour
 
-Decided (owner, 2026-12-21; not built):
-
-- **408, 522 and 524 get text needles in `is_transient`'s fallback**, like the
-  other six transient statuses. Today they are retryable only through
-  `classify_status`'s arms, so a Cloudflare origin timeout that reaches the text
-  fallback is not.
-- **`retry_after_hint` reads more than the literal `retry-after:`**:
-  `try again in 12s`, `please retry after 12 seconds` and an absolute time, with
-  tests for false positives. A mid-stream rate-limit error arrives inside a 200,
-  which rarely carries a `Retry-After` header, so the message text is all there
-  is.
+- **Every status `classify_status` calls transient has a text needle in
+  `is_transient`'s fallback**, 408 and Cloudflare's 522/524 included (owner,
+  2026-12-21). The needles read the client's `returned <code>` shape, never a
+  bare number. `every_transient_status_has_a_text_fallback` derives the
+  transient set from `classify_status` itself, so an arm added without a needle
+  fails there.
+- **`retry_after_hint` reads a delay in prose, not just `retry-after:`** (owner,
+  2026-12-21). A mid-stream rate-limit error arrives inside a 200, which rarely
+  carries a `Retry-After` header, so the message text is all there is. The delay
+  must follow one of `DELAY_MARKERS` (`retry-after:`, `retry after`, `retry in`,
+  `try again in` / `after` / `at`) and is either a number with a unit from
+  `DELAY_UNITS` (`12s`, `1.5 seconds`, `250ms`, `7m12s`) or an absolute time
+  (RFC 3339 or an IMF-fixdate, read with the crate's own `rfc3339_unix` and
+  `imf_fixdate_unix`). A bare number counts as seconds only after
+  `retry-after:`; after prose it is as likely a count (`retry after 3 attempts`)
+  and is no delay. A past time, like a zero, is no hint, and every value is
+  clamped to `MAX_BACKOFF`. The false positives are pinned by
+  `retry_after_hint_refuses_numbers_that_are_not_a_delay`.
 
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value
