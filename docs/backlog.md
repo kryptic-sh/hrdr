@@ -154,6 +154,22 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   privacy/permissions/offline behavior; config/CLI naming; feature gating/crate
   boundary. Cross-platform/native-linking verification (including
   unavailable-device behavior) is tracked in the plans' closeout slices.
+- **hrdr as an ACP agent: `hrdr acp`** (owner, 2026-12-21). hrdr speaks ACP
+  only as a client (`crates/hrdr-agent/src/acp/`, driving `claude-acp`,
+  `codex-acp` and the rest). Add an agent side on stdio so ACP clients (Zed,
+  other editors, other harnesses, hrdr itself as a provider) can drive hrdr:
+  `initialize` (capabilities, auth methods), `session/new` / `session/load`
+  mapped onto hrdr sessions, `session/prompt` running a turn and streaming
+  `session/update` (message and thought chunks, tool calls with status and
+  diff content, plan from the todo list, usage), `session/cancel`,
+  `session/request_permission` for guardrail asks, and `session/set_mode` /
+  model selection if cheap. Reuse the client's protocol types in
+  `acp/protocol.rs`. `hrdr run` (one-shot, `--json` stream) stays as is. Open
+  design points to settle in its plan: whether file reads and writes go
+  through the client's `fs/*` when it offers them or stay local, how the
+  sandbox and `max_cost` apply, and how sub-agents surface. Lands with the
+  post-release ACP work, ahead of the provider-seam review.
+
 - **Grok (xAI) provider and CLI support.** Requested 2026-12-20: add Grok
   support to hrdr. Verified: no sanctioned third-party OAuth found for xAI
   inference APIs — xAI documents API-key auth (`XAI_API_KEY`), not an
