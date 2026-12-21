@@ -108,7 +108,7 @@ pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, PeerKind,
 pub mod session_tools;
 pub use session_tools::{
     CallerRole, MessagingView, SessionListTool, SessionMessageTool, format_send_status,
-    resolve_target, resolve_target_optional, running, send_remote_text, send_remote_text_as,
+    resolve_target, resolve_target_optional, running, send_remote_text,
 };
 mod peer;
 pub use peer::{PeerAttachment, PeerIdentity, PeerMessage};

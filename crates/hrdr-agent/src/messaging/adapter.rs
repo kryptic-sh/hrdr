@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hrdr_tools::local_ipc::{EndpointId, Harness, SessionDescriptor};
+use hrdr_tools::local_ipc::Harness;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -20,16 +20,15 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use super::Messaging;
 use super::discovery::PeerDiscovery;
 use super::identity::generate_request_id;
-use super::network::NetworkTransport;
-use super::outbox::{Outbox, OutboxDeliveryOutcome};
-use super::peers::PeerConfig;
-use super::protocol::{MAX_MESSAGE_BYTES, SendStatus};
-use super::{Discovery, Messaging};
+use super::protocol::MAX_MESSAGE_BYTES;
+use crate::router::{SessionAddress, SessionRouter};
 use crate::seam::{Mailbox, Origin, PeerKind};
+use crate::session_tools::format_session_delivery;
 use crate::store_lock::{StoreKind, StoreLock};
-use crate::{PeerMessage, write_atomic};
+use crate::{PeerMessage, RemotePeerContext, write_atomic};
 
 /// Default Codex CLI binary name invoked by [`forward_to_codex`].
 pub const DEFAULT_CODEX_BIN: &str = "codex";
@@ -45,9 +44,6 @@ const MCP_LINE_MAX_BYTES: usize = 256 * 1024;
 
 /// Maximum time allowed for a single `codex queue` subprocess invocation.
 const CODEX_QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// DNS resolution budget when resolving a remote peer hostname before sending.
-const REMOTE_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// MCP protocol version advertised in `initialize` responses.
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -491,9 +487,9 @@ pub struct McpAdapterContext {
     pub mailbox: Arc<Mailbox>,
     pub spool: Option<PromptBoundarySpool>,
     pub peer_discovery: Option<Arc<PeerDiscovery>>,
-    pub remote_transport: Option<Arc<NetworkTransport>>,
-    pub remote_peers: Arc<Vec<PeerConfig>>,
-    pub outbox: Option<Arc<Outbox>>,
+    /// The configured remote peers and the transport and outbox that reach
+    /// them; `None` when `[[peers]]` is empty.
+    pub remote: Option<RemotePeerContext>,
 }
 
 impl McpAdapterContext {
@@ -508,9 +504,7 @@ impl McpAdapterContext {
             mailbox,
             spool,
             peer_discovery: None,
-            remote_transport: None,
-            remote_peers: Arc::new(Vec::new()),
-            outbox: None,
+            remote: None,
         }
     }
 }
@@ -822,34 +816,6 @@ async fn tool_sessions(ctx: &McpAdapterContext, args: Value) -> Result<String, S
     Ok(hrdr_tools::wrap_untrusted("peer sessions", &body))
 }
 
-fn resolve_local_target(
-    found: Discovery,
-    own: &EndpointId,
-    session_id: &str,
-    cwd: &str,
-) -> Result<SessionDescriptor, String> {
-    let named = |session: &SessionDescriptor| {
-        session.endpoint != *own
-            && session.session_id == session_id
-            && session.working_directory == cwd
-    };
-    let mut matches = found.live.into_iter().filter(named);
-    match (matches.next(), matches.next()) {
-        (Some(target), None) => Ok(target),
-        (Some(_), Some(_)) => Err(format!(
-            "more than one running session has session_id {session_id:?} in {cwd:?}"
-        )),
-        (None, _) => match found.unreachable.into_iter().find(|(s, _)| named(s)) {
-            Some((_, reason)) => Err(format!(
-                "the session with session_id {session_id:?} in {cwd:?} is registered but did not answer ({reason})"
-            )),
-            None => Err(format!(
-                "no running session has session_id {session_id:?} in {cwd:?}; call `session_list` for the current list"
-            )),
-        },
-    }
-}
-
 async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<String, String> {
     let field = |name: &str| -> Result<String, String> {
         args.get(name)
@@ -858,8 +824,8 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
             .ok_or_else(|| format!("session_message needs a string `{name}`"))
     };
     let (session_id, cwd, message) = (field("session_id")?, field("cwd")?, field("message")?);
-    let peer = match args.get("peer") {
-        None | Some(Value::Null) => None,
+    let to = match args.get("peer") {
+        None | Some(Value::Null) => SessionAddress::Local { session_id, cwd },
         Some(Value::String(name)) => {
             let trimmed = name.trim();
             if trimmed.is_empty() {
@@ -867,127 +833,18 @@ async fn tool_message_session(ctx: &McpAdapterContext, args: Value) -> Result<St
                     "session_message `peer` must be a non-empty string when provided".to_string(),
                 );
             }
-            Some(trimmed.to_owned())
+            SessionAddress::Peer {
+                peer: trimmed.to_owned(),
+                session_id,
+            }
         }
         Some(_) => return Err("session_message `peer` must be a string".to_string()),
     };
-    if message.trim().is_empty() {
-        return Err("session_message needs a non-empty `message`".to_string());
-    }
-    if message.len() > MAX_MESSAGE_BYTES {
-        return Err(format!(
-            "the message is over the {MAX_MESSAGE_BYTES}-byte limit"
-        ));
-    }
-
-    if let Some(peer_name) = peer {
-        let (Some(transport), Some(outbox)) = (&ctx.remote_transport, &ctx.outbox) else {
-            return Err(
-                "remote peer messaging is not configured (`[[peers]]` is empty)".to_string(),
-            );
-        };
-        let Some(peer_cfg) = ctx.remote_peers.iter().find(|p| p.name == peer_name) else {
-            return Err(format!(
-                "unknown remote peer {peer_name:?}; call `session_list` for the configured peers"
-            ));
-        };
-        if !peer_cfg.is_paired() {
-            return Err(format!(
-                "remote peer {peer_name:?} is not paired; pair it before sending messages"
-            ));
-        }
-        let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
-            Ok(remote_peer) => outbox
-                .send_and_wait(
-                    transport,
-                    &remote_peer,
-                    &peer_cfg.name,
-                    &session_id,
-                    message,
-                    None,
-                )
-                .await
-                .map_err(|err| format!("remote outbox delivery failed: {err}"))?,
-            Err(_) => {
-                let entry = outbox
-                    .enqueue_offline(&peer_cfg.name, &session_id, message, None)
-                    .map_err(|err| format!("queuing message in remote outbox failed: {err}"))?;
-                OutboxDeliveryOutcome::QueuedOffline {
-                    request_id: entry.request_id,
-                    peer_name: entry.peer_name,
-                }
-            }
-        };
-        return Ok(match outcome {
-            OutboxDeliveryOutcome::Delivered => json!({
-                "status": "accepted",
-                "peer": peer_name,
-                "meaning": "delivered to remote peer and queued for the recipient's agent",
-            })
-            .to_string(),
-            OutboxDeliveryOutcome::QueuedOffline {
-                request_id,
-                peer_name,
-            } => json!({
-                "status": "queued_offline",
-                "peer": peer_name,
-                "request_id": request_id,
-                "meaning": "peer offline — message queued in outbox for retry",
-            })
-            .to_string(),
-            OutboxDeliveryOutcome::Rejected { status } => json!({
-                "status": format!("{status:?}").to_ascii_lowercase(),
-                "peer": peer_name,
-                "meaning": "the remote peer refused the message; nothing was delivered",
-            })
-            .to_string(),
-        });
-    }
-
-    let found = ctx
-        .messaging
-        .discover_detailed()
+    let delivery = SessionRouter::new(&ctx.messaging, ctx.remote.as_ref())
+        .send(&to, message, &[])
         .await
-        .map_err(|err| format!("discovery failed: {err}"))?;
-    let target = resolve_local_target(
-        found,
-        &ctx.messaging.descriptor().endpoint,
-        &session_id,
-        &cwd,
-    )?;
-    let status = ctx
-        .messaging
-        .send(&target, message)
-        .await
-        .map_err(|err| {
-            format!(
-                "delivery outcome unknown ({err}); the message may have arrived, so do not resend it automatically"
-            )
-        })?;
-    let (status_str, meaning) = match status {
-        SendStatus::Accepted => ("accepted", "queued for the recipient's agent"),
-        SendStatus::AwaitingAttachments => (
-            "awaiting_attachments",
-            "the recipient is still awaiting attachment chunks; delivery did not complete",
-        ),
-        SendStatus::QueueFull => (
-            "queue_full",
-            "the recipient's mailbox is full; nothing was delivered",
-        ),
-        SendStatus::SessionChanged => (
-            "session_changed",
-            "that session was replaced before delivery; nothing was delivered",
-        ),
-        SendStatus::Unavailable => (
-            "unavailable",
-            "that session is no longer accepting messages; nothing was delivered",
-        ),
-        SendStatus::Unauthorized => (
-            "unauthorized",
-            "the recipient refused the message signature; nothing was delivered",
-        ),
-    };
-    Ok(json!({ "status": status_str, "meaning": meaning }).to_string())
+        .map_err(|err| err.to_string())?;
+    Ok(format_session_delivery(delivery))
 }
 
 fn drain_mailbox_framed(mailbox: &Mailbox) -> Vec<String> {
@@ -1035,7 +892,7 @@ fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, Stri
 mod tests {
     use super::*;
     use crate::PeerIdentity;
-    use crate::messaging::{DEFAULT_CONTENT_TYPE, InstallKey};
+    use crate::messaging::{DEFAULT_CONTENT_TYPE, InstallKey, SendStatus};
     use hrdr_tools::local_ipc::UserDirectory;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 

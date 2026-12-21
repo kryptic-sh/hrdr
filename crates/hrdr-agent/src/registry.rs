@@ -32,7 +32,7 @@ use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
 use crate::messaging::SendStatus;
-use crate::router::Refused;
+use crate::router::{EMPTY_MESSAGE, Refused, over_limit_message};
 use crate::{Agent, Envelope, Mailbox, Origin};
 
 /// The session's own agent, in the same registry as every delegated one.
@@ -43,19 +43,8 @@ use crate::{Agent, Envelope, Mailbox, Origin};
 /// [`AgentRegistry::next_id`] start at 1, so this never collides.
 pub const MAIN_KEY: u64 = 0;
 
-/// What a same-session relay answers for a peer message with an empty body.
-const EMPTY_MESSAGE: &str = "message must not be empty";
-
 /// What a same-session relay answers when the sending key names no entry.
 const SENDER_UNREGISTERED: &str = "calling sub-agent is no longer registered";
-
-/// What a same-session relay answers for a body over the peer message limit.
-fn over_limit_message() -> String {
-    format!(
-        "the message is over the {}-byte limit",
-        crate::messaging::MAX_MESSAGE_BYTES
-    )
-}
 
 /// Queue presentation preserves peer provenance without exposing terminal controls.
 pub(crate) fn pending_display(envelope: &Envelope) -> String {
@@ -2063,9 +2052,10 @@ impl AgentRegistry {
     ///
     /// **Every message a sub-agent receives comes through here** — the user's,
     /// typed into its pane, and the main agent's `session_message`, which is a message
-    /// from the user in lieu of the user. The whole decision lives here, not in a
-    /// frontend and not in a tool, because it is not theirs: it is the same rule
-    /// for any agent, driven by anything.
+    /// from the user in lieu of the user. The whole decision is the router's
+    /// (`Router::deliver_prompt`), not a frontend's or a tool's,
+    /// because it is the same rule for any agent, driven by anything; this
+    /// answers it as a [`PromptDelivery`].
     ///
     /// * a turn is **in flight** → the prompt is *steering*. It goes into the very
     ///   queue that agent's `run` is draining, so the model reads it before its next
@@ -2091,39 +2081,15 @@ impl AgentRegistry {
     /// `None` when the sub-agent has already been released (finished, delivered and
     /// pruned), so a caller can say so rather than swallow the prompt.
     pub fn send_prompt(&self, key: u64, envelope: Envelope) -> Option<PromptDelivery> {
-        // Decide and enqueue under the SAME entry lock the worker takes in
-        // `continue_or_finish`, so a steer can't be pushed into the queue
-        // *after* the worker has read it empty and marked the turn finished (a
-        // lost message wrongly reported as `Delivered`).
-        self.with(move |v| {
-            let e = v.iter().find(|e| e.key == key)?;
-            // A finished run retains the marker only while its own task is waiting;
-            // without one there is nothing behind this entry to run a turn.
-            let Ok(linger) = crate::router::steerable(e) else {
-                return Some(PromptDelivery::Declined);
-            };
-            // The message's own cost, checked before the mailbox: an envelope over
-            // the whole byte budget is refused on an empty queue too, so "wait for
-            // it to drain" would be advice that can never come true.
-            if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
-                return Some(PromptDelivery::TooLarge);
-            }
-            // The mailbox's own status is the answer: accepted means queued (or
-            // merged into what was), `QueueFull` is its bounds, and anything else
-            // means nothing was delivered.
-            match e.mailbox.send(envelope) {
-                SendStatus::Accepted => {}
-                SendStatus::QueueFull => return Some(PromptDelivery::QueueFull),
-                _ => return Some(PromptDelivery::Declined),
-            }
-            // The wait reads the queue under this same lock, so a permit fired
-            // here can never be lost: either it sees the message first, or the
-            // wait's `notified()` resolves and it re-reads the queue.
-            if let Some(linger) = linger {
-                linger.notify_one();
-            }
-            Some(PromptDelivery::Delivered)
-        })
+        match self.router().deliver_prompt(key, envelope) {
+            Err(Refused::Unregistered) => None,
+            Err(Refused::TooLarge) => Some(PromptDelivery::TooLarge),
+            Err(_) => Some(PromptDelivery::Declined),
+            Ok(SendStatus::Accepted) => Some(PromptDelivery::Delivered),
+            Ok(SendStatus::QueueFull) => Some(PromptDelivery::QueueFull),
+            // Anything else means nothing was delivered.
+            Ok(_) => Some(PromptDelivery::Declined),
+        }
     }
 
     /// **Run a turn on agent `key`.** The one turn driver: whatever asked for the
@@ -2344,7 +2310,7 @@ impl AgentRegistry {
         match delivered {
             Ok(status) => Ok(status),
             Err(Refused::EmptyBody) => Err(EMPTY_MESSAGE.to_string()),
-            Err(Refused::OverLimit) => Err(over_limit_message()),
+            Err(Refused::OverLimit | Refused::TooLarge) => Err(over_limit_message()),
             Err(Refused::SenderUnregistered) => Err(SENDER_UNREGISTERED.to_string()),
             Err(Refused::SenderNotSubagent) => {
                 Err("only live background sub-agents can message their main agent".to_string())
@@ -2461,7 +2427,7 @@ impl AgentRegistry {
         });
         delivered.map_err(|refused| match refused {
             Refused::EmptyBody => EMPTY_MESSAGE.to_string(),
-            Refused::OverLimit => over_limit_message(),
+            Refused::OverLimit | Refused::TooLarge => over_limit_message(),
             Refused::SenderUnregistered => SENDER_UNREGISTERED.to_string(),
             Refused::SenderNotSubagent => {
                 "only live background sub-agents can send sibling peer DMs".to_string()

@@ -31,9 +31,12 @@ record/replay test transport — each one more adapter.
 - **Agent logic in frontends:** the input queue and its ordering
   ([plan 27](27-input-queue.md)) and parts of startup (auto-resume, probes,
   hooks) live in the TUI `App`.
-- The messaging seam already has the transport shape (`Transport`, `InProcess`,
-  `NetworkTransport` in `seam.rs` / `messaging/`); plan 26 makes it real for
-  messages, and this plan reuses it.
+- The messaging seam's `Transport` trait, `InProcess` and the two transport
+  impls (`seam.rs` / `messaging/`) have no production caller: plan 26 routes
+  messages through `Router` (by `AgentId`) and `SessionRouter` (by
+  `SessionAddress`) instead, calling the transports' own send methods. Whether
+  this plan reuses them, or they are deleted, is an open owner question in the
+  [backlog](../backlog.md) ("Two message routers, or one over an `Address`").
 
 ## Design
 

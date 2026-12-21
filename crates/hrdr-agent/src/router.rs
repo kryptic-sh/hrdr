@@ -1,30 +1,52 @@
-//! The session's message router: the one place an in-session message is
-//! checked, delivered and woken for.
+//! The session's message router: the one place a message an agent sends is
+//! checked, routed and woken for.
 //!
-//! A sender names the receiving agent by its [`AgentId`]; the router resolves
-//! it to that agent's [`crate::Mailbox`] and applies the delivery policy once
-//! — the peer message body rules, the recipient's registration, the view-only
-//! and retired refusals, sibling `peer_access`, the `PeerRelayed` notice and
-//! the idle wake — so no send path keeps its own copy. Queueing itself
-//! (bounds, order, the merge rule) stays the mailbox's.
+//! In-session, a sender names the receiving agent by its [`AgentId`]; the
+//! router resolves it to that agent's [`crate::Mailbox`] and applies the
+//! delivery policy once — the peer message body rules, the recipient's
+//! registration, the view-only and retired refusals, sibling `peer_access`, the
+//! `PeerRelayed` notice and the idle wake — so no send path keeps its own copy.
+//! Queueing itself (bounds, order, the merge rule) stays the mailbox's.
 //!
 //! The in-process routing table is the [`AgentRegistry`]'s entry list: an agent
 //! is addressable exactly while it has an entry, so no second map of mailboxes
 //! has to be kept in step with every place an entry is added or dropped.
 //!
-//! Only this session's agents are routed here, and the in-session entry point
-//! takes an [`AgentId`] rather than an `Address`: "this session" is a kind of
-//! destination, not a session id a peer could also claim.
+//! The in-session entry points take an [`AgentId`] (or a registry key) rather
+//! than an `Address`: "this session" is a kind of destination, not a session id
+//! a peer could also claim. Another session is a [`SessionAddress`], which
+//! [`SessionRouter`] sends to over local IPC or the network transport, chosen
+//! by the kind of address and nowhere else.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::messaging::{MAX_MESSAGE_BYTES, SendStatus};
+use anyhow::{Result, anyhow, bail};
+
+use crate::messaging::{
+    MAX_MESSAGE_BYTES, Messaging, OutboxDeliveryOutcome, OutgoingAttachment, PeerConfig, SendStatus,
+};
 use crate::registry::{flush_transcript_events, record_event_on_entry};
-use crate::{AgentEntry, AgentId, AgentRegistry, Envelope, Origin, PeerIdentity, PeerKind};
+use crate::session_tools::{MessagingView, resolve_target, running};
+use crate::{
+    AgentEntry, AgentId, AgentRegistry, CrossSessionPeerContext, Envelope, Origin, PeerIdentity,
+    PeerKind, RemotePeerContext,
+};
 
 /// The `session_id` stamped on a same-session sender's [`PeerIdentity`]. A
 /// display label only: nothing routes by it.
 const SAME_SESSION: &str = "same-session";
+
+/// What a send path answers for a peer message with an empty body.
+pub(crate) const EMPTY_MESSAGE: &str = "message must not be empty";
+
+/// What a send path answers for a body over the peer message limit.
+pub(crate) fn over_limit_message() -> String {
+    format!("the message is over the {MAX_MESSAGE_BYTES}-byte limit")
+}
+
+/// How long a send waits to resolve a paired remote peer's host.
+const REMOTE_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Why the router refused a delivery before any mailbox saw it. The send path
 /// that asked turns it into its own answer.
@@ -43,8 +65,11 @@ pub enum Refused {
     NoPeerAccess,
     /// A sibling message addressed to its own sender.
     SelfMessage,
-    /// No agent in this session answers to the recipient's id.
+    /// No agent in this session answers to the recipient's id (or key).
     Unregistered,
+    /// A prompt larger than the recipient's whole queue budget
+    /// ([`crate::seam::MAX_INBOX_BYTES`]), which no drain could make room for.
+    TooLarge,
     /// The recipient is a view-only restored run, which has no agent to read
     /// the message.
     ViewOnly,
@@ -110,12 +135,7 @@ impl Router<'_> {
     pub fn deliver(&self, to: AgentId, envelope: Envelope) -> Result<SendStatus, Refused> {
         let relayed = match &envelope.from {
             Origin::Peer(sender, kind) => {
-                if envelope.body.sent.trim().is_empty() {
-                    return Err(Refused::EmptyBody);
-                }
-                if envelope.body.sent.len() > MAX_MESSAGE_BYTES {
-                    return Err(Refused::OverLimit);
-                }
+                check_body(&envelope.body.sent)?;
                 matches!(kind, PeerKind::SubagentToMain | PeerKind::SiblingToSibling).then(|| {
                     crate::AgentEvent::PeerRelayed {
                         from: sender.agent.clone(),
@@ -164,6 +184,62 @@ impl Router<'_> {
         }
         Ok(status)
     }
+
+    /// Deliver a prompt from the session's owner — the user typing into an
+    /// agent's pane, or the main agent instructing its own sub-agent for them —
+    /// to the agent registered under `key`.
+    ///
+    /// The agent must be registered (`Unregistered`) and still able to act on it
+    /// (the `steerable` rule, so a view-only or released run is `Retired`); the
+    /// envelope must fit the recipient's whole queue budget even when it is
+    /// empty (`TooLarge`). Once the mailbox accepts it, a retained run's waiting
+    /// turn is woken. No body rule applies: a prompt is not a peer message.
+    ///
+    /// `Ok` carries the mailbox's own answer.
+    pub fn deliver_prompt(&self, key: u64, envelope: Envelope) -> Result<SendStatus, Refused> {
+        // Decided and queued under the same entry lock the worker takes in
+        // `continue_or_finish`, so a prompt can't be pushed into the queue after
+        // the worker has read it empty and marked the turn finished.
+        self.live.with(move |entries| {
+            let e = entries
+                .iter()
+                .find(|e| e.key == key)
+                .ok_or(Refused::Unregistered)?;
+            let linger = steerable(e)?;
+            if envelope.len_bytes() > crate::seam::MAX_INBOX_BYTES {
+                return Err(Refused::TooLarge);
+            }
+            let status = e.mailbox.send(envelope);
+            // The wait reads the queue under this same lock, so the permit
+            // cannot be lost.
+            if status == SendStatus::Accepted
+                && let Some(linger) = linger
+            {
+                linger.notify_one();
+            }
+            Ok(status)
+        })
+    }
+}
+
+/// The peer message body rule, applied by every route that carries one: a
+/// body that is not empty after trimming and fits [`MAX_MESSAGE_BYTES`].
+fn check_body(body: &str) -> Result<(), Refused> {
+    if body.trim().is_empty() {
+        return Err(Refused::EmptyBody);
+    }
+    if body.len() > MAX_MESSAGE_BYTES {
+        return Err(Refused::OverLimit);
+    }
+    Ok(())
+}
+
+/// [`check_body`], answered as the error a tool returns.
+pub(crate) fn require_body(body: &str) -> Result<()> {
+    check_body(body).map_err(|refused| match refused {
+        Refused::EmptyBody => anyhow!(EMPTY_MESSAGE),
+        _ => anyhow!(over_limit_message()),
+    })
 }
 
 /// Whether a message to sub-agent `e` can still be acted on, and what to wake
@@ -173,7 +249,7 @@ impl Router<'_> {
 /// finished run whose own task is still waiting — retained with an agent
 /// behind it — runs it as another turn once its `linger` is notified. Any
 /// other finished run has nothing left to read it: [`Refused::Retired`].
-pub(crate) fn steerable(e: &AgentEntry) -> Result<Option<Arc<tokio::sync::Notify>>, Refused> {
+fn steerable(e: &AgentEntry) -> Result<Option<Arc<tokio::sync::Notify>>, Refused> {
     if e.running {
         return Ok(None);
     }
@@ -228,10 +304,211 @@ fn check_sibling_sender(
     Ok(())
 }
 
+/// Another session's main agent — the one agent a cross-session send can
+/// reach. The kind of address is what picks the transport.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionAddress {
+    /// A session on this machine, over local IPC: discovery must find exactly
+    /// one live session other than this one with both this id and this
+    /// working directory.
+    Local { session_id: String, cwd: String },
+    /// A session on the paired remote machine `peer`, over the network
+    /// transport.
+    Peer { peer: String, session_id: String },
+}
+
+/// What became of a cross-session send that reached a transport, with the
+/// route it took.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionDelivery {
+    /// Local IPC answered.
+    Local(SendStatus),
+    /// The network transport answered a remote send with attachments, which is
+    /// never queued offline.
+    Peer { peer: String, status: SendStatus },
+    /// A remote text send went through the durable outbox.
+    Outbox {
+        peer: String,
+        outcome: OutboxDeliveryOutcome,
+    },
+}
+
+/// The local IPC runtime a [`SessionRouter`] sends through.
+enum LocalIpc<'a> {
+    /// A runtime that is already running.
+    Running(&'a Arc<Messaging>),
+    /// The session's view of its runtime, which may still be starting.
+    Starting(&'a MessagingView),
+}
+
+/// Sends a message to another session's main agent, choosing local IPC or the
+/// network transport by the [`SessionAddress`], and applying the peer message
+/// body rule once for both.
+pub struct SessionRouter<'a> {
+    local: LocalIpc<'a>,
+    remote: Option<&'a RemotePeerContext>,
+}
+
+impl CrossSessionPeerContext {
+    /// The router over this session's cross-session transports.
+    pub(crate) fn router(&self) -> SessionRouter<'_> {
+        SessionRouter {
+            local: LocalIpc::Starting(&self.messaging),
+            remote: self.remote.as_ref(),
+        }
+    }
+}
+
+impl<'a> SessionRouter<'a> {
+    /// A router over a running local IPC runtime and, when remote peers are
+    /// configured, the network transport.
+    pub(crate) fn new(local: &'a Arc<Messaging>, remote: Option<&'a RemotePeerContext>) -> Self {
+        Self {
+            local: LocalIpc::Running(local),
+            remote,
+        }
+    }
+
+    /// Send `body` (with `attachments`) from this session's main agent to the
+    /// main agent `to` names.
+    ///
+    /// The body must be non-empty and within [`MAX_MESSAGE_BYTES`] on every
+    /// route. A local session is resolved by discovery and sent to directly. A
+    /// remote one must be a configured, paired peer: text goes through the
+    /// durable outbox (queued for retry when the peer is offline), attachments
+    /// go online-only.
+    pub async fn send(
+        &self,
+        to: &SessionAddress,
+        body: String,
+        attachments: &[OutgoingAttachment],
+    ) -> Result<SessionDelivery> {
+        require_body(&body)?;
+        match to {
+            SessionAddress::Local { session_id, cwd } => {
+                let runtime = match self.local {
+                    LocalIpc::Running(runtime) => Arc::clone(runtime),
+                    LocalIpc::Starting(view) => running(view).await?,
+                };
+                let found = runtime
+                    .discover_detailed()
+                    .await
+                    .map_err(|err| anyhow!("discovery failed: {err}"))?;
+                let target =
+                    resolve_target(found, &runtime.descriptor().endpoint, session_id, cwd)?;
+                let status = runtime
+                    .send_with_attachments_as(&target, None, "main", body, attachments)
+                    .await
+                    .map_err(|err| {
+                        anyhow!(
+                            "delivery outcome unknown ({err}); the message may have arrived, so \
+                             do not resend it automatically"
+                        )
+                    })?;
+                Ok(SessionDelivery::Local(status))
+            }
+            SessionAddress::Peer { peer, session_id } => {
+                let (remote, peer_cfg) = paired_peer(self.remote, peer)?;
+                if attachments.is_empty() {
+                    let outcome = send_via_outbox(remote, peer_cfg, session_id, body, None).await?;
+                    return Ok(SessionDelivery::Outbox {
+                        peer: peer.clone(),
+                        outcome,
+                    });
+                }
+                let remote_peer = peer_cfg
+                    .resolve_remote_peer(REMOTE_RESOLVE_DEADLINE)
+                    .await
+                    .map_err(|err| {
+                        anyhow!(
+                            "remote peer {peer:?} is offline or unreachable ({err}); messages \
+                             with attachments require the peer to be online"
+                        )
+                    })?;
+                let status = remote
+                    .transport
+                    .send_with_attachments_as(
+                        &remote_peer,
+                        session_id,
+                        None,
+                        "main",
+                        body,
+                        attachments,
+                    )
+                    .await
+                    .map_err(|err| {
+                        anyhow!(
+                            "remote peer {peer:?} is offline or delivery failed ({err}); messages \
+                             with attachments are not queued offline"
+                        )
+                    })?;
+                Ok(SessionDelivery::Peer {
+                    peer: peer.clone(),
+                    status,
+                })
+            }
+        }
+    }
+}
+
+/// The configured, paired peer `name` among `remote`'s peers.
+pub(crate) fn paired_peer<'a>(
+    remote: Option<&'a RemotePeerContext>,
+    name: &str,
+) -> Result<(&'a RemotePeerContext, &'a PeerConfig)> {
+    let Some(remote) = remote else {
+        bail!(
+            "remote peer messaging is not configured for this session (`[[peers]]` is empty or \
+             this session does not wire remote peers)"
+        );
+    };
+    let Some(peer_cfg) = remote.peers.iter().find(|p| p.name == name) else {
+        bail!("unknown remote peer {name:?}; call `session_list` for the configured peers");
+    };
+    if !peer_cfg.is_paired() {
+        bail!("remote peer {name:?} is not paired; pair it before sending messages");
+    }
+    Ok((remote, peer_cfg))
+}
+
+/// Send a signed text or control envelope to `session_id`'s main agent on
+/// `peer_cfg` through the durable outbox: delivered now when the peer resolves,
+/// queued on disk for retry when it does not.
+pub(crate) async fn send_via_outbox(
+    remote: &RemotePeerContext,
+    peer_cfg: &PeerConfig,
+    session_id: &str,
+    body: String,
+    content_type: Option<&str>,
+) -> Result<OutboxDeliveryOutcome> {
+    match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
+        Ok(remote_peer) => remote
+            .outbox
+            .send_and_wait(
+                &remote.transport,
+                &remote_peer,
+                &peer_cfg.name,
+                session_id,
+                body,
+                content_type,
+            )
+            .await
+            .map_err(|err| anyhow!("remote outbox delivery failed: {err}")),
+        Err(_) => {
+            let entry = remote
+                .outbox
+                .enqueue_offline(&peer_cfg.name, session_id, body, content_type)
+                .map_err(|err| anyhow!("queuing message in remote outbox failed: {err}"))?;
+            Ok(OutboxDeliveryOutcome::QueuedOffline {
+                request_id: entry.request_id,
+                peer_name: entry.peer_name,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::registry::TurnEnd;
     use crate::registry::tests::entry;
@@ -524,5 +801,216 @@ mod tests {
         }
         assert!(live.drain_pending(2).is_empty());
         assert!(main_events(&live).is_empty());
+    }
+
+    /// A running local IPC node for session `session_id` in `cwd`, on the
+    /// discovery directory at `root`, receiving onto `mailbox`.
+    async fn local_node(
+        root: &std::path::Path,
+        session_id: &str,
+        cwd: &str,
+        mailbox: &Arc<Mailbox>,
+    ) -> Arc<Messaging> {
+        Arc::new(
+            Messaging::start_with_install_key(
+                hrdr_tools::local_ipc::UserDirectory::open_in(root).unwrap(),
+                session_id.into(),
+                session_id.into(),
+                cwd.into(),
+                Arc::clone(mailbox),
+                Arc::new(crate::messaging::InstallKey::generate()),
+            )
+            .await
+            .unwrap(),
+        )
+    }
+
+    /// A network listener for session `session_id` that trusts `sender`, and a
+    /// remote context whose one paired peer, `box-receiver`, is that listener.
+    async fn network_peer(
+        session_id: &str,
+        sender: &Arc<crate::messaging::InstallKey>,
+        mailbox: &Arc<Mailbox>,
+        outbox_dir: &std::path::Path,
+    ) -> (crate::messaging::NetworkListener, RemotePeerContext) {
+        use crate::messaging::{InstallKey, NetworkListener, NetworkTransport, Outbox};
+        use crate::messaging::{PeerTransport, PeerTrust};
+        use std::net::{Ipv4Addr, SocketAddr};
+
+        let receiver_key = Arc::new(InstallKey::generate());
+        let mut trust = PeerTrust::new();
+        trust.insert_install_key(sender, Some("box-sender".into()));
+        let listener = NetworkListener::bind(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            session_id.into(),
+            "receiver".into(),
+            "/srv/receiver".into(),
+            Some("box-receiver".into()),
+            Arc::clone(&receiver_key),
+            Arc::new(std::sync::Mutex::new(trust)),
+            Arc::clone(mailbox),
+            None,
+        )
+        .await
+        .unwrap();
+        let peer = PeerConfig {
+            name: "box-receiver".into(),
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().port(),
+            public_key: Some(receiver_key.public_key_b64()),
+            noise_public_key: Some(receiver_key.noise_keypair().public_key_b64()),
+            transport: PeerTransport::Tcp,
+        };
+        let remote = RemotePeerContext {
+            transport: Arc::new(NetworkTransport::new(
+                Arc::clone(sender),
+                "sender".into(),
+                "sender".into(),
+                "/srv/sender".into(),
+                Some("box-sender".into()),
+            )),
+            peers: Arc::new(vec![peer]),
+            outbox: Arc::new(
+                Outbox::open(outbox_dir.to_path_buf())
+                    .unwrap()
+                    .with_wait_duration(Duration::from_secs(5)),
+            ),
+        };
+        (listener, remote)
+    }
+
+    #[tokio::test]
+    async fn each_session_address_is_sent_over_its_own_transport() {
+        // One session id answered twice — by a node on this machine and by a
+        // paired peer elsewhere — so only the kind of address can tell them
+        // apart.
+        let root = hrdr_test_support::ipc_tempdir();
+        let own = local_node(root.path(), "sender", "/sender", &Mailbox::new()).await;
+        let local_mailbox = Mailbox::new();
+        let local = local_node(root.path(), "shared", "/shared", &local_mailbox).await;
+        let remote_mailbox = Mailbox::new();
+        let outbox_dir = tempfile::tempdir().unwrap();
+        let sender_key = Arc::new(crate::messaging::InstallKey::generate());
+        let (listener, remote) =
+            network_peer("shared", &sender_key, &remote_mailbox, outbox_dir.path()).await;
+        let router = SessionRouter::new(&own, Some(&remote));
+
+        let to_local = SessionAddress::Local {
+            session_id: "shared".into(),
+            cwd: "/shared".into(),
+        };
+        assert_eq!(
+            router
+                .send(&to_local, "over ipc".into(), &[])
+                .await
+                .unwrap(),
+            SessionDelivery::Local(SendStatus::Accepted)
+        );
+        assert_eq!(local_mailbox.try_recv().unwrap().body.sent, "over ipc");
+        assert!(
+            remote_mailbox.is_empty(),
+            "local IPC never reaches the peer"
+        );
+
+        let to_peer = SessionAddress::Peer {
+            peer: "box-receiver".into(),
+            session_id: "shared".into(),
+        };
+        assert_eq!(
+            router
+                .send(&to_peer, "over the network".into(), &[])
+                .await
+                .unwrap(),
+            SessionDelivery::Outbox {
+                peer: "box-receiver".into(),
+                outcome: OutboxDeliveryOutcome::Delivered,
+            }
+        );
+        assert_eq!(
+            remote_mailbox.try_recv().unwrap().body.sent,
+            "over the network"
+        );
+        assert!(local_mailbox.is_empty(), "the network never reaches IPC");
+
+        listener.close().await;
+        local.close().await;
+        own.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_body_rule_is_enforced_on_every_cross_session_route() {
+        let root = hrdr_test_support::ipc_tempdir();
+        let own = local_node(root.path(), "sender", "/sender", &Mailbox::new()).await;
+        let local_mailbox = Mailbox::new();
+        let local = local_node(root.path(), "target", "/target", &local_mailbox).await;
+        let remote_mailbox = Mailbox::new();
+        let outbox_dir = tempfile::tempdir().unwrap();
+        let sender_key = Arc::new(crate::messaging::InstallKey::generate());
+        let (listener, remote) =
+            network_peer("target", &sender_key, &remote_mailbox, outbox_dir.path()).await;
+        let router = SessionRouter::new(&own, Some(&remote));
+        let routes = [
+            SessionAddress::Local {
+                session_id: "target".into(),
+                cwd: "/target".into(),
+            },
+            SessionAddress::Peer {
+                peer: "box-receiver".into(),
+                session_id: "target".into(),
+            },
+        ];
+        let over = "x".repeat(MAX_MESSAGE_BYTES + 1);
+
+        for to in &routes {
+            let err = router.send(to, " \n\t".into(), &[]).await.unwrap_err();
+            assert_eq!(err.to_string(), EMPTY_MESSAGE, "{to:?}");
+            let err = router.send(to, over.clone(), &[]).await.unwrap_err();
+            assert_eq!(err.to_string(), over_limit_message(), "{to:?}");
+        }
+        assert!(local_mailbox.is_empty());
+        assert!(remote_mailbox.is_empty());
+        assert!(
+            remote.outbox.is_empty().unwrap(),
+            "nothing refused is queued for retry"
+        );
+
+        // The limit itself still goes through on both.
+        let at = "x".repeat(MAX_MESSAGE_BYTES);
+        for to in &routes {
+            assert!(router.send(to, at.clone(), &[]).await.is_ok(), "{to:?}");
+        }
+        assert_eq!(local_mailbox.try_recv().unwrap().body.sent, at);
+        assert_eq!(remote_mailbox.try_recv().unwrap().body.sent, at);
+
+        listener.close().await;
+        local.close().await;
+        own.close().await;
+    }
+
+    #[test]
+    fn a_released_run_declines_a_prompt_before_judging_its_size() {
+        // The answer that holds whatever the message: a run with nothing left to
+        // read it says so, rather than inviting the sender to shorten it.
+        let live = AgentRegistry::new();
+        live.register(entry(1));
+        live.update(1, |e| {
+            e.running = false;
+            e.done = true;
+        });
+        let text = "x".repeat(crate::seam::MAX_INBOX_BYTES);
+        assert_eq!(
+            live.router()
+                .deliver_prompt(1, Envelope::user(Steer::plain(text.clone()))),
+            Err(Refused::Retired)
+        );
+        assert!(matches!(
+            live.send_prompt(1, Envelope::user(Steer::plain(text))),
+            Some(crate::PromptDelivery::Declined)
+        ));
+        assert_eq!(
+            live.router()
+                .deliver_prompt(2, Envelope::user(Steer::plain("anyone?"))),
+            Err(Refused::Unregistered)
+        );
     }
 }

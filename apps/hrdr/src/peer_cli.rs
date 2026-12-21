@@ -547,9 +547,11 @@ async fn run_mcp(
     let mut ctx = McpAdapterContext::local(messaging.clone(), mailbox, spool);
     if let Some(remote) = remote {
         ctx.peer_discovery = Some(remote.discovery);
-        ctx.remote_transport = Some(remote.transport);
-        ctx.remote_peers = remote.peers;
-        ctx.outbox = Some(remote.outbox);
+        ctx.remote = Some(hrdr_agent::RemotePeerContext {
+            transport: remote.transport,
+            peers: remote.peers,
+            outbox: remote.outbox,
+        });
     }
 
     let result = run_mcp_stdio(

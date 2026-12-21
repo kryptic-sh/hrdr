@@ -137,9 +137,9 @@ phase file says what is intended, in what order, and what is still open; the
   `todo_create` / `todo_update` replacing the replace-only `todo`, with
   `waits_on` taking any id; todos and goals carried through compaction
 - [26 — Messaging through one transport router](26-messaging-router.md) — in
-  progress (tier 2) — in-session sends go through one router with the policy
-  checks applied once; local IPC, the network transport and attachments on every
-  route are left
+  progress (tier 2) — in-session sends go through `Router` and `session_message`
+  cross-session sends through `SessionRouter`, with the policy checks applied
+  once; attachments on every route are left
 - [27 — One typed input queue for messages and commands](27-input-queue.md) —
   planned (tier 2) — one `hrdr-agent` queue for messages and model/transcript
   slash commands in submission order

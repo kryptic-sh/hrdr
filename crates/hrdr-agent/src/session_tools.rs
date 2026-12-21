@@ -16,11 +16,12 @@ use serde_json::{Value, json};
 
 use crate::delegation::send_subagent_instruction;
 use crate::messaging::{
-    Discovery, MAX_MESSAGE_BYTES, OutboxDeliveryOutcome, OutgoingAttachment,
-    PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
-    SendStatus, validate_attachment_manifests,
+    Discovery, OutboxDeliveryOutcome, OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SendStatus,
+    validate_attachment_manifests,
 };
 use crate::registry::MAIN_KEY;
+use crate::router::{SessionAddress, SessionDelivery, paired_peer, require_body, send_via_outbox};
 use crate::{AgentRegistry, RemotePeerContext};
 
 /// The session's running messaging runtime, as the tools see it. Empty until the
@@ -44,9 +45,6 @@ const CROSS_SESSION_NOT_RUNNING_NOTICE: &str = "cross-session messaging is not r
 /// How long a tool waits for a start in flight. Messaging starts as the app
 /// opens, so a model reply in the session's first moments can race the start.
 const START_WAIT: Duration = Duration::from_secs(5);
-
-/// DNS resolution budget when resolving a remote peer hostname before sending.
-const REMOTE_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
 /// Wait for the cross-session messaging runtime to be running.
 pub async fn running(view: &MessagingView) -> Result<Arc<crate::messaging::Messaging>> {
@@ -340,19 +338,13 @@ impl hrdr_tools::Tool for SessionListTool {
     }
 }
 
+/// The `message` argument. Its body rule (non-empty, within the peer message
+/// limit) is the router's, applied by whichever route it takes.
 fn parse_message(args: &Value) -> Result<String> {
-    let message = args
-        .get("message")
+    args.get("message")
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| anyhow!("session_message needs a string `message`"))?;
-    if message.trim().is_empty() {
-        bail!("session_message needs a non-empty `message`");
-    }
-    if message.len() > MAX_MESSAGE_BYTES {
-        bail!("the message is over the {MAX_MESSAGE_BYTES}-byte limit");
-    }
-    Ok(message)
+        .ok_or_else(|| anyhow!("session_message needs a string `message`"))
 }
 
 fn parse_attachment_paths(args: &Value) -> Result<Vec<String>> {
@@ -553,6 +545,10 @@ impl SessionMessageTool {
                      \"task#2\" (from `session_list` `subagents`); {e}"
                 )
             })?;
+            // An instruction to its own sub-agent is not a peer message, so the
+            // router's prompt route applies no body rule; the tool holds it to
+            // the same one every other route of `session_message` has.
+            require_body(&message)?;
             return send_subagent_instruction(
                 &self.live,
                 self.max_attachment_bytes,
@@ -593,10 +589,12 @@ impl SessionMessageTool {
             }
             Some(_) => bail!("session_message `cwd` must be a string"),
         };
-        let recipient_agent = match args.get("agent") {
-            None | Some(Value::Null) => "main".to_string(),
+        // Another session's main agent is the only cross-session recipient;
+        // `agent` survives only to refuse anything else.
+        match args.get("agent") {
+            None | Some(Value::Null) => {}
             Some(Value::String(raw)) => match crate::AgentId::parse_tool_arg(raw) {
-                Some(crate::AgentId::Main) => "main".to_string(),
+                Some(crate::AgentId::Main) => {}
                 Some(crate::AgentId::Task(_)) => bail!(
                     "a main agent cannot target another session's sub-agent; cross-session \
                      `agent` must be \"main\""
@@ -604,7 +602,7 @@ impl SessionMessageTool {
                 None => bail!("session_message `agent` must be \"main\" or \"task#<id>\""),
             },
             Some(_) => bail!("session_message `agent` must be a string"),
-        };
+        }
 
         let attachment_paths = parse_attachment_paths(&args)?;
         let attachments = load_attachments(&attachment_paths, ctx)?;
@@ -616,89 +614,13 @@ impl SessionMessageTool {
             );
         };
 
-        if let Some(peer_name) = peer {
-            if !attachments.is_empty() {
-                let Some(remote_ctx) = cross.remote.as_ref() else {
-                    bail!(
-                        "remote peer messaging is not configured for this session (`[[peers]]` is empty or this session does not wire remote peers)"
-                    );
-                };
-                let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
-                    bail!(
-                        "unknown remote peer {peer_name:?}; call `session_list` for the configured peers"
-                    );
-                };
-                if !peer_cfg.is_paired() {
-                    bail!(
-                        "remote peer {peer_name:?} is not paired; pair it before sending messages"
-                    );
-                }
-                let remote_peer = peer_cfg
-                    .resolve_remote_peer(REMOTE_RESOLVE_DEADLINE)
-                    .await
-                    .map_err(|err| {
-                        anyhow!(
-                            "remote peer {peer_name:?} is offline or unreachable ({err}); \
-                             messages with attachments require the peer to be online"
-                        )
-                    })?;
-                let status = remote_ctx
-                    .transport
-                    .send_with_attachments_as(
-                        &remote_peer,
-                        &session_id,
-                        None,
-                        &recipient_agent,
-                        message,
-                        &attachments,
-                    )
-                    .await
-                    .map_err(|err| {
-                        anyhow!(
-                            "remote peer {peer_name:?} is offline or delivery failed ({err}); \
-                             messages with attachments are not queued offline"
-                        )
-                    })?;
-                let (status_str, meaning) = format_send_status(status);
-                return Ok(json!({
-                    "status": status_str,
-                    "peer": peer_name,
-                    "meaning": meaning,
-                })
-                .to_string());
-            }
-            return send_remote_text_as(
-                cross.remote.as_ref(),
-                &peer_name,
-                &session_id,
-                Some(&recipient_agent),
-                message,
-                None,
-            )
-            .await;
-        }
-
-        if cwd.trim().is_empty() {
-            bail!("session_message needs a string `cwd`");
-        }
-        let runtime = running(&cross.messaging).await?;
-        let target = resolve_target(
-            runtime.discover_detailed().await?,
-            &runtime.descriptor().endpoint,
-            &session_id,
-            &cwd,
-        )?;
-        let status = runtime
-            .send_with_attachments_as(&target, None, &recipient_agent, message, &attachments)
-            .await
-            .map_err(|error| {
-                anyhow!(
-                    "delivery outcome unknown ({error}); the message may have arrived, so do not \
-                     resend it automatically"
-                )
-            })?;
-        let (status, meaning) = format_send_status(status);
-        Ok(json!({ "status": status, "meaning": meaning }).to_string())
+        let to = match peer {
+            Some(peer) => SessionAddress::Peer { peer, session_id },
+            None if cwd.trim().is_empty() => bail!("session_message needs a string `cwd`"),
+            None => SessionAddress::Local { session_id, cwd },
+        };
+        let delivery = cross.router().send(&to, message, &attachments).await?;
+        Ok(format_session_delivery(delivery))
     }
 
     async fn execute_subagent(&self, key: u64, args: &Value) -> Result<String> {
@@ -829,62 +751,29 @@ pub async fn send_remote_text(
     body: String,
     content_type: Option<&str>,
 ) -> Result<String> {
-    send_remote_text_as(remote, peer_name, session_id, None, body, content_type).await
+    let (remote, peer_cfg) = paired_peer(remote, peer_name)?;
+    let outcome = send_via_outbox(remote, peer_cfg, session_id, body, content_type).await?;
+    Ok(format_outbox_outcome(peer_name, outcome))
 }
 
-pub async fn send_remote_text_as(
-    remote: Option<&RemotePeerContext>,
-    peer_name: &str,
-    session_id: &str,
-    target_agent: Option<&str>,
-    body: String,
-    content_type: Option<&str>,
-) -> Result<String> {
-    let Some(remote_ctx) = remote else {
-        bail!(
-            "remote peer messaging is not configured for this session (`[[peers]]` is empty or this session does not wire remote peers)"
-        );
-    };
-    let Some(peer_cfg) = remote_ctx.peers.iter().find(|p| p.name == peer_name) else {
-        bail!("unknown remote peer {peer_name:?}; call `session_list` for the configured peers");
-    };
-    if !peer_cfg.is_paired() {
-        bail!("remote peer {peer_name:?} is not paired; pair it before sending messages");
-    }
-    let outcome = match peer_cfg.resolve_remote_peer(REMOTE_RESOLVE_DEADLINE).await {
-        Ok(remote_peer) => remote_ctx
-            .outbox
-            .send_and_wait_as(
-                &remote_ctx.transport,
-                &remote_peer,
-                &peer_cfg.name,
-                session_id,
-                None,
-                target_agent,
-                body,
-                content_type,
-            )
-            .await
-            .map_err(|err| anyhow!("remote outbox delivery failed: {err}"))?,
-        Err(_) => {
-            let entry = remote_ctx
-                .outbox
-                .enqueue_offline_as(
-                    &peer_cfg.name,
-                    session_id,
-                    None,
-                    target_agent,
-                    body,
-                    content_type,
-                )
-                .map_err(|err| anyhow!("queuing message in remote outbox failed: {err}"))?;
-            OutboxDeliveryOutcome::QueuedOffline {
-                request_id: entry.request_id,
-                peer_name: entry.peer_name,
-            }
+/// Format what became of a cross-session send for model-facing tool output.
+pub(crate) fn format_session_delivery(delivery: SessionDelivery) -> String {
+    match delivery {
+        SessionDelivery::Local(status) => {
+            let (status, meaning) = format_send_status(status);
+            json!({ "status": status, "meaning": meaning }).to_string()
         }
-    };
-    Ok(match outcome {
+        SessionDelivery::Peer { peer, status } => {
+            let (status, meaning) = format_send_status(status);
+            json!({ "status": status, "peer": peer, "meaning": meaning }).to_string()
+        }
+        SessionDelivery::Outbox { peer, outcome } => format_outbox_outcome(&peer, outcome),
+    }
+}
+
+/// Format a remote send's outbox outcome for model-facing tool output.
+fn format_outbox_outcome(peer_name: &str, outcome: OutboxDeliveryOutcome) -> String {
+    match outcome {
         OutboxDeliveryOutcome::Delivered => json!({
             "status": "accepted",
             "peer": peer_name,
@@ -923,7 +812,7 @@ pub async fn send_remote_text_as(
             })
             .to_string()
         }
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1099,6 +988,119 @@ mod tests {
                 && err.contains("agent` must be \"main\""),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_body_rule_holds_on_the_route_to_an_own_subagent() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = AgentRegistry::new();
+        let key = live.next_id();
+        live.register(crate::registry::tests::entry(key));
+        live.update(key, |e| e.bg_id = Some(7));
+        let tool = main_message(&live);
+        let ctx = tool_ctx(dir.path());
+
+        for (message, refusal) in [
+            (
+                " \n\t".to_string(),
+                crate::router::EMPTY_MESSAGE.to_string(),
+            ),
+            (
+                "x".repeat(crate::messaging::MAX_MESSAGE_BYTES + 1),
+                crate::router::over_limit_message(),
+            ),
+        ] {
+            let err = tool
+                .execute(json!({"target": "task#7", "message": message}), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert_eq!(err, refusal);
+        }
+        assert!(live.drain_pending(key).is_empty(), "nothing was queued");
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_id_is_the_same_session_label_is_another_session() {
+        use crate::messaging::{InstallKey, Messaging};
+        use hrdr_tools::local_ipc::UserDirectory;
+
+        let ipc_root = hrdr_test_support::ipc_tempdir();
+        let own = Arc::new(
+            Messaging::start_with_install_key(
+                UserDirectory::open_in(ipc_root.path()).unwrap(),
+                "sess-a".into(),
+                "alpha".into(),
+                "/alpha".into(),
+                crate::Mailbox::new(),
+                Arc::new(InstallKey::generate()),
+            )
+            .await
+            .unwrap(),
+        );
+        // Another session that took the label same-session senders carry as
+        // its id.
+        let other_mailbox = crate::Mailbox::new();
+        let other = Messaging::start_with_install_key(
+            UserDirectory::open_in(ipc_root.path()).unwrap(),
+            "same-session".into(),
+            "beta".into(),
+            "/beta".into(),
+            other_mailbox.clone(),
+            Arc::new(InstallKey::generate()),
+        )
+        .await
+        .unwrap();
+        let live = AgentRegistry::new();
+        let main_mailbox = crate::Mailbox::new();
+        live.register_session(
+            Arc::new(tokio::sync::Mutex::new(
+                crate::Agent::new(AgentConfig::default()).unwrap(),
+            )),
+            Arc::clone(&main_mailbox),
+            "m".into(),
+            None,
+            String::new(),
+            crate::AgentUsage::default(),
+        );
+        let (_tx, view) = tokio::sync::watch::channel(Some(Arc::clone(&own)));
+        live.set_cross_session_messaging(Some(crate::CrossSessionPeerContext {
+            messaging: view,
+            peer_discovery: None,
+            remote: None,
+        }));
+        let dir = tempfile::tempdir().unwrap();
+
+        let sent = main_message(&live)
+            .execute(
+                json!({"session_id": "same-session", "cwd": "/beta", "message": "hello"}),
+                &tool_ctx(dir.path()),
+            )
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(parsed["status"], "accepted");
+        let delivered = other_mailbox.try_recv().expect("the other session has it");
+        assert!(
+            matches!(
+                delivered.from,
+                crate::Origin::Peer(ref sender, crate::PeerKind::MainToMain)
+                    if sender.session_id == "sess-a"
+            ),
+            "{:?}",
+            delivered.from
+        );
+        assert!(
+            main_mailbox.is_empty(),
+            "this session's own agent is not it"
+        );
+        assert!(
+            live.events_since(MAIN_KEY, 0).unwrap().0.is_empty(),
+            "no same-session notice is recorded"
+        );
+
+        other.close().await;
+        own.close().await;
     }
 
     #[tokio::test]

@@ -237,30 +237,33 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   protocol (TCP over the network with Noise IK + Ed25519 auth). The TUI and the
   hub PWA are then two clients of the same interface: nothing in the agent knows
   which one is attached, and nothing in either client reimplements agent logic.
-  Builds on the messaging seam's `Transport` / `InProcess` / `NetworkTransport`
-  (`seam.rs`, plans 01/03) rather than a second mechanism. Today the TUI drives
-  the agent directly (`Arc<Mutex<Agent>>`, `TurnMsg`, `CommandHost`) and the hub
-  reaches it only through the TUI (`App::forward_agent_event_to_hub`, hub
-  commands routed through TUI slash handling), which is why hub parity keeps
-  needing per-event forwarding work. Goes with the typed input queue (both
-  decide what a command is and how it queues), the transcript core and
-  hub-as-network-stack rules in [plan 24](plan/24-transcript-core.md), and the
-  seam review, which should size it into slices.
+  Whether it builds on the messaging seam's `Transport` / `InProcess` /
+  `NetworkTransport` (`seam.rs`, plans 01/03), which no production path calls,
+  is open: "Two message routers, or one over an `Address`" under "Behaviour
+  decisions waiting on the owner". Today the TUI drives the agent directly
+  (`Arc<Mutex<Agent>>`, `TurnMsg`, `CommandHost`) and the hub reaches it only
+  through the TUI (`App::forward_agent_event_to_hub`, hub commands routed
+  through TUI slash handling), which is why hub parity keeps needing per-event
+  forwarding work. Goes with the typed input queue (both decide what a command
+  is and how it queues), the transcript core and hub-as-network-stack rules in
+  [plan 24](plan/24-transcript-core.md), and the seam review, which should size
+  it into slices.
 - **The messaging seam is transport-agnostic in fact, not only in type (owner,
   2026-12-20).** Main ↔ sub-agent (and sibling) messages use the in-memory
   transport; main ↔ main uses local IPC on one machine and the network transport
   across machines; the caller names an `Address` and one router picks the
-  transport. In-session sends already go through `Router`
-  (`crates/hrdr-agent/src/router.rs`), which applies their checks and wake once.
-  Left: the cross-session callers (`session_message`, the hub, the peer adapter)
-  still pick local IPC or the network transport themselves; local IPC refuses
-  any non-main recipient and drops attachments, so same-session sub-agent
-  messages are text-only (sub-agent `session_message` with `target: "main"` or a
-  sibling target rejects `attachments`, and
-  `AgentRegistry::relay_subagent_to_main` carries no peer attachments). Fix:
-  route cross-session sends through the same router by address, and carry
-  attachments on every transport (or refuse them uniformly with one error).
-  Shares its transports with the transport-agnostic agent seam (entry above).
+  transport. Built instead: two routers (`crates/hrdr-agent/src/router.rs`) —
+  in-session sends go through `Router` by `AgentId`, and `session_message`'s
+  cross-session sends through `SessionRouter` by `SessionAddress`; whether that
+  shape stands is the owner question "Two message routers, or one over an
+  `Address`". Left: same-session sub-agent messages are text-only (sub-agent
+  `session_message` with `target: "main"` or a sibling target rejects
+  `attachments`, and `AgentRegistry::relay_subagent_to_main` carries no peer
+  attachments); `session_rename`'s cross-session request and `hrdr __peer send`
+  still pick their own transport. Fix: carry attachments on every route (or
+  refuse them uniformly with one error), per
+  [plan 26](plan/26-messaging-router.md). Shares its transports with the
+  transport-agnostic agent seam (entry above).
 - **Seam review findings, 2026-12-20** (read-only pass over every seam; each
   path read in the source, items 2, 4 and 6 re-checked on the tree):
 - **Four hand-written copies of `AgentEvent`, and the hub gets a different
@@ -366,8 +369,7 @@ small.
 **Tier 2 — refactors, in this order:**
 
 1. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
-   transport-agnostic in fact: cross-session routes through the in-session
-   router, attachments on every transport.
+   transport-agnostic in fact: attachments on every transport.
 2. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
    model or transcript go through one typed input queue with regular messages
    (entry: "Slash commands that interact with the model or transcript bypass the
@@ -556,6 +558,9 @@ only the list. Delete a line when its question is answered.
   on the owner._
 - **`agent_usage` before the first `/usage` refresh**: leave it empty, collect
   once at startup, or seed it from what panes already hold. _Behaviour decisions
+  waiting on the owner._
+- **Two message routers, or one over an `Address`**, and whether to delete the
+  unused `Transport` / `InProcess` / `Address` (plan 26). _Behaviour decisions
   waiting on the owner._
 - **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
   provider without `billing`, and whether a metered ACP agent that reports no
@@ -1058,6 +1063,28 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   it only if large-but-under-cap files show up in profiles.
 
 ## Behaviour decisions waiting on the owner
+
+- **Two message routers, or one over an `Address`? — raised 2026-12-21
+  ([plan 26](plan/26-messaging-router.md)).** The direction (owner, 2026-12-20)
+  was one router: a sender names an `Address` and the router picks the
+  transport. Built instead: `Router` (in-session, synchronous, by `AgentId` or
+  registry key) and `SessionRouter` (cross-session, async, by `SessionAddress`,
+  which picks local IPC or the network). The reasons are in plan 26's Design:
+  different payloads per side, synchronous in-session callers, and cross-session
+  needs (`cwd`, peer name, outbox) that `Address` cannot carry. Questions: (1)
+  accept the two-router shape, or unify behind one `Address` later (which means
+  an `Address` with a location and a payload type both sides can carry); (2)
+  what becomes of `Transport`, `InProcess`, `Address`,
+  `impl Transport for Messaging` and `impl Transport for NetworkTransport` (with
+  `NetworkTransport::register_route`/`unregister_route`). None has a production
+  caller, and none had one before plan 26 either; only their tests use them.
+  Options for (2): (a) delete them with their tests; (b) keep them for
+  [plan 28](plan/28-agent-seam.md)'s agent seam, which would have to say what
+  for. Recommended: accept the two routers, and (a) — plan 28's seam carries a
+  command enum in and an `AgentEvent` stream out over a channel pair or the hub
+  protocol, which `deliver(&Address, Envelope) -> SendStatus` does not fit, and
+  `InProcess`'s mailbox map duplicates the registry's entry list that `Router`
+  already routes over.
 
 - **Attachments on every message route: carry them or refuse uniformly? — raised
   2026-12-21 ([plan 26](plan/26-messaging-router.md)).** Cross-session sends

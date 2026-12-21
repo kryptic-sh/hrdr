@@ -111,6 +111,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that only a value above the default has any effect. (`crates/hrdr-tools`,
   `crates/hrdr-agent`).
 
+- **`session_message`'s cross-session sends go through one router, so the main
+  agent's tool and the MCP peer adapter (`hrdr __peer mcp`) answer alike.** An
+  empty message is refused as `message must not be empty` on every route (it was
+  `` session_message needs a non-empty `message` ``). The adapter now reports a
+  remote peer's refusal as `unauthorized`, `session_changed` or `rejected` with
+  the main tool's meanings (it printed the status's debug name, such as
+  `sessionchanged`), gives the main tool's meanings for a local `unavailable` or
+  `unauthorized`, and uses its error texts: a missing remote setup now names
+  sessions that do not wire remote peers, and a local session that is ambiguous
+  or did not answer now ends with "it cannot be told apart" or "nothing was
+  sent". A failed discovery from the main tool now reads `discovery failed: …`.
+  In `hrdr-agent`, `McpAdapterContext`'s `remote_transport`, `remote_peers` and
+  `outbox` fields are replaced by one `remote: Option<RemotePeerContext>`, and
+  `send_remote_text_as` is removed (`send_remote_text` remains)
+  (`crates/hrdr-agent`).
+
 ### Added
 
 - **An `agent_usage` tool: the agent reads the `/usage` page's provider cards.**
