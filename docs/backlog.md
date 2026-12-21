@@ -782,8 +782,14 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   table (code, meaning, matching `--json` reason) in `docs/sessions.md`
   "Headless runs" and the README's `hrdr run` section, and list it in
   `hrdr run --help`, and put the same class on the `--json` stream (`done` gets
-  `reason`; `error` gets `kind`). Tests pin each code through a mock provider.
-  Evidence: the four deliberate runs recorded under "Headless coder runs".
+  `reason`; `error` gets `kind`). In the same slice (owner, 2026-12-21): every
+  failure emits the `--json` `error` event, including one before the run starts
+  (an unknown provider today exits with an empty stdout); and the cost-cap
+  message, built in `budget_cap_check` (`crates/hrdr-agent/src/budget.rs`) with
+  `{:.2}` so a sub-cent cap reads "$0.00 ≥ cap $0.00", is formatted like the
+  status line's cost and sent once, not as a `notice` and again as the `error`.
+  Tests pin each code through a mock provider. Evidence: the four deliberate
+  runs recorded under "Headless coder runs".
 
 - **Scope every CLI flag to the commands that use it** (owner, 2026-12-21).
   Every flag is shared between the TUI and `hrdr run` (and offered beside
@@ -1209,22 +1215,6 @@ own backlog (owner, 2026-12-21: log each, discuss later). The read-guard
 refusals of the first run are under Owed right now.
 
 ## Behaviour decisions waiting on the owner
-
-- **`hrdr run` failure reporting, tested 2026-12-21.** Four deliberate runs
-  (`--max-steps 1`, `--max-cost 0.000001`, an unknown model, an unknown
-  provider). What holds: a provider or cost failure exits 1 and ends the
-  `--json` stream with `{"type":"error","message":…}` (`run_headless` in
-  `apps/hrdr/src/main.rs`); at the step limit the model wraps up honestly and
-  says what it did not do. Open, each needing a call:
-  - **A failure before the run starts emits nothing on `--json`.** An unknown
-    provider exits 1 with the error on stderr only and an empty stdout, unlike a
-    failure inside the run. Option: emit the same `error` event for every
-    failure once `--json` is parsed.
-  - **The cost-cap message rounds to cents.** `budget_cap_check` in
-    `crates/hrdr-agent/src/budget.rs` formats `${spent:.2}`, so a sub-cent cap
-    reads "est. $0.00 ≥ cap $0.00", and `--json` carries it twice (a `notice`,
-    then the `error`). Options: format like the status line's cost
-    (`fmt_cost_maybe_partial`, which lives in `hrdr-app`), and send it once.
 
 - **Queued `/compact` and the input queue — raised 2026-12-21
   ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
