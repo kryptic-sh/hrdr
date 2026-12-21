@@ -769,6 +769,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   slices raised it on 2026-12-21 alone. Derive the window from the measured
   fixed cost instead of a literal.
 
+- **Split `goal` and `memory` into `prefix_subcommand` tools.** The owner
+  decided on 2026-12-21 that a tool whose subcommands are verbs is one tool per
+  verb ([tools.md](tools.md#tool-interface-shape)). `goal` still takes an `op`
+  enum and `memory` an `action` enum. Each splits into one tool per verb with
+  its own exact schema, no alias for the old name, and a Breaking changelog
+  entry.
+
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
   visibility slice to land** (both touch `delegation.rs` / `usage_report.rs`):
   `agent` becomes `agent_spawn`; `agent_usage` (today the provider cards) is
@@ -1182,12 +1189,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     command first once it has waited one turn. Recommended: (b) — it is what the
     direction says, and a compaction delays a peer by one summary call.
 
-- **Do goals and crons keep their own tools as they are? — raised 2026-12-20.**
-  The todo tools were split into `todo_list` / `todo_create` / `todo_update`;
-  `goal` and `cron` kept their single `op`-enum tools, and only their ids moved
-  onto the session counter. Proposed: keep them as they are — `goal` holds one
-  current goal and `cron` has no replace form that can drop open work. The
-  alternative is the same list/create/update split for symmetry.
 - **Servers that reuse tool-call ids across turns.** A server that numbers its
   calls per response (`call_0` every turn) makes a tool call parked by
   Ctrl+Enter share its id with later calls, and blocks, parks and held ends are

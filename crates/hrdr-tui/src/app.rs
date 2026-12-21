@@ -1085,7 +1085,7 @@ pub(crate) struct App {
     /// Shared goal list updated live by the `goal` tool (persisted with the
     /// session so a resume keeps the standing intentions).
     pub(crate) goals: Arc<Mutex<Vec<hrdr_agent::Goal>>>,
-    /// Shared recurring-reminder list updated live by the `cron` tool
+    /// Shared recurring-reminder list updated live by the cron tools
     /// (persisted with the session; schedulers re-armed on resume).
     pub(crate) crons: Arc<Mutex<Vec<hrdr_agent::Cron>>>,
     /// Count of completed turns, used to age out finished TODO items.
@@ -7605,9 +7605,9 @@ mod tests {
             )
             .await
             .expect("the goal is set");
-        hrdr_tools::CronTool
+        hrdr_tools::CronCreateTool
             .execute(
-                serde_json::json!({"op": "create", "schedule": "0 9 * * *", "content": "standup"}),
+                serde_json::json!({"schedule": "0 9 * * *", "content": "standup"}),
                 &ctx,
             )
             .await

@@ -1809,28 +1809,26 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
     );
 }
 
-/// The `cron` tool works through the model's own tool call: `create`
+/// The cron tools work through the model's own tool calls: `cron_create`
 /// stores the cron and returns an ack naming the cancel path; a
-/// subsequent `cancel` removes it. Two turns, each a tool call
+/// subsequent `cron_cancel` removes it. Two turns, each a tool call
 /// followed by a text-only end (a cron does not itself nudge at turn
 /// end).
 #[tokio::test]
 async fn agent_run_cron_tool_call_creates_and_cancels() {
     let create_args = serde_json::to_string(&json!({
-        "op": "create",
         "schedule": "0 9 * * 1-5",
         "content": "check the release CI",
     }))
     .unwrap();
     let cancel_args = serde_json::to_string(&json!({
-        "op": "cancel",
         "id": 1,
     }))
     .unwrap();
     let server = MockServer::start(vec![
-        // Turn 1, round 1: the model calls `cron create`.
+        // Turn 1, round 1: the model calls `cron_create`.
         MockResp::Sse(vec![
-            tool_start_chunk("c1", "call_create", "cron"),
+            tool_start_chunk("c1", "call_create", "cron_create"),
             tool_args_chunk("c1", &create_args),
             tool_calls_stop_chunk("c1"),
             "[DONE]".to_string(),
@@ -1843,7 +1841,7 @@ async fn agent_run_cron_tool_call_creates_and_cancels() {
         ]),
         // Turn 2, round 1: the model cancels the cron it just made.
         MockResp::Sse(vec![
-            tool_start_chunk("c3", "call_cancel", "cron"),
+            tool_start_chunk("c3", "call_cancel", "cron_cancel"),
             tool_args_chunk("c3", &cancel_args),
             tool_calls_stop_chunk("c3"),
             "[DONE]".to_string(),
@@ -1873,14 +1871,14 @@ async fn agent_run_cron_tool_call_creates_and_cancels() {
     assert!(
         events.iter().any(|e| matches!(
             e,
-            AgentEvent::ToolEnd { name, ok: true, .. } if name == "cron"
+            AgentEvent::ToolEnd { name, ok: true, .. } if name == "cron_create"
         )),
-        "cron tool must have run ok: {events:?}"
+        "cron_create must have run ok: {events:?}"
     );
     assert!(
         events.iter().any(|e| matches!(e, AgentEvent::ToolEnd {
                     name: n, ok: true, result, ..
-                } if n == "cron" && result.contains("cron cancel 1"))),
+                } if n == "cron_create" && result.contains("`cron_cancel` (`id: 1`)"))),
         "the create ack names the cancel path"
     );
 
@@ -1918,7 +1916,7 @@ async fn agent_run_a_fired_cron_delivers_its_reminder_with_the_cancel_hint() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    // Seed the fired reminder exactly as `cron`'s scheduler leaves it:
+    // Seed the fired reminder exactly as the cron scheduler leaves it:
     // done, kind Cron, with the reminder text.
     agent
         .background_tasks()
@@ -1933,8 +1931,8 @@ async fn agent_run_a_fired_cron_delivers_its_reminder_with_the_cancel_hint() {
             done: true,
             result: Some(
                 "[Cron reminder #1] check the release CI\n\nIf the goal behind this \
-                         reminder is already achieved, cancel this cron with `cron cancel 1` — \
-                         say plainly why."
+                         reminder is already achieved, cancel this cron with \
+                         `cron_cancel` (`id: 1`) — say plainly why."
                     .to_string(),
             ),
             delivered: false,
@@ -1964,7 +1962,7 @@ async fn agent_run_a_fired_cron_delivers_its_reminder_with_the_cancel_hint() {
     assert_eq!(delivered.len(), 1, "the reminder was delivered once");
     let body = delivered[0].content.as_deref().unwrap();
     assert!(
-        body.contains("cron cancel 1"),
+        body.contains("`cron_cancel` (`id: 1`)"),
         "the cancel-if-done hint rides the delivered reminder: {body}"
     );
     // And the registry entry was pruned after delivery.

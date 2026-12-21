@@ -123,7 +123,7 @@ row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
 - `BackgroundTask::finished_at: Option<SystemTime>` is set when an entry becomes
   finished — `None` while it runs. Every producer stamps it: the `ShellTool`
   background completion path, the cancel paths (`task_cancel`, the cron fire
-  `cron cancel` discards), sub-agent completion, and cron delivery. Only
+  `cron_cancel` discards), sub-agent completion, and cron delivery. Only
   `BackgroundKind::Command` reads it.
 - `drain_background` still delivers a finished command, so the model learns it
   ended — the idle auto-delivery turn is kept, not exempted. What changed is the

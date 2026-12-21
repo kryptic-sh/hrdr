@@ -65,7 +65,7 @@ pub use proc::{
 };
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
-pub use tools::cron::{CronTool, arm_crons};
+pub use tools::cron::{CronCancelTool, CronCreateTool, CronListTool, arm_crons};
 pub use tools::{
     AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
     CommandRun as ShellCommandRun, DEFAULT_MAX_ASK_OPTIONS, DEFAULT_TOOL_TIMEOUT_SECS, EditTool,
@@ -218,14 +218,14 @@ impl GoalItem {
     }
 }
 
-/// A single recurring reminder tracked by `cron` — a schedule (5-field cron
-/// expression) plus the reminder content delivered to the model each time it
-/// fires. The per-cron scheduler task is spawned by the tool (and re-armed on
-/// session resume) and delivers each fire as a finished `BackgroundTask`, the
-/// same path background `shell` commands use.
+/// A single recurring reminder tracked by the cron tools — a schedule
+/// (5-field cron expression) plus the reminder content delivered to the model
+/// each time it fires. The per-cron scheduler task is spawned by
+/// `cron_create` (and re-armed on session resume) and delivers each fire as a
+/// finished `BackgroundTask`, the same path background `shell` commands use.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CronItem {
-    /// Stable per-cron id, minted by the `cron` tool and shown to the model as
+    /// Stable per-cron id, minted by `cron_create` and shown to the model as
     /// `#N` so it can cancel a specific cron.
     pub id: u64,
     /// The 5-field cron expression (`minute hour dom month dow`), as the model
@@ -681,9 +681,10 @@ pub struct ToolContext {
     /// that would end with pending goals, or keeps running past the nudge
     /// timeout, gets reminded of them, mirroring the TODO nudge).
     pub goals: Arc<Mutex<Vec<GoalItem>>>,
-    /// Shared recurring-reminder list, mutated by `cron`; the per-cron
-    /// scheduler task reads it each cycle (to know the schedule and whether
-    /// the cron still exists) and delivers each fire as a `BackgroundTask`.
+    /// Shared recurring-reminder list, mutated by `cron_create` and
+    /// `cron_cancel`; the per-cron scheduler task reads it each cycle (to know
+    /// the schedule and whether the cron still exists) and delivers each fire
+    /// as a `BackgroundTask`.
     pub crons: Arc<Mutex<Vec<CronItem>>>,
     /// Ids of crons whose scheduler task is currently armed — set by
     /// [`arm_crons`], cleared when a cron's task exits (cancel/teardown). Makes
@@ -2567,7 +2568,9 @@ impl ToolRegistry {
         r.register(Arc::new(TodoCreateTool));
         r.register(Arc::new(TodoUpdateTool));
         r.register(Arc::new(GoalTool));
-        r.register(Arc::new(CronTool));
+        r.register(Arc::new(CronCreateTool));
+        r.register(Arc::new(CronCancelTool));
+        r.register(Arc::new(CronListTool));
         r.register(Arc::new(WebFetchTool));
         r.register(Arc::new(WebSearchTool));
         r
@@ -3569,9 +3572,9 @@ mod tests {
             .execute(serde_json::json!({"op": "add", "content": "ship it"}), &ctx)
             .await
             .unwrap();
-        CronTool
+        CronCreateTool
             .execute(
-                serde_json::json!({"op": "create", "schedule": "0 9 * * *", "content": "standup"}),
+                serde_json::json!({"schedule": "0 9 * * *", "content": "standup"}),
                 &ctx,
             )
             .await
@@ -4593,6 +4596,37 @@ mod tests {
         assert!(!ro.iter().any(|n| n == "write"));
         assert!(!ro.iter().any(|n| n == "edit"));
         assert!(!ro.iter().any(|n| n == "shell"));
+    }
+
+    /// The single `op`-enum `cron` tool is split into `cron_create`,
+    /// `cron_cancel` and `cron_list`, with no alias kept: the default set has
+    /// the three and not the old name, and a call to `cron` is refused as an
+    /// unknown tool.
+    #[tokio::test]
+    async fn the_cron_tools_replace_cron_in_the_default_set() {
+        let r = ToolRegistry::with_defaults();
+        let names: Vec<String> = r.defs().into_iter().map(|d| d.function.name).collect();
+        for name in ["cron_create", "cron_cancel", "cron_list"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+            assert!(r.is_read_only(name), "{name} touches no working tree");
+        }
+        assert!(!names.iter().any(|n| n == "cron"), "{names:?}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        let err = r
+            .execute("cron", serde_json::json!({"op": "list"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown tool `cron`"), "{err}");
+        // The old `op` selector is not quietly ignored by the new tools.
+        let err = r
+            .execute("cron_list", serde_json::json!({"op": "list"}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown key `op`"), "{err}");
     }
 
     #[test]

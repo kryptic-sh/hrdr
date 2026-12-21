@@ -64,6 +64,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleting nudged items is gone, since no call can delete one.
   (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
 
+- **`cron_create`, `cron_cancel` and `cron_list` replace the `cron` tool.** Each
+  verb is its own tool with its own schema in place of `cron`'s `op` enum:
+  `cron_create { schedule, content }` (both required), `cron_cancel { id }` and
+  `cron_list {}`, each doing what the matching `op` did. No alias is kept: a
+  call to `cron` is refused as an unknown tool, and an `op` key is refused as an
+  unknown argument. The create result and each delivered reminder now point at
+  `cron_cancel` (`id: N`) in place of `cron cancel N`. A custom agent profile
+  whose `tools:` list names `cron` must name the new tools instead: the unknown
+  name is dropped from the allow-list, so that agent gets no cron tool, and a
+  saved sub-agent whose allow-list names `cron` is refused on revive. In
+  `hrdr-tools`, `CronTool` is replaced by `CronCreateTool`, `CronCancelTool` and
+  `CronListTool` (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 - **Hub protocol v5 with view-only child sessions and no steer command.**
   `HUB_PROTOCOL_VERSION` is now `5`, the Noise IK prologue is `hrdr-hub-v5`, and
   the Ed25519 command signing domain is `hrdr-hub-command-v5`; nodes and hubs of

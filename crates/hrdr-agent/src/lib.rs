@@ -5866,9 +5866,10 @@ mod tests {
         // this agent's own `ToolContext` and touches nothing on disk, and the
         // turn-end goal nudge (which reads that same list) applies to a
         // read-only agent as much as a write-capable one.
-        // `cron` is in on the same terms too: it mutates a list held in this
-        // agent's own `ToolContext` and delivers reminders as `BackgroundTask`s
-        // into its own conversation — nothing on disk, no subprocesses.
+        // The cron tools are in on the same terms too: they read or change a
+        // list held in this agent's own `ToolContext` and deliver reminders as
+        // `BackgroundTask`s into its own conversation — nothing on disk, no
+        // subprocesses.
         // Short, and deliberately so. `grep`/`find`/`ls`/`tree` are NOT here: they
         // are jail-only now, because every other mode has `shell` — which does all
         // four in one call and better. `definition`/`references` are gone outright
@@ -5879,7 +5880,9 @@ mod tests {
             // fetches nothing and touches nothing on disk.
             "agent_usage",
             "command",
-            "cron",
+            "cron_cancel",
+            "cron_create",
+            "cron_list",
             "fetch",
             "goal",
             "models",

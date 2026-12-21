@@ -1,4 +1,5 @@
-//! `cron` — recurring reminders that nudge the model at a set schedule.
+//! `cron_create` / `cron_cancel` / `cron_list` — recurring reminders that nudge
+//! the model at a set schedule.
 //!
 //! The model creates a cron with a 5-field cron expression plus the reminder
 //! content; a per-cron scheduler task sleeps until each next fire and delivers
@@ -29,166 +30,211 @@ use crate::{BackgroundKind, BackgroundTask, CronItem, Tool, ToolContext};
 /// scheduler that never fires.
 const NEXT_FIRE_HORIZON_DAYS: i64 = 4 * 366;
 
-pub struct CronTool;
+// ---- cron_create / cron_cancel / cron_list ----
+//
+// Three tools instead of one `op`-enum `cron`: each verb has its own exact
+// schema, so no call carries fields meaningless to it.
+//
+// All three are `read_only` in the registry's sense — *does not mutate the
+// working tree*: they read or change a `Vec<CronItem>` behind a mutex in the
+// agent's own [`ToolContext`], and the scheduler a create spawns only ever
+// pushes a `BackgroundTask` — no file, no process, nothing outside this
+// agent's memory.
+
+pub struct CronCreateTool;
 
 #[async_trait]
-impl Tool for CronTool {
+impl Tool for CronCreateTool {
     fn name(&self) -> &'static str {
-        "cron"
+        "cron_create"
     }
     fn description(&self) -> &'static str {
         "Create a recurring reminder: the harness delivers `content` to you each time the \
          schedule fires, waking you between turns. `schedule` is a 5-field cron expression \
          (`minute hour day-of-month month day-of-week`; `*`, `*/n`, `a-b`, `a,b` supported; \
-         day-of-week 0-7, both 0 and 7 are Sunday). Use `cron` with `op: create` (a `schedule` \
-         and `content`), `op: cancel` (the `id` of a cron that is no longer needed — its goal \
-         achieved or abandoned), or `op: list`. When a reminder's goal is already met, cancel \
-         the cron rather than letting it keep firing."
+         day-of-week 0-7, both 0 and 7 are Sunday). Returns the cron's `#N` id. When a \
+         reminder's goal is already met, stop it with `cron_cancel` rather than letting it \
+         keep firing; see every cron with `cron_list`."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "op": {
-                    "type": "string",
-                    "enum": ["create", "cancel", "list"],
-                    "description": "create: set a recurring reminder with `schedule` + `content`. \
-                                    cancel: stop the cron with `id`. list: show all crons."
-                },
                 "schedule": {
                     "type": "string",
-                    "default": "",
                     "description": "5-field cron expression, e.g. `*/30 * * * *` (every 30 \
                                     minutes) or `0 9 * * 1-5` (9am weekdays)."
                 },
                 "content": {
                     "type": "string",
-                    "default": "",
-                    "description": "The reminder delivered to you at each fire, for `op: create`."
-                },
-                "id": {
-                    "type": "integer",
-                    "default": 0,
-                    "description": "The cron's `#N` id, for `op: cancel`. Ids come from the \
-                                    `list` output or the create result."
+                    "description": "The reminder delivered to you at each fire."
                 }
             },
-            "required": ["op"]
+            "required": ["schedule", "content"]
         })
     }
-    /// `read_only` here means what it means everywhere else in the registry:
-    /// *does not mutate the working tree*. `cron` mutates a `Vec<CronItem>`
-    /// behind a mutex in the agent's own [`ToolContext`] and spawns a scheduler
-    /// that only ever pushes a `BackgroundTask` — no file, no process, nothing
-    /// outside this agent's memory.
+    /// See the note above [`CronCreateTool`].
     fn read_only(&self) -> bool {
         true
     }
     /// …but opt back out of concurrency, which `read_only` would otherwise
-    /// imply. `create` and `cancel` both mutate the same shared list, so two of
-    /// them in one batch are order-sensitive — sequential keeps "the last call
-    /// the model made is the list it gets".
+    /// imply: `cron_create` and `cron_cancel` change the same shared list, so
+    /// two of them in one batch are order-sensitive — sequential keeps "the
+    /// last call the model made is the list it gets".
     fn concurrent(&self) -> bool {
         false
     }
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
-        let a: CronArgs = crate::tool_args("cron", args)?;
-        match a.op.as_str() {
-            "create" => {
-                let schedule = a.schedule.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
-                    anyhow!("`cron` with `op: create` needs a non-empty `schedule`")
-                })?;
-                let content = a
-                    .content
-                    .map(|content| crate::normalize_cron_goal_content(&content))
-                    .filter(|content| !content.is_empty())
-                    .ok_or_else(|| {
-                        anyhow!("`cron` with `op: create` needs a non-empty `content`")
-                    })?;
-                // Validate before minting: a schedule that never fires within
-                // the horizon is a mistake the model should hear about now, not
-                // a scheduler that silently does nothing.
-                parse_schedule(&schedule)
-                    .map_err(|e| anyhow!("invalid schedule `{schedule}`: {e}"))?;
-                if next_fire(&schedule, ZonedDateTime::now()).is_none() {
-                    bail!(
-                        "schedule `{schedule}` never fires within the next {} days — \
-                         is that what you meant?",
-                        NEXT_FIRE_HORIZON_DAYS
-                    );
-                }
-                let mut crons = ctx
-                    .crons
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let id = ctx.ids.next();
-                crons.push(CronItem {
-                    id,
-                    schedule: schedule.trim().to_string(),
-                    content,
-                });
-                // Spawn the scheduler AFTER the entry exists, so the task's
-                // first lock finds itself addressable.
-                arm_cron(ctx, id);
-                Ok(format!(
-                    "cron #{id} set: `{}` — you'll be reminded every time it fires.\n\n\
-                     Reminder content: {}\n\n\
-                     Cancel it with `cron cancel {id}` when its goal is achieved or no \
-                     longer wanted. End your turn; the reminder arrives on schedule.",
-                    crons.last().unwrap().schedule,
-                    crons.last().unwrap().content
-                ))
-            }
-            "cancel" => {
-                let id =
-                    a.id.ok_or_else(|| anyhow!("`cron` with `op: cancel` needs an `id`"))?;
-                let mut crons = ctx
-                    .crons
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(cron) = crons.iter().find(|c| c.id == id) else {
-                    bail!("no cron #{id}. Ids come from `cron`'s list output or a create result.");
-                };
-                let schedule = cron.schedule.clone();
-                crons.retain(|c| c.id != id);
-                // A reminder already fired but not yet delivered must not land
-                // after the cancel: mark any pending delivery for this cron.
-                cancel_pending_deliveries(ctx, id);
-                // The scheduler may be mid-sleep until the next fire (hours or
-                // days away) — clear its armed mark now so a later recreate is
-                // not blocked by a task that will only notice the cancel then.
-                drop(crons);
-                mark_unarmed(ctx, id);
-                Ok(format!(
-                    "cron #{id} cancelled (`{schedule}`). It will not fire again."
-                ))
-            }
-            "list" => {
-                let crons = ctx
-                    .crons
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if crons.is_empty() {
-                    return Ok("(no crons)".to_string());
-                }
-                let mut out = String::new();
-                for c in crons.iter() {
-                    out.push_str(&format!("#{} `{}` — {}\n", c.id, c.schedule, c.content));
-                }
-                Ok(out)
-            }
-            other => bail!("unknown cron op `{other}` — use `create`, `cancel`, or `list`"),
+        let a: CreateArgs = crate::tool_args("cron_create", args)?;
+        let schedule = a
+            .schedule
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow!("`cron_create` needs a non-empty `schedule`"))?;
+        let content = a
+            .content
+            .map(|content| crate::normalize_cron_goal_content(&content))
+            .filter(|content| !content.is_empty())
+            .ok_or_else(|| anyhow!("`cron_create` needs a non-empty `content`"))?;
+        // Validate before minting: a schedule that never fires within the
+        // horizon is a mistake the model should hear about now, not a scheduler
+        // that silently does nothing.
+        parse_schedule(&schedule).map_err(|e| anyhow!("invalid schedule `{schedule}`: {e}"))?;
+        if next_fire(&schedule, ZonedDateTime::now()).is_none() {
+            bail!(
+                "schedule `{schedule}` never fires within the next {} days — \
+                 is that what you meant?",
+                NEXT_FIRE_HORIZON_DAYS
+            );
         }
+        let mut crons = ctx
+            .crons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = ctx.ids.next();
+        crons.push(CronItem {
+            id,
+            schedule: schedule.trim().to_string(),
+            content,
+        });
+        // Spawn the scheduler AFTER the entry exists, so the task's first lock
+        // finds itself addressable.
+        arm_cron(ctx, id);
+        Ok(format!(
+            "cron #{id} set: `{}` — you'll be reminded every time it fires.\n\n\
+             Reminder content: {}\n\n\
+             Cancel it with `cron_cancel` (`id: {id}`) when its goal is achieved or no \
+             longer wanted. End your turn; the reminder arrives on schedule.",
+            crons.last().unwrap().schedule,
+            crons.last().unwrap().content
+        ))
+    }
+}
+
+pub struct CronCancelTool;
+
+#[async_trait]
+impl Tool for CronCancelTool {
+    fn name(&self) -> &'static str {
+        "cron_cancel"
+    }
+    fn description(&self) -> &'static str {
+        "Stop a recurring reminder by its `#N` id, from `cron_list` or the `cron_create` result: \
+         one that is no longer needed — its goal achieved or abandoned. It will not fire again, \
+         and a fire not yet delivered is dropped."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer",
+                    "description": "The cron's `#N` id, from `cron_list` or the `cron_create` \
+                                    result."
+                }
+            },
+            "required": ["id"]
+        })
+    }
+    /// See the note above [`CronCreateTool`].
+    fn read_only(&self) -> bool {
+        true
+    }
+    /// See [`CronCreateTool::concurrent`].
+    fn concurrent(&self) -> bool {
+        false
+    }
+    async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
+        let a: CancelArgs = crate::tool_args("cron_cancel", args)?;
+        let id = a.id.ok_or_else(|| anyhow!("`cron_cancel` needs an `id`"))?;
+        let mut crons = ctx
+            .crons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(cron) = crons.iter().find(|c| c.id == id) else {
+            bail!("no cron #{id}. Ids come from `cron_list` or a `cron_create` result.");
+        };
+        let schedule = cron.schedule.clone();
+        crons.retain(|c| c.id != id);
+        // A reminder already fired but not yet delivered must not land after
+        // the cancel: mark any pending delivery for this cron.
+        cancel_pending_deliveries(ctx, id);
+        // The scheduler may be mid-sleep until the next fire (hours or days
+        // away) — clear its armed mark now so a later recreate is not blocked
+        // by a task that will only notice the cancel then.
+        drop(crons);
+        mark_unarmed(ctx, id);
+        Ok(format!(
+            "cron #{id} cancelled (`{schedule}`). It will not fire again."
+        ))
+    }
+}
+
+pub struct CronListTool;
+
+#[async_trait]
+impl Tool for CronListTool {
+    fn name(&self) -> &'static str {
+        "cron_list"
+    }
+    fn description(&self) -> &'static str {
+        "Show every recurring reminder: each cron's `#N` id, schedule and content. Read-only; \
+         add one with `cron_create`, stop one with `cron_cancel`."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        json!({"type": "object", "properties": {}})
+    }
+    /// Reads the agent's own list and changes nothing, so it keeps the
+    /// concurrency `read_only` implies: a batch runs a non-concurrent call as a
+    /// barrier, so a `cron_list` after a `cron_create` still sees the new cron.
+    fn read_only(&self) -> bool {
+        true
+    }
+    async fn execute(&self, _args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
+        let crons = ctx
+            .crons
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if crons.is_empty() {
+            return Ok("(no crons)".to_string());
+        }
+        let mut out = String::new();
+        for c in crons.iter() {
+            out.push_str(&format!("#{} `{}` — {}\n", c.id, c.schedule, c.content));
+        }
+        Ok(out)
     }
 }
 
 #[derive(serde::Deserialize)]
-struct CronArgs {
-    op: String,
+struct CreateArgs {
     #[serde(default)]
     schedule: Option<String>,
     #[serde(default)]
     content: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct CancelArgs {
     #[serde(default, deserialize_with = "crate::de_optional_id")]
     id: Option<u64>,
 }
@@ -446,7 +492,7 @@ fn to_local_datetime(
 
 /// Spawn a scheduler task for every cron in `ctx.crons` that does not already
 /// have one — idempotent, so it is safe to call on every resume and after each
-/// `cron create` (the create path arms just its own cron via `arm_cron`).
+/// `cron_create` (the create path arms just its own cron via `arm_cron`).
 pub fn arm_crons(ctx: &ToolContext) {
     let ids: Vec<u64> = {
         let crons = ctx
@@ -509,7 +555,7 @@ async fn run_scheduler(ctx: ToolContext, id: u64) {
         let wait = Duration::try_from(next.duration_since(&ZonedDateTime::now()))
             .unwrap_or(Duration::ZERO);
         tokio::time::sleep(wait).await;
-        // Deliver the fire atomically with respect to `cron cancel`: the
+        // Deliver the fire atomically with respect to `cron_cancel`: the
         // existence check and the push share `deliver`'s crons →
         // background_tasks lock order, so a cancel that landed during the sleep
         // either left no cron to find (deliver returns false) or marks the
@@ -540,8 +586,8 @@ fn mark_unarmed(ctx: &ToolContext, id: u64) {
 /// Returns false when the cron no longer exists (cancelled or cleared while
 /// the scheduler slept): nothing is pushed, and the caller clears the armed
 /// mark and exits. The existence check and the push run under the crons lock
-/// (then the background_tasks lock — the same order `cancel` holds them), so
-/// they are atomic with respect to a `cron cancel`: one that runs before
+/// (then the background_tasks lock — the same order `cron_cancel` holds them),
+/// so they are atomic with respect to a `cron_cancel`: one that runs before
 /// leaves no cron to find, one that runs after marks this delivery cancelled.
 fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
     let crons = ctx
@@ -559,7 +605,7 @@ fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
     let result = format!(
         "[Cron reminder #{cron_id}] {}\n\n\
          If the goal behind this reminder is already achieved, cancel this cron with \
-         `cron cancel {cron_id}` — say plainly why.",
+         `cron_cancel` (`id: {cron_id}`) — say plainly why.",
         content.content
     );
     let mut v = ctx
@@ -583,7 +629,7 @@ fn deliver(ctx: &ToolContext, cron_id: u64) -> bool {
 }
 
 /// Mark any not-yet-delivered `BackgroundKind::Cron` delivery for this cron as
-/// cancelled, so a fire that landed just before `cron cancel` is not delivered
+/// cancelled, so a fire that landed just before `cron_cancel` is not delivered
 /// after it.
 fn cancel_pending_deliveries(ctx: &ToolContext, cron_id: u64) {
     let label_prefix = format!("cron #{cron_id}:");
@@ -898,15 +944,15 @@ mod tests {
     async fn create_validates_schedule_and_mints_ids() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        let out = CronTool
+        let out = CronCreateTool
             .execute(
-                json!({"op": "create", "schedule": "*/30 * * * *", "content": "check CI"}),
+                json!({"schedule": "*/30 * * * *", "content": "check CI"}),
                 &ctx,
             )
             .await
             .unwrap();
         assert!(out.contains("cron #1 set"), "{out}");
-        assert!(out.contains("cron cancel 1"), "{out}");
+        assert!(out.contains("`cron_cancel` (`id: 1`)"), "{out}");
         let crons = ctx.crons.lock().unwrap();
         assert_eq!(crons.len(), 1);
         assert_eq!(crons[0].id, 1);
@@ -917,9 +963,9 @@ mod tests {
     async fn create_normalizes_content_and_refuses_control_only_content() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        let out = CronTool
+        let out = CronCreateTool
             .execute(
-                json!({"op": "create", "schedule": "0 0 1 1 *", "content": " \u{1b}review\r\n\t日本語\u{85} "}),
+                json!({"schedule": "0 0 1 1 *", "content": " \u{1b}review\r\n\t日本語\u{85} "}),
                 &ctx,
             )
             .await
@@ -948,9 +994,9 @@ mod tests {
             "{delivery:?}"
         );
 
-        let err = CronTool
+        let err = CronCreateTool
             .execute(
-                json!({"op": "create", "schedule": "0 0 1 1 *", "content": "\u{1b}\r\u{1}\u{85}\u{9f}"}),
+                json!({"schedule": "0 0 1 1 *", "content": "\u{1b}\r\u{1}\u{85}\u{9f}"}),
                 &ctx,
             )
             .await
@@ -963,11 +1009,8 @@ mod tests {
     async fn create_refuses_a_schedule_that_never_fires() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        let err = CronTool
-            .execute(
-                json!({"op": "create", "schedule": "0 0 30 2 *", "content": "never"}),
-                &ctx,
-            )
+        let err = CronCreateTool
+            .execute(json!({"schedule": "0 0 30 2 *", "content": "never"}), &ctx)
             .await
             .unwrap_err()
             .to_string();
@@ -979,11 +1022,8 @@ mod tests {
     async fn create_refuses_a_malformed_schedule() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        let err = CronTool
-            .execute(
-                json!({"op": "create", "schedule": "not a cron", "content": "x"}),
-                &ctx,
-            )
+        let err = CronCreateTool
+            .execute(json!({"schedule": "not a cron", "content": "x"}), &ctx)
             .await
             .unwrap_err()
             .to_string();
@@ -994,11 +1034,8 @@ mod tests {
     async fn cancel_removes_the_cron_and_blocks_pending_deliveries() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        CronTool
-            .execute(
-                json!({"op": "create", "schedule": "*/30 * * * *", "content": "a"}),
-                &ctx,
-            )
+        CronCreateTool
+            .execute(json!({"schedule": "*/30 * * * *", "content": "a"}), &ctx)
             .await
             .unwrap();
         // Simulate a fire that landed but has not been delivered yet.
@@ -1008,8 +1045,8 @@ mod tests {
             assert_eq!(v.len(), 1);
             assert!(!v[0].cancelled, "the pending delivery starts live");
         }
-        let out = CronTool
-            .execute(json!({"op": "cancel", "id": 1}), &ctx)
+        let out = CronCancelTool
+            .execute(json!({"id": 1}), &ctx)
             .await
             .unwrap();
         assert!(out.contains("cron #1 cancelled"), "{out}");
@@ -1021,7 +1058,7 @@ mod tests {
         );
     }
 
-    /// `"26"`, `"#26"` and `26` all name cron 26 for `cancel`.
+    /// `"26"`, `"#26"` and `26` all name cron 26 for `cron_cancel`.
     #[tokio::test]
     async fn a_cron_id_is_a_number_or_a_string_holding_one() {
         for form in [json!(26), json!("26"), json!("#26")] {
@@ -1032,8 +1069,8 @@ mod tests {
                 schedule: "0 9 * * *".to_string(),
                 content: "standup".to_string(),
             });
-            let out = CronTool
-                .execute(json!({"op": "cancel", "id": form}), &ctx)
+            let out = CronCancelTool
+                .execute(json!({"id": form}), &ctx)
                 .await
                 .unwrap_or_else(|e| panic!("{form}: {e:#}"));
             assert!(out.starts_with("cron #26 cancelled"), "{form}: {out}");
@@ -1045,8 +1082,8 @@ mod tests {
     async fn cancel_of_unknown_cron_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        let err = CronTool
-            .execute(json!({"op": "cancel", "id": 9}), &ctx)
+        let err = CronCancelTool
+            .execute(json!({"id": 9}), &ctx)
             .await
             .unwrap_err()
             .to_string();
@@ -1069,7 +1106,7 @@ mod tests {
         assert!(v[0].done);
         let result = v[0].result.as_deref().unwrap();
         assert!(result.contains("review the release notes"), "{result}");
-        assert!(result.contains("cron cancel 3"), "{result}");
+        assert!(result.contains("`cron_cancel` (`id: 3`)"), "{result}");
         assert!(
             result.contains("already achieved"),
             "the cancel-if-done hint rides the reminder: {result}"
@@ -1158,19 +1195,16 @@ mod tests {
     async fn cancel_clears_the_armed_mark() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        CronTool
-            .execute(
-                json!({"op": "create", "schedule": "0 0 1 1 *", "content": "a"}),
-                &ctx,
-            )
+        CronCreateTool
+            .execute(json!({"schedule": "0 0 1 1 *", "content": "a"}), &ctx)
             .await
             .unwrap();
         {
             let armed = ctx.cron_armed.lock().unwrap();
             assert!(armed.contains(&1), "the create arms its cron: {armed:?}");
         }
-        CronTool
-            .execute(json!({"op": "cancel", "id": 1}), &ctx)
+        CronCancelTool
+            .execute(json!({"id": 1}), &ctx)
             .await
             .unwrap();
         let armed = ctx.cron_armed.lock().unwrap();
@@ -1178,5 +1212,134 @@ mod tests {
             !armed.contains(&1),
             "cancel clears the armed mark: {armed:?}"
         );
+    }
+
+    /// Each tool refuses a call missing a field it requires, naming the tool
+    /// and the field, and changes nothing.
+    #[tokio::test]
+    async fn each_cron_tool_refuses_a_missing_required_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        for (args, says) in [
+            (
+                json!({"content": "check CI"}),
+                "`cron_create` needs a non-empty `schedule`",
+            ),
+            (
+                json!({"schedule": "   ", "content": "check CI"}),
+                "`cron_create` needs a non-empty `schedule`",
+            ),
+            (
+                json!({"schedule": "*/30 * * * *"}),
+                "`cron_create` needs a non-empty `content`",
+            ),
+        ] {
+            let err = format!(
+                "{:#}",
+                CronCreateTool
+                    .execute(args.clone(), &ctx)
+                    .await
+                    .unwrap_err()
+            );
+            assert!(err.contains(says), "{args}: {err}");
+        }
+        assert!(ctx.crons.lock().unwrap().is_empty(), "nothing was created");
+
+        ctx.crons.lock().unwrap().push(CronItem {
+            id: 4,
+            schedule: "0 9 * * *".to_string(),
+            content: "standup".to_string(),
+        });
+        for args in [json!({}), json!({"id": null})] {
+            let err = format!(
+                "{:#}",
+                CronCancelTool
+                    .execute(args.clone(), &ctx)
+                    .await
+                    .unwrap_err()
+            );
+            assert!(err.contains("`cron_cancel` needs an `id`"), "{args}: {err}");
+        }
+        assert_eq!(ctx.crons.lock().unwrap().len(), 1, "nothing was cancelled");
+    }
+
+    /// Each schema declares exactly its own verb's fields, marks the ones the
+    /// verb needs as required, and has no `op` selector left over from the
+    /// single `cron` tool.
+    #[test]
+    fn each_cron_tool_has_an_exact_schema() {
+        let shape = |tool: &dyn Tool| {
+            let p = tool.parameters();
+            let mut props: Vec<String> = p["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            props.sort();
+            let required: Vec<String> = p
+                .get("required")
+                .and_then(|r| r.as_array())
+                .map(|r| r.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+                .unwrap_or_default();
+            (tool.name(), props, required)
+        };
+        assert_eq!(
+            shape(&CronCreateTool),
+            (
+                "cron_create",
+                vec!["content".to_string(), "schedule".to_string()],
+                vec!["schedule".to_string(), "content".to_string()]
+            )
+        );
+        assert_eq!(
+            shape(&CronCancelTool),
+            (
+                "cron_cancel",
+                vec!["id".to_string()],
+                vec!["id".to_string()]
+            )
+        );
+        assert_eq!(shape(&CronListTool), ("cron_list", vec![], vec![]));
+    }
+
+    /// `cron_list` shows every cron by id, schedule and content, and says so
+    /// when there are none. It changes nothing and runs concurrently; the two
+    /// writers are order-sensitive and do not.
+    #[tokio::test]
+    async fn cron_list_shows_every_cron_and_only_it_is_concurrent() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(dir.path());
+        assert_eq!(
+            CronListTool.execute(json!({}), &ctx).await.unwrap(),
+            "(no crons)"
+        );
+        *ctx.crons.lock().unwrap() = vec![
+            CronItem {
+                id: 2,
+                schedule: "0 9 * * *".to_string(),
+                content: "standup".to_string(),
+            },
+            CronItem {
+                id: 5,
+                schedule: "*/30 * * * *".to_string(),
+                content: "check CI".to_string(),
+            },
+        ];
+        assert_eq!(
+            CronListTool.execute(json!({}), &ctx).await.unwrap(),
+            "#2 `0 9 * * *` — standup\n#5 `*/30 * * * *` — check CI\n"
+        );
+        assert_eq!(
+            ctx.crons.lock().unwrap().len(),
+            2,
+            "listing changes nothing"
+        );
+
+        assert!(CronListTool.read_only() && CronListTool.concurrent());
+        for tool in [&CronCreateTool as &dyn Tool, &CronCancelTool] {
+            assert!(tool.read_only(), "{}", tool.name());
+            assert!(!tool.concurrent(), "{}", tool.name());
+        }
     }
 }

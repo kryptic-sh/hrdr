@@ -3453,7 +3453,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
             )),
             hrdr_tools::BackgroundKind::Cron => Ok(format!(
                 "Cancelled cron reminder #{id} — this cancels only this one delivery; the cron \
-                 itself keeps firing (cancel it with `cron cancel`)."
+                 itself keeps firing (cancel it with `cron_cancel`)."
             )),
             hrdr_tools::BackgroundKind::Tool => Ok(format!(
                 "Cancelled detached tool call #{id}. Its result will not be delivered."

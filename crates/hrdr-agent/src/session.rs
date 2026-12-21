@@ -345,7 +345,7 @@ pub struct SessionState {
     /// their standing intentions.
     #[serde(default)]
     pub goals: Vec<GoalItem>,
-    /// Recurring reminders from the `cron` tool (the shared list is its runtime
+    /// Recurring reminders from `cron_create` (the shared list is its runtime
     /// owner) — restored on resume so each cron's scheduler can be re-armed.
     #[serde(default)]
     pub crons: Vec<CronItem>,

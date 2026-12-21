@@ -14,16 +14,16 @@ decisions, and tool designs already declined.
     primary arg, the rest optional flags (`read`, `edit`, `grep`). A tool with
     nothing to choose takes an empty object (`agent_usage`, the `/usage` page's
     provider cards; see [usage.md](usage.md#how-usage-is-fed-today)).
-  - _`action` enum_ — several **mutating** verbs over one resource sharing one
-    field vocabulary (`memory`: view/write/edit/delete/search over
-    name/description/body/scope).
   - _`mode` enum_ — **read-only** views of one dataset (`models`:
-    current/providers/models).
-  - _Separate prefix-family tools_ — verbs with distinct schemas or distinct
-    read-only gating (`task` takes description/prompt/model, `session_message`
-    takes a target and a message, `agent_cancel` only an id). One mega-schema
-    would leave most fields meaningless per action — that is the real
-    hallucination trap.
+    current/providers/models). It stays an enum because its values are filters
+    on what to show, not verbs that act.
+  - _Separate `prefix_subcommand` tools_ — a tool whose subcommands are verbs is
+    one tool per verb, each with its own exact schema and no `op` or `action`
+    selector (owner, 2026-12-21): `cron_create` / `cron_cancel` / `cron_list`,
+    the todo tools, `agent_cancel`. No alias keeps the old name before 1.0. One
+    mega-schema would leave most fields meaningless per verb — that is the real
+    hallucination trap. Two tools still carry a selector until their splits
+    land: `goal` (its `op` enum) and `memory` (its `action` enum).
   - _CLI args-array passthrough_ — reserved for wrapping an **existing,
     well-known** CLI behind an allowlist (the removed `git` tool was the one
     case). Never the shape for a bespoke tool. A model that wants raw CLI
@@ -69,10 +69,10 @@ decisions, and tool designs already declined.
   since a bare string there could just as well be one path.
 - **Id arguments take a number or a string holding one.** Every argument that
   names a session id (`agent_cancel`/`agent_release`/`agent_peer_access` `id`,
-  `goal` and `cron` `id`, `todo_update`'s `id`, the todo tools' `waits_on`, a
-  sub-agent's `session_message` `target`) reads `26`, `"26"`, `"#26"` and
-  `"task#26"` through `hrdr_tools::parse_id`, because models copy `#26` and
-  `task#26` straight out of tool output. The integer schemas stay
+  `goal` and `cron_cancel` `id`, `todo_update`'s `id`, the todo tools'
+  `waits_on`, a sub-agent's `session_message` `target`) reads `26`, `"26"`,
+  `"#26"` and `"task#26"` through `hrdr_tools::parse_id`, because models copy
+  `#26` and `task#26` straight out of tool output. The integer schemas stay
   `"type": "integer"`; `target` stays `"type": "string"`, and a bare number is
   accepted there too. Nothing validates arguments against the schema before
   `execute`, and no tool schema in the tree uses a type union
@@ -216,6 +216,15 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   edits an ACP agent's list.
 
 ## Cron
+
+- **Three tools, one per verb.** `cron_create` takes a `schedule` and the
+  reminder `content`, both required; `cron_cancel` takes the cron's `id`;
+  `cron_list` takes nothing. They replaced the single `cron` tool and its `op`
+  enum (2026-12-21), with no alias kept. All three are `read_only`: they hold
+  state only in the agent's own `ToolContext`. `cron_create` and `cron_cancel`
+  opt out of `concurrent()` because two of them in one batch change the same
+  list; `cron_list` only reads it and stays concurrent, and a non-concurrent
+  call before it in a batch is a barrier, so it sees what that call changed.
 
 - **cron vs `/clear` and resume.** `/clear` never wipes `ctx.crons` (only the
   TUI's todo list is cleared in `clear_all`), so there is no id-reuse-with-a-

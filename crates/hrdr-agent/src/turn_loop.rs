@@ -2495,7 +2495,8 @@ impl Agent {
         // before yielding — a fast command's tail would otherwise be lost. The
         // channel closes once every tool's context is dropped; the grace bounds
         // the wait should a tool ever detach a clone of its stream (background
-        // `shell` commands and `cron` clear theirs for exactly this reason).
+        // `shell` commands and `cron_create` clear theirs for exactly this
+        // reason).
         let closed = tokio::time::timeout(STREAM_DRAIN_GRACE, async {
             while let Some((id, chunk)) = shared_rx.recv().await {
                 on_event(AgentEvent::ToolOutput { id, chunk });

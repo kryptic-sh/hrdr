@@ -1676,7 +1676,8 @@ impl Agent {
             .collect()
     }
 
-    /// Shared recurring-reminder list, mutated by the `cron` tool.
+    /// Shared recurring-reminder list, mutated by `cron_create` and
+    /// `cron_cancel`.
     pub fn crons(&self) -> Arc<Mutex<Vec<hrdr_tools::CronItem>>> {
         self.ctx.crons.clone()
     }
