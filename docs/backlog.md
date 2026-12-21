@@ -258,15 +258,15 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Four hand-written copies of `AgentEvent`, and the hub gets a different
   order.** `transcript_log::Record::from_event`/`as_event` (session `.jsonl`),
   `App::forward_agent_event_to_hub` (`HubEvent`), `event_json`
-  (`apps/hrdr/src/main.rs`, `hrdr run --json`) and the `apply_event` fold; field
-  names drifted (`msg`/`message`/`text`, `chunk`/`text`, `steered`/`steer`).
-  `record_event_on_entry` (`registry.rs`) holds a notice that lands
-  mid-reasoning (`reasoning_open`, `pending_notices`) so a thought is not split,
-  but only the registry log and `.jsonl` see that order — the hub gets the raw
-  order. Fix: one shared transcript-event stage that every consumer reads, then
-  one canonical serde event (`Record` = event + framing; `HubEvent` and
-  `event_json` embed it). Goes in plan 24 Slice 2; the fold stays separate (its
-  decline still holds).
+  (`apps/hrdr/src/headless.rs`, `hrdr run --json`) and the `apply_event` fold;
+  field names drifted (`msg`/`message`/`text`, `chunk`/`text`,
+  `steered`/`steer`). `record_event_on_entry` (`registry.rs`) holds a notice
+  that lands mid-reasoning (`reasoning_open`, `pending_notices`) so a thought is
+  not split, but only the registry log and `.jsonl` see that order — the hub
+  gets the raw order. Fix: one shared transcript-event stage that every consumer
+  reads, then one canonical serde event (`Record` = event + framing; `HubEvent`
+  and `event_json` embed it). Goes in plan 24 Slice 2; the fold stays separate
+  (its decline still holds).
 - **Back-compat paths that break "no migration before 1.0".** `SessionState`'s
   hand-written `Deserialize` folding v1 sessions plus `provider_unset` and its
   TUI handling (`adopt_state`); the embedded-transcript fallback in

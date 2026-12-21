@@ -155,9 +155,9 @@ reset); retry.rs lowercase copies (one-liners across differing input types);
 
 - **Test-suite dedups — the rest declined 2026-10-14.** `tui_pty.rs` now reads
   through `common::drain_pty`. Declined: merging `chrome_line`/`chrome_fragment`
-  (`apps/hrdr/src/main.rs`) — they differ in shape (styled head plus unstyled
-  tail plus newline, versus a streamed fragment that flushes), so one function
-  would need a flag per caller.
+  (`apps/hrdr/src/main.rs` and `apps/hrdr/src/headless.rs`) — they differ in
+  shape (styled head plus unstyled tail plus newline, versus a streamed fragment
+  that flushes), so one function would need a flag per caller.
 
 **Dropped (would change behavior):** `is_env_assignment` in guardrails vs
 verification accept _different_ syntax; `split_shell_words` deliberately

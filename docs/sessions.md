@@ -150,13 +150,13 @@ tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
 ## Headless runs
 
 `hrdr run` is for one-off tasks: each run starts a fresh session and has no flag
-to continue an earlier one (`run_headless` in `apps/hrdr/src/main.rs`). Decided
-by the owner, 2026-12-21: multi-turn session management for scripts and other
-harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
+to continue an earlier one (`run_headless` in `apps/hrdr/src/headless.rs`).
+Decided by the owner, 2026-12-21: multi-turn session management for scripts and
+other harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
 `session/prompt`), not to a `--resume` flag on `hrdr run`.
 
 Each run ends with one class, as an exit status and on the `--json` stream
-(`run_exit` in `apps/hrdr/src/main.rs`):
+(`run_exit` in `apps/hrdr/src/run_exit.rs`):
 
 | Code | Meaning                                                                                           | `--json`                   |
 | ---- | ------------------------------------------------------------------------------------------------- | -------------------------- |

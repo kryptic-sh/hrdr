@@ -25,7 +25,7 @@ hub and PWA are consumers of core capabilities, commands and audio abstractions.
   `chatgpt_models.json` in `crates/hrdr-agent/src/chatgpt_models.rs`). Proposed
   speech model/cache paths should follow these roots.
 - The TUI is `crates/hrdr-tui` (with `crates/hrdr-editor` for the vim/editor
-  input path); headless `hrdr run` is in `apps/hrdr/src/main.rs`; the hub
+  input path); headless `hrdr run` is in `apps/hrdr/src/headless.rs`; the hub
   server/PWA are `crates/hrdr-agent/src/hub/server.rs` and the Svelte 5 app in
   `crates/hrdr-agent/web/hub/`.
 - The hub wire protocol is v3 (`HUB_PROTOCOL_VERSION`, `HubEvent`, `HubCommand`,

@@ -136,7 +136,7 @@ hrdr run --quiet "summarize the failing tests"
 hrdr run --max-cost 0.50 "audit the error handling"
 ```
 
-`hrdr run` exit codes (`run_exit` in `apps/hrdr/src/main.rs`), also shown by
+`hrdr run` exit codes (`run_exit` in `apps/hrdr/src/run_exit.rs`), also shown by
 `hrdr run --help`:
 
 | Code | Meaning                                                                                           | `--json`                   |
