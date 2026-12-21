@@ -3,6 +3,58 @@
 How the CI and release pipeline is set up and protected, and how its publishing
 jobs behave.
 
+## Triggers
+
+Since 2026-12-22, CI runs only on pushes to `main`, `v*` tags and
+`workflow_dispatch`: work is gated by the full local gate before it lands, and a
+pull request does not trigger CI.
+
+The full local gate, each command run as `gatr job -- <command>` (any env var
+goes before `gatr job`):
+
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+- `RUSTDOCFLAGS=-Dwarnings gatr job -- cargo doc --workspace --no-deps --all-features --locked`
+- the fuzz lockfile check (clippy job):
+  `cargo metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null`
+- `cargo nextest run --workspace --all-features --locked --no-fail-fast` plus
+  `cargo test --workspace --doc --all-features --locked`
+- `cargo machete` (as the machete action runs it)
+- `cargo check -p hrdr-transcript --target wasm32-unknown-unknown --locked`
+- `cargo deny --all-features check` and `cargo audit` (as their actions run
+  them)
+- `HRDR_LEAK_GUARD=1 gatr job -- cargo test --locked -p hrdr-test-support --test leak_guard -- --nocapture`
+- the smoke job's checks: `cargo build --locked -p hrdr`,
+  `cargo run --locked -p hrdr -- --version`,
+  `cargo run --locked -p hrdr -- --help`,
+  `cargo test --locked --release -p hrdr --test tui_pty`, the completions loop
+  `gatr job -- bash -c 'for s in bash zsh fish powershell elvish nushell; do cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null; done'`
+  and `cargo run --locked -q -p hrdr -- --man > /dev/null`
+- the windows-gnu clippy cross-check (local only; CI compiles Windows natively):
+  `cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets --all-features --locked -- -D warnings`
+- the hub PWA's `npm run check:build`, `npm test` and (after
+  `npx playwright install --with-deps chromium`) `npm run test:e2e` when the PWA
+  changes: the npm commands run in `crates/hrdr-agent/web/hub` after `npm ci`,
+  as CI does
+
+The actions pin their tool versions (cargo-deny 0.22.3, cargo-audit 0.23.0,
+cargo-machete 0.10.1), so a different local version can disagree with CI.
+
+Left to CI only:
+
+- `gui-guidance`: needs `xvfb` and headless Sway.
+- the `macos` job and the `windows-latest` legs of `clippy`, `test`,
+  `leak-guard` and `smoke`: native macOS/Windows checks, darwin/msvc builds and
+  the Windows ConPTY pinning cannot run on a Linux dev box.
+- the release, packaging and verdict jobs (`preflight`, `build`,
+  `github-release`, `publish-crates`, `alpine`, `aur-bin`, `brew-tap`,
+  `scoop-bucket`, `rehearse-release`, `ci-result`, `tag-release-status`):
+  tag/main-only, read repository secrets or SSH keys, or drive GitHub and
+  publishing actions.
+
+Platform-gated (macOS/Windows) code gets its real verdict only from the main
+run, so watch it after each push.
+
 ## Rulesets and the release environment
 
 What did ship on 2026-11-28, for hrdr only: rulesets keep `main` from
@@ -32,6 +84,12 @@ packages `aur-bin` installs from Arch's mirrors at run time are not pinned;
 `kryptic-sh/actions` code with `CARGO_REGISTRY_TOKEN`, and `aur-bin`, `brew-tap`
 and `scoop-bucket` run it with their SSH keys, so a re-pointed tag there would
 reach those secrets.
+
+Dependabot pull requests no longer get CI: before merging one, run the CI
+workflow on its branch with `workflow_dispatch`
+(`gh workflow run ci.yml --ref <branch>`), which runs every check and the
+dry-run build, skipping the tag-gated release jobs and the main-only
+`rehearse-release`, and merge only when that run is green.
 
 ## setup-zig cache verification
 

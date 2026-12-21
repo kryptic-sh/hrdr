@@ -11,7 +11,6 @@ name: CI
 # kryptic-sh/actions use it, pinned to an exact tag.
 
 on:
-  pull_request:
   push:
     branches: [main]
     tags: ['v*']
@@ -38,29 +37,27 @@ env:
     Enable PowerShell completions: add 'hrdr --completions powershell |
     Out-String | Invoke-Expression' to your $PROFILE.
 
-# A superseded run is cancelled only where that is safe. Each pull request has
-# one group and pushes to main share another, so a newer push cancels the older
-# queued or running one: superseded pushes to main used to hold the shared
-# runners for hours. A newer push to main cancels the bump commit's run too, so
-# push nothing to main between a release's bump commit and its tag (see
-# docs/release.md). A tag push is the release and must finish, and a
-# workflow_dispatch is started by hand, so both keep their own group per ref
-# and sha and are never cancelled.
+# A superseded run is cancelled only where that is safe. Pushes to main share
+# one group, so a newer push cancels the older queued or running one:
+# superseded pushes to main used to hold the shared runners for hours. A newer
+# push to main cancels the bump commit's run too, so push nothing to main
+# between a release's bump commit and its tag (see docs/release.md). A tag push
+# is the release and must finish, and a workflow_dispatch is started by hand,
+# so both keep their own group per ref and sha and are never cancelled.
 concurrency:
   group: >-
-    ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' &&
-    github.event.pull_request.number || (github.event_name == 'push' &&
-    github.ref_type == 'branch' && github.ref) || format('{0}-{1}',
-    github.ref, github.sha) }}
+    ci-${{ github.workflow }}-${{ (github.event_name == 'push' &&
+    github.ref_type == 'branch' && github.ref) || format('{0}-{1}', github.ref,
+    github.sha) }}
   cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request' || (github.event_name == 'push' &&
-    github.ref_type == 'branch') }}
+    ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
 
 jobs:
-  # A pull request runs only the job groups its changed files need
-  # (scripts/ci-changes.sh decides); every other event runs everything. A job
-  # this skips reports as skipped, so `ci-result` is the one check that says
-  # whether a run passed.
+  # Selects the job groups a run needs. Only a pull request was ever filtered
+  # (`scripts/ci-changes.sh`), and pull requests no longer trigger CI, so every
+  # run selects every group; the filtering and the `pull_request` guards stay
+  # until the per-OS rework removes them. A skipped job reports as skipped, so
+  # `ci-result` is the one check that says whether a run passed.
   changes:
     name: select jobs
     runs-on: ubuntu-latest
@@ -1129,9 +1126,9 @@ jobs:
           needs: ${{ toJSON(needs) }}
           allow-skipped: alpine aur-bin brew-tap scoop-bucket
 
-  # The workflow's verdict, the one check to require on a pull request. A
-  # skipped job is one the changes job did not choose, or a release job a
-  # pull request does not run; `changes` must succeed, or nothing was chosen.
+  # The workflow's verdict: the one check that says whether a run passed. A
+  # skipped job is one the changes job did not choose; `changes` must succeed,
+  # or nothing was chosen.
   ci-result:
     name: CI result
     needs:

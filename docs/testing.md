@@ -136,6 +136,9 @@ between resolving the path and writing it:
 
 ## CI know-how
 
+- CI runs only on pushes to `main`, `v*` tags and `workflow_dispatch`; see
+  [release.md](release.md#triggers).
+
 - **macOS CI jobs cancelled at the 15-minute mark — observed 2026-12-02 and
   2026-12-03.** Repeated `main` runs ended red with macOS jobs `cancelled`
   rather than failed, with no code failure reported and all non-cancelled jobs
