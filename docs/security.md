@@ -34,13 +34,22 @@ redirection, but the transcript contains model output).
   (`a_symlinked_store_is_not_written_through`,
   `a_symlinked_store_is_not_read_through`); a symlinked parent directory is
   still traversed — `owner_only_options_no_follow` covers the final component
-  only, and the parent is the user's own 0700 cache directory.
+  only, and the parent is the user's own 0700 cache directory. Accepted (see
+  [declined findings](#declined-findings)).
 
 - Write-path TOCTOU is documented, not closed: `resolve_write` canonicalizes,
   then `atomic_write` re-opens the path; a symlink swap between the two could
-  redirect a write. Same-user, no privilege boundary. Closing it is the
-  handle-relative no-follow opens question, an open owner decision in the
-  backlog.
+  redirect a write. Same-user, no privilege boundary. Closing it would take
+  handle-relative no-follow opens, which the owner declined for hrdr's own state
+  files ([declined findings](#declined-findings)).
+
+- **Credential and session files will get an explicit owner-only DACL on
+  Windows** (owner, 2026-12-21; not built). Today hrdr sets no ACL on any file
+  it writes there: the guarantee is the per-user directory's inherited default,
+  stated once on `hrdr_llm::owner_only_options`. Decided: `hrdr-llm` builds an
+  owner-only DACL through `windows-sys` (already in the tree through
+  `hrdr-tools` and `hrdr-tui`) for credential and session files, since the owner
+  runs hrdr natively on Windows.
 
 - **`boundary_nonce` uses `DefaultHasher`** (`hrdr-tools/src/lib.rs`) — sound
   because the final `contains` check makes a collision a redraw, not a boundary
@@ -54,6 +63,14 @@ redirection, but the transcript contains model output).
   sticking; and the **default selection is cancel**, so a reflex Enter opens
   nothing. A caution-envelope around `AGENTS.md` was built first and reverted in
   favour of this — do not rebuild it.
+- **Revoking trust: `/trust` and `/trust revoke [path]`** (owner, 2026-12-21;
+  not built). `/trust` lists the store (`$XDG_CACHE_HOME/hrdr/trusted-dirs`);
+  `/trust revoke [path]` removes a directory, defaulting to the current one. The
+  running session keeps the trust it opened with until restart and says so:
+  there is no mid-session downgrade, which would hit the same terminal-ownership
+  problem as answering the trust question mid-session. Today `hrdr_agent::trust`
+  has `is_trusted` and `trust` only, so undoing an answer means editing the
+  store by hand.
 
 ## Instruction surfaces
 
@@ -92,6 +109,21 @@ directory's files may then do:
   (2026-10-20) covers `TuiHost::cwd_changed` (`/cwd` into a directory the user
   _has_ trusted); both go through `App::rediscover`.
 
+- **A project command or skill may not shadow a built-in by name** (owner,
+  2026-12-21; not built). `command_dirs` and `skill_dirs` start with the working
+  tree's own roots, all under the writable cwd, and today a project entry is
+  discovered before the built-ins and wins the name, so a project
+  `.hrdr/commands/commit.md` silently replaces the vetted `:commit`. Decided:
+  such an entry is refused with a notice naming it, and the built-in stays.
+
+- **A write sub-agent may still edit `AGENTS.md`** (owner, 2026-12-21). The file
+  is read back as project conventions on the parent's next prompt rebuild
+  (`/clear`, `set_cwd`, a new agent) without the trust question being asked
+  again. Left open on purpose: `AGENTS.md` is how a project legitimately carries
+  instructions, and restricting it to the main agent (the `memory` tool's
+  treatment) would cost that. A `// NOTE:` sits on the push site in
+  `build_system_prompt_sections`.
+
 - **A jailed session cannot `/cwd` into another untrusted directory.** The hole
   is closed — `/cwd` refuses a directory nobody has answered for, so a trusted
   session can no longer walk into a fresh checkout and read its `AGENTS.md` with
@@ -113,8 +145,12 @@ directory's files may then do:
   size, and the block header states the provenance and the ceiling. What is
   still unbuilt is hermes' `_scan_context_content` — blocking a file with a
   `[BLOCKED: …]` placeholder on an injection heuristic — which would now only
-  bite inside a directory the user explicitly vouched for. Whether to build it
-  is an open owner question: backlog › Agent nudges and gates.
+  bite inside a directory the user explicitly vouched for. **Deferred by the
+  owner (2026-12-21) until there is evidence:** a regex scanner over project
+  docs false-positives on exactly the repos a coding agent is pointed at, and a
+  false positive silently drops conventions the user asked for. Trigger: a real
+  injection attempt seen in an `AGENTS.md` (or a project command or skill) in a
+  trusted directory.
 
 ## Guardrails: deliberate gaps and declined widenings
 
@@ -187,6 +223,16 @@ directory's files may then do:
   documented at its call site.
 
 ## Declined findings
+
+- **Handle-relative no-follow opens for hrdr's own state files** (declined by
+  the owner, 2026-12-21). The wire log and the trust store refuse a symlinked
+  final component (`owner_only_options_no_follow`: `O_NOFOLLOW` on unix,
+  `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) but still traverse a symlinked
+  parent directory. Closing that means resolving the whole path under a
+  directory handle (`openat` on unix, `NtCreateFile` relative to a handle on
+  Windows), platform code on both sides. Declined: these are same-user files in
+  hrdr's own state directory, and an attacker able to plant a symlinked parent
+  there already owns the account.
 
 - **`gate.rs` parses untrusted CI YAML** (`serde_yaml_ng::from_str` over up to
   16 × 512 KiB workflow files). Investigated 2026-08-14: `serde_yaml_ng`'s

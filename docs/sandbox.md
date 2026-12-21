@@ -67,12 +67,37 @@ Seatbelt profiles are author-written (`seatbelt_profile`, `sandbox.rs`). The
 and passed in run `39411371973` (checked 2026-10-20). The `read` (strict)
 profile and the network allowance are only compared as text.
 
+## Jail
+
+Today `--sandbox jail` binds only agents that cannot write: `effective_sandbox`
+floors a write-capable agent at `write` (a `jail` session means "jail for the
+agents that can be, `write` for the ones that must write"), and `Agent::new`
+emits a notice pointing at the `prisoner` agent when the floor bites
+(`a_write_capable_session_cannot_be_jailed_and_is_told_why`).
+
+**Decided, not built (owner, 2026-12-21): `--sandbox jail` means jail.** The
+main agent gets the jail tool set (`JAIL_TOOLS`, no shell, no writers), and a
+jailed session can start only jailed sub-agents, never write-capable ones. The
+write floor and its notice go. A jailed main agent is coherent as an audit
+session; the floor answered a word that means "contain me" with a full-write
+session.
+
 ## Where shell runs unconfined
 
 - **`shell` runs unconfined where no OS backend exists** — Windows in `write`
   mode (the Low-integrity backend confines `read` mode only), Linux without
   Landlock. The file tools stay guarded and `NO_OS_SANDBOX_NOTICE` fires, so it
   is admitted rather than silent.
+
+- **Windows `write` mode stays unconfined, with its notice** (declined by the
+  owner, 2026-12-21). Confining it with Mandatory Integrity Control, as `read`
+  mode is, would mean relabelling each writable root Low
+  (`icacls <root> /setintegritylevel Low`) and reverting after, because a
+  Low-integrity child can write only to objects labelled Low. Declined for two
+  reasons: the label persists on the user's repository if hrdr dies between
+  spawn and revert, and while it is set any other Low-integrity process (a
+  sandboxed browser renderer, say) can write there. Landlock and Seatbelt leave
+  no trace at all.
 
 ## Output redaction
 

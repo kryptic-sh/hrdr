@@ -64,7 +64,14 @@ tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
 - **Per-cwd directory:** `session_dir(cwd)` = `<root>/<cwd_slug(cwd)>`, where
   `cwd_slug` is the flattened path plus `-<16 hex>` of a `DefaultHasher` hash of
   the cwd string. The cwd is the machine's own path, so two machines with the
-  same path share a slug.
+  same path share a slug. Decided to change before the next release (owner,
+  2026-12-21; not built): the suffix becomes SHA-256 (`hrdr_llm::sha256_hex`)
+  over a normalized cwd (the drive letter case-folded on Windows), with no
+  fallback to the old slug. `DefaultHasher`'s algorithm is unspecified and free
+  to change between Rust releases, so a toolchain bump could re-key every
+  folder, and Windows keeps whatever drive case the shell started with, so one
+  project can get two folders. Accepted cost: existing session folders and
+  per-project memory are no longer found (no migration before 1.0).
 - **Session snapshot:** `<sanitize_name(id)>.json` (`session_file_path`),
   written whole by `Session::save` through `write_atomic` (owner-only sibling
   temp, fsync, rename, then a directory fsync on Unix only). Body is
@@ -94,7 +101,9 @@ tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
   and `End` carry `ts` (unix seconds; `0` means absent), and `Record::Cost`
   carries the session total. A fold rebuilds entries with the time of the fold,
   which is why restored thoughts settle as `took_ms: Some(0)`
-  (`settle_restored_entries`).
+  (`settle_restored_entries`). Decided to change (owner, 2026-12-21; not built):
+  every record gets a per-agent sequence and a unix-millisecond time
+  ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
 - **Tail-first reads** (`read_transcript_tail`) scan backward in
   `REVERSE_READ_CHUNK_BYTES` chunks for `Start` lines, fold the newest
   `DEFAULT_TAIL_RESUME_TURNS` turns, and hand the skipped prefix back as a byte
@@ -111,7 +120,11 @@ tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
   of the label, capped at 32 chars) and an optional settled snapshot
   `<NNN-label>.json`. The parent points at each run with a
   `PersistedSubagentRun` whose `transcript_dir` and `cwd` are absolute paths on
-  the writing machine.
+  the writing machine. Decided to change (owner, 2026-12-21; not built): both
+  are stored relative to the session directory, and `sessions_dir()` takes a
+  root, so the hub can keep the same tree per node under its `--state-dir`
+  ([transcript-core.md](transcript-core.md#hub-state-directory)); no migration
+  before 1.0.
 - **Beside them**, in the same per-cwd directory: `.{id}.open.lock` open-locks
   (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed
   attachment store `blobs/` (`blob_dir_in`).
@@ -217,3 +230,7 @@ that was still working, which a resume treats as settled at the resume.
   path. Generating the initial name with a separate model request was considered
   and is not built; if it is wanted, it can reuse the same tool after the first
   turn.
+- **A fork starts auto-named** (owner, 2026-12-21). A fork of a user-named
+  session does not inherit `named_by_user`, so `rename_session` can rename it.
+  Not built yet: `Session::fork` names the copy `<name> (fork)` but still copies
+  the pin ([backlog](backlog.md)).

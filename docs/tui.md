@@ -16,6 +16,10 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   output opens a dismissible popup, so nothing a command prints can split a
   streaming thinking block. (`/diff` keeps its colored transcript block as a
   deliberate exception.)
+- **The session-opening banner is always shown, not verbose-gated** (owner,
+  2026-12-21). The `App::new` welcome and `/reload`'s header repush
+  (`reload_cmd` in `app/commands.rs`) render whatever `/verbose` says; they are
+  the other exception to the rule above.
 
 ## Behaviour by design
 
@@ -103,6 +107,31 @@ backend and cursor handling may remove the issue outright, so re-check then
 before writing any crossterm-specific fix; visual confirmation in Alacritty and
 Windows Terminal is still outstanding. Diagnosis:
 [tui.md](tui.md#cursor-flicker).
+
+## Terminal backend (ttyr)
+
+Decided for the move from crossterm to `ttyr`
+([plan 30](plan/30-ttyr-migration.md)), owner, 2026-12-21:
+
+- **Windows consoles without VT processing are dropped.** Such consoles are
+  Windows before 10 1511, or a console with VT processing switched off by
+  policy. The TUI fails to start there with raw mode's error; the headless
+  `hrdr run` chrome, which runs outside raw mode, turns VT processing on for
+  stderr itself (`SetConsoleMode` through `windows-sys`, adding its
+  `Win32_System_Console` feature) and prints uncoloured when that is refused.
+  crossterm leaves the workspace entirely. Accepted cost: colour and the TUI on
+  consoles nobody has reported using, against keeping a second terminal library
+  and its colour gate for one fallback.
+- **win32-input-mode is on under Windows Terminal** (`Mode::Win32Input`,
+  `CSI ? 9001 h`), so Ctrl+Enter, Ctrl+I and Ctrl+M can be told from Enter, Tab
+  and Enter again while bracketed paste keeps working. Accepted cost: key
+  releases and lone-modifier events are filtered before `App::on_key`, and a
+  paste's line breaks, which ConPTY then sends as bare `\r`, are normalised,
+  with a PTY test for it.
+- **Synchronized output (mode 2026) is written unconditionally** around each
+  frame, with no startup query: terminals ignore a private mode they do not
+  know, as DEC modes are specified to, and a query would cost a round trip
+  before the first frame, where nothing waits on the terminal today.
 
 ## Idle logo
 

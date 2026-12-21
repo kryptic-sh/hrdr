@@ -12,6 +12,13 @@ is re-checked on ttyr before any crossterm-specific fix is written
 ([tui.md](../tui.md#cursor-flicker)). The owner confirmed (2026-12-20) that the
 next release waits on it.
 
+**Decided (owner, 2026-12-21)**, recorded in
+[tui.md](../tui.md#terminal-backend-ttyr): Windows consoles without VT
+processing are dropped (the TUI fails with raw mode's error, the headless chrome
+turns VT on for stderr itself and prints uncoloured if refused, crossterm goes
+entirely); win32-input-mode is on under Windows Terminal; synchronized output is
+written unconditionally around each frame, with no startup query.
+
 ## Current-tree findings (verified 2026-12-21)
 
 Every crossterm use, by symbol. `ratatui 0.30.2` / `ratatui-core 0.1.2` and
@@ -192,13 +199,14 @@ Read from the installed `ttyr-0.3.0` source.
   Headless chrome outside raw mode gets no VT switch at all. Slice 1 still gets
   VT processing turned on through crossterm's lazy switch (the first crossterm
   `execute!`, `EnterAlternateScreen`, runs before the first frame); slice 2
-  hands that job to ttyr's `enable_raw_mode`. Owner call:
-  [backlog](../backlog.md#behaviour-decisions-waiting-on-the-owner).
-- **Startup latency.** A capability query (2026, kitty flags) costs one round
-  trip before the first frame; `collect_answers` bounds it. The bar is today's
-  startup, where nothing that waits on the network or the terminal runs before
-  the first frame (MCP connect, auto-resume and extension discovery are spawned
-  off that path in `hrdr_tui::run`).
+  hands that job to ttyr's `enable_raw_mode`. Decided: such consoles are dropped
+  ([tui.md](../tui.md#terminal-backend-ttyr)).
+- **Startup latency.** A capability query (kitty flags) costs one round trip
+  before the first frame; `collect_answers` bounds it. Mode 2026 is not queried
+  (decided: written unconditionally). The bar is today's startup, where nothing
+  that waits on the network or the terminal runs before the first frame (MCP
+  connect, auto-resume and extension discovery are spawned off that path in
+  `hrdr_tui::run`).
 - **Cursor flicker re-check.** `TtyrBackend` flushes on every hide, show and
   cursor move, as `CrosstermBackend` does (`execute!` in both), so the backend
   swap alone is not expected to change the flicker; the no-toggle model with
@@ -234,11 +242,11 @@ runners.
    becomes `Terminal<CursorBackend<TtyrBackend<Stdout>>>` and `AskScreen` draws
    on `TtyrBackend`; events, modes and headless output stay on crossterm, and on
    Windows crossterm's first `execute!` (`EnterAlternateScreen`) is still what
-   turns VT processing on for `TtyrBackend`. Gated on the non-VT owner call,
-   since this is where the WinAPI fallback goes. Retire the TUI colour gate
-   (`apply_color_policy`, `color_gate`, the reload call), since ttyr has none
-   and `sanitize` carries `ColorDepth::None`: delete
-   `a_resolved_depth_opens_or_closes_crossterms_colour_gate`,
+   turns VT processing on for `TtyrBackend`. This is where the WinAPI fallback
+   goes, so a console without VT processing is unsupported from here on (as
+   decided). Retire the TUI colour gate (`apply_color_policy`, `color_gate`, the
+   reload call), since ttyr has none and `sanitize` carries `ColorDepth::None`:
+   delete `a_resolved_depth_opens_or_closes_crossterms_colour_gate`,
    `a_launch_with_no_terminal_leaves_the_colour_gate_alone`,
    `a_failing_test_restores_the_colour_gate` and `RestoreColorGate`, in
    `a_reload_re_resolves_glyphs_colour_and_icon_set` and
@@ -306,25 +314,29 @@ runners.
    `bracketed_paste_lf_waits_for_explicit_enter`,
    `bracketed_paste_crlf_waits_for_explicit_enter` (both through
    `bracketed_paste_stays_in_the_draft`, on Windows CI too).
-5. **Windows key encodings and the PTY child.** `Mode::Win32Input` under Windows
-   Terminal, per the owner call; trim `hrdr-tui`'s `windows-sys` features to
-   what `modern_console_host` needs. `console_input_child` drives ttyr's modes
-   and reads the mode back with `windows-sys`; `crossterm_winapi` goes. Tests:
-   `console_records_preserve_framed_paste`,
+5. **Windows key encodings and the PTY child.** `Mode::Win32Input` on under
+   Windows Terminal; key releases and lone-modifier events are dropped before
+   `on_key` (slice 3's filter), and a paste's bare `\r` line breaks are
+   normalised to `\n` before the editor; trim `hrdr-tui`'s `windows-sys`
+   features to what `modern_console_host` needs. `console_input_child` drives
+   ttyr's modes and reads the mode back with `windows-sys`; `crossterm_winapi`
+   goes. Tests: `console_records_preserve_framed_paste`,
    `console_stream_preserves_framed_paste`, a new
    `bracketed_paste_with_bare_carriage_returns_keeps_its_lines`, and Ctrl+Enter
-   through ConPTY if Win32Input is chosen.
+   through ConPTY reaching `Action::Flush`.
 6. **Synchronized output and the cursor-flicker re-check.** Wrap `draw_frame` in
-   `BeginSynchronizedUpdate` / `EndSynchronizedUpdate` (gated per the open
-   decision), and replace the per-frame hide/show toggle with the no-toggle
-   model, if the re-check on ttyr still shows the flicker. Tests:
+   `BeginSynchronizedUpdate` / `EndSynchronizedUpdate`, written unconditionally
+   with no startup query, and replace the per-frame hide/show toggle with the
+   no-toggle model, if the re-check on ttyr still shows the flicker. Tests:
    `cursor_backend` tests asserting one begin/end pair around every frame and no
    hide/show between unchanged-cursor frames; visual confirmation in Alacritty
    and Windows Terminal is the owner's (no automated check exists). The
    diagnosis in [tui.md](../tui.md#cursor-flicker) is updated with the result.
 7. **Headless chrome and dropping crossterm.** `chrome_line`, `chrome_fragment`
-   and `headless_messaging.rs` use `ttyr::style`, with the Windows VT switch per
-   the open decision; crossterm leaves every manifest, ratatui goes to
+   and `headless_messaging.rs` use `ttyr::style`; on Windows the chrome turns VT
+   processing on for stderr itself (`SetConsoleMode` through `windows-sys`, with
+   `apps/hrdr`'s `Win32_System_Console` feature added) and prints uncoloured
+   when that is refused; crossterm leaves every manifest, ratatui goes to
    `default-features = false` with the features the workspace uses, `Cargo.lock`
    and `fuzz/Cargo.lock` are regenerated, and both `cargo tree -i crossterm` and
    `cargo tree -i crossterm --manifest-path fuzz/Cargo.toml` print nothing.
@@ -336,10 +348,10 @@ runners.
 
 ## Open decisions
 
-Each is an entry under
-[Behaviour decisions waiting on the owner](../backlog.md#behaviour-decisions-waiting-on-the-owner),
-with its options, trade-off and recommendation:
-
-- Non-VT Windows consoles (gates slices 1 and 7).
-- Win32-input-mode under Windows Terminal (slice 5).
-- How synchronized output is gated (slice 6).
+- **`termwiz` for the pty test harness** (deferred by the owner, 2026-12-21,
+  until this migration lands). `visible` (`apps/hrdr/tests/common/mod.rs`)
+  strips escapes rather than rendering a screen, and `termwiz` is in the tree
+  only transitively. Decide after slice 7: adopt `termwiz` as an `apps/hrdr`
+  dev-dependency and render the pty output into a real screen, or keep checking
+  non-screen evidence test by test. When this plan closes, the question moves to
+  the backlog with its leftovers.

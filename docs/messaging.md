@@ -667,6 +667,46 @@ and `hrdr __peer send` (`apps/hrdr/src/peer_cli.rs`, which starts its own
 transport) still pick local IPC or the network themselves. `peer_access` gates
 nothing cross-session: a sub-agent has no cross-session route at all.
 
+## Decided: one message router
+
+Owner, 2026-12-21; not built yet ([plan 26](plan/26-messaging-router.md)). The
+two routers above, `Router` and `SessionRouter`, become one `MessageRouter`, and
+the never-used `Transport` / `InProcess` / `Address` layer (with
+`impl Transport for Messaging`, `impl Transport for NetworkTransport` and
+`NetworkTransport::register_route` / `unregister_route`) is deleted with its
+tests.
+
+- **One call for every route:**
+  `MessageRouter::send(&self, to: Destination, msg: Message) -> Result<Receipt, Refused>`,
+  where `Destination` is `Agent(AgentId)`, `Session { session_id, cwd }` or
+  `Peer { peer, session_id: Option<String> }`, and
+  `Message { from: Origin, body: String, attachments: Vec<Attachment> }` is the
+  one payload for all of them.
+- **Synchronous and non-blocking.** An in-session send is delivered before
+  `send` returns (`Receipt::Delivered(SendStatus)`); a cross-session one returns
+  `Receipt::Pending(DeliveryTicket)`, awaited by the callers that need the
+  outcome (the local-IPC, peer and outbox routes).
+- **Policy checked once:** size, empty body, trust tier and `Origin` framing,
+  sibling-access gating, view-only and retired refusal, attachment support for
+  the recipient's model, and the idle wake.
+- **Inbound uses it too.** TUI input, hub prompts, sub-agent messages, local-IPC
+  inbound and network inbound all call `send(Destination::Agent(..), ..)`, and
+  `Destination::Agent` always ends in that agent's `InputQueue`. The agent
+  seam's prompt command is the same call.
+- **Cross-session resolution lives inside the router:** the `cwd` discovery
+  match, the peer name and the durable outbox.
+- **Attachments travel on every route**, in-session included, closing the
+  text-only sub-agent messages above.
+- **The model's tools map onto the destinations:** `agent_message` → `Agent`,
+  `session_message` → `Session`, `peer_message` → `Peer`.
+
+Why one router rather than the two built: callers stop branching on the
+destination to build a payload, and every policy check has one home. The reasons
+the two were built (different payloads per side, synchronous in-session callers,
+cross-session needs `Address` could not carry) are met by the one `Message`
+payload, a synchronous `send` that hands back a ticket for the asynchronous
+routes, and resolution inside the router.
+
 ## Coverage gaps
 
 Coverage: no test sets `stopped_by`

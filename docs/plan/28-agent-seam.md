@@ -34,17 +34,21 @@ record/replay test transport — each one more adapter.
 - The messaging seam's `Transport` trait, `InProcess` and the two transport
   impls (`seam.rs` / `messaging/`) have no production caller: plan 26 routes
   messages through `Router` (by `AgentId`) and `SessionRouter` (by
-  `SessionAddress`) instead, calling the transports' own send methods. Whether
-  this plan reuses them, or they are deleted, is an open owner question in the
-  [backlog](../backlog.md) ("Two message routers, or one over an `Address`").
+  `SessionAddress`) instead, calling the transports' own send methods. Decided
+  (owner, 2026-12-21): they are deleted, and both routers become one
+  `MessageRouter` ([plan 26](26-messaging-router.md),
+  [messaging.md](../messaging.md#decided-one-message-router)); this plan does
+  not reuse them.
 
 ## Design
 
 - **`AgentHandle`** (name provisional) in `hrdr-agent`: a command enum in and an
   event stream out, plus snapshots (state, usage, todos, goals, sub-agent list)
   for a client that attaches late. Commands are the [plan 27](27-input-queue.md)
-  queue items; events are `AgentEvent` (with the plan 24 canonical transcript
-  records), covering sub-agents through the same handle.
+  queue items; the prompt command is `MessageRouter::send` to
+  `Destination::Agent`, the same call every other inbound message makes
+  ([plan 26](26-messaging-router.md)); events are `AgentEvent` (with the plan 24
+  canonical transcript records), covering sub-agents through the same handle.
 - **Transports:** in-memory (a channel pair) for the local TUI; the hub protocol
   for remote clients, carrying the same command and event types (versioned on
   the wire, nothing hub-specific in the types).

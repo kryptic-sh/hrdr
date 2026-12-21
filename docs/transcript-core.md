@@ -254,46 +254,76 @@ deterministic hashed name was not tried.
 
 ## Decisions
 
-Settled by the evidence above; the owner's calls are in
-[backlog.md](backlog.md#behaviour-decisions-waiting-on-the-owner).
+Settled by the evidence above:
 
 - **No clock in the core** ([above](#the-clock-is-an-input)).
 - **The boundary carries JSON.** The durable records are JSON lines already; a
   binary edge format would be a second serialization of the same records to keep
   in step, for a smaller module (about 30 KB against 135 KB) and no speed the
-  measurements show is needed. This holds if the PWA runs the core as WASM (an
-  owner call, backlog).
+  measurements show is needed.
 - **Incremental across the boundary, snapshots for cold loads.** Live events go
   in one at a time and come back as patches (append operations for streamed
-  text); a history page or an offline cache is folded in one call. This holds if
-  the PWA runs the core as WASM and the hub's wire carries canonical records
-  (both owner calls, backlog).
+  text); a history page or an offline cache is folded in one call.
 - **Path style is data.** `tool_display` takes the agent machine's path style as
   an argument instead of reading `cfg!(windows)`.
 
-Depends on owner calls: **what the wire carries.** This design needs the hub to
-carry the canonical records themselves (the same lines the `.jsonl` holds) on
-the live stream, in history pages, in backfill and in the PWA's offline cache,
-with the core folding them wherever a renderer runs, so the hub keeps no
-projection or second reducer. That is closest to the "semantic deltas plus a
-reducer" option of the hub's open SSE wire-shape decision, with the core as the
-one reducer, and it rules out persisting or sending pre-folded entries. It also
-assumes the PWA runs the core as WebAssembly; without WASM the hub would have to
-project a view. Both are in the backlog's wire-shape and WASM questions.
+Owner, 2026-12-21:
+
+- **The core is a new workspace crate** (`hrdr-transcript`, name provisional)
+  with only pure dependencies, published at the workspace version like the other
+  crates; `hrdr-agent` and `hrdr-app` re-export what they export today. Accepted
+  cost: one more crate to publish and a public API to keep, against a feature
+  matrix across `hrdr-agent` (making `tokio`, `reqwest`, `rand`, `snow` and the
+  rest optional) for a feature-gated module.
+- **The PWA runs the core as WebAssembly through `wasm-bindgen`**, not a
+  hand-written raw ABI and not a hub-side projection. With the clock injected it
+  measured the same size and speed as the raw ABI ([size](#size),
+  [boundary cost](#boundary-cost)), and it needs no hand-written `unsafe` at the
+  pointer/length boundary, which is the repo's rule: prefer the safe
+  formulation. Accepted cost: direct dependencies on `wasm-bindgen` and through
+  it `cfg-if`, `rustversion`, `wasm-bindgen-macro`,
+  `wasm-bindgen-macro-support`, `wasm-bindgen-shared`, `bumpalo` and
+  `unicode-ident` (all already in `Cargo.lock` for other crates' wasm targets),
+  and the `wasm-bindgen-cli` pinned to the crate's exact version in CI. The PWA
+  needs `'wasm-unsafe-eval'` in its `script-src` and `application/wasm` serving
+  ([browser](#browser-csp-and-mime)).
+- **The hub's wire carries the canonical transcript records** (the lines the
+  `.jsonl` holds) on the live stream, in history pages, in backfill and in the
+  PWA's offline cache, and the core folds them wherever a renderer runs, so the
+  hub keeps no projection or second reducer and never stores or sends pre-folded
+  entries. Large tool payloads are split into continuation records, not
+  truncated per field. This is the "semantic deltas plus a reducer" option of
+  the hub's SSE wire-shape decision, with the core as the only reducer. Accepted
+  cost: every client runs the core and folds history before showing it.
+- **The hub's `--state-dir` is partitioned by node**, with hub-only state kept
+  apart ([hub state directory](#hub-state-directory)), and **sub-agent run
+  locations are stored relative to the session directory**:
+  `PersistedSubagentRun`'s `transcript_dir` and `cwd` stop being absolute paths
+  on the writing machine. A format change with no migration before 1.0. Accepted
+  cost: a root parameter through `session.rs`, so files stay byte-compatible
+  between the TUI and the hub.
+- **Every transcript record persists a per-agent sequence and a unix-millisecond
+  time** ([stable identity and time](#stable-identity-and-time)). This reverses
+  the earlier rule that `took_ms` is display-only. Older files without them show
+  no thinking time (no migration before 1.0).
+- **Activity sections:** `edit` and `replace` keep breaking a section and render
+  in full, since their diffs are the point of those calls; the summary counts
+  distinct paths for the built-in file tools and calls for everything else (MCP
+  tools, `shell`). Accepted cost: a path extractor per built-in file tool.
 
 ## Stable identity and time
 
-Proposed for the extraction (not built): every canonical event gets a per-agent
-sequence number and a unix-millisecond time where it is produced, before it
-reaches the log, the hub or a pane; each record line keeps the sequence and time
-of its first event when deltas coalesce. An entry's key is (agent, sequence of
-the event that opened it), so live, reloaded, backfilled and cached views agree
-on keys without byte offsets; thinking time is the next event's time minus the
-thought's first, computed the same way live and restored. Byte offsets stay
-inside the JSONL backend as its cursor. Persisting the time reverses the earlier
-rule that `took_ms` is display-only
-([architecture.md](architecture.md#the-transcript-model)), which is why it is an
-owner call.
+Decided for the extraction (owner, 2026-12-21; not built): every canonical event
+gets a per-agent sequence number and a unix-millisecond time where it is
+produced, before it reaches the log, the hub or a pane; each record line keeps
+the sequence and time of its first event when deltas coalesce. An entry's key is
+(agent, sequence of the event that opened it), so live, reloaded, backfilled and
+cached views agree on keys without byte offsets; thinking time is the next
+event's time minus the thought's first, computed the same way live and restored.
+Byte offsets stay inside the JSONL backend as its cursor. Persisting the time
+reverses the earlier rule that `took_ms` is display-only
+([architecture.md](architecture.md#the-transcript-model)); a file written before
+the change has neither, and its thoughts show no thinking time.
 
 ## Proposed API
 
@@ -325,26 +355,24 @@ pub trait TranscriptStore {                              // native backends only
 }
 ```
 
-What waits on which owner call: `Event { seq, at_ms }`, `Record::Event` and
-`GroupSummary.thought_ms` on persisting a sequence and time per record;
-`GroupSummary`'s file counts and section membership on the activity-section
-call; the crate name and its publishing on the crate-boundary call; the WASM
-bridge below on the WASM call; feeding `Transcript::apply` from hub frames on
-the wire-shape call. `TranscriptStore` as sketched is synchronous only and
-covers one log; it still lacks session listing, session metadata (name, cost,
+Per the [decisions](#decisions): `Event { seq, at_ms }` and
+`GroupSummary.thought_ms` come from the persisted sequence and time;
+`files_read` and `files_edited` count distinct paths, and `calls` counts calls
+for every other tool; `Transcript::apply` is fed from hub frames that carry the
+canonical records. `TranscriptStore` as sketched is synchronous only and covers
+one log; it still lacks session listing, session metadata (name, cost,
 timestamps), sub-agent run records and retention (compression, purge), all of
 which a database backend would do differently.
 
-The WASM bridge is a thin crate over `Transcript`: create, `apply` (JSON event
-in, JSON patch out), `fold` (JSONL in, JSON view out), `view`, free. A future
-desktop or mobile shell either links the crate natively or loads the same
-module; nothing in the contract names Svelte or the DOM.
+The WASM bridge is a thin `wasm-bindgen` crate over `Transcript`: create,
+`apply` (JSON event in, JSON patch out), `fold` (JSONL in, JSON view out),
+`view`, free. A future desktop or mobile shell either links the crate natively
+or loads the same module; nothing in the contract names Svelte or the DOM.
 
 ## Hub state directory
 
-One option for the owner's state-directory call (backlog), not decided:
-`--state-dir` holds the same tree as a local data dir, partitioned by node, plus
-hub-only state kept apart:
+Decided (owner, 2026-12-21; not built): `--state-dir` holds the same tree as a
+local data dir, partitioned by node, plus hub-only state kept apart:
 
 ```text
 <state-dir>/nodes/<node-fingerprint>/sessions/<cwd-slug>/<id>.json
@@ -355,7 +383,8 @@ hub-only state kept apart:
 
 The node partition is needed because the same cwd on two machines produces the
 same `cwd_slug`, and session ids are unique only per machine. Two parts of the
-current schema do not survive the move between machines:
-`PersistedSubagentRun.transcript_dir` and `cwd` are absolute paths on the
-writer, and `sessions_dir()` takes no root. The hub is the only writer under its
-state directory, so the TUI and the hub never append to the same file.
+current schema do not survive the move between machines, and both change with
+the decision: `PersistedSubagentRun.transcript_dir` and `cwd` are absolute paths
+on the writer today and become relative to the session directory, and
+`sessions_dir()` takes no root today and gets one. The hub is the only writer
+under its state directory, so the TUI and the hub never append to the same file.

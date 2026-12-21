@@ -126,11 +126,10 @@ phase file says what is intended, in what order, and what is still open; the
   integration, hub/PWA inheritance, and model/license/transport open decisions
 - [24 — Shared transcript core (Rust native + WebAssembly)](24-transcript-core.md)
   — in progress — seam audit and WASM architecture done 2026-12-21 (inventory,
-  measurements and decisions in `docs/transcript-core.md`); waiting on six owner
-  calls (crate boundary, WASM path and CSP, hub wire shape, hub state-dir
-  layout, persisted record time, activity-section contents) before extracting
-  the pure Rust core for the TUI and the hub PWA, the shared durable TUI/hub
-  session format, and unified thinking/tool-call activity sections
+  measurements and decisions in `docs/transcript-core.md`, the six owner calls
+  answered 2026-12-21); next: extract the pure Rust core as a new published
+  crate for the TUI and, through `wasm-bindgen`, the hub PWA, the shared durable
+  TUI/hub session format, and unified thinking/tool-call activity sections
 - 25 — One session id space and the todo tools — shipped 2026-12-21 — one
   persisted `SessionIds` counter for every id the model or user refers to,
   seeded on resume; one id parser (`parse_id` / `id_arg`); `todo_list` /
@@ -139,7 +138,9 @@ phase file says what is intended, in what order, and what is still open; the
 - [26 — Messaging through one transport router](26-messaging-router.md) — in
   progress (tier 2) — in-session sends go through `Router` and `session_message`
   cross-session sends through `SessionRouter`, with the policy checks applied
-  once; attachments on every route are left
+  once; left: one unified `MessageRouter` (decided 2026-12-21) replacing both
+  and the unused `Transport` layer, inbound included, with attachments on every
+  route
 - [27 — One typed input queue for messages and commands](27-input-queue.md) — in
   progress (tier 2) — one `hrdr-agent` queue for messages and model/transcript
   slash commands in submission order; messages go through `InputQueue`, commands

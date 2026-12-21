@@ -22,9 +22,17 @@ vendor-doc facts.
 
 ## Retry and stop-reason behaviour
 
-Which statuses retry (408/522/524) and which `retry_after` phrasings
-`retry_after_hint` reads are open owner questions: backlog › Provider
-divergences.
+Decided (owner, 2026-12-21; not built):
+
+- **408, 522 and 524 get text needles in `is_transient`'s fallback**, like the
+  other six transient statuses. Today they are retryable only through
+  `classify_status`'s arms, so a Cloudflare origin timeout that reaches the text
+  fallback is not.
+- **`retry_after_hint` reads more than the literal `retry-after:`**:
+  `try again in 12s`, `please retry after 12 seconds` and an absolute time, with
+  tests for false positives. A mid-stream rate-limit error arrives inside a 200,
+  which rarely carries a `Retry-After` header, so the message text is all there
+  is.
 
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value
@@ -52,6 +60,16 @@ the field omitted and once with it present, answers this in one command. Note
 also that a model reading its own transcript concluded the model "fails
 deterministically at the gateway" and burned two further delegations switching
 models on that belief.
+
+**The replay is to follow the field, not the model name** (owner, 2026-12-21;
+not built). The `reasoning_content` graft in `Client::body_json` was keyed on
+DeepSeek's host, so every gateway serving DeepSeek (OpenCode Zen, OpenRouter,
+Together) dropped the field and got a 400; it now also fires on a wire model id
+naming deepseek. Decided: replay `reasoning_content` for any provider that
+streams it. The reason the general case was not taken before still stands as a
+constraint on the build: after a mid-session model switch, one model's reasoning
+must not be sent to another model's API, and nothing on a `ChatMessage` records
+which endpoint produced it.
 
 ## Tool schemas
 

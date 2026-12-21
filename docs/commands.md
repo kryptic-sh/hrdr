@@ -57,9 +57,26 @@ already made, and review records.
 ## Which built-ins could become skills
 
 With both mechanisms now shipped, four built-in commands are better as Agent
-Skill bundles, and the rest are not. Assessed against: skills take no arguments,
-skills fire from a description match rather than user intent, and a bundle only
-earns its directory when it has `references/` or `scripts/` to hold.
+Skill bundles, and the rest are not.
+
+- **`cli`, `deps`, `ci` and `tickets` move to skill bundles** (owner,
+  2026-12-21; not built). Each is portable procedure with no session state that
+  branches by ecosystem (`deps` over cargo/npm/pnpm/yarn/bun/uv/poetry/go/
+  composer, `ci` over the CI providers, `tickets` over `gh`/`glab`/`acli`), so
+  today the model reads every branch to use one. Each becomes a thin `SKILL.md`
+  router plus one `references/` file per ecosystem. `cli` first drops its
+  `args: [tool]`, since skills take no arguments. **How they ship:** `build.rs`
+  embeds `templates/commands/*.md` as single files (`COMMAND_FILES`), and a
+  bundle is a directory, so the built-in bundles are embedded and extracted at
+  startup to `~/.config/hrdr/skills/.builtin/`, guarded by a fingerprint and a
+  marker file so they are rewritten only when the binary's copy changed, as
+  Codex does with `$CODEX_HOME/skills/.system/` (`codex-rs/skills/src/lib.rs`,
+  `system_cache_root_dir` / `embedded_system_skills_fingerprint`). They then
+  load through ordinary discovery. Accepted cost: a first-run disk write, and
+  built-ins become user-editable on disk. Assessed against: skills take no
+  arguments, skills fire from a description match rather than user intent, and a
+  bundle only earns its directory when it has `references/` or `scripts/` to
+  hold.
 
 - **Stay commands, three distinct reasons.** Arguments that genuinely change the
   procedure: `review`/`audit` (`low`/`high`), `release`

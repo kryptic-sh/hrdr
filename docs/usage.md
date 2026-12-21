@@ -169,11 +169,12 @@ Verified against the tree on 2026-12-21.
   registered on every hrdr agent beside `models`. Being read-only, it stays in a
   read-only profile; jail's fixed tool set (`JAIL_TOOLS`) drops it, as does a
   profile `tools:` list that leaves it out, and an ACP agent does not get it (it
-  is not in `BRIDGED_HRDR_TOOLS`, like `models`). It never fetches: refresh is
-  event-driven (the decisions below), and a turn makes no usage read of its own.
-  The TUI stores each refresh that lands in a `ProviderUsageCache` with the time
-  it was collected (`App::publish_provider_usage`); a refusal's limit put on a
-  card between refreshes replaces the cards without moving that time
+  is not in `BRIDGED_HRDR_TOOLS`, like `models`). It never fetches today: it
+  reads what the last `/usage` refresh cached, and a turn makes no usage read of
+  its own (the decisions below change that for the usage tools). The TUI stores
+  each refresh that lands in a `ProviderUsageCache` with the time it was
+  collected (`App::publish_provider_usage`); a refusal's limit put on a card
+  between refreshes replaces the cards without moving that time
   (`on_refusal_quota`). The cache reaches the agent on
   `AgentConfig::provider_usage_cache`, and sub-agents share it because their
   config is cloned from the parent's. The tool answers with how long ago the
@@ -276,17 +277,17 @@ without a Go subscription. The same page names
 `https://opencode.ai/zen/go/v1`; the same route under that base,
 `https://opencode.ai/zen/go/v1/usage`, answers `401` `AuthError` without a key
 (probed 2026-12-21), so it exists there too. hrdr does not read the route yet
-(whether to is the owner's call, in the
-[backlog](backlog.md#behaviour-decisions-waiting-on-the-owner)): the card says
-"not read yet", names the documented `/inference/go/v1/usage` URL
-(`usage_route`) and links the console, where the docs say usage is tracked under
-**Go subscription**: `https://opencode.ai/console`.
+(the owner decided 2026-12-21 that it will:
+[decisions](#decisions-owner-2026-12-21)): the card says "not read yet", names
+the documented `/inference/go/v1/usage` URL (`usage_route`) and links the
+console, where the docs say usage is tracked under **Go subscription**:
+`https://opencode.ai/console`.
 
 The 429 is read (`go_quota.rs`): it arrives with the refused call itself, which
-makes it useful whatever is decided about the route. After a refusal the `go`
-card's source is `too_many_requests`, so its `remote usage:` row reads "only a
-limit a 429 named as used up; local ledger otherwise", while the unread-route
-note and the console link stay.
+is why it stays beside the route. After a refusal the `go` card's source is
+`too_many_requests`, so its `remote usage:` row reads "only a limit a 429 named
+as used up; local ledger otherwise", while the unread-route note and the console
+link stay.
 
 Verified in `anomalyco/opencode`: the gateway's handler
 (`packages/console/app/src/routes/zen/util/handler.ts` at `1573a7b608`, the last
@@ -448,10 +449,9 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   absent, it is `AcpBilling::default_for`: `claude-acp` and `agy`
   `subscription`, `opencode-acp` and `command-code-acp` `metered`, and
   `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider
-  `PROVISIONAL_ACP_BILLING`, which is `metered`. That last default is
-  **provisional**: it is the safe choice, since a wrong `subscription` lets real
-  spend skip `max_cost`, and it stands until the owner answers the backlog's
-  "ACP billing defaults" question.
+  `PROVISIONAL_ACP_BILLING`, which is `metered`. That last default is decided
+  (owner, 2026-12-21; [decisions](#decisions-owner-2026-12-21)), with detection
+  to replace it when `billing` is unset (not built yet).
 - **A preset override.** A `[providers.<name>]` entry under a built-in preset's
   canonical name with no `command`, and no `kind` other than `acp`, is a preset
   override (`ProviderConfig::is_preset_override`): `FileConfig::validate` lets
@@ -489,7 +489,24 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   hrdr does not see an agent's own calls, so a metered ACP turn that starts
   under `max_cost` runs to its end however far its reported cost goes past the
   cap, and the next turn is refused. Unlike a native unpriced model, a metered
-  ACP agent is not refused under `max_cost` for reporting no cost.
+  ACP agent is not refused under `max_cost` for reporting no cost yet; the owner
+  decided it will be ([decisions](#decisions-owner-2026-12-21)).
+- **What each agent's reported cost means** (read 2026-12-21; the sources are
+  the versions named under the billing decision):
+  - **Claude** (`claude-acp`) reports a USD estimate on every turn, subscription
+    turns included. So the `subscription` default under-counts when
+    `ANTHROPIC_API_KEY` is set and the agent bills the key; reading the auth
+    kind fixes that.
+  - **codex-acp, `gemini --acp` and `agy`** report no cost, so their billing
+    setting changes nothing they charge.
+  - **OpenCode's** reported cost is already net of subscriptions (zero for
+    subscription-covered models), so `metered` is correct for `opencode-acp`.
+  - **Command Code** reports a list-price estimate (`estimateSessionCostUsd`)
+    whatever the lane, so `command-code-acp` stays `metered` and its figure is
+    an estimate, which `/usage` should say.
+  - **The ACP spec's `auth/status`** (the Completed RFD `get-auth-state`)
+    deliberately leaves out the credential kind and the plan, leaving them to
+    `_meta`, which is why detection reads agent-specific `_meta` fields.
 - **On `/usage`** each ACP card shows `billing:` and the live session's
   `agent session cost:` per currency, labelled "API-equivalent, not counted as
   spend" on a subscription and "counted as spend" (or "only USD is counted as
@@ -506,10 +523,13 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   it is a clean break with no back-compat.
 - **ChatGPT OAuth reads the passive sources only:** the `x-codex-*` headers and
   the `codex.rate_limits` event. See the declined poll below.
-- **OpenCode Go** records the 429 `GoUsageLimitError` (the limit exhausted and
-  its reset time) and is otherwise labelled as having no remote usage source.
-  Reopened: Go documents a usage route, and whether to read it is
-  [in the backlog](backlog.md#behaviour-decisions-waiting-on-the-owner).
+- **OpenCode Go reads its usage route** (revised 2026-12-21; the first decision
+  assumed Go had none and labelled it as having no remote usage source):
+  `GET https://opencode.ai/zen/go/v1/usage` with the Go API key as a bearer
+  token, read as an `HttpFetch` card on `/usage` refresh, showing all three
+  windows (5h, weekly, monthly) with their resets. A documented route, read with
+  the key hrdr already holds. The 429 `GoUsageLimitError` capture stays, since
+  it arrives with the refused call itself. Not built yet.
 - **Claude Pro/Max subscription use, and its usage, stay ACP-only**, through
   `claude-acp`; hrdr has no native Anthropic subscription sign-in. hrdr's only
   OAuth provider kind is `ResolvedProviderKind::ChatGptOAuth`, and subscription
@@ -522,8 +542,15 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
 - **ACP agents without the `quota` capability** show their tier and hrdr's local
   ledger only. hrdr never reads a CLI's private files for usage.
 - **Refresh is event-driven.** Headers and ACP pushes update the snapshot as
-  they arrive; `/usage` fetches live; the `agent_usage` tool returns cached data
-  with its age. There is no background timer poll.
+  they arrive; `/usage` fetches live. There is no background timer poll.
+- **The usage tools collect on demand** (revised 2026-12-21, for these tools
+  only; not built yet). The `usage` tool and `agent_usage {id}` (the renames
+  that replace today's `agent_usage`) collect like `/usage` does, but only the
+  card for that agent's own provider: a card refreshed within a short freshness
+  window is reused, a fetch uses the same per-request timeout, and a failed
+  fetch answers with the card's error. So a tool call before the first `/usage`
+  refresh, or in a headless `hrdr run`, gets figures rather than "nothing
+  collected". Every other path keeps "no fetch inside a turn".
 - **An ACP agent's reported cost counts when the agent runs on metered
   billing**, because it is real spend: it goes toward `max_cost`, the session
   cost and the spend ledger. Only a subscription run's figure is
@@ -532,9 +559,43 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   an ACP provider bills.** `claude-acp` and `grok-acp` (once its preset exists)
   default to `subscription`. Decided with them: `agy` `subscription`,
   `command-code-acp` and `opencode-acp` `metered`, and a non-USD cost shown and
-  never summed with USD; the owner can override those. The defaults for
-  `gemini-acp`, `codex-acp` and a custom provider without the key are open in
-  the [backlog](backlog.md), provisionally `metered`.
+  never summed with USD; the owner confirmed those 2026-12-21.
+- **ACP billing defaults** (2026-12-21): `gemini-acp` and `codex-acp` default to
+  `metered`, and a custom `kind = "acp"` provider without `billing` counts as
+  metered — a wrong `metered` stops a subscription run at the cap, while a wrong
+  `subscription` lets real spend skip `max_cost`.
+- **When `billing` is unset, hrdr reads it from the agent's reported auth kind**
+  (2026-12-21, revised after research the same day; not built yet). The order:
+  1. `billing` set in config wins.
+  2. Otherwise the agent's ACP auth kind, where it reports one: the
+     `_auth/status_update` notification's `authStatus.kind`, or for Claude the
+     `auth/status` active account's `_meta.claudeCode.kind`. `account` maps to
+     `subscription`; `api_key`, `external` and `gateway` map to `metered`
+     (`gateway` → `metered` is a guess, not verified against a gateway login).
+     It is re-applied on every update. claude-agent-acp
+     (`agentclientprotocol/claude-agent-acp` v0.118.1, `src/auth-status.ts`) and
+     codex-acp (`agentclientprotocol/codex-acp` v2.16.1,
+     `src/AuthStatusMeta.ts`) both report it.
+  3. Otherwise the preset default (`AcpBilling::default_for`).
+
+  `/usage` says when billing was detected rather than configured. There is no
+  environment-variable heuristic and no reading of credential files: only Claude
+  reliably uses an API key from the environment, Codex ignores one unless
+  explicitly authenticated with it, and forcing Gemini's key method clears its
+  cached Google login.
+
+- **A metered ACP agent that reports no cost is refused under `max_cost`**
+  without `allow_unpriced` (2026-12-21; not built yet), as a native unpriced
+  model is in `budget_preflight`. Today it runs uncounted and only marks the
+  session total a floor.
+- **`/usage` rows show no cost when nothing in the session was priced**
+  (2026-12-21; not built yet): a local-only session shows no cost anywhere.
+  `cost unknown` stays for an unpriced agent beside priced ones.
+- **`/status` keeps tokens, cache and context per pane, and cost as the session
+  total** (2026-12-21; no change). A session-wide token total would need a
+  shared session token counter like the cost one
+  (`AgentRegistry::session_spend`), since a sum over registry entries loses
+  pruned runs and double-counts restored ones.
 - **Session cost display.** The status line, `/session` and `/usage` show the
   session total whatever pane is focused. Per-agent cost comes from a per-agent
   counter kept beside the shared session counter; an ACP turn's per-agent cost

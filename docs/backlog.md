@@ -35,8 +35,11 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   `ToolStart`/`ToolOutput`/`ToolEnd` and renders individual cards, with no
   grouping and no reasoning duration/end metadata on the wire or in hub history;
   add timing metadata so both live and reloaded hub views can match TUI
-  aggregate thinking time, and add distinct-file counting (path extraction or
-  structured tool metadata) if the summary counts files rather than calls.
+  aggregate thinking time. Decided (owner, 2026-12-21;
+  [transcript-core.md](transcript-core.md#decisions)): `edit`/`replace` keep
+  breaking a section and render in full; the summary counts distinct paths for
+  the built-in file tools (a path extractor per tool) and calls for everything
+  else; thinking time comes from the per-record time every record will carry.
   Implement this through the shared Rust transcript core in
   [plan 24](plan/24-transcript-core.md), not as separate TUI/PWA logic; the
   shared core also owns the view model used by future desktop/mobile hub
@@ -216,33 +219,31 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   protocol (TCP over the network with Noise IK + Ed25519 auth). The TUI and the
   hub PWA are then two clients of the same interface: nothing in the agent knows
   which one is attached, and nothing in either client reimplements agent logic.
-  Whether it builds on the messaging seam's `Transport` / `InProcess` /
-  `NetworkTransport` (`seam.rs`, plans 01/03), which no production path calls,
-  is open: "Two message routers, or one over an `Address`" under "Behaviour
-  decisions waiting on the owner". Today the TUI drives the agent directly
-  (`Arc<Mutex<Agent>>`, `TurnMsg`, `CommandHost`) and the hub reaches it only
-  through the TUI (`App::forward_agent_event_to_hub`, hub commands routed
-  through TUI slash handling), which is why hub parity keeps needing per-event
-  forwarding work. Goes with the typed input queue (both decide what a command
-  is and how it queues), the transcript core and hub-as-network-stack rules in
-  [plan 24](plan/24-transcript-core.md), and the seam review, which should size
-  it into slices.
-- **The messaging seam is transport-agnostic in fact, not only in type (owner,
-  2026-12-20).** Main ↔ sub-agent (and sibling) messages use the in-memory
-  transport; main ↔ main uses local IPC on one machine and the network transport
-  across machines; the caller names an `Address` and one router picks the
-  transport. Built instead: two routers (`crates/hrdr-agent/src/router.rs`) —
-  in-session sends go through `Router` by `AgentId`, and `session_message`'s
-  cross-session sends through `SessionRouter` by `SessionAddress`; whether that
-  shape stands is the owner question "Two message routers, or one over an
-  `Address`". Left: same-session sub-agent messages are text-only (sub-agent
-  `session_message` with `target: "main"` or a sibling target rejects
-  `attachments`, and `AgentRegistry::relay_subagent_to_main` carries no peer
-  attachments); `session_rename`'s cross-session request and `hrdr __peer send`
-  still pick their own transport. Fix: carry attachments on every route (or
-  refuse them uniformly with one error), per
-  [plan 26](plan/26-messaging-router.md). Shares its transports with the
-  transport-agnostic agent seam (entry above).
+  It does not build on the messaging seam's `Transport` / `InProcess` /
+  `NetworkTransport` (`seam.rs`), which no production path calls: those are
+  deleted, and its prompt command is the unified `MessageRouter`'s
+  `send(Destination::Agent(..), ..)` (owner, 2026-12-21;
+  [plan 26](plan/26-messaging-router.md)). Today the TUI drives the agent
+  directly (`Arc<Mutex<Agent>>`, `TurnMsg`, `CommandHost`) and the hub reaches
+  it only through the TUI (`App::forward_agent_event_to_hub`, hub commands
+  routed through TUI slash handling), which is why hub parity keeps needing
+  per-event forwarding work. Goes with the typed input queue (both decide what a
+  command is and how it queues), the transcript core and hub-as-network-stack
+  rules in [plan 24](plan/24-transcript-core.md), and the seam review, which
+  should size it into slices.
+- **One unified message router — plan 26 (owner, 2026-12-21).** Replace
+  `Router`, `SessionRouter` and the unused `Transport` / `InProcess` / `Address`
+  layer with one `MessageRouter::send(Destination, Message)` that checks policy
+  once, carries attachments on every route (same-session sub-agent messages are
+  text-only today: the sub-agent `session_message` rejects `attachments`, and
+  `relay_subagent_to_main` / `relay_sibling_dm` carry none) and takes inbound
+  messages too, ending in the agent's `InputQueue`. Design and the four slices
+  (front over today's internals, inbound through it, in-session attachments,
+  delete the old layer) are in [plan 26](plan/26-messaging-router.md); the
+  decision is recorded in
+  [messaging.md](messaging.md#decided-one-message-router). Still open there:
+  whether `session_rename`'s cross-session request and `hrdr __peer send` move
+  onto it.
 - **Seam review findings, 2026-12-20** (read-only pass over every seam; each
   path read in the source, items 2, 4 and 6 re-checked on the tree):
 - **Four hand-written copies of `AgentEvent`, and the hub gets a different
@@ -352,8 +353,8 @@ small.
 
 **Tier 2 — refactors, in this order:**
 
-1. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
-   transport-agnostic in fact: attachments on every transport.
+1. [Plan 26](plan/26-messaging-router.md) — one unified `MessageRouter` for
+   every route, inbound included, with attachments on every route.
 2. [Plan 27](plan/27-input-queue.md) — slash commands that interact with the
    model or transcript go through one typed input queue with regular messages
    (entry: "Slash commands that interact with the model or transcript bypass the
@@ -526,56 +527,17 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
-- **ttyr migration (plan 30): Windows consoles without VT processing,
-  win32-input-mode under Windows Terminal, and how synchronized output is
-  gated.** Three calls; the first gates the backend swap. _Behaviour decisions
-  waiting on the owner._
-- **Shared transcript core (plan 24): crate boundary, WASM path and CSP, the hub
-  wire's transcript shape (plan 21 decision 8), the hub `--state-dir` layout and
-  machine-bound paths, persisted record time, activity-section contents.** Six
-  calls before the core is extracted. _Behaviour decisions waiting on the
-  owner._
-- **Read OpenCode Go's usage route** (the 2026-12-21 Go decision assumed none).
-  _Behaviour decisions waiting on the owner._
-- **Attachments on every message route** (plan 26). _Behaviour decisions waiting
-  on the owner._
 - **Queued `/compact` and the input queue (plan 27): cancel drops it, messages
   never merge across a command, peers skip the hold.** Three calls on behaviour
   already implemented provisionally. _Behaviour decisions waiting on the owner._
-- **`agent_usage` before the first `/usage` refresh**: leave it empty, collect
-  once at startup, or seed it from what panes already hold. _Behaviour decisions
-  waiting on the owner._
-- **Two message routers, or one over an `Address`**, and whether to delete the
-  unused `Transport` / `InProcess` / `Address` (plan 26). _Behaviour decisions
-  waiting on the owner._
-- **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
-  provider without `billing`, and whether a metered ACP agent that reports no
-  cost is refused under `max_cost`. _Behaviour decisions waiting on the owner._
 - **A failed OAuth token save goes unnoticed**, and the uncalled public
   `valid_access_token`. Pick how a refresh whose rotated token could not be
   saved is surfaced (a status line through the frontend, a returned warning, or
   failing the request), and whether to drop the unused re-export — an API break
   for an outside user of `hrdr-agent`, like `apply_cache_breakpoints`. _Older
   open items → "Config-mutation / OAuth owner questions"._
-- **CRLF through `replace` and `write`** — preserve a file's dominant line
-  ending or write what was given. _Open questions from reviews and audits._
-- **`cwd_slug` hash: re-key cleanly or keep today's keys.** _Open questions from
-  reviews and audits._
-- **Owner-only DACL on Windows credential/session files.** _Consistency /
-  robustness → "hrdr sets no Windows ACL"._
-- **`/trust revoke`** and whether it downgrades the running session. _Tooling /
-  agent capability._
-- **Windows `write`-mode OS confinement** (Low-integrity relabelling of writable
-  roots). _Sandbox follow-ups._
-- **`termwiz` for the pty test harness.** _Older open items → "pty screen
-  reading"._
 - **Per-pane compaction cancel; main-scoped system lines.** _Per-pane
   compaction._
-- **Which built-ins become skills.** _Which built-ins should become skills._
-- **Project-writable instruction surfaces** — a write sub-agent can edit
-  `AGENTS.md` mid-session, and project commands/skills shadow built-ins by name;
-  both left open on purpose, the second the stronger candidate to close.
-  _Peer-comparison follow-ups._
 - **Which peer-comparison features to build** — none is a fix; each is a product
   choice: shell parsing instead of regex guardrails, runtime tool descriptions,
   per-model behaviour as data, deferred tool loading, one permission evaluator,
@@ -584,12 +546,6 @@ only the list. Delete a line when its question is answered.
   [peer-comparison.md](peer-comparison.md#ideas-gated-on-a-trigger); and session
   search, prompt-size introspection and a truncation-cap experiment.
   _Peer-comparison follow-ups._
-- **The guardrail-to-model escalations** — `AGENTS.md` content scanning (wants
-  evidence of a real attempt first), teeth for the test nudge, and an evidence
-  gate that judges relevance. _Agent nudges and gates._
-- **Provider divergences** — reasoning replay keyed on the field rather than the
-  model, which statuses retry (408/522/524), and more `retry_after` phrasings
-  (wants real provider messages). _Provider divergences._
 - **Drop the `apply_cache_breakpoints` re-export from `hrdr-llm`** — a
   public-API break for a published crate. _Open questions from reviews and
   audits._
@@ -597,20 +553,18 @@ only the list. Delete a line when its question is answered.
   with a real `DEEPSEEK_API_KEY`. _Test coverage gaps._
 - **Smaller calls, each tagged where it lives:** `CommandHost` default bodies
   (_Consistency / robustness_); the `gate_rank`/`kind_rank` merge (_Open
-  questions from reviews and audits_); verbose-gating the session banner
-  (_Behaviour decisions waiting on the owner_); `jail` write floor and read-only
-  git (_Sandbox follow-ups_).
+  questions from reviews and audits_); `jail`'s read-only git (_Sandbox
+  follow-ups_).
 - **Added 2026-10-20 — open items that need a call, each tagged where it
   lives:** MCP tool-description wrapping, the `open_system_handler` `raw_arg`
   rewrite, the hrdr clipboard worker and text-over-PNG, `compaction_tail_start`
   and the trailing backslash, resumed `read_only`, the cron late fire and the
   unix completion-identity red/green (_Open questions from reviews and audits_);
   write mode's whole temp dir (_Peer-comparison follow-ups_); a shell pre-flight
-  (_Sandbox follow-ups_); handle-relative no-follow opens (_Consistency /
-  robustness_); a profile with no search tool (_Behaviour decisions waiting on
-  the owner_); an image dimension check, and a real-time lock-staleness test
-  (_Media attachments_); hook shell selection (_Older open items → "Selectable
-  shells for hooks"_).
+  (_Sandbox follow-ups_); a profile with no search tool (_Behaviour decisions
+  waiting on the owner_); an image dimension check, and a real-time
+  lock-staleness test (_Media attachments_); hook shell selection (_Older open
+  items → "Selectable shells for hooks"_).
 - **Added 2026-10-20, second pass — each tagged where it lives:** an endpoint
   override for testing the OAuth exchanges (_Older open items → "Config-mutation
   / OAuth owner questions"_); measuring a head-only summarization request, the
@@ -651,9 +605,6 @@ only the list. Delete a line when its question is answered.
   **numbering the fixed `"Chat about this"` row** — it is rendered and keyed
   `1..=9` alongside the options up to nine without being returned as a numbered
   choice; decide whether it should be unnumbered at every size.
-- **Forked session `named_by_user` pin** — whether `Session::fork` inherits
-  `named_by_user` or starts auto-named so `rename_session` can rename it.
-  _Behaviour decisions waiting on the owner._
 - **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
   non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
   picker or keep startup network-free. _Behaviour decisions waiting on the
@@ -661,9 +612,11 @@ only the list. Delete a line when its question is answered.
 
 ## Terminal migration to ttyr — requested 2026-12-11
 
-Not started. Scope, current-tree findings, slice order and the three owner calls
-it waits on (non-VT Windows consoles, win32-input-mode, the synchronized-output
-gate) are in [plan 30](plan/30-ttyr-migration.md).
+Not started. Scope, current-tree findings and slice order are in
+[plan 30](plan/30-ttyr-migration.md); the owner's three calls (non-VT Windows
+consoles dropped, win32-input-mode on under Windows Terminal, synchronized
+output written unconditionally) are recorded in
+[tui.md](tui.md#terminal-backend-ttyr).
 
 ## Vim mode — proper support, requested 2026-10-18
 
@@ -793,10 +746,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   source-inspected; and choose a channel for the discarded OAuth refresh-save
   error (`coordinated_oauth_access` drops it). `valid_access_token` remains an
   unused public re-export.
-- **pty screen reading:** `visible` (`apps/hrdr/tests/common/mod.rs`) still
-  strips escapes; `termwiz` is transitive only. Owner question: adopt `termwiz`
-  as an `apps/hrdr` dev-dependency and render into a real screen, or check
-  non-screen evidence test by test.
 - **A shell timeout test fails its `TimedOut` kind assertion:**
   `proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
   (`proc.rs`). Seen 2026-12-21 under the leak guard's workspace run as
@@ -814,23 +763,139 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   replaced by `usage {}`, given to every agent, reporting the calling agent's
   own figures (tokens, own cost, context fill, model) plus the card for the
   provider it runs on, and `agent_usage {id}` (id required, main agent only),
-  the same report for that sub-agent. No aliases; the CHANGELOG's Breaking entry
-  names each rename, since custom agent profiles listing an old name fail
-  closed. `models` stays one tool (its `mode` values are filters, not verbs).
-  After those, `session_message` splits by destination into `agent_message {id}`
-  (an agent in this session — a sub-agent passes `main` or a sibling's id),
-  `session_message {session_id | cwd}` (another local session; same name,
-  narrowed fields) and `peer_message {peer, session_id?}` (a paired machine),
-  each also taking `message` and `attachments`. `session_list` then lists local
-  sessions only (no `peers`, no `siblings`); a new `peer_list` lists paired
-  peers and their sessions, and a new `agent_list` lists in-session agents (a
-  sub-agent's siblings, the main agent's sub-agents). `agent_peer_access`
-  becomes `agent_sibling_access`, so `peer` only ever means a paired machine.
-  The foreign-harness MCP adapter (`messaging/adapter.rs`) matches:
+  the same report for that sub-agent. Both collect on demand, like `/usage`, but
+  only that agent's own provider's card: a card refreshed within a short
+  freshness window is reused, a fetch uses the same per-request timeout, and a
+  failed fetch answers with the card's error (owner, 2026-12-21;
+  [usage.md](usage.md#decisions-owner-2026-12-21)), so neither answers "nothing
+  collected" before the first `/usage` refresh or in a headless `hrdr run`. No
+  aliases; the CHANGELOG's Breaking entry names each rename, since custom agent
+  profiles listing an old name fail closed. `models` stays one tool (its `mode`
+  values are filters, not verbs). After those, `session_message` splits by
+  destination into `agent_message {id}` (an agent in this session — a sub-agent
+  passes `main` or a sibling's id), `session_message {session_id | cwd}`
+  (another local session; same name, narrowed fields) and
+  `peer_message {peer, session_id?}` (a paired machine), each also taking
+  `message` and `attachments`. `session_list` then lists local sessions only (no
+  `peers`, no `siblings`); a new `peer_list` lists paired peers and their
+  sessions, and a new `agent_list` lists in-session agents (a sub-agent's
+  siblings, the main agent's sub-agents). `agent_peer_access` becomes
+  `agent_sibling_access`, so `peer` only ever means a paired machine. The
+  foreign-harness MCP adapter (`messaging/adapter.rs`) matches:
   `session_list`/`session_message` for local sessions,
   `peer_list`/`peer_message` for peers, no `peer` field on `session_message`
-  (owner, 2026-12-21). The split matches the two-router shape, which bears on
-  the plan 26 router question.
+  (owner, 2026-12-21). The three message tools map onto the unified router's
+  destinations: `agent_message` → `Destination::Agent`, `session_message` →
+  `Destination::Session`, `peer_message` → `Destination::Peer`
+  ([plan 26](plan/26-messaging-router.md)).
+
+- **Read OpenCode Go's usage route** (owner, 2026-12-21;
+  [usage.md](usage.md#decisions-owner-2026-12-21)). An `HttpFetch` card on
+  `/usage` refresh: `GET https://opencode.ai/zen/go/v1/usage` with the Go key as
+  a bearer token, mapping `usage.rolling|weekly|monthly` (`status`, `percent`,
+  `resetsAt`) to three meters with their resets, a `403` as no Go subscription.
+  The 429 `GoUsageLimitError` capture (`go_quota.rs`) stays. The card's `unread`
+  source, its "not read yet" row and `usage_route` go.
+
+- **Detect an ACP agent's billing when `billing` is unset** (owner, 2026-12-21;
+  [usage.md](usage.md#decisions-owner-2026-12-21)). Config `billing` wins;
+  otherwise read the agent's auth kind — `_auth/status_update`'s
+  `authStatus.kind`, or for Claude the `auth/status` active account's
+  `_meta.claudeCode.kind` — mapping `account` to `subscription` and `api_key`,
+  `external` and `gateway` to `metered`, re-applied on every update; otherwise
+  the preset default (`AcpBilling::default_for`). The ACP reader loop in
+  `acp/mod.rs` drops every notification but `session/update` and
+  `quota/status_update` today, so it needs the auth notification and the
+  `auth/status` call. `/usage` says when billing was detected rather than
+  configured. No environment-variable or credential-file heuristic. Also: label
+  Command Code's reported cost as a list-price estimate on `/usage`.
+
+- **Refuse a metered ACP agent that reports no cost under `max_cost`** without
+  `allow_unpriced` (owner, 2026-12-21;
+  [usage.md](usage.md#decisions-owner-2026-12-21)), as a native unpriced model
+  is in `budget_preflight`. Today `Agent::budget_cap_check` lets it run and the
+  turn only marks the session total a floor (`cost_partial`); Gemini CLI never
+  reports a cost. Needs a way to know before the turn that the agent reports no
+  cost (a prior turn without one, or the preset).
+
+- **`/usage` rows: no cost when nothing in the session was priced** (owner,
+  2026-12-21; [usage.md](usage.md#decisions-owner-2026-12-21)). Today every
+  agent with no priced call shows `cost unknown` (`fmt_own_cost` in
+  `crates/hrdr-agent/src/usage_report.rs`), a local server included, while the
+  session total shows nothing for a purely local session. Hide the cost on every
+  row when nothing in the session was priced; keep `cost unknown` for an
+  unpriced agent beside priced ones.
+
+- **A fork starts auto-named** (owner, 2026-12-21;
+  [sessions.md](sessions.md#naming)). `Session::fork` renames the copy to
+  `<name> (fork)` but copies `named_by_user`, so `rename_session` refuses to
+  rename it; clear the pin on the fork.
+
+- **Re-key `cwd_slug` — land before the next release cut** (owner, 2026-12-21;
+  [sessions.md](sessions.md#on-disk-layout)). `paths::cwd_slug` in `hrdr-agent`
+  hashes the raw cwd with `DefaultHasher`; replace the suffix with
+  `hrdr_llm::sha256_hex` over a normalized cwd (the drive letter case-folded on
+  Windows), no fallback to the old slug. Existing session folders and
+  per-project memory are no longer found (accepted, no migration); the
+  CHANGELOG's Breaking entry says so. Needs a test pinning a known slug so a
+  later hash change fails loudly.
+
+- **`write` and `replace` keep a file's dominant line ending** (owner,
+  2026-12-21; [tools.md](tools.md#line-endings)). A `\n` in a `replace` pattern
+  matches CRLF; both tools write an existing file in its dominant ending, the
+  way `edit` does (`is_crlf_dominant` in `edit.rs`); a new file is written as
+  given.
+
+- **Owner-only DACL on Windows credential and session files** (owner,
+  2026-12-21; [security.md](security.md#hardening-notes)). Build the DACL in
+  `hrdr-llm` through `windows-sys` (a new dependency of that crate) for the
+  files `hrdr_llm::owner_only_options` opens, and update its doc comment, which
+  states the inherited-ACL guarantee. Windows-only code: verified on CI only.
+
+- **`/trust` and `/trust revoke [path]`** (owner, 2026-12-21;
+  [security.md](security.md#trust-gate-decisions)). `/trust` lists the store;
+  `/trust revoke [path]` removes a directory (default: the cwd) through a new
+  untrust function in `hrdr_agent::trust`; the running session keeps its trust
+  until restart and says so.
+
+- **Session jail means jail** (owner, 2026-12-21;
+  [sandbox.md](sandbox.md#jail)). Under `--sandbox jail` the main agent gets the
+  jail tool set, and a jailed session starts only jailed sub-agents. Delete the
+  write floor in `effective_sandbox` and its notice (with its `prisoner`
+  pointer), rewrite `a_write_capable_session_cannot_be_jailed_and_is_told_why`
+  and `effective_sandbox_matches_the_decision_table` for the new table, and
+  refuse a write-capable sub-agent under a jailed session.
+
+- **Move `cli`, `deps`, `ci` and `tickets` to skill bundles** (owner,
+  2026-12-21; [commands.md](commands.md#which-built-ins-could-become-skills)). A
+  thin `SKILL.md` router plus one `references/` file per ecosystem each; embed
+  the bundles and extract them at startup to `~/.config/hrdr/skills/.builtin/`,
+  guarded by a fingerprint and a marker file; `cli` first drops its
+  `args: [tool]`. `tickets`' search-then-comment dedup may want a script rather
+  than prose. Their entries in `COMMAND_FILES` go, and the CHANGELOG names the
+  move.
+
+- **Refuse a project command or skill that shadows a built-in** (owner,
+  2026-12-21; [security.md](security.md#instruction-surfaces)). In
+  `discover_commands` / `discover_skills`, a project-root entry whose name is a
+  built-in's is dropped with a notice naming its path, and the built-in stays.
+
+- **`is_transient`: text needles for 408, 522 and 524** (owner, 2026-12-21;
+  [providers.md](providers.md#retry-and-stop-reason-behaviour)). The test that
+  derives the unprotected set from real behaviour changes with it.
+
+- **Widen `retry_after_hint`** (owner, 2026-12-21;
+  [providers.md](providers.md#retry-and-stop-reason-behaviour)) beyond the
+  literal `retry-after:` to `try again in 12s`, `please retry after 12 seconds`
+  and an absolute time, with false-positive tests (a number in unrelated text
+  must not become a delay).
+
+- **Key the `reasoning_content` replay on the field** (owner, 2026-12-21;
+  [providers.md](providers.md#reasoning-replay-diagnosis)) for any provider that
+  streams it, not on DeepSeek's host or model name (`Client::body_json`). The
+  slice must keep one model's reasoning from reaching another model's API after
+  a mid-session switch, which needs the producing endpoint recorded on the
+  message; that design is part of the slice.
 
 - **Dependency majors waiting for their own change:** `windows-sys` 0.61 →
   0.101. Our own crates (`apps/hrdr`, `hrdr-tools`, `hrdr-tui`) pin 0.61 and
@@ -1088,178 +1153,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     command first once it has waited one turn. Recommended: (b) — it is what the
     direction says, and a compaction delays a peer by one summary call.
 
-- **Windows consoles without VT processing — raised 2026-12-21
-  ([plan 30](plan/30-ttyr-migration.md)).** crossterm runs each command through
-  the WinAPI where `ENABLE_VIRTUAL_TERMINAL_PROCESSING` cannot be turned on
-  (`ansi_support.rs`, `command.rs`); ttyr writes VT only, and its raw mode fails
-  on such a console. That affects the TUI from the backend swap on (slice 1) and
-  the headless `hrdr run` chrome (slice 7), which runs outside raw mode, so
-  nothing turns VT on for it. Such consoles are Windows before 10 1511, or a
-  console with VT processing switched off by policy. Options: (a) drop them: the
-  TUI fails to start with raw mode's error, and the headless chrome turns VT
-  processing on for stderr itself (`windows-sys` `SetConsoleMode`, already an
-  `apps/hrdr` dependency, with its `Win32_System_Console` feature added) and
-  prints uncoloured when that is refused; (b) keep crossterm for the headless
-  chrome only, so `hrdr run` keeps the WinAPI colours while the TUI still needs
-  VT. Trade-off: (a) removes crossterm entirely and costs colour, and the TUI,
-  on consoles nobody has reported using; (b) keeps a second terminal library and
-  its colour gate for one fallback, and the TUI is lost on those consoles either
-  way. Recommended: (a).
-- **Win32-input-mode under Windows Terminal — raised 2026-12-21
-  ([plan 30](plan/30-ttyr-migration.md)).** With VT input on, which bracketed
-  paste needs, Windows Terminal answers no kitty query and sends legacy keys, so
-  Ctrl+Enter (`Action::Flush`), Ctrl+I and Ctrl+M cannot be told from Enter, Tab
-  and Enter; today's `vt_input` path has the same loss. ttyr's
-  `Mode::Win32Input` (`CSI ? 9001 h`) sends every key as a console record and
-  keeps the paste bracketed. Options: (a) turn it on under Windows Terminal; (b)
-  leave it off. Trade-off: (a) brings back the ambiguous keys, but adds key
-  releases and lone-modifier events hrdr must filter, and ConPTY then sends a
-  pasted line break as Enter's records, read back as a bare `\r`, so a paste's
-  lines arrive `\r`-separated where today they are LF or CRLF (a new PTY test
-  and, if the editor keeps `\r`, a normalisation); (b) keeps today's behaviour
-  and its missing Ctrl+Enter. Recommended: (a), as hjkl plans.
-- **How synchronized output is gated — raised 2026-12-21
-  ([plan 30](plan/30-ttyr-migration.md)).** Wrapping each frame in mode 2026 is
-  the candidate fix for the cursor flicker ([tui.md](tui.md#cursor-flicker)).
-  Options: (a) query support at startup
-  (`RequestMode { mode: 2026, private: true }`, answered as `Report::Mode`, read
-  with `Reader::collect_answers` before the reader thread starts) and wrap only
-  where it is set or reset; (b) write the begin/end pair unconditionally.
-  Trade-off: (a) costs a bounded round trip before the first frame, where
-  nothing waits on the terminal today, and the answer handling; (b) costs
-  nothing and relies on terminals ignoring a private mode they do not know,
-  which is what DEC modes are specified to do, but a terminal that mishandles it
-  would show nothing to diagnose. Recommended: (b).
-
-- **Two message routers, or one over an `Address`? — raised 2026-12-21
-  ([plan 26](plan/26-messaging-router.md)).** The direction (owner, 2026-12-20)
-  was one router: a sender names an `Address` and the router picks the
-  transport. Built instead: `Router` (in-session, synchronous, by `AgentId` or
-  registry key) and `SessionRouter` (cross-session, async, by `SessionAddress`,
-  which picks local IPC or the network). The reasons are in plan 26's Design:
-  different payloads per side, synchronous in-session callers, and cross-session
-  needs (`cwd`, peer name, outbox) that `Address` cannot carry. Questions: (1)
-  accept the two-router shape, or unify behind one `Address` later (which means
-  an `Address` with a location and a payload type both sides can carry); (2)
-  what becomes of `Transport`, `InProcess`, `Address`,
-  `impl Transport for Messaging` and `impl Transport for NetworkTransport` (with
-  `NetworkTransport::register_route`/`unregister_route`). None has a production
-  caller, and none had one before plan 26 either; only their tests use them.
-  Options for (2): (a) delete them with their tests; (b) keep them for
-  [plan 28](plan/28-agent-seam.md)'s agent seam, which would have to say what
-  for. Recommended: accept the two routers, and (a) — plan 28's seam carries a
-  command enum in and an `AgentEvent` stream out over a channel pair or the hub
-  protocol, which `deliver(&Address, Envelope) -> SendStatus` does not fit, and
-  `InProcess`'s mailbox map duplicates the registry's entry list that `Router`
-  already routes over.
-
-- **Transcript core: a new published crate? — raised 2026-12-21
-  ([plan 24](plan/24-transcript-core.md)).** `hrdr-agent` cannot build for
-  `wasm32-unknown-unknown` (`mio` through `tokio` `full`, `getrandom` through
-  `rand`), while verbatim copies of `transcript.rs`, `Record` and the TUI
-  grouping rules build for it with `serde`, `serde_json` and `jiff` only
-  ([transcript-core.md](transcript-core.md#compiling-for-the-browser)). Options:
-  (a) a new workspace crate (say `hrdr-transcript`) with only pure dependencies,
-  published with the workspace's version like the others, `hrdr-agent` and
-  `hrdr-app` re-exporting what they export today; (b) a feature-gated module in
-  `hrdr-agent`, which means making `tokio`, `reqwest`, `rand`, `snow` and the
-  rest optional across the crate. Trade-off: (a) adds a crate to publish and a
-  public API to keep; (b) adds a feature matrix to a large crate and CI.
-  Recommended: (a).
-- **Transcript core in the hub PWA: WASM, which bridge, or none? — raised
-  2026-12-21 ([plan 24](plan/24-transcript-core.md)).** Any WASM needs
-  `'wasm-unsafe-eval'` in the PWA's `script-src`, `application/wasm` serving and
-  an artifact policy (pinned rustc, path remapping, Rust in the `pwa` job); the
-  evidence is in [transcript-core.md](transcript-core.md#measurements). Options:
-  (a) a hand-written raw ABI — no new crate, a few dozen lines of loader JS, but
-  `unsafe` at the pointer/length boundary; (b) `wasm-bindgen` — direct
-  dependencies on `wasm-bindgen` and through it `cfg-if`, `rustversion`,
-  `wasm-bindgen-macro`, `wasm-bindgen-macro-support`, `wasm-bindgen-shared`,
-  `bumpalo` and `unicode-ident` (all already in `Cargo.lock` for other crates'
-  wasm targets), plus a CLI pinned to the crate's exact version in CI; (c) no
-  WASM, the hub projecting a view natively — no CSP change, but a hub-side
-  projection and no offline fold. (a) and (b) measured alike in size and speed.
-  Recommended: (a) with a checked-in, pinned-toolchain artifact.
-- **What the hub's wire carries for transcripts — raised 2026-12-21
-  ([plan 24](plan/24-transcript-core.md); this is plan 21's open decision 8,
-  "SSE wire shape in protocol v4").** Plan 21 lists (a) canonical entry upserts,
-  (b) semantic deltas plus a client reducer, (c) a hybrid; its Slices 3 and 7
-  still describe per-field chunking and persisting canonical entries. The shared
-  core needs the wire, history pages, backfill and the offline cache to carry
-  the canonical transcript records (the `.jsonl` lines), folded by the core
-  wherever a renderer runs: that is (b) with the Rust core as the only reducer,
-  and it rules out (a), whose entries would be a second, pre-folded format the
-  hub stores and the TUI never writes
-  ([transcript-core.md](transcript-core.md#decisions)). Trade-off: (b) keeps one
-  format and one reducer but needs WASM (or a projection) in every client and
-  makes a client fold history before showing it; (a) lets a thin client render
-  directly but puts transcript semantics in the hub. Recommended: (b) as
-  canonical records, with large tool payloads split into continuation records
-  rather than truncated per field.
-- **Hub `--state-dir` layout and machine-bound paths — raised 2026-12-21
-  ([plan 24](plan/24-transcript-core.md)).** The hub has to write the TUI's
-  session tree ([sessions.md](sessions.md#on-disk-layout)), but the same cwd on
-  two machines gives the same `cwd_slug`, session ids are unique only per
-  machine, `sessions_dir()` takes no root, and `PersistedSubagentRun` stores
-  `transcript_dir` and `cwd` as absolute paths on the writing machine. Layout
-  options: (a) `<state-dir>/nodes/<node-fingerprint>/sessions/…` (the TUI tree
-  per node) with hub-only state under `<state-dir>/hub/`; (b) one shared tree
-  with a node component in the slug or the id, which changes the file names the
-  TUI writes. Path options: (1) store sub-agent run locations relative to the
-  session directory (a format change, no migration before 1.0); (2) keep
-  absolute paths and have the hub rewrite them on ingest. Trade-off: (a) and (1)
-  keep files byte-compatible across machines at the cost of a root parameter
-  through `session.rs`; (b) and (2) touch less code but make hub copies differ
-  from TUI files. Recommended: (a) and (1).
-- **Persist a sequence number and a time on every transcript record? — raised
-  2026-12-21 ([plan 24](plan/24-transcript-core.md)).** Records carry no entry
-  ids and no per-event time (only `Start`/`Error`/`End` have `ts`), so restored
-  thoughts settle as `Thought for 0s` and live, reloaded and hub views cannot
-  share entry keys without byte offsets. The core also must not read a clock: in
-  a browser jiff's `Timestamp::now()` traps
-  ([transcript-core.md](transcript-core.md#the-clock-is-an-input)). Options: (a)
-  stamp each canonical event with a per-agent sequence and unix milliseconds
-  where it is produced, persist both on every line (the first event's when
-  deltas coalesce), key entries by (agent, opening sequence) and compute
-  thinking time from event times — reverses the recorded rule that `took_ms` is
-  display-only ([architecture.md](architecture.md#the-transcript-model)), and
-  older files without them show no thinking time (no migration before 1.0); (b)
-  keep records as they are and inject the fold-time clock only — restored
-  thinking time stays unknown and stable keys need another scheme. Recommended:
-  (a).
-- **What an activity section holds and counts — raised 2026-12-21
-  ([plan 24](plan/24-transcript-core.md)).** Today a non-empty thought ends a
-  tool group, `edit`/`replace` never join one, and the summary counts calls per
-  tool (`tool_group_summary` in `crates/hrdr-tui/src/ui.rs`); the queued
-  follow-up asks for thoughts and calls in one section with "read N files,
-  edited N files". Decide: (1) whether `edit`/`replace` join the section (folded
-  behind the summary) or keep breaking it and rendering in full; (2) whether
-  file counts are distinct paths or calls. Trade-off: folding `edit`/`replace`
-  makes a section one line but hides the diffs that are the point of those calls
-  (the reason they are always full today); distinct paths read as the follow-up
-  asks but need a path extractor per tool (and none for MCP tools), while call
-  counts need nothing new. Recommended: keep `edit`/`replace` breaking the
-  section and rendering in full, and count distinct paths for the built-in file
-  tools, calls for everything else.
-- **Attachments on every message route: carry them or refuse uniformly? — raised
-  2026-12-21 ([plan 26](plan/26-messaging-router.md)).** Cross-session sends
-  already carry verified binary attachments over both local IPC and the network
-  (`Messaging::send_with_attachments_as`,
-  `NetworkTransport::send_with_attachments_as`, chunked and signed), but
-  `impl Transport for Messaging` sends `body.sent` only, and same-session
-  sub-agent messages are text-only (the sub-agent `session_message` rejects
-  `attachments`; `relay_subagent_to_main` and `relay_sibling_dm` carry none).
-  Options: (a) carry them everywhere — the router's local-IPC route uses the
-  existing chunked attachment frames (or a reference into a content-addressed
-  store, which saves copying bytes between sessions on one machine but adds a
-  store with its own lifetime and cleanup), and in-session sends put them on the
-  envelope, with the sender's read-sandbox check and the recipient model's media
-  check applied once at the router; (b) refuse uniformly with one error —
-  simplest, but it removes the working cross-session attachments users have
-  today. Trade-off: (a) costs the validation plumbing and an inbox budget that
-  still ignores attachment bytes (`MAX_INBOX_BYTES`); (b) is a regression.
-  Recommended: (a) with the existing chunk frames, no new store.
-
 - **Do goals and crons keep their own tools as they are? — raised 2026-12-20.**
   The todo tools were split into `todo_list` / `todo_create` / `todo_update`;
   `goal` and `cron` kept their single `op`-enum tools, and only their ids moved
@@ -1283,86 +1176,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   settles the oldest matching parked block. Trade-off: (b) is the clean one but
   touches the provider seam and every place a call id is stored; (c) adds a
   third piece of id-reuse machinery.
-
-- **Read OpenCode Go's usage route? — raised 2026-12-21.** The Go decision in
-  [usage.md](usage.md#decisions-owner-2026-12-21) (capture the 429
-  `GoUsageLimitError`, otherwise label "no remote usage source") assumed Go has
-  no usage route. It has one: `GET https://opencode.ai/zen/go/v1/usage` (also
-  `/inference/go/v1/usage`), Bearer API key, returning
-  `{usage:{rolling|weekly|monthly:{status, percent, resetsAt}}}`; OpenCode
-  documents it (`console/go.mdx`, "Usage") and its own client reads it
-  (`packages/core/src/usage-limits.ts` `readGo`, a 403 meaning no Go
-  subscription). Options: (a) read it as an `HttpFetch` card on `/usage`
-  refresh, beside the 429 capture (recommended: all three windows with their
-  resets, from a documented route, using the key hrdr already holds); (b) keep
-  decision 3 as it stands, 429 capture plus a "usage route not read" label.
-- **`agent_usage` before the first `/usage` refresh — raised 2026-12-21.** The
-  tool reads only the cards the TUI cached at its last `/usage` refresh
-  (`ProviderUsageCache`, [usage.md](usage.md#how-usage-is-fed-today)), so until
-  the user opens `/usage` it answers that nothing has been collected, and a
-  headless `hrdr run` never has any. Options: (a) leave it (the decision that
-  refresh is event-driven, with no fetch inside a turn, holds as is); (b) run
-  one collection when the TUI starts, which makes the network reads `/usage`
-  makes (DeepSeek, OpenRouter) at every launch; (c) seed the cache from what the
-  panes already hold without a network call (a Codex response's quota, an ACP
-  agent's pushed snapshot, a 429's limit, the ledger totals), which fills only
-  part of the page.
-- **ACP billing defaults — raised 2026-12-21.**
-  `billing = "subscription" | "metered"` decides where an ACP agent's reported
-  cost goes ([usage.md](usage.md#acp-cost-and-billing)). A wrong `subscription`
-  lets real API-key spend skip `max_cost`, the session cost and the ledger; a
-  wrong `metered` stops a subscription run at the `max_cost` cap and books
-  API-equivalent figures as spend. Two defaults are open, both set provisionally
-  to `metered` in one place (`PROVISIONAL_ACP_BILLING`, used by
-  `AcpBilling::default_for` in `crates/hrdr-agent/src/acp/protocol.rs`):
-  1. `gemini-acp` and `codex-acp`, which run on an API key or a subscription
-     login: keep `metered` (the cap is safe; subscription users set the key),
-     switch to `subscription` (subscription users need nothing; API-key users
-     must remember the key), or no default (the key is required).
-  2. A custom `kind = "acp"` provider without `billing`: keep counting its cost
-     as metered, do not count it, or refuse the provider's config without the
-     key.
-
-  Also confirm or override the picks made with the billing decision, which
-  shipped: `agy` `subscription`, `command-code-acp` and `opencode-acp`
-  `metered`, and a non-USD cost shown and never summed with USD.
-
-  And: a metered ACP agent that reports no cost (Gemini CLI never does) runs
-  uncounted under `max_cost`; today hrdr only marks the session total a floor
-  (`cost_partial`). Should a metered ACP turn under `max_cost` without
-  `allow_unpriced` be refused, as a native unpriced model is in
-  `budget_preflight`, or warned about, or left as it is?
-
-- **How `/usage` and `/status` report cost and tokens per agent — raised
-  2026-12-21.** Two questions left by the per-agent cost change
-  (`AgentUsage::own_cost_usd`, `fmt_own_cost` in
-  `crates/hrdr-agent/src/usage_report.rs`):
-  1. An agent none of whose calls was priced shows `cost unknown` on its
-     `/usage` row. That covers ACP agents (the owner's 2026-12-21 decision) but
-     also every unpriced model, a local server included, where nothing was shown
-     before — while the session total still shows nothing for a purely local
-     session (`Agent::account_usage`). Options: (a) keep `cost unknown` for
-     unpriced and local agents (current); (b) hide the cost on every row when
-     nothing in the session was priced, so a local-only session shows no cost
-     anywhere.
-  2. The cost on the status line and `/status` is the session's total, but the
-     tokens, prompt-cache figures and context there stay the focused agent's
-     own. Options: (a) tokens and context stay per pane (current); (b) `/status`
-     shows session-wide token totals. Caveat for (b): there is no reliable sum —
-     a delivered run's registry entry is pruned (its tokens would drop out) and
-     a restored run's saved counts would be added again on top of the resumed
-     session's — so it would need a shared session token counter like the cost
-     one (`AgentRegistry::session_spend`), not a sum over entries.
-
-- **Verbose-gating the session-opening banner.** The `App::new` welcome and
-  `/reload`'s header repush (`reload_cmd` in `app/commands.rs`) still render
-  always; the rest of the `EntryKind::Notice` chrome now toasts or opens a
-  popup. **Question:** should the banner be verbose-gated?
-
-- **A fork of a user-named session is machine-named yet pinned.**
-  `Session::fork` renames the copy to `<name> (fork)` but copies
-  `named_by_user`, so `rename_session` refuses to touch the fork. Decide whether
-  a fork should inherit the pin or start auto-named.
 
 - **A refused launch identity is only detected for ChatGPT entitlements.**
   `startup_checks` (`apps/hrdr/src/main.rs`) recovers from exactly one refusal:
@@ -1402,34 +1215,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   "discard what I streamed for this round" event across every `AgentEvent`
   consumer and the transcript log. **Question:** keep the labelled partial, or
   add the discard event so a retried reply replaces it?
-
-## Which built-ins should become skills
-
-The proposal waits on the owner's yes or no; the assessment and why the rest
-stay commands are in
-[commands.md](commands.md#which-built-ins-could-become-skills).
-
-- **Move to skills: `cli`, `deps`, `ci`, `tickets`.** Each is portable procedure
-  with no session state, and each branches by ecosystem — `deps` over
-  cargo/npm/pnpm/yarn/bun/uv/poetry/go/composer, `ci` over the CI providers,
-  `tickets` over `gh`/`glab`/`acli`. Today the model reads every branch to use
-  one; as bundles they become a thin `SKILL.md` router plus one `references/`
-  file per ecosystem, and `tickets`' search-then-comment dedup wants to be a
-  script rather than prose. `cli` needs a rewrite first to drop its
-  `args: [tool]` (take the tool from the task context or trailing text); the
-  other three declare no args already. Bonus: installed into `~/.agents/skills/`
-  they serve Codex and opencode too.
-
-**The open question is how a built-in ships as a bundle.** `build.rs` embeds
-`templates/commands/*.md` as single files (`COMMAND_FILES`); a bundle is a
-directory. Codex's answer is worth copying: it embeds its system skills and
-extracts them to `$CODEX_HOME/skills/.system/` at startup, guarded by a
-fingerprint and a marker file so it rewrites only when the binary's copy changed
-(`~/Projects/harness/codex/codex-rs/skills/src/lib.rs`, functions
-`system_cache_root_dir` / `embedded_system_skills_fingerprint`). Extracting to
-`~/.config/hrdr/skills/.builtin/` would let built-in bundles load through
-ordinary discovery with no special case. Trade-off to settle: a first-run disk
-write, and built-ins become user-editable (codex accepts both).
 
 ## Agent Skills: open questions
 
@@ -1483,26 +1268,6 @@ What hrdr already decided about attachments, and what the vendor docs say:
   add a client-side refusal (or a downscale) before sending, or keep reporting
   the provider's error?
 
-## Agent nudges and gates
-
-- **Content scanning for `AGENTS.md`.** The trust gate already answers "may this
-  checkout's files steer my agent" before anything is read
-  ([security.md](security.md#agentsmd-content-scanning)); what is unbuilt is an
-  injection heuristic that blocks a file with a `[BLOCKED: …]` placeholder,
-  which would only bite inside a directory the user vouched for. A regex scanner
-  over project docs false-positives on exactly the repos a coding agent is
-  pointed at, and a false positive silently drops conventions the user asked
-  for. **Question:** build it, or keep it deferred until there is evidence of a
-  real attempt?
-- **The evidence gate checks presence, not relevance.** A `verification` field
-  containing "git log shows 3 commits" satisfies a claim it does not support;
-  whether evidence answers its claim is a semantic judgement a string check
-  cannot make. One observation behind it. **Question:** leave it until a second
-  observation, or try a relevance check?
-- **The test nudge has no teeth.** Fired 3/3 in one session, obeyed 1/3. With
-  the prompt's CI verification gate run through `shell` (`type: "verify"`) in
-  place, decide whether the nudge should escalate or stay advisory.
-
 ## Peer-comparison follow-ups
 
 The comparison itself, and the ideas gated on a trigger, are in
@@ -1513,28 +1278,6 @@ The comparison itself, and the ideas gated on a trigger, are in
   ([peer-comparison.md](peer-comparison.md#ideas-gated-on-a-trigger)). Measure
   in hrdr's traces whether the line cap costs a second round trip (a
   `cargo test` failure, a 60-line diff) before changing anything.
-- **Project `AGENTS.md` is writable by a write sub-agent** **[Deferred —
-  question for the owner; see the index at the top]** and read back as project
-  conventions on the parent's next prompt rebuild (`/clear`, `set_cwd`, a new
-  agent). The trust answer is given once, at open, so a sub-agent editing the
-  file mid-session changes what the parent reads next without being asked again.
-  Left open on purpose: `AGENTS.md` is also how a project legitimately carries
-  instructions, and narrowing it costs that. A `// NOTE:` sits on the push site
-  in `build_system_prompt_sections`. Closing it would mean the `memory`-tool
-  treatment (main agent only), which that tool could afford because it had no
-  second use.
-- **Project commands and skills shadow built-ins by name.** **[Deferred —
-  question for the owner; see the index at the top]** `command_dirs` and
-  `skill_dirs` both start with the working tree's own roots (`.hrdr/commands`,
-  `.claude/commands`, `.opencode/command(s)`; `.hrdr/skills`, `.agents/skills`,
-  `.claude/skills`, `.codex/skills`), all under the writable cwd, and a project
-  entry is discovered _before_ the built-ins and wins the name — so a project
-  `.hrdr/commands/commit.md` silently replaces the vetted `:commit`. Re-runs on
-  every `set_cwd`/`clear` and in every new `Agent::new`. Same shape as
-  `AGENTS.md` but with a **weaker second use** — a project command is a
-  convenience where `AGENTS.md` is a core feature — which makes it the stronger
-  candidate of the two if either is closed. This is the **trusted** case only;
-  the untrusted one is in [security.md](security.md#instruction-surfaces).
 - **There is no way to answer the trust question mid-session.** The menu needs
   the terminal, which the TUI owns once it starts, so the only answer available
   to `/cwd` is "no": a user who wants to move into a new directory has to start
@@ -1578,25 +1321,6 @@ What the redesign taught is in
   `!command`), which was most of what a pre-flight would have said.
   **Question:** is a pre-flight still wanted, and if so what should it check
   before a command runs?
-- **Windows `write` mode has no OS confinement** **[Deferred — question for the
-  owner; see the index at the top]** (`read` mode is confined by Mandatory
-  Integrity Control since 2026-08-02; `write` still takes
-  `NO_OS_SANDBOX_NOTICE`), and closing it costs something the other two backends
-  do not. A Low-integrity child can only write to objects _labelled_ Low, so
-  each writable root would have to be relabelled
-  (`icacls <root> /setintegritylevel Low`) and reverted after. Two consequences,
-  both real: the label **persists** if hrdr dies between spawn and revert, and
-  while it is set **any other Low-integrity process can write there** — a
-  sandboxed browser renderer, say. Landlock and Seatbelt leave no trace at all.
-  Needs a decision before it touches a user's repository, not just an
-  implementation.
-- **`--sandbox jail` cannot apply to a write-capable session** **[Deferred —
-  question for the owner; see the index at the top]**, so it floors at `write`
-  and emits a notice pointing at the `prisoner` agent. That is honest but it is
-  not what the word means. A jailed _main_ agent is coherent (five tools, no
-  shell — an audit session), and the write floor exists for sub-agents that must
-  write. Worth revisiting as "session jail means jail, and a write-capable
-  sub-agent under it is the thing that floors".
 - **`jail` loses `git log` on the audited repo** **[Deferred — question for the
   owner; see the index at the top]** — real provenance value, and the accepted
   cost of having no subprocess. Argues for a narrow read-only git capability
@@ -1604,18 +1328,6 @@ What the redesign taught is in
 
 ## Tooling / agent capability
 
-- **Trust can be granted and never revoked.** **[Deferred — question for the
-  owner; see the index at the top]** `hrdr_agent::trust` has `is_trusted` and
-  `trust`; there is no `untrust`, no listing, and no command that reaches
-  either. Undoing an answer means finding `$XDG_CACHE_HOME/hrdr/trusted-dirs`
-  and editing it by hand — which is fine for the owner and is not a thing a user
-  can be expected to discover. The asymmetry is deliberate as far as it goes
-  (only the yes is stored, so declining needs no undo), but a directory whose
-  provenance turns out to be wrong is exactly the case the gate exists for.
-  Smallest honest version: a `/trust` command that prints the store and takes
-  `revoke [path]`, defaulting to the current directory. Needs a decision about
-  whether revoking mid-session also has to downgrade the running session, which
-  is the same terminal-ownership problem as answering the question mid-session.
 - **Memory drift detection.** A periodic prune/verify pass over the `memory`
   store — check each `<slug>.md` still has a `MEMORY.md` pointer (and vice
   versa) and flag/prune stale or contradicted memories. Cheap because
@@ -1705,26 +1417,6 @@ What the redesign taught is in
   session does not show them. Fix: record the notice on the agent's entry as
   `AgentEvent::Notice`; the diff needs a new `AgentEvent` variant plus a
   `transcript_log.rs` record type for it.
-- **hrdr sets no Windows ACL on any file it writes.** **[Deferred — question for
-  the owner; see the index at the top]** The guarantee left on Windows is the
-  containing per-user directory's inherited default, stated once on
-  `hrdr_llm::owner_only_options`. The owner now develops and runs hrdr natively
-  on Windows. **Question:** should credential and session files get an explicit
-  owner-only DACL? The dependency would be `windows-sys` (already in the tree
-  through `hrdr-tools` and `hrdr-tui`, with `Win32_Security_Authorization` for
-  the Low-integrity labels), added to `hrdr-llm`; the cost is the code to build
-  the DACL and its tests. Leaving it means a credential file is protected only
-  by the profile directory's inherited ACL, which on a standard install is
-  already per-user.
-- **The no-follow open covers only the final path component.** **[Deferred —
-  question for the owner; see the index at the top]** A symlinked _parent_
-  directory is still traversed on the wire-log open, on unix (`O_NOFOLLOW`) and
-  Windows (`FILE_FLAG_OPEN_REPARSE_POINT`, since 2026-10-16) alike. Recorded on
-  `owner_only_options_no_follow`; closing it properly means resolving the whole
-  path under a directory handle (`openat` on unix, `NtCreateFile` relative to a
-  directory handle on Windows). **Question:** build that (L: platform code on
-  both sides, for the wire log and now the trust store), or accept
-  final-component protection for same-user files?
 - **`CommandHost`'s default bodies are test-only.** **[Deferred — question for
   the owner; see the index at the top]** In `commands/host.rs`, `begin_login`
   and `begin_model_selector` (and `begin_model_selector_for` through it) print
@@ -1751,42 +1443,6 @@ What the redesign taught is in
   7 (single-turn + agentic tool-call turn against the real API) needs a live
   `DEEPSEEK_API_KEY` and was not runnable in the automated suite; every other
   slice shipped. Run it before trusting a real DeepSeek session.
-
-## Provider divergences
-
-The stop-reason behaviour already decided is in
-[providers.md](providers.md#retry-and-stop-reason-behaviour).
-
-- **408/522/524 are retryable only because `classify_status` says so.**
-  `is_transient`'s text fallback has needles for the other six transient
-  statuses and none for these three, so a Cloudflare origin timeout is retryable
-  only through those `classify_status` arms; a test derives the unprotected set
-  from real behaviour, so deleting an arm or quietly adding a needle fails
-  loudly. **Question:** give the three statuses text needles too (a behaviour
-  change nobody has asked for), or keep them retryable through `classify_status`
-  alone and record that as the decision?
-- **`retry_after_hint` reads exactly one phrasing.** The mid-stream half of the
-  rate-limit fix rests on it (a mid-stream error arrives inside a 200, which
-  rarely carries `Retry-After`), and the scan matches only the literal
-  `retry-after:`; `try again in 12s`, `please retry after 12 seconds` or an
-  absolute time fall back to hrdr's own backoff. Widening it is a parser change
-  with a false-positive surface. **Question:** collect real provider messages
-  and add a spelling per message seen, or keep the one phrasing?
-
-- **Whether a reasoning replay should follow the FIELD rather than the model
-  name.** The `reasoning_content` graft in `Client::body_json` was keyed on
-  DeepSeek's own host, which meant every gateway serving DeepSeek — OpenCode
-  Zen, OpenRouter, Together — dropped the field and got
-  `The reasoning_content in the thinking mode must be passed back to the API`
-  back as a 400. The gate now also fires on a wire model id naming deepseek,
-  which covers the gateways. What is still keyed on a NAME is the general case:
-  any provider streaming `reasoning_content` may want it echoed, and a model id
-  is a guess about that. The alternative — replay whenever the assistant message
-  carries reasoning the endpoint itself produced — was NOT taken because a
-  mid-session model switch would then send one model's reasoning to another
-  model's API, and nothing on a `ChatMessage` records which endpoint produced
-  it. Recording that provenance is the real prerequisite; decide it before
-  widening again.
 
 ## Per-pane compaction
 
@@ -1829,29 +1485,6 @@ covered is in [audits.md](audits.md).
   kernel ([sandbox.md](sandbox.md#backends)). **Question:** add macOS end-to-end
   tests for the strict profile's read refusal and a confined network call
   (CI-only, since no Mac is here), or keep the text checks?
-- **CRLF files through `replace` and `write`.** `edit` recovers a CRLF file
-  (`is_crlf_dominant` in `edit.rs`), `replace` does not: a pattern containing
-  `\n` never matches a CRLF file, and a `\n` in the replacement leaves mixed
-  endings. `read` presents lines without `\r`, so a `write` of content built
-  from a read silently converts a CRLF file to LF and the diff shows every line
-  changed — the normal state of a Windows checkout with `core.autocrlf=true`.
-  The choice is whether `write`/`replace` preserve an existing file's dominant
-  line ending (what `edit` effectively does) or write exactly what they were
-  given. Verified from code; not observed in a session.
-- **`cwd_slug` keys session folders on the raw cwd string, through an unstable
-  hash.** Two problems in `hrdr-agent`'s `paths::cwd_slug`. (1) Windows keeps
-  whatever drive and path case the shell was started with (VS Code's terminal
-  uses `c:\`), so one project can get two session folders and `/resume` cannot
-  see the other's sessions (inferred, not reproduced). (2) The 16-hex suffix
-  comes from `std::hash::DefaultHasher`, whose algorithm Rust documents as
-  unspecified and free to change between releases: a toolchain bump could re-key
-  every session folder, hiding all saved sessions and per-project memory at once
-  (verified by reading the code; no release has done it yet). Fixing either
-  changes every existing slug, and pre-1.0 hrdr carries no migration.
-  **Question:** (a) re-key cleanly — a specified hash (SHA-256 via
-  `hrdr_llm::sha256_hex`) over a normalized cwd (case-folded drive on Windows),
-  with no fallback to the old slug, so existing session folders and per-project
-  memory are no longer found; or (b) keep today's keys and accept both risks?
 - **Completion identity: the unix old-code red/green never ran.** The unix
   collision tests passed CI; local verification was Windows-only
   ([testing.md](testing.md#completion-identity-coverage)). **Question:** worth

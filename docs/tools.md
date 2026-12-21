@@ -136,6 +136,18 @@ space-count differences still get the near-match message — a collapse would
 break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 (unneeded: the span splice replaces only the matched region).
 
+## Line endings
+
+- **`write` and `replace` will preserve an existing file's dominant line ending,
+  as `edit` does** (owner, 2026-12-21; not built). `edit` recovers a CRLF file
+  (`is_crlf_dominant` in `edit.rs`); `replace` and `write` do not today: a `\n`
+  in a `replace` pattern never matches a CRLF file, a `\n` in its replacement
+  leaves mixed endings, and `read` presents lines without `\r`, so a `write`
+  built from a read turns a CRLF file into LF with every line changed — the
+  normal state of a Windows checkout with `core.autocrlf=true`. Decided: a `\n`
+  in a `replace` pattern matches CRLF, both tools write an existing file in its
+  dominant ending, and a new file is written as given.
+
 ## Memory tool
 
 - **The no-frontmatter path stays.** A file with no `---` block at all (legacy
@@ -192,6 +204,12 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **The turn-end nudge's deletion backstop went with the replace form.** It
   re-nudged a model whose reconciling call shrank the list; with no delete the
   shape it watched for cannot happen.
+- **The evidence gate checks presence, not relevance** (deferred by the owner,
+  2026-12-21). A completion's `evidence` such as "git log shows 3 commits"
+  satisfies a claim it does not support; whether evidence answers its claim is a
+  semantic judgement a string check cannot make, and one observation is behind
+  it. Trigger: a second observed completion whose evidence does not support its
+  claim.
 - **ACP plans still replace the list.** An ACP agent's `SessionUpdate::Plan` is
   a full plan by the protocol, so `acp_plan_entries_to_todos` replaces the list
   with positional ids (`1..N`) outside the session counter; the hrdr model never

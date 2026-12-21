@@ -3,9 +3,9 @@
 Status: **in progress** — Slice 1 (seam audit and WASM architecture) done
 2026-12-21: the inventory, measurements and the decisions they settle are in
 [transcript-core.md](../transcript-core.md) and the durable file contract in
-[sessions.md](../sessions.md#on-disk-layout); six owner calls are open in the
-[backlog](../backlog.md#behaviour-decisions-waiting-on-the-owner), and Slice 2
-waits on them.
+[sessions.md](../sessions.md#on-disk-layout). The six owner calls were answered
+2026-12-21 ([transcript-core.md](../transcript-core.md#decisions)); Slice 2 is
+next.
 
 The transcript is currently implemented twice: the TUI uses the Rust
 `hrdr_agent::transcript` model, while the hub PWA receives wire events and
@@ -124,12 +124,12 @@ The API sketch is in [transcript-core.md](../transcript-core.md#proposed-api).
   between actual chat outputs into one section per run. Boundaries close on
   normal assistant text (and defined user/turn/ask/system boundaries); empty
   assistant/reasoning markers are absorbed; the next thinking/tool run opens a
-  new group. Decide whether `edit`/`replace` (currently always-full) join the
-  group and how they render expanded. Group membership and boundaries are core
-  decisions, never per-UI predicates.
+  new group. `edit`/`replace` keep breaking the group and render in full
+  (decided). Group membership and boundaries are core decisions, never per-UI
+  predicates.
 - **Summary view:** aggregate thinking time across every thought in a group;
-  compute tool/file counts (calls by name and/or distinct paths where args
-  provide them, including read/edited counts and total tool calls) and
+  compute tool/file counts (distinct paths for the built-in file tools, calls
+  for everything else, MCP tools and `shell` included; decided) and
   running/failed/completed status. The core returns structured summary data plus
   canonical text if the UIs need identical wording; glyphs, colours, wrapping
   and placement stay renderer-specific.
@@ -147,10 +147,11 @@ The API sketch is in [transcript-core.md](../transcript-core.md#proposed-api).
   module used by TUI and hub server, not in the browser WASM build. The hub
   writes the same files under its configured state root and can read/import
   sessions written by the TUI (and vice versa).
-- **Timing and restoration:** persisted/forwarded timing metadata so live and
-  restored TUI views and live/reloaded hub history can all compute the same
-  thinking time. Coordinate the entry/timing fields with plan 21 Slice 3/4;
-  never invent or estimate missing durations.
+- **Timing and restoration:** every record persists a per-agent sequence and a
+  unix-millisecond time (decided), so live and restored TUI views and
+  live/reloaded hub history all compute the same thinking time from event times
+  and key entries by (agent, opening sequence). A file written before the change
+  shows no thinking time: never invent or estimate missing durations.
 
 **Rendering boundary:** bespoke rendering includes terminal line layout and
 wrapping, Svelte components/CSS (and future desktop/mobile hub UI shells),
@@ -163,8 +164,10 @@ summaries or folding lives in the Rust core and is tested there.
 
 ### Slice 2 — Extract the pure Rust transcript core and durable format seam
 
-- Create the core crate/module with only pure dependencies and both native and
-  `wasm32-unknown-unknown` compiles. Move/share `Entry`, `EntryKind`, the event
+- Create the core as a new workspace crate (`hrdr-transcript`, name provisional)
+  with only pure dependencies, published at the workspace version, building
+  natively and for `wasm32-unknown-unknown`; `hrdr-agent` and `hrdr-app`
+  re-export what they export today. Move/share `Entry`, `EntryKind`, the event
   reducer, canonical stable identity/ordering, activity grouping, summary
   computation, view projection and canonical transcript serialization out of
   UI-specific code.
@@ -174,15 +177,22 @@ summaries or folding lives in the Rust core and is tested there.
   file placement) behind one shared native-facing API used by both TUI and hub,
   while keeping browser WASM pure (no filesystem calls). Preserve TUI-format
   compatibility and provide fixtures/golden files proving both writers produce
-  byte-compatible records and both readers accept the same files.
+  byte-compatible records and both readers accept the same files. The storage
+  API takes a root (`sessions_dir()` takes none today), and
+  `PersistedSubagentRun`'s `transcript_dir` and `cwd` are stored relative to the
+  session directory (a format change, no migration).
 - Keep compatibility re-exports where existing callers need them; move code in
-  one step and change behavior in another where practical. Add native Rust tests
-  for every entry kind, group boundary (including thinking followed by repeated
+  one step and change behavior in another: stamping each canonical event with
+  its per-agent sequence and unix-millisecond time where it is produced,
+  persisting both on every record line (the first event's when deltas coalesce),
+  keying entries by (agent, opening sequence) and computing thinking time from
+  event times are a later step than the move. Add native Rust tests for every
+  entry kind, group boundary (including thinking followed by repeated
   thinking/tool calls and closing on assistant text), timing aggregation,
   tool/file counts, streaming snapshots, truncation, restored state and durable
   JSON/JSONL round-trips/migrations.
 - Add a `cargo check --target wasm32-unknown-unknown` gate for the pure core
-  crate (and the chosen bridge crate when it exists).
+  crate (and the `wasm-bindgen` bridge crate when it exists).
 
 **Done when** the pure core builds natively and for WASM, owns the canonical
 transcript behavior/structure, and TUI and hub share one durable session
@@ -207,9 +217,12 @@ its rendered transcript behavior is driven by the shared core.
 
 ### Slice 4 — WASM artifact, loader, embedding, CSP and service worker
 
-- Compile the core (and the chosen minimal bridge) to WASM with a deterministic
-  checked-in/build-integrated pipeline under `crates/hrdr-agent/web/hub/` or the
-  Rust workspace, as the owner's WASM call decides (backlog). Wire
+- Compile the core and its `wasm-bindgen` bridge crate to WASM with a
+  deterministic checked-in/build-integrated pipeline under
+  `crates/hrdr-agent/web/hub/` or the Rust workspace: a pinned rustc, path
+  remapping and the `wasm-bindgen-cli` pinned to the crate's exact version in CI
+  ([reproducible artifact](../transcript-core.md#reproducible-artifact)), and
+  `'wasm-unsafe-eval'` added to the PWA's `script-src`. Wire
   `scripts/build.mjs`, `scripts/check-build.mjs`, `build.rs` embedding, `.wasm`
   MIME serving, CSP policy and service-worker cache/versioning; add the required
   CI toolchain setup.
@@ -228,12 +241,16 @@ reproducible embedded artifact and explicit failure semantics.
 ### Slice 5 — Hub durable transcripts use the shared TUI session format
 
 - Implement hub durable storage (`--state-dir`, plan 21 Slice 7) through the
-  shared storage seam from Slice 2: write the same session directory tree and
-  file names, session `.json` snapshots and append-only `.jsonl` transcript
-  records (including child/sub-agent transcript placement, stable ids, timing
-  metadata, owner-only permissions, atomic/torn-line handling, compression and
-  retention) that regular TUI sessions use. Do not introduce a hub-only durable
-  JSON/JSONL schema or file layout.
+  shared storage seam from Slice 2, laid out per node as
+  `<state-dir>/nodes/<node-fingerprint>/sessions/…` with hub-only state under
+  `<state-dir>/hub/`
+  ([hub state directory](../transcript-core.md#hub-state-directory)): write the
+  same session directory tree and file names, session `.json` snapshots and
+  append-only `.jsonl` transcript records (including child/sub-agent transcript
+  placement, stable ids, timing metadata, owner-only permissions,
+  atomic/torn-line handling, compression and retention) that regular TUI
+  sessions use. Do not introduce a hub-only durable JSON/JSONL schema or file
+  layout.
 - Keep the hub protocol strictly synchronization/network transport for live
   events, commands and history pages; it reads/writes durable state through the
   shared core/storage API. Proactively read existing TUI-written session files
@@ -258,11 +275,13 @@ be read/restored by the other; the hub wire remains only sync/network transport.
   rendering-only for entries and activity groups. Keep Markdown, scroll
   windowing, retention, expansion state, auth/offline UI and other PWA-specific
   behavior bespoke.
-- Consume canonical transcript entries/events and timing metadata from the hub
-  wire/history (coordinate plan 21 Slice 3/4; update protocol/changelog/docs in
-  the same slice as needed). Ensure live streaming, reconnect, history reload
-  and offline cache all reconstruct identical groups/summaries; child-session
-  transcripts use the same core.
+- Consume the canonical transcript records (the `.jsonl` lines, with their
+  sequence and time) from the hub wire, history pages, backfill and the offline
+  cache, folded by the core; large tool payloads arrive as continuation records,
+  not truncated per field (coordinate plan 21 Slice 3/4; update
+  protocol/changelog/docs in the same slice as needed). Ensure live streaming,
+  reconnect, history reload and offline cache all reconstruct identical
+  groups/summaries; child-session transcripts use the same core.
 - Remove the duplicate JS grouping/counting/folding code and tests that only
   pinned the duplicate; replace with core-contract tests plus PWA rendering/
   integration tests for every entry kind and the unified activity section.
@@ -292,40 +311,32 @@ as the only place transcript behavior is implemented.
 
 ## Open decisions
 
-Settled with evidence and recorded in
-[transcript-core.md](../transcript-core.md#decisions): no clock in the core,
-JSON at the boundary, incremental patches live and snapshots for cold loads, and
-path style as data. Also settled, as build order: Slice 2 moves the whole model
-(entries, reducer, records, grouping and summary rules) in one move-only step
-and changes behaviour (injected time, stable keys, sections) in later steps, so
-the move can be reviewed as a move. Open:
+Settled and recorded in [transcript-core.md](../transcript-core.md#decisions):
+no clock in the core, JSON at the boundary, incremental patches live and
+snapshots for cold loads, path style as data, and the owner's calls of
+2026-12-21 (a new published pure crate; `wasm-bindgen` as the WASM bridge;
+canonical records on the hub wire, folded by the core, with continuation records
+for large payloads; the per-node `--state-dir` layout with hub-only state under
+`<state-dir>/hub/` and relative sub-agent run paths; a persisted sequence and
+time on every record; `edit`/`replace` breaking activity sections, distinct
+paths counted for the built-in file tools). Also settled, as build order: Slice
+2 moves the whole model (entries, reducer, records, grouping and summary rules)
+in one move-only step and changes behaviour (injected time, stable keys,
+sections) in later steps, so the move can be reviewed as a move. Open:
 
-1. **Owner calls, in the
-   [backlog](../backlog.md#behaviour-decisions-waiting-on-the-owner):** the
-   crate boundary (a new published pure crate); the WASM path
-   (`'wasm-unsafe-eval'` with a raw ABI, wasm-bindgen, or server-only
-   projection) and how the artifact is built; what the hub's wire carries for
-   transcripts (plan 21's open decision 8 — this design needs canonical records
-   folded by the core); the hub `--state-dir` layout and the machine-bound
-   absolute paths in `PersistedSubagentRun`; persisting a sequence and time on
-   every transcript record; and what an activity section holds and counts.
-2. **How the hub finds and reads TUI-written sessions:** whether a hub imports a
+1. **How the hub finds and reads TUI-written sessions:** whether a hub imports a
    node's existing session files (a bulk upload on connect, backfill on demand,
    or only what streams after the connection), and whether a TUI can open a
    session the hub stored (a download, or a shared root on one machine).
-3. **What hub-only metadata goes where:** stream epochs, cursors, producer
-   cursors, child records and retention bookkeeping in separate hub files (the
-   proposed `<state-dir>/hub/`) versus companion fields; the session `.json` and
-   `.jsonl` schema stays the TUI's either way.
-4. **Writers and crash recovery:** the hub as the only writer under its state
+2. **Writers and crash recovery:** the hub as the only writer under its state
    directory, using the same lock helpers, and who settles a session whose node
    vanished mid-turn (the hub writing the restart settle the TUI writes today,
    or leaving it open until the node returns).
-5. **Cross-node identity** of a session the hub sees from several nodes stays
+3. **Cross-node identity** of a session the hub sees from several nodes stays
    with plan 21's history-across-identity-changes decision; a node partition
    only keeps two nodes' files apart.
-6. **Wire version:** which plan 21 protocol version carries the canonical
-   records, once the wire-shape call is made.
+4. **Wire version:** which plan 21 protocol version carries the canonical
+   records.
 
 ## Considered and deferred
 
@@ -333,9 +344,9 @@ the move can be reviewed as a move. Open:
   unify the Rust TUI and would leave two implementations; rejected as a solution
   to the drift problem, though PWA-only helpers for rendering/scroll remain
   acceptable.
-- **Server-only projection with no WASM** is one of the options in the owner's
-  WASM call (backlog): it needs no CSP change but gives the hub a projection of
-  its own and leaves an offline PWA unable to fold what it cached.
+- **Server-only projection with no WASM** was declined (owner, 2026-12-21, in
+  favour of `wasm-bindgen`): it needs no CSP change but gives the hub a
+  projection of its own and leaves an offline PWA unable to fold what it cached.
 - **A separate hub durable JSON/JSONL format or event store** is rejected: the
   hub writes the same session directory layout and JSON/JSONL files as regular
   TUI sessions through the shared seam, keeping its wire protocol for

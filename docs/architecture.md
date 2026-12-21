@@ -30,8 +30,16 @@ refactors already weighed and declined.
 - **Only the `AgentEvent` fold persists in a transcript.** User=`Steered`,
   Assistant=`Text`, `Reasoning` text, tool args+results, agent `Notice`→System.
   Frontend-pushed _chrome_ is not persisted — slash-command System output,
-  `/diff` output, per-turn Stats, Header, `Reasoning.took_ms` — it is
-  display-only, not context, and not needed to resume.
+  `/diff` output, per-turn Stats, Header — it is display-only, not context, and
+  not needed to resume.
+
+- **Thinking time is moving from display-only to persisted** (owner, 2026-12-21;
+  not built). Today `Reasoning.took_ms` is measured by the frontend and never
+  persisted, so a restored thought settles at zero. Decided: every transcript
+  record carries a per-agent sequence and a unix-millisecond time, and thinking
+  time is computed from event times, live and restored alike; a file written
+  before the change shows no thinking time
+  ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
 
 - **`AgentEvent::Notice` never reaches the model.** The channel that reaches the
   model is a note appended to the round's last tool result — the shape the
@@ -45,6 +53,11 @@ refactors already weighed and declined.
   per-turn cap: every delivered steer resets the round budget, so sustained
   steering (or a held key) keeps the turn alive indefinitely; the cap only binds
   once steers stop. Deliberate and test-pinned, but the meaning changed.
+
+- **The test nudge stays advisory** (deferred by the owner, 2026-12-21). It
+  fired 3/3 in one session and was obeyed 1/3; giving it teeth (escalating, or
+  gating the turn's end) waits for evidence. Trigger: a session where an ignored
+  test nudge let an untested change reach a commit or a report of done.
 
 ## No migration before 1.0
 

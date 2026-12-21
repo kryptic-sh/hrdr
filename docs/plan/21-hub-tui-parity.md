@@ -425,8 +425,12 @@ will extend v4 (or a later protocol version bump if decided).
 state without silent field loss, caps/chunking are deterministic, and v3
 handshakes fail cleanly with the version error.
 
-**Open decision:** the v4 SSE/entry wire shape must be settled before this slice
-freezes (see Open decisions).
+**Decided (owner, 2026-12-21; Open decision 8):** the transcript frames are the
+canonical transcript records (the `.jsonl` lines), folded by the shared core
+([plan 24](24-transcript-core.md)) wherever a renderer runs, with large tool
+payloads split into continuation records rather than truncated per field. That
+replaces this slice's canonical-entry events and per-field chunking; the slice
+is re-planned on it with plan 24.
 
 ### Slice 4 — TUI transcript mirror: all sources, stable ids, coalescing
 
@@ -488,8 +492,8 @@ durability with a stable id; the durable JSONL remains agent-fold only; live
 streaming/reconnect loses and duplicates nothing; and backfill never claims to
 restore display-only chrome.
 
-**Open decision:** v4 entry/SSE wire shape (Open decision 8) determines whether
-entries and deltas share one shape or are split.
+**Decided (owner, 2026-12-21; Open decision 8):** the mirror forwards the
+canonical transcript records the TUI writes, not entries; see Slice 3.
 
 ### Slice 5 — TUI live-state snapshots and registration completeness
 
@@ -626,8 +630,12 @@ The hub must retain transcripts when the PWA was closed and across hub restarts.
 
 **Done when** transcripts survive hub restart and closed UIs, storage is
 durable, bounded, crash-tolerant and tested, and `hrdr hub` has a documented
-state dir. **Open decision:** storage root, format and exact bounds/retention
-(see Open decisions).
+state dir. **Decided (owner, 2026-12-21):** the store is the TUI's own session
+tree and files per node, `<state-dir>/nodes/<node-fingerprint>/sessions/…`, with
+hub-only state under `<state-dir>/hub/`, written through the shared storage seam
+([plan 24](24-transcript-core.md) Slice 5), which replaces this slice's
+canonical-entry log. **Open decision:** the default root and exact
+bounds/retention (see Open decisions).
 
 ### Slice 8 — History/state HTTP API and durable SSE catch-up
 
@@ -656,8 +664,8 @@ without duplicates across restarts, offline/non-PWA semantics are explicit and
 tested, and the PWA can read history and receive list updates without polling as
 its primary mechanism.
 
-**Open decisions:** SSE wire shape and offline streaming semantics (see Open
-decisions).
+**Open decisions:** session-list/state streams and offline streaming semantics
+(the rest of Open decision 8).
 
 ### Slice 9 — TUI backfill on connect/reconnect, idempotent and ordered
 
@@ -964,6 +972,11 @@ trade-off so the owner can answer without re-deriving the research.
    events/bytes/age, total hub bytes, offline-session retention, backfill/
    history page size, and whether pruning is automatic or admin-triggered.
    Trade-off: durability/disk growth vs keeping the hub dependency-light.
+   **Format and layout decided (owner, 2026-12-21):** the TUI's session JSON and
+   JSONL through the shared storage seam, laid out per node under
+   `<state-dir>/nodes/<node-fingerprint>/sessions/…` with hub-only state under
+   `<state-dir>/hub/` ([transcript-core.md](../transcript-core.md#decisions)).
+   The default root and the bounds stay open.
 2. **Remote auth/permission model and confirmation (Slice 13).** Current bearer
    and Tailscale identities are shell-equivalent admin control (documented;
    Tailscale cannot revoke/switch identity from the PWA). Options: keep
@@ -1029,13 +1042,15 @@ trade-off so the owner can answer without re-deriving the research.
    whether session-list/state updates ride a hub-wide SSE stream or separate
    lists stream, and how online/offline transitions are signalled to open
    streams. Trade-off: consistency and bandwidth vs protocol/reducer simplicity.
-   The transcript-shape half is now asked in the backlog ("What the hub's wire
-   carries for transcripts", under Behaviour decisions waiting on the owner):
-   the shared transcript core ([plan 24](24-transcript-core.md)) needs (b) with
-   the Rust core (compiled to WASM, or a hub-side projection under the no-WASM
-   option) as the one reducer and canonical transcript records as the frames,
-   which would also replace the per-field chunking and persisted canonical
-   entries described in Slices 3 and 7.
+   **Transcript half resolved (owner, 2026-12-21): (b)**, with the shared Rust
+   core ([plan 24](24-transcript-core.md), compiled to WASM through
+   `wasm-bindgen` for the PWA) as the only reducer and the canonical transcript
+   records (the `.jsonl` lines) as the frames on the live stream, in history,
+   backfill and the offline cache; large tool payloads are split into
+   continuation records, not truncated per field. This replaces the per-field
+   chunking and persisted canonical entries described in Slices 3 and 7
+   ([transcript-core.md](../transcript-core.md#decisions)). Still open: the
+   session-list/state stream and the online/offline signalling above.
 9. **Browser E2E testing dependency (Slice 1/17) — resolved 2026-12-20.** Owner
    approved Playwright: `@playwright/test` 1.66.1 headless Chromium is installed
    in the `pwa` CI job and drives the real built Svelte app in
