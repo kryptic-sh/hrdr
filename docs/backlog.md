@@ -527,6 +527,11 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
+- **`/goal <text>` starts work on the goal.** Keep the goal nudge after the
+  rewording turn, or exempt that turn. _Behaviour decisions waiting on the
+  owner._
+- **Unknown tool names in a custom agent profile.** Silently dropped today;
+  refuse, warn, or keep. _Behaviour decisions waiting on the owner._
 - **Queued `/compact` and the input queue (plan 27): cancel drops it, messages
   never merge across a command, peers skip the hold.** Three calls on behaviour
   already implemented provisionally. _Behaviour decisions waiting on the owner._
@@ -756,6 +761,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   spawn on `ETXTBSY`, or create it before any test forks.
 
 ## Owed right now
+
+- **The model-switch e2e window tracks the prompt's size by hand.**
+  `switched_identity_reaches_autosave_after_agent_unlock`
+  (`crates/hrdr-tui/src/app/e2e.rs`) needs a model window just above the fixed
+  prompt plus tool schemas, so every prompt or tool addition breaks it; three
+  slices raised it on 2026-12-21 alone. Derive the window from the measured
+  fixed cost instead of a literal.
 
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
   visibility slice to land** (both touch `delegation.rs` / `usage_report.rs`):
@@ -1120,6 +1132,23 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Behaviour decisions waiting on the owner
 
+- **Does `/goal <text>` start work on the goal? — raised 2026-12-21.**
+  `/goal <text>` sets the goal and queues a visible request asking the model to
+  reword it with `goal_set`. The old hidden setup turn was exempt from the goal
+  nudge; the rewording turn is not, so when it ends with the goal pending the
+  end-of-turn nudge tells the model to keep working toward it, and in practice
+  `/goal X` starts work on X. Options: (a) keep it (current, chosen
+  provisionally); (b) exempt the rewording turn, so `/goal X` only records and
+  rewords, and work starts with the next message.
+- **Unknown tool names in a custom agent profile — raised 2026-12-21.** A
+  profile's `tools:` list naming a tool that does not exist is silently dropped
+  (`ToolRegistry::retain_only` via `allowed_tools` in `agent_impl.rs`), so after
+  today's renames (`goal`, `cron`, `memory`, `agent`, `session_message`'s
+  fields) an old profile quietly loses those tools; only a restored sub-agent
+  run's allow-list fails closed (`rebuild_restored_agent`). Options: (a) refuse
+  the profile with a message naming each unknown tool and the nearest real name
+  (consistent with the registry's unknown-tool hint and the restored-run rule);
+  (b) load it and warn once; (c) keep silent. Recommended: (a).
 - **Queued `/compact` and the input queue — raised 2026-12-21
   ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
   queue").** A busy `/compact` is now a `QueuedCommand` held on the session
