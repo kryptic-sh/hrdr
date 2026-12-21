@@ -809,8 +809,9 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   message, built in `budget_cap_check` (`crates/hrdr-agent/src/budget.rs`) with
   `{:.2}` so a sub-cent cap reads "$0.00 ≥ cap $0.00", is formatted like the
   status line's cost and sent once, not as a `notice` and again as the `error`.
-  Tests pin each code through a mock provider. Evidence: the four deliberate
-  runs recorded under "Headless coder runs".
+  Tests pin each code through a mock provider. Evidence: four deliberate runs on
+  2026-12-21 (`--max-steps 1`, `--max-cost 0.000001`, an unknown model, an
+  unknown provider): the step-limited one exited 0, the rest exited 1.
 
 - **Scope every CLI flag to the commands that use it** (owner, 2026-12-21).
   Every flag is shared between the TUI and `hrdr run` (and offered beside
