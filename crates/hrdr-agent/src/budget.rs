@@ -5,11 +5,61 @@
 //! because they access agent-private state (the shared cost counter, the
 //! price-card memo, the max-cost cap, and the message buffer).
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use hrdr_llm::Accumulator;
 
 use crate::model_ref::catalog_provider_key;
 use crate::{Agent, estimate_tokens, estimate_tokens_in_messages};
+
+/// The session's estimated spend has reached its `max_cost` cap.
+///
+/// Typed rather than a bare message so the frontend can classify the run's
+/// failure without matching text. The message formats both amounts with the
+/// status line's [`crate::fmt_cost`], so a sub-cent cap keeps its precision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BudgetCapReached {
+    /// Estimated USD spent so far (this session, including sub-agents).
+    pub spent_usd: f64,
+    /// The configured cap in USD.
+    pub cap_usd: f64,
+}
+
+impl std::fmt::Display for BudgetCapReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cost budget exhausted: est. {} ≥ cap {}",
+            crate::fmt_cost(self.spent_usd),
+            crate::fmt_cost(self.cap_usd)
+        )
+    }
+}
+
+impl std::error::Error for BudgetCapReached {}
+
+/// A `max_cost` run on a model whose calls the catalog cannot price, so the
+/// cap could not be enforced.
+///
+/// Typed so a caller can classify this as a configuration/usage error rather
+/// than a provider failure, without matching the message text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpricedBudgetRefusal {
+    /// The unpriced model that was about to run.
+    pub model: String,
+}
+
+impl std::fmt::Display for UnpricedBudgetRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "cost budget cannot be enforced for unpriced model {}; \
+             remove max_cost, pass --allow-unpriced, or choose a priced model",
+            self.model
+        )
+    }
+}
+
+impl std::error::Error for UnpricedBudgetRefusal {}
 
 impl Agent {
     /// The current `(provider, model)` price card from the models.dev
@@ -91,11 +141,10 @@ impl Agent {
             && !self.allow_unpriced
             && self.current_cost_rates().await.is_none()
         {
-            let model = self.resolved.reference();
-            bail!(
-                "cost budget cannot be enforced for unpriced model {model}; \
-                 remove max_cost, pass --allow-unpriced, or choose a priced model"
-            );
+            return Err(UnpricedBudgetRefusal {
+                model: self.resolved.reference().to_string(),
+            }
+            .into());
         }
         Ok(())
     }
@@ -108,7 +157,11 @@ impl Agent {
         };
         let spent = *self.cost_total.lock().unwrap_or_else(|p| p.into_inner());
         if spent >= cap {
-            bail!("cost budget exhausted: est. ${spent:.2} ≥ cap ${cap:.2}");
+            return Err(BudgetCapReached {
+                spent_usd: spent,
+                cap_usd: cap,
+            }
+            .into());
         }
         Ok(())
     }
@@ -428,5 +481,27 @@ mod tests {
         // Exactly the 1.25x premium on the written tokens.
         let premium = 30_000.0 / 1e6 * 5.0 * 0.25;
         assert!((with_write - as_plain - premium).abs() < 1e-9);
+    }
+
+    /// The cap message formats both amounts with the status line's formatter,
+    /// not a hardcoded two-decimal format that would hide a sub-cent cap.
+    #[test]
+    fn cap_message_uses_the_status_line_cost_formatter() {
+        let spent = 0.0042;
+        let cap = 0.0045;
+        let message = crate::BudgetCapReached {
+            spent_usd: spent,
+            cap_usd: cap,
+        }
+        .to_string();
+        assert_eq!(
+            message,
+            format!(
+                "cost budget exhausted: est. {} ≥ cap {}",
+                crate::fmt_cost(spent),
+                crate::fmt_cost(cap)
+            )
+        );
+        assert!(message.contains("$0.0042") && message.contains("$0.0045"));
     }
 }

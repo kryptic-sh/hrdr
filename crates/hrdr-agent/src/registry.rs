@@ -803,6 +803,17 @@ pub(crate) fn record_event_on_entry(
     log_event_on_entry(e, ev, aside)
 }
 
+/// Close the entry's thinking stream and release the asides held behind it,
+/// returning them for the caller to write ahead of whatever closes it — `None`
+/// when nothing was open or held.
+fn take_held_asides(e: &mut AgentEntry) -> Option<Vec<crate::AgentEvent>> {
+    if !e.reasoning_open && e.pending_notices.is_empty() {
+        return None;
+    }
+    e.reasoning_open = false;
+    Some(std::mem::take(&mut e.pending_notices))
+}
+
 /// Append `ev` to the entry's event log (and hand back what the durable
 /// transcript still has to write), without touching its usage or turn clock.
 ///
@@ -830,9 +841,8 @@ fn log_event_on_entry(
         _ => {
             // The stream is over: flush any held notices ahead of the event that
             // closed it.
-            if e.reasoning_open || !e.pending_notices.is_empty() {
-                e.reasoning_open = false;
-                to_write.append(&mut e.pending_notices);
+            if let Some(mut held) = take_held_asides(e) {
+                to_write.append(&mut held);
             }
             to_write.push(ev.clone());
         }
@@ -850,11 +860,9 @@ fn log_event_on_entry(
 /// (a notice, a parked call's end) to the event log and the durable
 /// transcript, so they are neither lost nor left to hold the next aside too.
 fn close_reasoning_stream(e: &mut AgentEntry) {
-    if !e.reasoning_open && e.pending_notices.is_empty() {
+    let Some(held) = take_held_asides(e) else {
         return;
-    }
-    e.reasoning_open = false;
-    let held = std::mem::take(&mut e.pending_notices);
+    };
     let written = e
         .events
         .lock()
@@ -1480,6 +1488,36 @@ impl AgentRegistry {
             w.write(&crate::transcript_log::Record::Cost(
                 crate::transcript_log::TranscriptCost::from_usd(usd, partial),
             ));
+        }
+    }
+
+    /// Record a notice on agent `key`'s live entry only, without writing it to
+    /// its durable transcript. For a failure the transcript already carries as
+    /// its own `Record::Error` (which replays as a notice), so writing this one
+    /// too would show the error twice after a resume.
+    pub(crate) fn record_live_notice(&self, key: u64, text: &str) {
+        let ev = crate::AgentEvent::Notice(text.to_string());
+        let out = self.with(|v| {
+            let e = v.iter_mut().find(|e| e.key == key)?;
+            e.usage.record_event(&ev);
+            e.turn.record(&ev);
+            // Close any open reasoning stream first: asides held behind it go
+            // to the event log and the transcript as usual, while the notice
+            // itself lands only on the event log.
+            let held = take_held_asides(e).unwrap_or_default();
+            let to_write = {
+                let mut log = e
+                    .events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let to_write = log.push_releasing(held);
+                log.push(ev);
+                to_write
+            };
+            e.transcript.clone().map(|t| (t, to_write))
+        });
+        if let Some((ts, to_write)) = out {
+            flush_transcript_events(&ts, &to_write);
         }
     }
 

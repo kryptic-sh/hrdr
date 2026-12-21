@@ -699,8 +699,8 @@ async fn sandbox_notice_reaches_the_event_stream() {
 }
 
 /// `max_cost` stops the turn before the first model call once the
-/// session counter has reached the cap (a zero cap trips immediately),
-/// with a Notice explaining why.
+/// session counter has reached the cap (a zero cap trips immediately), with
+/// the typed cap error and no separate Notice (the error is the only report).
 #[tokio::test]
 async fn max_cost_zero_stops_before_any_model_call() {
     let server = MockServer::start(vec![]).await; // must never be hit
@@ -714,14 +714,14 @@ async fn max_cost_zero_stops_before_any_model_call() {
         .await
         .unwrap_err();
     assert!(
-        err.to_string().contains("cost budget"),
-        "budget error: {err}"
+        err.downcast_ref::<crate::BudgetCapReached>().is_some(),
+        "typed budget-cap error: {err}"
     );
     assert!(
-        events
+        !events
             .iter()
             .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("cost budget"))),
-        "a Notice explains the stop: {events:?}"
+        "the error is not duplicated as a Notice: {events:?}"
     );
 }
 
@@ -743,14 +743,14 @@ async fn max_cost_refuses_unpriced_model_by_default() {
         .await
         .unwrap_err();
     assert!(
-        err.to_string().contains("unpriced model"),
-        "unpriced refusal: {err}"
+        err.downcast_ref::<crate::UnpricedBudgetRefusal>().is_some(),
+        "typed unpriced refusal: {err}"
     );
     assert!(
-        events
+        !events
             .iter()
             .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("unpriced model"))),
-        "a Notice explains the refusal: {events:?}"
+        "the error is not duplicated as a Notice: {events:?}"
     );
 }
 
@@ -10762,7 +10762,19 @@ async fn a_write_subagent_shares_the_dir_and_writers_serialize() {
 /// A `SubagentTool` over `cfg`, with the background handles reachable so a test
 /// can inspect them beside the live registry.
 fn subagent_tool_from(cfg: AgentConfig) -> SubagentTool {
+    subagent_tool_with_live(cfg, super::AgentRegistry::new(), None)
+}
+
+/// [`subagent_tool_from`] over a caller-held live registry, so a test can read
+/// the sub-agent's own pane events, and with an optional transcript directory
+/// so it can also read the durable record back.
+fn subagent_tool_with_live(
+    cfg: AgentConfig,
+    live: super::AgentRegistry,
+    transcript_dir: Option<std::path::PathBuf>,
+) -> SubagentTool {
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
+    let cell: ChildDirCell = transcript_dir.map(|dir| Arc::new(std::sync::Mutex::new(Some(dir))));
     SubagentTool::new(
         cfg,
         runtime,
@@ -10771,8 +10783,8 @@ fn subagent_tool_from(cfg: AgentConfig) -> SubagentTool {
         std::sync::Arc::new(std::sync::Mutex::new(0.0f64)),
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         None,
-        None,
-        super::AgentRegistry::new(),
+        cell,
+        live,
     )
 }
 
@@ -10859,6 +10871,68 @@ async fn a_failed_write_task_still_carries_the_review_note() {
     assert!(
         result.contains("REVIEW THEM LIKE A PR"),
         "a half-finished write task still leaves a tree to review: {result}"
+    );
+}
+
+/// A sub-agent stopped by the cost cap still shows why in its own pane: the
+/// failed run records an `[error] …` notice on its live entry, as the main
+/// turn's `start_turn` does.
+#[tokio::test]
+async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry() {
+    use hrdr_tools::Tool;
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&requests);
+    let server = MockServer::start_with_body_hook(vec![], move |_, _| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let ts_dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_cfg(server.base_url(), cwd.path());
+    cfg.read_only = true;
+    cfg.max_cost = Some(0.0);
+    let live = super::AgentRegistry::new();
+    let tool = subagent_tool_with_live(cfg, live.clone(), Some(ts_dir.path().to_path_buf()));
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(json!({"prompt": "p", "description": "d"}), &ctx)
+        .await
+        .unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("background task failed"),
+        "the failure is reported to the parent: {result}"
+    );
+    let key = live
+        .with(|entries| entries.iter().find(|e| e.bg_id.is_some()).map(|e| e.key))
+        .expect("the sub-agent has a live entry");
+    let (events, _) = live.events_since(key, 0).expect("its events are recorded");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Notice(n)
+                if n.starts_with("[error]") && n.contains("cost budget exhausted")
+        )),
+        "the failed run lands as an [error] notice on its pane: {events:?}"
+    );
+    let (_path, records) = read_events(ts_dir.path());
+    let replayed_errors = records
+        .iter()
+        .filter_map(transcript_log::Record::as_event)
+        .filter(|ev| {
+            matches!(
+                ev,
+                AgentEvent::Notice(n) if n.contains("cost budget exhausted")
+            )
+        })
+        .count();
+    assert_eq!(
+        replayed_errors, 1,
+        "replay shows the failure once, not as a live notice plus Record::Error: {records:?}"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the cap stopped the sub-agent before any model call"
     );
 }
 

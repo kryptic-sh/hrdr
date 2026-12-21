@@ -88,8 +88,10 @@ pub use pane::*;
 mod turn;
 pub use turn::TurnStats;
 mod budget;
+pub use budget::{BudgetCapReached, UnpricedBudgetRefusal};
 mod config;
 mod hooks;
+pub use hooks::UserPromptHookBlocked;
 pub mod trust;
 mod turn_loop;
 #[cfg(test)]
@@ -1085,6 +1087,9 @@ pub struct Agent {
     /// how full its context is, so it can compact before the next request rather
     /// than after one has already failed. See [`Agent::maybe_self_compact`].
     last_prompt_tokens: Option<u32>,
+    /// Why the last completed turn ended (`AgentEvent::TurnDone`); reset at the
+    /// start of every [`Agent::run`].
+    last_turn_end: TurnEndReason,
     /// When this agent last issued a model request — the start of the current
     /// provider prompt-cache window. `None` before the first request and on a
     /// fresh resume, which keeps the cache-expiry trigger off until a request

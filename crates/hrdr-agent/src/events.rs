@@ -114,6 +114,28 @@ pub enum AgentEvent {
     TurnDone,
 }
 
+/// Why a turn ended, for a caller that reports the outcome rather than just
+/// that it finished (`hrdr run --json`'s `done.reason`, the exit status).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TurnEndReason {
+    /// The model finished within its tool-round budget.
+    #[default]
+    Completed,
+    /// The `max_steps` tool-round budget ran out and the model was asked to
+    /// wrap up.
+    MaxSteps,
+}
+
+impl TurnEndReason {
+    /// The stable label shared by the `--json` `done.reason` and the docs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::MaxSteps => "max_steps",
+        }
+    }
+}
+
 /// One message waiting to reach an agent: what the model will read, and what the
 /// user actually typed.
 ///

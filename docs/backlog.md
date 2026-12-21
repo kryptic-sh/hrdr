@@ -790,26 +790,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     (`Mailbox::send` today lets a peer turn run first, and a steady peer stream
     can starve the command).
 
-- **Dedicated exit codes for `hrdr run`** (owner, 2026-12-21). Today a
-  step-limited run exits 0 like a finished one, and provider errors, the cost
-  cap and config errors all exit 1 (`run_headless` and `main` in
-  `apps/hrdr/src/main.rs`). Give each class its own code: success, tool-round
-  limit reached, cost cap reached, provider/model error, and config or usage
-  error before the run (clap's own usage error keeps 2). Name them as constants
-  in one place, so the exit status alone says why the run ended; document the
-  table (code, meaning, matching `--json` reason) in `docs/sessions.md`
-  "Headless runs" and the README's `hrdr run` section, and list it in
-  `hrdr run --help`, and put the same class on the `--json` stream (`done` gets
-  `reason`; `error` gets `kind`). In the same slice (owner, 2026-12-21): every
-  failure emits the `--json` `error` event, including one before the run starts
-  (an unknown provider today exits with an empty stdout); and the cost-cap
-  message, built in `budget_cap_check` (`crates/hrdr-agent/src/budget.rs`) with
-  `{:.2}` so a sub-cent cap reads "$0.00 ≥ cap $0.00", is formatted like the
-  status line's cost and sent once, not as a `notice` and again as the `error`.
-  Tests pin each code through a mock provider. Evidence: four deliberate runs on
-  2026-12-21 (`--max-steps 1`, `--max-cost 0.000001`, an unknown model, an
-  unknown provider): the step-limited one exited 0, the rest exited 1.
-
 - **Scope every CLI flag to the commands that use it** (owner, 2026-12-21).
   Every flag is shared between the TUI and `hrdr run` (and offered beside
   `models` and `hub`), so `hrdr run --help` lists flags that do nothing
@@ -822,16 +802,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   that ignores it is refused as unknown (pre-1.0, no aliases). Config keys are
   unchanged. The audit table (flag × command × the code that reads it) goes in
   the change's review, and the help-text tests pin the new per-command sets.
-
-- **`hrdr run --json` labels the task as `prompt`, not `steer`** (owner,
-  2026-12-21). The run's opening input reaches the stream as
-  `AgentEvent::Steered`, which `event_json` in `apps/hrdr/src/main.rs` writes as
-  `{"type":"steer"}`, so a consumer cannot tell the task from later input. Emit
-  the first user input as `{"type":"prompt","text":…}`. Plan 27 removed steer as
-  a delivery option (every queued message already reaches the model at the
-  earliest point), but `AgentEvent::Steered` and the `steer` JSON type remain;
-  when this lands, decide whether later queued input should also drop the
-  `steer` name.
 
 - **`shell` takes an optional `description` the transcript shows** (owner,
   2026-12-21). Like Claude Code's Bash `description`: a few words saying what
@@ -1222,6 +1192,12 @@ backlog (owner, 2026-12-21: log each, discuss later).
   it to the prompt.
 
 ## Behaviour decisions waiting on the owner
+
+- **Should later queued input on `hrdr run --json` drop the `steer` name?** The
+  opening input is now `{"type":"prompt"}`, while later queued input still emits
+  `{"type":"steer"}`. Options: keep `steer` — stream consumers already parse it,
+  but "steer" names a delivery option plan 27 removed; or rename it (e.g.
+  `input`) — clearer, but another breaking change for stream consumers.
 
 - **Servers that reuse tool-call ids across turns.** A server that numbers its
   calls per response (`call_0` every turn) makes a tool call parked by

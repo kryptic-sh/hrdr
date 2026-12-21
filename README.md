@@ -136,6 +136,25 @@ hrdr run --quiet "summarize the failing tests"
 hrdr run --max-cost 0.50 "audit the error handling"
 ```
 
+`hrdr run` exit codes (`run_exit` in `apps/hrdr/src/main.rs`), also shown by
+`hrdr run --help`:
+
+| Code | Meaning                                                                                           | `--json`                   |
+| ---- | ------------------------------------------------------------------------------------------------- | -------------------------- |
+| 0    | success                                                                                           | `done.reason: "completed"` |
+| 1    | a `user_prompt` hook blocked the prompt                                                           | `error.kind: "other"`      |
+| 2    | argument parsing error, printed by clap; no JSON event                                            | —                          |
+| 3    | tool-round limit reached (`--max-steps`)                                                          | `done.reason: "max_steps"` |
+| 4    | cost cap reached (`max_cost`)                                                                     | `error.kind: "max_cost"`   |
+| 5    | provider/model error (model, request, auth) and any other failure during the run                  | `error.kind: "provider"`   |
+| 6    | config or usage error, including a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
+
+On `--json`, the opening input is `{"type":"prompt","text":…}` (later queued
+input is `{"type":"steer",…}`), every failure from the run emits an `error`
+event with its `kind` (including pre-run config errors and a `user_prompt` hook
+block; argument parsing errors are clap's own and print no event), and the
+cost-cap message is reported once with the status line's cost formatting.
+
 For debugging harness ⇄ server disagreements, `HRDR_LOG_REQUESTS=<path>` appends
 every chat request body, raw SSE line, and non-2xx response to the file as
 JSON-per-line. On Unix the file is created 0600 (owner-only). On Windows no

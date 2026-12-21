@@ -971,6 +971,14 @@ fn spawn_retained_worker(
                     // must not be handed a zero because the settle — `Gone`, or a
                     // concurrent prune — took the entry between the two.
                     let usage = live.usage(live_key).unwrap_or_default();
+                    if let Err(error) = &turn {
+                        // The run failed (e.g. the cost cap stopped it): put the
+                        // error on the live entry the way `start_turn` does for the
+                        // main turn, so the pane shows why instead of going quiet.
+                        // Live only: `close_run_stretch` writes the durable
+                        // `Record::Error` that replay folds into the same notice.
+                        usage_live.record_live_notice(live_key, &format!("[error] {error:#}"));
+                    }
                     let retained = match &turn {
                         Ok(()) => match live.continue_or_finish(live_key) {
                             TurnEnd::Continue => {
@@ -1091,6 +1099,9 @@ fn spawn_retained_worker(
             // error, so this arm is a run that never got as far as its loop: it
             // still owes the parent a report and the transcript a terminal frame.
             Ok((Err(error), false)) => {
+                // Live only: the durable transcript carries the same error as
+                // `Record::Error` below, so replay shows it once.
+                live_done.record_live_notice(live_key, &format!("[error] {error:#}"));
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()
                 {
@@ -1129,6 +1140,10 @@ fn spawn_retained_worker(
                 for ev in live_done.open_tool_ends(live_key, &format!("turn crashed: {msg}")) {
                     live_done.record(live_key, &ev);
                 }
+                live_done.record(
+                    live_key,
+                    &AgentEvent::Notice(format!("[error] turn crashed: {msg}")),
+                );
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()
                 {

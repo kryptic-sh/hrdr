@@ -862,6 +862,13 @@ impl Agent {
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
     }
 
+    /// Why this agent's last completed turn ended. Reset to
+    /// [`TurnEndReason::Completed`] when a turn starts, so read it after
+    /// [`Agent::run`] returns `Ok`.
+    pub fn last_turn_end(&self) -> TurnEndReason {
+        self.last_turn_end
+    }
+
     /// Run one user turn to completion, emitting events as it goes. `mailbox` is
     /// the agent's incoming queue; a sender can push to it mid-turn (see
     /// [`Mailbox`]). Pass a fresh [`Mailbox::new`] when there's no interactive
@@ -870,6 +877,7 @@ impl Agent {
     where
         F: FnMut(AgentEvent),
     {
+        self.last_turn_end = TurnEndReason::Completed;
         // Every turn starts kill-only: the intent is a one-shot instruction for
         // the abort that follows a frontend's store, never a standing mode.
         self.reset_park_intent();
@@ -980,10 +988,7 @@ impl Agent {
             self.maybe_self_compact(tool_tokens, &mut on_event).await;
             // Cost budget: stop before issuing another model call once the
             // session's estimated spend (incl. sub-agents) reaches the cap.
-            if let Err(error) = self.budget_preflight().await {
-                on_event(AgentEvent::Notice(error.to_string()));
-                return Err(error);
-            }
+            self.budget_preflight().await?;
             // Stream one assistant turn, accumulating text + tool calls. The
             // connect is retried on transient errors and auto-compacted once on
             // a context-length overflow. Mid-stream failures are retried too
@@ -1291,6 +1296,7 @@ impl Agent {
 
         // Budget exhausted: instead of failing the turn, run one final round
         // with no tools so the model must answer in text.
+        self.last_turn_end = TurnEndReason::MaxSteps;
         on_event(AgentEvent::Notice(format!(
             "tool-round limit reached ({}) — asking the model to wrap up",
             self.max_steps
@@ -1313,10 +1319,7 @@ impl Agent {
         // attempt builds a fresh protocol-free request view while canonical
         // history stays in `self.messages`, so overflow recovery compacts the
         // canonical history and the retry flattens that smaller result.
-        if let Err(error) = self.budget_preflight().await {
-            on_event(AgentEvent::Notice(error.to_string()));
-            return Err(error);
-        }
+        self.budget_preflight().await?;
         let Drained { acc, decode } = self
             .connect_and_drain(
                 &[],
@@ -1609,11 +1612,8 @@ impl Agent {
         // A metered agent's cost is real spend on the shared counter, so the
         // session's cap stops it like any priced call. A subscription's cost
         // is never counted, so the cap does not apply to it.
-        if spec.billing == acp::AcpBilling::Metered
-            && let Err(error) = self.budget_cap_check()
-        {
-            on_event(AgentEvent::Notice(error.to_string()));
-            return Err(error);
+        if spec.billing == acp::AcpBilling::Metered {
+            self.budget_cap_check()?;
         }
 
         let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
@@ -2072,8 +2072,9 @@ impl Agent {
     /// *when* they are drained. Both announce themselves with `Steered`, so every
     /// user turn is in the event stream.
     ///
-    /// Returns `Err` only when a `user_prompt` hook blocks the turn (opening
-    /// only); a mid-turn steer never runs the hook, so it never blocks.
+    /// Returns `Err` (typed [`UserPromptHookBlocked`]) only when a `user_prompt`
+    /// hook blocks the turn (opening only); a mid-turn steer never runs the hook,
+    /// so it never blocks.
     pub(crate) async fn deliver_user_message<F: FnMut(AgentEvent)>(
         &mut self,
         envelope: Envelope,
@@ -2152,7 +2153,7 @@ impl Agent {
                 on_event(AgentEvent::Notice(note));
             }
             if let Some(reason) = out.block {
-                bail!("blocked by user_prompt hook: {reason}");
+                return Err(UserPromptHookBlocked { reason }.into());
             }
             if !out.context.is_empty() {
                 sent.push_str("\n\n[hook context]\n");

@@ -23,19 +23,25 @@
 //!
 //! `--json`:
 //!   * stdout — one JSON object per line, one per `AgentEvent`. Types seen:
-//!     `text`, `reasoning`, `tool_start`, `tool_output`, `tool_end`, `history`,
-//!     `notice`, `steer`, `todo`, `usage`, `done`. A turn ends with exactly one
-//!     `{"type":"done"}` as its final line. `usage` carries `prompt_tokens`,
-//!     `completion_tokens`, `cached_prompt_tokens`, `reasoning_tokens`,
-//!     `cost_usd`, `session_cost_usd`, `cost_partial`.
-//!   * on a turn error — a final `{"type":"error","message":…}` line on stdout,
-//!     AND the process exits non-zero (anyhow's `main` prints `Error: …` to
-//!     stderr).
+//!     `prompt` (the run's first input), `text`, `reasoning`, `tool_start`,
+//!     `tool_output`, `tool_end`, `history`, `notice`, `steer` (later queued
+//!     input), `todo`, `usage`, `done`. A turn ends with exactly one
+//!     `{"type":"done","reason":…}` as its final line (`completed` or
+//!     `max_steps`). `usage` carries `prompt_tokens`, `completion_tokens`,
+//!     `cached_prompt_tokens`, `reasoning_tokens`, `cost_usd`, `session_cost_usd`,
+//!     `cost_partial`.
+//!   * on a failure — a final `{"type":"error","kind":…,"message":…}` line on
+//!     stdout (`kind` is `provider`, `max_cost`, `config` or `other`), AND the
+//!     process exits with its class's code (the binary prints `Error: …` to
+//!     stderr via `print_error`).
 //!
 //! `--quiet`: stdout is the reply text only; the stderr chrome is suppressed.
 //!
-//! Exit codes: `0` success; `1` on a turn/agent error (bubbled out of `main`);
-//! `2` on a config-compat or startup-check failure (before the turn).
+//! Exit codes: `0` success; `1` a `user_prompt` hook blocked the prompt; `2`
+//! clap's argument parsing error (printed by clap, no JSON event); `3`
+//! tool-round limit reached; `4` cost cap reached; `5` provider/model error and
+//! any other failure during the run; `6` config or usage error, including a
+//! cost cap that cannot be enforced because the model is unpriced.
 
 // Its own test binary: it does NOT get the library's `#[cfg(test)]` code, so it
 // links the sandbox ctor itself. Without this the test would run against the
@@ -99,7 +105,30 @@ fn run_hrdr_inner_with_home(
     }
     let fresh = tempfile::tempdir().expect("temp project");
     let cwd = project.unwrap_or_else(|| fresh.path());
+    spawn_hrdr(home, cwd, args, env)
+}
 
+/// As [`run_hrdr_in`], but in a pre-trusted project so tools gated by the
+/// trust store (delegation, shell) run instead of the headless jail.
+fn run_hrdr_trusted(server: &MockServer, args: &[&str], project: &std::path::Path) -> Output {
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    std::fs::create_dir_all(home.path().join("hrdr")).unwrap();
+    std::fs::write(
+        home.path().join("hrdr").join("trusted-dirs"),
+        format!("{}\n", canonical.display()),
+    )
+    .expect("seed trusted-dirs");
+    spawn_hrdr(home.path(), project, args, &[])
+}
+
+fn spawn_hrdr(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrdr"));
     cmd.args(args);
     cmd.current_dir(cwd);
@@ -126,6 +155,18 @@ fn run_hrdr_inner_with_home(
     cmd.output().expect("spawn hrdr")
 }
 
+/// Parse a `--json` run's stdout into its JSON event objects.
+fn json_events(out: &Output) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("line is not JSON: {line:?} ({e})"))
+        })
+        .collect()
+}
+
 #[test]
 fn config_diagnostic_path_style_startup_refusals() {
     let server = MockServer::start(vec![]);
@@ -143,7 +184,7 @@ fn config_diagnostic_path_style_startup_refusals() {
         std::fs::write(&path, &text).unwrap();
         let out = run_hrdr_with_home(&server, home.path(), &["run", "unused"]);
         let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert_eq!(out.status.code(), Some(6), "{stderr}");
         let errors = hrdr_agent::config_file_errors(&path);
         assert_eq!(errors.len(), 1);
         assert!(stderr.contains(&errors[0]), "{stderr}");
@@ -167,7 +208,7 @@ fn config_diagnostic_path_style_startup_refusals() {
         std::fs::write(&path, &text).unwrap();
         let out = run_hrdr_with_home(&server, home.path(), &["run", "unused"]);
         let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(out.status.code(), Some(2), "{stderr}");
+        assert_eq!(out.status.code(), Some(6), "{stderr}");
         let error = hrdr_agent::provider_alias_collision_error(&text, &path).unwrap();
         assert_eq!(stderr.trim_end(), error);
     }
@@ -297,8 +338,9 @@ fn run_json_emits_well_formed_ndjson() {
     let server = MockServer::start(vec![text_turn("streamed reply")]);
     let out = run_hrdr(&server, &["run", "--json", "hi"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
+    assert_eq!(
+        out.status.code(),
+        Some(0),
         "exit {:?}\nstderr: {}",
         out.status.code(),
         String::from_utf8_lossy(&out.stderr)
@@ -320,6 +362,17 @@ fn run_json_emits_well_formed_ndjson() {
             "every event has a string `type`: {ev}"
         );
     }
+
+    // The run's opening input is labelled `prompt`, not `steer`.
+    assert_eq!(
+        events.first(),
+        Some(&serde_json::json!({"type": "prompt", "text": "hi"})),
+        "the first event is the prompt: {events:?}"
+    );
+    assert!(
+        events.iter().all(|e| e["type"] != "steer"),
+        "no later input was queued, so nothing is a steer: {events:?}"
+    );
 
     // The reply text is carried by a `text` event.
     assert!(
@@ -348,11 +401,13 @@ fn run_json_emits_well_formed_ndjson() {
         assert!(usage.get(field).is_some(), "usage missing {field}: {usage}");
     }
 
-    // The turn ends with exactly one `done`, and it is the final line.
+    // The turn ends with exactly one `done`, carrying its reason, and it is the
+    // final line.
+    let done = events.last().expect("a done event");
+    assert_eq!(done["type"], "done", "the last event is `done`: {events:?}");
     assert_eq!(
-        events.last().map(|e| e["type"].clone()),
-        Some(serde_json::json!("done")),
-        "the last event is `done`: {events:?}"
+        done["reason"], "completed",
+        "a finished turn reports why it ended: {done}"
     );
     assert_eq!(
         events.iter().filter(|e| e["type"] == "done").count(),
@@ -361,17 +416,19 @@ fn run_json_emits_well_formed_ndjson() {
     );
 }
 
-/// `--json` on a turn error: a `{"type":"error",…}` line on stdout, non-zero
-/// exit. The mock returns HTTP 400 (a terminal, non-retryable status), so the
-/// turn fails deterministically without burning the retry budget.
+/// `--json` on a provider error: a `{"type":"error","kind":"provider",…}` line
+/// on stdout and the provider exit code. The mock returns HTTP 400 (a terminal,
+/// non-retryable status), so the turn fails deterministically without burning
+/// the retry budget.
 #[test]
 fn run_json_reports_errors_as_a_json_event_and_exits_nonzero() {
     let server = MockServer::start(vec![Chat::Status(400)]);
     let out = run_hrdr(&server, &["run", "--json", "hi"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        !out.status.success(),
-        "a failed turn must exit non-zero; stdout: {stdout}"
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "a provider error exits with the provider code; stdout: {stdout}"
     );
     let err = stdout
         .lines()
@@ -379,6 +436,7 @@ fn run_json_reports_errors_as_a_json_event_and_exits_nonzero() {
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find(|e| e["type"] == "error")
         .unwrap_or_else(|| panic!("an error event must be on stdout, got: {stdout:?}"));
+    assert_eq!(err["kind"], "provider", "the error is classified: {err}");
     assert!(
         err["message"].as_str().is_some_and(|m| !m.is_empty()),
         "the error event carries a message: {err}"
@@ -412,9 +470,10 @@ fn run_reports_a_network_failure_on_stderr_and_exits_nonzero() {
     let out = run_hrdr_env(&server, &["run", "hi"], &[("HRDR_RETRY_ATTEMPTS", "2")]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a network failure must exit non-zero.\nstdout: {stdout}\nstderr: {stderr}"
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "a network failure is a provider error.\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
         !stderr.trim().is_empty(),
@@ -425,8 +484,9 @@ fn run_reports_a_network_failure_on_stderr_and_exits_nonzero() {
 // ── 5. max-cost enforcement ──────────────────────────────────────────────────
 
 /// `--max-cost 0` trips the budget before any model call: the cap-exhausted
-/// check is model-agnostic (`spent 0 ≥ cap 0`), so the run stops with a budget
-/// error and a non-zero exit, and the endpoint is never hit.
+/// check is model-agnostic (`spent 0 ≥ cap 0`), so the run stops with the
+/// cost-cap exit code, the cap message printed once on stderr, and the endpoint
+/// is never hit.
 #[test]
 fn run_max_cost_zero_stops_before_any_model_call() {
     // The queue is a poisoned pill: any request pops a 500, so if the run were
@@ -435,26 +495,382 @@ fn run_max_cost_zero_stops_before_any_model_call() {
     let out = run_hrdr(&server, &["run", "--max-cost", "0", "hi"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !out.status.success(),
-        "a tripped cost budget must exit non-zero.\nstdout: {stdout}\nstderr: {stderr}"
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "a tripped cost budget exits with the cost code.\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("cost budget exhausted").count(),
+        1,
+        "the cap message appears once on stderr: {stderr:?}"
     );
     assert!(
-        stderr.to_lowercase().contains("budget") || stderr.to_lowercase().contains("cost"),
+        !stdout.contains("cost budget exhausted"),
+        "the plain run reports the cap on stderr only: {stdout:?}"
+    );
+    assert!(
+        stderr.contains("est.") && stderr.contains("cap"),
         "stderr names the budget as the reason, got: {stderr:?}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the cap stopped the run before any model call"
     );
 }
 
-/// A negative/invalid `--max-cost` is rejected up front (before any turn).
+/// A negative/invalid `--max-cost` is rejected up front (before any turn),
+/// with the config/usage exit code.
 #[test]
 fn run_rejects_a_negative_max_cost() {
     let server = MockServer::start(vec![text_turn("unused")]);
-    let out = run_hrdr(&server, &["run", "--max-cost", "-1", "hi"]);
-    assert!(
-        !out.status.success(),
+    let out = run_hrdr(&server, &["run", "--max-cost=-1", "hi"]);
+    assert_eq!(
+        out.status.code(),
+        Some(6),
         "a negative cap is a usage error: {:?}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// `--json --max-steps 1` stops after one tool round with `max_steps` on
+/// `done` and the step-limit exit code; the opening input is still `prompt`.
+#[test]
+fn run_json_reports_max_steps_on_done_and_its_own_exit_code() {
+    let project = tempfile::tempdir().expect("temp project");
+    let file = project.path().join("note.txt");
+    std::fs::write(&file, "the-secret-content").unwrap();
+    let args_json = serde_json::to_string(&serde_json::json!({
+        "path": file.to_string_lossy(),
+    }))
+    .unwrap();
+    let server = MockServer::start(vec![
+        Chat::Sse(vec![
+            tool_start_chunk("c1", "call_1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        text_turn("wrapped up"),
+    ]);
+    let out = run_hrdr_in(
+        &server,
+        &["run", "--json", "--max-steps", "1", "read the note"],
+        Some(project.path()),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "exit {:?}\nstdout: {}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = json_events(&out);
+    assert_eq!(
+        events.first(),
+        Some(&serde_json::json!({"type": "prompt", "text": "read the note"})),
+        "the opening input is the prompt: {events:?}"
+    );
+    let done = events.last().expect("a done event");
+    assert_eq!(done["type"], "done", "the last event is `done`: {events:?}");
+    assert_eq!(done["reason"], "max_steps", "the limit is on done: {done}");
+}
+
+/// `--json --max-cost 0` stops before any model call, reports one classified
+/// `error` for the cap (no separate `notice`), and exits with the cost code.
+#[test]
+fn run_json_reports_max_cost_once_with_its_own_exit_code() {
+    let server = MockServer::start(vec![Chat::Status(500)]);
+    let out = run_hrdr(&server, &["run", "--json", "--max-cost", "0", "hi"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "exit {:?}\nstdout: {stdout}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout.matches("cost budget exhausted").count(),
+        1,
+        "the cost-cap message appears once: {stdout:?}"
+    );
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    assert_eq!(errs[0]["kind"], "max_cost", "classified as cost: {errs:?}");
+    assert!(
+        errs[0]["message"].as_str().is_some_and(|m| {
+            m.contains("cost budget exhausted") && m.contains("est.") && m.contains("cap")
+        }),
+        "the message names the budget: {errs:?}"
+    );
+    assert!(
+        events.iter().all(|e| {
+            e["type"] != "notice"
+                || !e["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("cost budget"))
+        }),
+        "no duplicate notice carries the cap: {events:?}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the cap stopped the run before any model call"
+    );
+}
+
+/// A failure before the turn starts still emits the `--json` `error` event —
+/// here an unknown provider — with the config exit code.
+#[test]
+fn run_json_reports_a_pre_run_config_error_and_exits_with_the_config_code() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let out = run_hrdr(
+        &server,
+        &[
+            "--model",
+            "nosuchprovider://some-model",
+            "run",
+            "--json",
+            "hi",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "exit {:?}\nstdout: {stdout}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event on stdout: {events:?}");
+    assert_eq!(errs[0]["kind"], "config", "classified as config: {errs:?}");
+    assert!(
+        errs[0]["message"]
+            .as_str()
+            .is_some_and(|m| { m.contains("unknown provider") && m.contains("nosuchprovider") }),
+        "names the unknown provider: {errs:?}"
+    );
+}
+
+/// A `max_cost` run on an unpriced model refuses at preflight with the config
+/// exit code (not a provider failure): the cap cannot be enforced.
+#[test]
+fn run_json_reports_an_unpriced_cap_refusal_and_exits_with_the_config_code() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let out = run_hrdr(
+        &server,
+        &[
+            "--model",
+            "mock://unpriced-mock-model",
+            "run",
+            "--json",
+            "--max-cost",
+            "1",
+            "hi",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "exit {:?}\nstdout: {stdout}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    assert_eq!(errs[0]["kind"], "config", "classified as config: {errs:?}");
+    assert!(
+        errs[0]["message"]
+            .as_str()
+            .is_some_and(|m| { m.contains("unpriced model") && m.contains("unpriced-mock-model") }),
+        "names the unpriced model: {errs:?}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the unpriced refusal stopped the run before any model call"
+    );
+}
+
+/// A `StartupPlan::Exit` refusal (here the placeholder model on an endpoint
+/// that advertises a model list) exits with the provider code and emits the
+/// classified `--json` error.
+#[test]
+fn run_refuses_a_placeholder_model_at_startup_with_the_provider_code() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let out = run_hrdr(
+        &server,
+        &["--model", "mock://default", "run", "--json", "hi"],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(5),
+        "exit {:?}\nstdout: {stdout}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    assert_eq!(
+        errs[0]["kind"], "provider",
+        "a startup refusal is classified as provider: {errs:?}"
+    );
+    assert!(
+        errs[0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("name one") && m.contains("default")),
+        "names the placeholder refusal: {errs:?}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the startup refusal stopped the run before any model call"
+    );
+}
+
+/// A `user_prompt` hook block is a generic failure (`other`, exit 1), not a
+/// provider error, and the model is never called.
+#[test]
+fn run_json_reports_a_user_prompt_hook_block_as_other_and_exits_one() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config_with(
+        home.path(),
+        &server.base_url(),
+        "[[hooks]]\nevent = \"user_prompt\"\nrun = \"exit 2\"\n",
+    );
+    let out = run_hrdr_with_home(&server, home.path(), &["run", "--json", "hi"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "exit {:?}\nstdout: {stdout}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    assert_eq!(errs[0]["kind"], "other", "classified as other: {errs:?}");
+    assert!(
+        errs[0]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("blocked by user_prompt hook")),
+        "names the hook block: {errs:?}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "a blocked prompt never reaches the model"
+    );
+}
+
+/// A step-limited first turn followed by a completed delivery turn still exits
+/// with the step-limit code: the run's class is "any turn hit the limit", not
+/// the last turn's reason.
+#[test]
+fn run_exits_max_steps_when_an_earlier_turn_hit_the_limit() {
+    let agent_args = serde_json::json!({
+        "agent": "explore",
+        "description": "worker",
+        "prompt": "SUBAGENT_LIMIT_TASK"
+    })
+    .to_string();
+    let turn =
+        |id: &str, reply: &str| vec![text_chunk(id, reply), stop_chunk(id), "[DONE]".to_string()];
+    let server = MockServer::start(vec![
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("kick off a worker")
+                    && !body.contains("Started background task")
+                    && !body.contains("worker done")
+            }),
+            lines: vec![
+                tool_start_chunk("m1", "call_agent", "agent"),
+                tool_args_chunk("m1", &agent_args),
+                tool_calls_stop_chunk("m1"),
+                "[DONE]".to_string(),
+            ],
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("kick off a worker")
+                    && body.contains("Started background task")
+                    && !body.contains("worker done")
+            }),
+            lines: turn("m2", "wrapped up"),
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("SUBAGENT_LIMIT_TASK") && !body.contains("kick off a worker")
+            }),
+            lines: turn("s1", "worker done"),
+        },
+        Chat::When {
+            matches: Box::new(|body: &str| {
+                body.contains("kick off a worker") && body.contains("worker done")
+            }),
+            lines: turn("m3", "report received"),
+        },
+    ]);
+    let project = tempfile::tempdir().expect("temp project");
+    let out = run_hrdr_trusted(
+        &server,
+        &["run", "--json", "--max-steps", "1", "kick off a worker"],
+        project.path(),
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "exit {:?}\nstdout: {stdout}\nstderr: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events = json_events(&out);
+    let dones: Vec<_> = events.iter().filter(|e| e["type"] == "done").collect();
+    assert_eq!(dones.len(), 2, "two turns ran: {events:?}");
+    assert_eq!(
+        dones[0]["reason"], "max_steps",
+        "the first turn hit the limit: {dones:?}"
+    );
+    assert_eq!(
+        dones[1]["reason"], "completed",
+        "the delivery turn finished: {dones:?}"
+    );
+    assert!(
+        stdout.contains("report received"),
+        "the delivery turn ran: {stdout}"
+    );
+}
+
+/// `hrdr run --help` prints the whole exit-code table, every code `run_exit`
+/// defines (0–6), with its meaning and `--json` label.
+#[test]
+fn run_help_lists_every_exit_code() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hrdr"))
+        .args(["run", "--help"])
+        .output()
+        .expect("spawn hrdr");
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for row in [
+        "0 success — done reason `completed`",
+        "1 a `user_prompt` hook blocked the prompt — error kind `other`",
+        "2 argument parsing error, printed by clap; no JSON event",
+        "3 tool-round limit reached (`--max-steps`) — done reason `max_steps`",
+        "4 cost cap reached (`max_cost`) — error kind `max_cost`",
+        "5 provider/model error (model, request, auth) and any other failure during the run — error kind `provider`",
+        "6 config or usage error, including a cost cap that cannot be enforced because the model is unpriced — error kind `config`",
+    ] {
+        assert!(flat.contains(row), "run --help missing {row:?}:\n{help}");
+    }
 }
 
 /// A mistyped `--auto-compact` is warned about, never dropped silently: the

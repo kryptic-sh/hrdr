@@ -649,6 +649,7 @@ impl Agent {
             subagent_limits,
             gate,
             last_prompt_tokens: None,
+            last_turn_end: TurnEndReason::Completed,
             last_request_at: None,
             cache_compacted_at: None,
             cache_ttl_override: None,

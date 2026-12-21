@@ -239,6 +239,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `send_remote_text_as` is removed (`send_remote_text` remains)
   (`crates/hrdr-agent`).
 
+- **`hrdr run` exit codes are now per class, and the opening `--json` input is
+  `prompt`, not `steer`.** A tool-round-limited run (`--max-steps` /
+  `max_steps`) exits `3` instead of `0`; a cost-cap stop exits `4`, a
+  provider/model error and any other failure during the run `5`, and a config or
+  usage error `6` (a `user_prompt` hook block exits `1`; `2` is clap's own
+  argument parsing error). `hrdr run` config refusals moved from `2` to `6`, and
+  startup refusals (`StartupPlan::Exit`) from `2` to `5`; `1` and `2` are
+  otherwise unchanged for other commands. On `--json`, the first input is
+  `{"type":"prompt","text":…}` while later queued input stays `steer`. Scripts
+  branching on the old status `0`, `1`, or `2`, or the `steer` opening event,
+  must update (`apps/hrdr/src/main.rs`).
+
 ### Added
 
 - **New crate `hrdr-transcript`**, published at the workspace version: the
@@ -351,6 +363,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asked and keeps showing its tier. A `-32003` (Quota exceeded) reply fails the
   turn with an error naming the pool, the meter and when it resets, and keeps
   the ACP session open. (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
+- **Classified `hrdr run` outcomes on the exit status and the `--json` stream.**
+  `done` carries `reason` (`completed` or `max_steps`) and every failure —
+  including pre-run config errors, which previously exited with an empty stdout
+  — emits an `error` event with `kind` (`provider`, `config`, `max_cost` or
+  `other`, the last only for a `user_prompt` hook block). The cost-cap message
+  is emitted once (no duplicate notice) and formats both amounts with the status
+  line's `fmt_cost`. A delegated sub-agent's failed run (for example one stopped
+  by the cap) also lands as an `[error]` notice on its live pane entry, matching
+  the main turn. `BudgetCapReached`, `UnpricedBudgetRefusal`,
+  `UserPromptHookBlocked` and `TurnEndReason` give callers typed signals to
+  classify without matching message text. The exit-code table is documented in
+  `docs/sessions.md`, the README and `hrdr run --help` (`apps/hrdr/src/main.rs`,
+  `crates/hrdr-agent`).
 
 ### Changed
 

@@ -29,11 +29,189 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use hrdr_agent::{Agent, AgentConfig, AgentEvent};
+use hrdr_agent::{Agent, AgentConfig, AgentEvent, TurnEndReason};
 
 /// The `hrdr` wordmark: printed above `--help`, and animated in the TUI's
 /// session header (passed to [`hrdr_tui::run`], which embeds no art of its own).
 const LOGO_ART: &str = include_str!("../art.txt");
+
+/// `hrdr run` exit statuses — the one place the codes live. The docs table in
+/// `docs/sessions.md`, the README and `hrdr run --help` all use these classes.
+mod run_exit {
+    /// The run completed normally (`--json`: `done.reason` is `completed`).
+    pub const SUCCESS: u8 = 0;
+    /// Inside `hrdr run`, a `user_prompt` hook blocked the prompt; outside it
+    /// (the TUI, `hrdr models`, the hub, `__peer`, the man page, setup
+    /// failure), any failure.
+    pub const OTHER: u8 = 1;
+    /// clap's own usage error (also the legacy pre-run config/startup refusal
+    /// code for commands other than `hrdr run`).
+    pub const USAGE: u8 = 2;
+    /// The tool-round budget (`--max-steps` / `max_steps`) ran out.
+    pub const MAX_STEPS: u8 = 3;
+    /// The cost cap (`max_cost`) was reached.
+    pub const MAX_COST: u8 = 4;
+    /// A provider/model error (unknown model, request failure, auth) and any
+    /// other failure during the run.
+    pub const PROVIDER: u8 = 5;
+    /// A config or usage error, including a cost cap that cannot be enforced
+    /// because the model is unpriced.
+    pub const CONFIG: u8 = 6;
+
+    /// `(code, meaning, event, label)` rows for the help table.
+    pub const TABLE: &[(u8, &str, &str, &str)] = &[
+        (SUCCESS, "success", "done reason", "completed"),
+        (
+            OTHER,
+            "a `user_prompt` hook blocked the prompt",
+            "error kind",
+            "other",
+        ),
+        (
+            USAGE,
+            "argument parsing error, printed by clap; no JSON event",
+            "",
+            "",
+        ),
+        (
+            MAX_STEPS,
+            "tool-round limit reached (`--max-steps`)",
+            "done reason",
+            "max_steps",
+        ),
+        (
+            MAX_COST,
+            "cost cap reached (`max_cost`)",
+            "error kind",
+            "max_cost",
+        ),
+        (
+            PROVIDER,
+            "provider/model error (model, request, auth) and any other failure during the run",
+            "error kind",
+            "provider",
+        ),
+        (
+            CONFIG,
+            "config or usage error, including a cost cap that cannot be enforced because the model is unpriced",
+            "error kind",
+            "config",
+        ),
+    ];
+}
+
+/// `hrdr run --help`'s exit-code table, generated from [`run_exit::TABLE`].
+fn run_exit_help() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("Exit codes:\n");
+    for (code, meaning, event, label) in run_exit::TABLE {
+        if event.is_empty() {
+            let _ = writeln!(out, "  {code}  {meaning}");
+        } else {
+            let _ = writeln!(out, "  {code}  {meaning} — {event} `{label}`");
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// The class of a `hrdr run` ending, shared by the exit status, the `--json`
+/// event label and the documented table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunExitClass {
+    Completed,
+    MaxSteps,
+    MaxCost,
+    Provider,
+    Config,
+    Other,
+}
+
+impl RunExitClass {
+    fn code(self) -> u8 {
+        match self {
+            Self::Completed => run_exit::SUCCESS,
+            Self::MaxSteps => run_exit::MAX_STEPS,
+            Self::MaxCost => run_exit::MAX_COST,
+            Self::Provider => run_exit::PROVIDER,
+            Self::Config => run_exit::CONFIG,
+            Self::Other => run_exit::OTHER,
+        }
+    }
+
+    /// The stable label in `done.reason` / `error.kind`.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::MaxSteps => "max_steps",
+            Self::MaxCost => "max_cost",
+            Self::Provider => "provider",
+            Self::Config => "config",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Print an error on stderr the way `main`'s `Result` used to, so scripts and
+/// tests see the same diagnostic.
+fn print_error(error: &(impl std::fmt::Debug + ?Sized)) {
+    eprintln!("Error: {error:?}");
+}
+
+/// Emit the `--json` `error` event for a failed headless run.
+fn emit_run_json_error(class: RunExitClass, message: &str) {
+    println!(
+        "{}",
+        serde_json::json!({"type": "error", "kind": class.label(), "message": message})
+    );
+    let _ = std::io::stdout().flush();
+}
+
+/// Emit the `--json` `done` event carrying why the turn ended.
+fn emit_done_json(reason: TurnEndReason) {
+    println!(
+        "{}",
+        serde_json::json!({"type": "done", "reason": reason.as_str()})
+    );
+    let _ = std::io::stdout().flush();
+}
+
+/// Account for one `agent.run` in `run_headless`: remember a step-limited end
+/// and emit the `done` event the turn's `TurnDone` deferred.
+fn note_headless_turn_end(
+    agent: &Agent,
+    json: bool,
+    saw_turn_done: &std::cell::Cell<bool>,
+    hit_max_steps: &mut bool,
+) {
+    if agent.last_turn_end() == TurnEndReason::MaxSteps {
+        *hit_max_steps = true;
+    }
+    if json && saw_turn_done.get() {
+        emit_done_json(agent.last_turn_end());
+        saw_turn_done.set(false);
+    }
+}
+
+/// A failed headless run: its class plus the error to print on stderr.
+struct HeadlessFailure {
+    class: RunExitClass,
+    error: anyhow::Error,
+}
+
+/// Finish a failure while setting up the command: the config/usage class for
+/// `hrdr run` (with the `--json` `error` event), preserving the old exit code
+/// for the other commands.
+fn setup_failure(error: anyhow::Error, is_run: bool, run_json: bool) -> u8 {
+    if run_json {
+        emit_run_json_error(RunExitClass::Config, &format!("{error:#}"));
+    }
+    print_error(&error);
+    if is_run {
+        run_exit::CONFIG
+    } else {
+        run_exit::OTHER
+    }
+}
 
 /// Whether a headless run colours its stderr chrome.
 ///
@@ -538,6 +716,7 @@ impl CompletionShell {
 #[derive(Subcommand)]
 enum Command {
     /// Run a single task to completion headlessly, streaming output to stdout.
+    #[command(after_help = run_exit_help())]
     Run {
         /// Emit newline-delimited JSON events on stdout (for scripting/CI).
         #[arg(long)]
@@ -925,17 +1104,26 @@ fn run_sandbox_exec_wrapper() -> Option<Result<i32>> {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     // Before anything else, including the tracing subscriber and clap: this
     // process may be a confinement wrapper rather than an hrdr session.
     #[cfg(windows)]
     if let Some(result) = run_sandbox_exec_wrapper() {
         // Exit here, with the child's own code: the wrapper must not fall through
-        // into a session.
-        std::process::exit(result?);
+        // into a session. `process::exit` keeps the full-width Windows code.
+        std::process::exit(result.unwrap_or_else(|error| {
+            print_error(&error);
+            i32::from(run_exit::OTHER)
+        }));
     }
 
+    std::process::ExitCode::from(run_main().await)
+}
+
+async fn run_main() -> u8 {
     let cli = Cli::parse();
+    let is_run = matches!(&cli.command, Some(Command::Run { .. }));
+    let run_json = matches!(&cli.command, Some(Command::Run { json: true, .. }));
 
     // Diagnostics: the TUI owns the alternate screen, so its subscriber writes
     // to a rotated state-directory file (and the ring `/errors` reads) instead
@@ -950,38 +1138,60 @@ async fn main() -> Result<()> {
         println!("commit: {}", env!("HRDR_BUILD_COMMIT"));
         println!("target: {}", env!("HRDR_BUILD_TARGET"));
         println!("source: {}", env!("HRDR_BUILD_SOURCE_STATE"));
-        return Ok(());
+        return 0;
     }
 
     // Packaging helpers (hidden): emit completions / man page and exit.
     if let Some(shell) = cli.completions {
         use clap::CommandFactory;
         shell.generate(&mut Cli::command());
-        return Ok(());
+        return 0;
     }
     if cli.man {
         use clap::CommandFactory;
-        clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout())?;
-        return Ok(());
+        if let Err(error) = clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout()) {
+            print_error(&error);
+            return run_exit::OTHER;
+        }
+        return 0;
     }
 
     // Central remote-control hub (`hrdr hub`) and cross-harness peer messaging
     // subcommands (`hrdr __peer ...`) run without LLM provider setup.
     if let Some(Command::Hub(args)) = cli.command {
-        return hub_cli::run(args).await;
+        return match hub_cli::run(args).await {
+            Ok(()) => 0,
+            Err(error) => {
+                print_error(&error);
+                run_exit::OTHER
+            }
+        };
     }
     if let Some(Command::Peer(args)) = cli.command {
-        return peer_cli::run(args).await;
+        return match peer_cli::run(args).await {
+            Ok(()) => 0,
+            Err(error) => {
+                print_error(&error);
+                run_exit::OTHER
+            }
+        };
     }
 
     // A config still written in the old two-key form (`provider = …` beside
     // `model = …`) is refused outright: the pair could always disagree, and picking
     // one of a contradictory pair on the user's behalf is the whole class of bug
     // this design removes. Sessions migrate silently; config does not.
-    if let Err(e) = hrdr_agent::check_config_compat() {
-        eprintln!("{e}");
-        drop(_log_guard);
-        std::process::exit(2);
+    if let Err(error) = hrdr_agent::check_config_compat() {
+        if run_json {
+            emit_run_json_error(RunExitClass::Config, &format!("{error:#}"));
+        }
+        eprintln!("{error}");
+        return if is_run {
+            run_exit::CONFIG
+        } else {
+            // Non-`run` refusals keep clap's usage code (2), as before.
+            run_exit::USAGE
+        };
     }
 
     // Precedence: CLI flag > env var > config file > built-in default. Display
@@ -996,9 +1206,16 @@ async fn main() -> Result<()> {
     // value the user wrote. Env-var and UI-enum problems are warnings — carried
     // to `config_warnings` below and surfaced without stopping.
     if let Some(msg) = config_diags.error_message() {
+        if run_json {
+            emit_run_json_error(RunExitClass::Config, &msg);
+        }
         eprintln!("{msg}");
-        drop(_log_guard);
-        std::process::exit(2);
+        return if is_run {
+            run_exit::CONFIG
+        } else {
+            // Non-`run` refusals keep clap's usage code (2), as before.
+            run_exit::USAGE
+        };
     }
     let mut config_warnings: Vec<String> = config_diags
         .warnings
@@ -1025,14 +1242,21 @@ async fn main() -> Result<()> {
     // launch fallback, and the ONLY place startup consults that interactive store.
     // A delegation never does: it must resolve the same on every machine and in CI.
     let store = hrdr_agent::load_last_models();
-    let cli_spec = cli
+    let cli_spec = match cli
         .model
         .as_deref()
         .map(str::parse::<hrdr_agent::ModelSpec>)
         .transpose()
-        .map_err(|e| {
-            anyhow::anyhow!("--model {}: {e}", cli.model.as_deref().unwrap_or_default())
-        })?;
+    {
+        Ok(spec) => spec,
+        Err(error) => {
+            let error = anyhow::anyhow!(
+                "--model {}: {error}",
+                cli.model.as_deref().unwrap_or_default()
+            );
+            return setup_failure(error, is_run, run_json);
+        }
+    };
     let named_specs = hrdr_agent::named_model_specs();
     let specs: Vec<hrdr_agent::ModelSpec> =
         named_specs.iter().chain(cli_spec.iter()).cloned().collect();
@@ -1041,7 +1265,10 @@ async fn main() -> Result<()> {
     // saved model. An explicit CLI `--model` still outranks startup auto-resume
     // (passed into `hrdr_tui::run` as `explicit_model`), while manual `/resume`
     // always adopts the selected session's model.
-    let identity = settle_identity(&store, &specs, &config)?;
+    let identity = match settle_identity(&store, &specs, &config) {
+        Ok(identity) => identity,
+        Err(error) => return setup_failure(error, is_run, run_json),
+    };
 
     // The endpoint the identity's provider resolves to — its key, headers and
     // api-version with it. **The endpoint is a property of the provider**: it comes
@@ -1051,12 +1278,13 @@ async fn main() -> Result<()> {
     // makes it impossible for a provider's API key to be sent to an endpoint that is
     // not its own. A server of your own is a provider you define.
     let name = identity.provider().as_str().to_string();
-    let p = config.resolve_provider(&name).ok_or_else(|| {
-        anyhow::anyhow!(
+    let Some(p) = config.resolve_provider(&name) else {
+        let error = anyhow::anyhow!(
             "unknown provider '{name}' (built-ins: {}; or define [providers.{name}] in config)",
             hrdr_agent::BUILTIN_PROVIDERS.join(", ")
-        )
-    })?;
+        );
+        return setup_failure(error, is_run, run_json);
+    };
     config.base_url = p.base_url.clone();
     // Key precedence: inline > key_env var > credential saved by `/login`.
     // Unified readiness folds in trusted ChatGPT OAuth: a built-in ChatGPT login
@@ -1102,10 +1330,13 @@ async fn main() -> Result<()> {
         launch_overrides.agent.effort = config.effort.clone();
     }
     if let Some(m) = cli.subagent_model {
-        config.subagent_model = Some(
-            m.parse()
-                .map_err(|e| anyhow::anyhow!("--subagent-model {m}: {e}"))?,
-        );
+        match m.parse() {
+            Ok(spec) => config.subagent_model = Some(spec),
+            Err(error) => {
+                let error = anyhow::anyhow!("--subagent-model {m}: {error}");
+                return setup_failure(error, is_run, run_json);
+            }
+        }
     }
     if let Some(d) = cli.memory_dir {
         config.memory_dir = Some(d);
@@ -1118,16 +1349,24 @@ async fn main() -> Result<()> {
     // `--model` does: a deliberate choice, never recovered from.
     let mut agent_pins_model = false;
     if let Some(name) = cli.agent.as_deref() {
-        let profiles = hrdr_agent::resolve_agent_profiles(&config)?;
-        let profile = profiles
+        let profiles = match hrdr_agent::resolve_agent_profiles(&config) {
+            Ok(profiles) => profiles,
+            Err(error) => return setup_failure(error, is_run, run_json),
+        };
+        let Some(profile) = profiles
             .iter()
             .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
-            .ok_or_else(|| {
-                let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
-                anyhow::anyhow!("unknown --agent '{name}' (available: {})", names.join(", "))
-            })?;
+        else {
+            let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+            let error =
+                anyhow::anyhow!("unknown --agent '{name}' (available: {})", names.join(", "));
+            return setup_failure(error, is_run, run_json);
+        };
         agent_pins_model = profile.model.is_some();
-        config = hrdr_agent::config_for_agent_profile(&config, profile)?;
+        config = match hrdr_agent::config_for_agent_profile(&config, profile) {
+            Ok(config) => config,
+            Err(error) => return setup_failure(error, is_run, run_json),
+        };
     }
     if let Some(b) = cli.auto_compact.as_deref() {
         match hrdr_agent::parse_toggle_or_num(b) {
@@ -1250,10 +1489,17 @@ async fn main() -> Result<()> {
                 eprintln!("hrdr: {notice}");
                 config.model = reference;
             }
-            StartupPlan::Exit(e) => {
-                eprintln!("hrdr: {e:#}");
-                drop(_log_guard);
-                std::process::exit(2);
+            StartupPlan::Exit(error) => {
+                if run_json {
+                    emit_run_json_error(RunExitClass::Provider, &format!("{error:#}"));
+                }
+                eprintln!("hrdr: {error:#}");
+                return if is_run {
+                    run_exit::PROVIDER
+                } else {
+                    // Non-`run` refusals keep clap's usage code (2), as before.
+                    run_exit::USAGE
+                };
             }
         }
     }
@@ -1315,7 +1561,7 @@ async fn main() -> Result<()> {
             config.sandbox = hrdr_tools::SandboxMode::Jail;
             config.read_only = true;
         }
-        TrustGate::Stop => return Ok(()),
+        TrustGate::Stop => return 0,
     }
 
     match cli.command {
@@ -1330,7 +1576,12 @@ async fn main() -> Result<()> {
             if let Some(cost) = max_cost
                 && (!cost.is_finite() || cost < 0.0)
             {
-                anyhow::bail!("--max-cost must be a finite, non-negative number");
+                let error = anyhow::anyhow!("--max-cost must be a finite, non-negative number");
+                if run_json {
+                    emit_run_json_error(RunExitClass::Config, &error.to_string());
+                }
+                print_error(&error);
+                return run_exit::CONFIG;
             }
             if let Some(n) = max_steps {
                 config.max_steps = n;
@@ -1343,9 +1594,21 @@ async fn main() -> Result<()> {
             if allow_unpriced {
                 config.allow_unpriced = true;
             }
-            run_headless(config, prompt.join(" "), json, quiet).await
+            match run_headless(config, prompt.join(" "), json, quiet).await {
+                Ok(class) => class.code(),
+                Err(failure) => {
+                    print_error(&failure.error);
+                    failure.class.code()
+                }
+            }
         }
-        Some(Command::Models) => list_models(config).await,
+        Some(Command::Models) => match list_models(config).await {
+            Ok(()) => 0,
+            Err(error) => {
+                print_error(&error);
+                run_exit::OTHER
+            }
+        },
         Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
             unreachable!("handled before provider setup")
         }
@@ -1355,7 +1618,7 @@ async fn main() -> Result<()> {
         None => {
             let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
             let explicit_model = cli.model.is_some();
-            hrdr_tui::run(
+            match hrdr_tui::run(
                 config,
                 ui,
                 LOGO_ART,
@@ -1365,6 +1628,13 @@ async fn main() -> Result<()> {
                 explicit_model,
             )
             .await
+            {
+                Ok(()) => 0,
+                Err(error) => {
+                    print_error(&error);
+                    run_exit::OTHER
+                }
+            }
         }
     }
 }
@@ -1466,8 +1736,15 @@ fn ask_to_trust(
 
 /// Headless single-turn run. Default: reply text on stdout, tool/usage chrome
 /// on stderr. `--json`: newline-delimited JSON events on stdout (scripting).
-/// `--quiet`: text only. Exit code 0 on a completed turn, 1 on error.
-async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bool) -> Result<()> {
+/// `--quiet`: text only. Returns the exit class on success (`MaxSteps` if any
+/// turn hit the limit, even if a later delivery turn completed); a failure has
+/// already emitted its `--json` `error` event.
+async fn run_headless(
+    config: AgentConfig,
+    prompt: String,
+    json: bool,
+    quiet: bool,
+) -> std::result::Result<RunExitClass, HeadlessFailure> {
     // The endpoint's advertised context window (drives the auto-compaction
     // threshold) is probed here, before the turn — but ONLY when the catalog
     // couldn't answer, and `context_window_for` is a network-free cache read.
@@ -1514,7 +1791,10 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     config.child_transcript_dir = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
         subagent_dir,
     ))));
-    let mut agent = Agent::new(config)?;
+    let mut agent = match Agent::new(config) {
+        Ok(agent) => agent,
+        Err(error) => return Err(headless_failure(json, RunExitClass::Config, error)),
+    };
     // Prepare the outgoing prompt: expand `@file` mentions and route any
     // `@agent` mention to the matching sub-agent (parity with the TUI), and
     // expand `todo#N` / `task#N` references against this agent's own list.
@@ -1561,10 +1841,11 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     if mailbox.send(hrdr_agent::Envelope::user(outgoing.into_steer(display)))
         != hrdr_agent::messaging::SendStatus::Accepted
     {
-        anyhow::bail!(
+        let error = anyhow::anyhow!(
             "the prompt is too large for the agent's message queue ({} bytes of queued text)",
             hrdr_agent::seam::MAX_INBOX_BYTES
         );
+        return Err(headless_failure(json, RunExitClass::Config, error));
     }
     let messaging = headless_messaging::HeadlessMessaging::start(
         session_messaging,
@@ -1600,6 +1881,11 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     ));
     let event_notices = std::sync::Arc::clone(&main_notices);
     let recorder = registry.clone();
+    // The first queued input is this run's prompt; later queued input is a
+    // steer. `TurnDone` is emitted after `agent.run` returns so it can carry
+    // the turn's end reason.
+    let mut first_input = true;
+    let saw_turn_done = std::cell::Cell::new(false);
     let mut on_event = |ev| {
         if matches!(ev, AgentEvent::PeerDelivered { .. }) {
             // An accepted message's `PeerRelayed` notice is recorded before the
@@ -1609,9 +1895,16 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
             recorder.record(hrdr_agent::MAIN_KEY, &ev);
         }
         if json {
-            if let Some(line) = event_json(&ev) {
+            if matches!(&ev, AgentEvent::TurnDone) {
+                saw_turn_done.set(true);
+                return;
+            }
+            if let Some(line) = event_json(&ev, first_input) {
                 println!("{line}");
                 let _ = std::io::stdout().flush();
+            }
+            if matches!(&ev, AgentEvent::Steered(_)) {
+                first_input = false;
             }
             return;
         }
@@ -1690,7 +1983,9 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
     // the command ends once that bounded queue drains. Cross-session admission
     // closes after the prompt's turn; same-session sub-agent ingress keeps the
     // main mailbox (and `main_wake`) live while a background sub-agent runs.
+    let mut hit_max_steps = false;
     let mut result = agent.run(mailbox.clone(), &mut on_event).await;
+    note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
     let mut messaging_closed = false;
     loop {
         drain_headless_notices(&main_notices, json, quiet);
@@ -1717,6 +2012,7 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
             break;
         }
         result = agent.run(mailbox.clone(), &mut on_event).await;
+        note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
     }
     drain_headless_notices(&main_notices, json, quiet);
     if let Some(messaging) = messaging {
@@ -1737,16 +2033,48 @@ async fn run_headless(config: AgentConfig, prompt: String, json: bool, quiet: bo
             chrome_line(crossterm::style::Color::DarkGrey, &format!("[{note}]"), "");
         }
     }
-    if let Err(e) = result {
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({"type": "error", "message": e.to_string()})
-            );
-        }
-        return Err(e);
+    if let Err(error) = result {
+        let class = classify_run_error(&error);
+        return Err(headless_failure(json, class, error));
     }
-    Ok(())
+    Ok(if hit_max_steps {
+        RunExitClass::MaxSteps
+    } else {
+        RunExitClass::Completed
+    })
+}
+
+/// Report a headless failure: emit the `--json` `error` event when requested
+/// and carry the class for the exit status.
+fn headless_failure(json: bool, class: RunExitClass, error: anyhow::Error) -> HeadlessFailure {
+    if json {
+        emit_run_json_error(class, &format!("{error:#}"));
+    }
+    HeadlessFailure { class, error }
+}
+
+/// Classify a failed turn from its typed signals, never from message text.
+/// A `user_prompt` hook block is `Other`; anything that is not one of the typed
+/// signals is a provider/model failure (covering every unclassified run error).
+fn classify_run_error(error: &anyhow::Error) -> RunExitClass {
+    if error
+        .downcast_ref::<hrdr_agent::BudgetCapReached>()
+        .is_some()
+    {
+        RunExitClass::MaxCost
+    } else if error
+        .downcast_ref::<hrdr_agent::UnpricedBudgetRefusal>()
+        .is_some()
+    {
+        RunExitClass::Config
+    } else if error
+        .downcast_ref::<hrdr_agent::UserPromptHookBlocked>()
+        .is_some()
+    {
+        RunExitClass::Other
+    } else {
+        RunExitClass::Provider
+    }
 }
 
 fn drain_headless_notices(
@@ -1771,7 +2099,7 @@ fn emit_headless_main_notices(notices: Vec<AgentEvent>, json: bool, quiet: bool)
             continue;
         }
         if json {
-            if let Some(line) = event_json(&event) {
+            if let Some(line) = event_json(&event, false) {
                 println!("{line}");
                 let _ = std::io::stdout().flush();
             }
@@ -1796,28 +2124,42 @@ fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
         fingerprint: None,
         harness: None,
     };
-    let encoded = event_json(&AgentEvent::PeerDelivered {
-        sender: sender.clone(),
-        text: "framed peer text".into(),
-    })
+    let encoded = event_json(
+        &AgentEvent::PeerDelivered {
+            sender: sender.clone(),
+            text: "framed peer text".into(),
+        },
+        false,
+    )
     .expect("a peer message is on the stream");
     assert!(!encoded.contains(['\n', '\u{1b}']));
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(value["type"], "peer");
     assert_eq!(value["sender"], serde_json::to_value(sender).unwrap());
     assert_eq!(value["text"], "framed peer text");
-    let human: serde_json::Value =
-        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into())).unwrap()).unwrap();
-    assert_eq!(human, serde_json::json!({"type": "steer", "text": "human"}));
+    let prompt: serde_json::Value =
+        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into()), true).unwrap())
+            .unwrap();
+    assert_eq!(
+        prompt,
+        serde_json::json!({"type": "prompt", "text": "human"})
+    );
+    let steer: serde_json::Value =
+        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into()), false).unwrap())
+            .unwrap();
+    assert_eq!(steer, serde_json::json!({"type": "steer", "text": "human"}));
 }
 
 #[test]
 fn peer_relayed_event_json_preserves_from_to_and_text() {
-    let encoded = event_json(&AgentEvent::PeerRelayed {
-        from: "task#1".into(),
-        to: "task#2".into(),
-        text: "found it".into(),
-    })
+    let encoded = event_json(
+        &AgentEvent::PeerRelayed {
+            from: "task#1".into(),
+            to: "task#2".into(),
+            text: "found it".into(),
+        },
+        false,
+    )
     .expect("a relayed peer message is on the stream");
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(
@@ -1832,8 +2174,11 @@ fn peer_relayed_event_json_preserves_from_to_and_text() {
 }
 
 /// One [`AgentEvent`] as a single-line JSON object (`hrdr run --json`), or
-/// `None` for an event the stream does not carry.
-fn event_json(ev: &AgentEvent) -> Option<String> {
+/// `None` for an event the stream does not carry. `first_input` labels a
+/// [`AgentEvent::Steered`] as `prompt` for the run's opening input and `steer`
+/// for later queued input. [`AgentEvent::TurnDone`] is emitted by
+/// [`emit_done_json`] so it can carry the turn's end reason.
+fn event_json(ev: &AgentEvent, first_input: bool) -> Option<String> {
     use serde_json::json;
     let v = match ev {
         AgentEvent::Text(t) => json!({"type": "text", "text": t}),
@@ -1854,7 +2199,10 @@ fn event_json(ev: &AgentEvent) -> Option<String> {
         }
         AgentEvent::History(msgs) => json!({"type": "history", "messages": msgs.len()}),
         AgentEvent::Notice(text) => json!({"type": "notice", "text": text}),
-        AgentEvent::Steered(text) => json!({"type": "steer", "text": text}),
+        AgentEvent::Steered(text) => {
+            let kind = if first_input { "prompt" } else { "steer" };
+            json!({"type": kind, "text": text})
+        }
         AgentEvent::PeerDelivered { sender, text } => {
             json!({"type": "peer", "sender": sender, "text": text})
         }
@@ -1889,7 +2237,7 @@ fn event_json(ev: &AgentEvent) -> Option<String> {
                 "cost_partial": cost_partial,
             })
         }
-        AgentEvent::TurnDone => json!({"type": "done"}),
+        AgentEvent::TurnDone => return None,
         // The provider's quota report is the status line's business, as on
         // `Usage` above.
         AgentEvent::Quota(_) => return None,
@@ -2761,5 +3109,29 @@ mod retention_cli_tests {
             super::startup_checks(&cfg, false).await.is_ok(),
             "startup_checks passes for ACP provider without API key or HTTP probe"
         );
+    }
+}
+
+#[cfg(test)]
+mod run_exit_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// `hrdr run --help` renders every row of `run_exit::TABLE`, so the help
+    /// table and the exit-code constants cannot drift apart.
+    #[test]
+    fn run_help_table_matches_run_exit_table() {
+        let mut command = Cli::command();
+        let run = command.find_subcommand_mut("run").expect("run subcommand");
+        let help = run.render_long_help().to_string();
+        assert!(help.contains("Exit codes:"), "{help}");
+        for (code, meaning, event, label) in run_exit::TABLE {
+            let row = if event.is_empty() {
+                format!("  {code}  {meaning}")
+            } else {
+                format!("  {code}  {meaning} — {event} `{label}`")
+            };
+            assert!(help.contains(&row), "help missing {row:?}:\n{help}");
+        }
     }
 }

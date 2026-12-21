@@ -3,6 +3,24 @@
 
 use crate::{Agent, AgentEvent};
 
+/// A `user_prompt` hook blocked the turn before it started.
+///
+/// Typed so a frontend can classify it as a generic failure rather than a
+/// provider error, without matching the message text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserPromptHookBlocked {
+    /// The hook's reason (exit-2 output, timeout, spawn failure, or crash).
+    pub reason: String,
+}
+
+impl std::fmt::Display for UserPromptHookBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "blocked by user_prompt hook: {}", self.reason)
+    }
+}
+
+impl std::error::Error for UserPromptHookBlocked {}
+
 impl Agent {
     /// Whether any lifecycle hook is registered for `event` — the cheap check
     /// that keeps the hookless common path free of payload building.
