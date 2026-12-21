@@ -230,8 +230,8 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
 
 **Attach reads still run on the UI thread.** The `@file` reads are bounded (~100
 KB per file) and one-shot at submit, while the change would convert the whole
-input path (`on_key` → `submit_input` → `spawn_turn`/`send_to_subagent`) to
-async — a disproportionate ripple for a stall that is imperceptible next to the
+input path (`on_key` → `submit_input` → `send_main`/`send_to_subagent`) to async
+— a disproportionate ripple for a stall that is imperceptible next to the
 per-round save that the threading work removed. If the submit-time stall ever
 shows up, the reads in `crates/hrdr-app/src/util.rs`
 (`read_attach_file`/`read_attach_dir`/`discover_commands`) are the site.

@@ -2316,20 +2316,7 @@ impl App {
             self.run_deferred_startup_work();
             return Ok(Action::None);
         }
-        let result = if self.running() || self.compacting() {
-            // Busy. The message is never injected mid-stream: it waits on the
-            // agent's own queue, and `Agent::run` picks it up before its next
-            // request — which only happens after a round's tool results, so the
-            // model reads them together. If the model ends the turn instead,
-            // nothing drains it and `Done` re-sends it as a turn of its own.
-            // (While compacting, nothing is in `run()` to drain it at all.)
-            let (steer, inlined) = self.prepare_main_steer(&input, !from_hub);
-            self.queue_main_ex(steer, &inlined, !from_hub)
-        } else {
-            self.spawn_turn_ex(input, !from_hub)
-        };
-        self.run_deferred_startup_work();
-        result?;
+        self.send_main_ex(&input, !from_hub)?;
         Ok(Action::None)
     }
 
@@ -2576,8 +2563,9 @@ impl App {
     }
 
     /// The message `input` becomes on the wire, carrying both what its own
-    /// `@mentions` attached and whatever the composer was holding, alongside
-    /// the paths whose whole content was inlined by `@file` expansion.
+    /// `@mentions` attached and, when `take_pending_attachments` is set, whatever
+    /// the composer was holding, alongside the paths whose whole content was
+    /// inlined by `@file` expansion. Remote hub input leaves the composer alone.
     ///
     /// Taking the pending attachments is what hands them over: they belong to the
     /// message from here on, so a second Enter does not send the same image
@@ -2586,16 +2574,10 @@ impl App {
     /// what the other carries.
     ///
     /// Nothing is noted in the transcript and no file is marked read here: both
-    /// belong to delivery ([`Self::queue_main`]), so a message the mailbox
+    /// belong to delivery ([`Self::queue_main_ex`]), so a message the mailbox
     /// refuses can go back whole instead of leaving a row claiming an image the
     /// model never received or disarming the read-before-edit guard for a file
     /// the model never saw.
-    fn steer_for_main(&mut self, input: String) -> (hrdr_agent::Steer, Vec<std::path::PathBuf>) {
-        self.prepare_main_steer(&input, true)
-    }
-
-    /// Build the message `input` becomes for the main agent, optionally taking
-    /// the composer's pending attachments. Remote hub input leaves them alone.
     fn prepare_main_steer(
         &mut self,
         input: &str,
@@ -4596,37 +4578,42 @@ impl App {
         std::mem::take(&mut self.repaint)
     }
 
-    fn spawn_turn(&mut self, input: String) {
-        let _ = self.spawn_turn_ex(input, true);
+    fn send_main(&mut self, input: &str) {
+        let _ = self.send_main_ex(input, true);
     }
 
-    fn spawn_turn_ex(
-        &mut self,
-        input: String,
-        take_pending_attachments: bool,
-    ) -> Result<(), String> {
+    /// Send `input` to the session's agent through its input queue, which says
+    /// what happens next ([`hrdr_agent::InputQueue::submit`]): an idle agent
+    /// gets a turn now, and a busy one reads the message before its next
+    /// request. When the turn or compaction ends without one, the `Done`,
+    /// `Compacted` and `CacheExpiryCompacted` handlers relaunch for it.
+    fn send_main_ex(&mut self, input: &str, take_pending_attachments: bool) -> Result<(), String> {
         self.cancel_pending_auto_resume();
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
-        let (steer, inlined) = self.prepare_main_steer(&input, take_pending_attachments);
-        // Queue the opener first. The mailbox is bounded, and a refusal must leave
-        // nothing behind: reserving the id first would mint a session, mark a turn
-        // in progress and seed its mirror with a message the agent never gets.
+        let (steer, inlined) = self.prepare_main_steer(input, take_pending_attachments);
+        // Queue the message first. The mailbox is bounded, and a refusal must
+        // leave nothing behind: reserving the id first would mint a session, mark
+        // a turn in progress and seed its mirror with a message the agent never
+        // gets.
         let sent = steer.sent.clone();
-        if let Err(err) = self.queue_main_ex(steer, &inlined, take_pending_attachments) {
-            self.run_deferred_startup_work();
-            return Err(err);
+        let admitted = self.queue_main_ex(steer, &inlined, take_pending_attachments);
+        let start = admitted == Ok(hrdr_agent::Admitted::StartTurn);
+        if start {
+            // Reserve the session id from what the user actually sent (seeds the
+            // saved mirror so a first save is named), then launch the turn over
+            // the opener now queued on the agent's own mailbox. `run` drains it,
+            // emits `Steered`, and the frontend folds that into the user entry;
+            // nothing is pushed into the transcript here. `launch_turn` is the
+            // reservation's only consumer and it runs after both of the steps
+            // above.
+            self.reserve_session_id_with_turn(&sent, true);
         }
-        // Reserve the session id from what the user actually sent (seeds the saved
-        // mirror so a first save is named), then launch the turn over the opener
-        // now queued on the agent's own mailbox. `run` drains it, emits `Steered`,
-        // and the frontend folds that into the user entry; nothing is pushed into
-        // the transcript here. `launch_turn` is the reservation's only consumer and
-        // it runs after both of the steps above.
-        self.reserve_session_id_with_turn(&sent, true);
         self.run_deferred_startup_work();
-        self.launch_turn();
-        Ok(())
+        if start {
+            self.launch_turn();
+        }
+        admitted.map(|_| ())
     }
 
     /// Queue a message for the session's agent, or put it back where it was
@@ -4641,66 +4628,53 @@ impl App {
     ///
     /// Remote hub commands pass `restore_on_refusal = false`: a failure must not
     /// overwrite the local composer or its pending attachments.
-    fn queue_main(&mut self, steer: hrdr_agent::Steer, inlined: &[std::path::PathBuf]) -> bool {
-        self.queue_main_ex(steer, inlined, true).is_ok()
-    }
-
     fn queue_main_ex(
         &mut self,
         steer: hrdr_agent::Steer,
         inlined: &[std::path::PathBuf],
         restore_on_refusal: bool,
-    ) -> Result<(), String> {
+    ) -> Result<hrdr_agent::Admitted, String> {
         let display = steer.display.clone();
         let attachments = steer.attachments.clone();
-        let envelope = hrdr_agent::Envelope::user(steer);
-        // An envelope over the whole byte budget is refused on an empty queue too,
-        // so calling it a full queue would promise a retry that cannot work.
-        if envelope.len_bytes() > hrdr_agent::seam::MAX_INBOX_BYTES {
-            let bytes = envelope.len_bytes();
-            let msg = format!(
+        let refused = match self
+            .registry
+            .input_queue(hrdr_agent::MAIN_KEY)
+            .submit(steer)
+        {
+            Ok(admitted) => {
+                self.note_attachments(&attachments);
+                hrdr_app::mark_inlined_files_read(&self.agent, inlined);
+                return Ok(admitted);
+            }
+            Err(refused) => refused,
+        };
+        let not_queued = |why: &str| {
+            if restore_on_refusal {
+                format!("{why} — that message was not queued and is back in the input box")
+            } else {
+                format!("{why} — that message was not queued")
+            }
+        };
+        let msg = match refused {
+            // Refused on an empty queue too, so calling it a full queue would
+            // promise a retry that cannot work.
+            hrdr_agent::InputRefused::TooLarge { bytes } => format!(
                 "that message costs {bytes} against the agent's {}-byte queue budget — \
                  shorten it or split it into several messages",
                 hrdr_agent::seam::MAX_INBOX_BYTES
-            );
-            if restore_on_refusal {
-                self.restore_composer(&display, attachments);
-                self.system(msg.clone());
-            }
-            return Err(msg);
+            ),
+            hrdr_agent::InputRefused::Unavailable => not_queued("there is no agent to send to"),
+            hrdr_agent::InputRefused::QueueFull => not_queued("the agent's queue is full"),
+        };
+        if restore_on_refusal {
+            self.restore_composer(&display, attachments);
+            self.system(msg.clone());
         }
-        match self.registry.enqueue(hrdr_agent::MAIN_KEY, envelope) {
-            hrdr_agent::messaging::SendStatus::Accepted => {
-                self.note_attachments(&attachments);
-                hrdr_app::mark_inlined_files_read(&self.agent, inlined);
-                Ok(())
-            }
-            status => {
-                let why = match status {
-                    hrdr_agent::messaging::SendStatus::Unavailable => {
-                        "there is no agent to send to"
-                    }
-                    hrdr_agent::messaging::SendStatus::QueueFull => "the agent's queue is full",
-                    // `SessionChanged` is the session layer's, and `Accepted` is
-                    // handled above; either way the message was not taken.
-                    _ => "the agent did not take the message",
-                };
-                let msg = if restore_on_refusal {
-                    format!("{why} — that message was not queued and is back in the input box")
-                } else {
-                    format!("{why} — that message was not queued")
-                };
-                if restore_on_refusal {
-                    self.restore_composer(&display, attachments);
-                    self.system(msg.clone());
-                }
-                Err(msg)
-            }
-        }
+        Err(msg)
     }
 
     /// Run a turn against the model. Any opener is drained from the agent's steering
-    /// queue by `run` itself (enqueued by [`Self::spawn_turn`]); an opener-less call
+    /// queue by `run` itself (queued by [`Self::send_main_ex`]); an opener-less call
     /// exists to hand the agent something already in its history (a `!command`'s
     /// output, a landed background result). The user message is shown by folding the
     /// `Steered` event `run` emits — not by pushing an entry here — so a normal
@@ -5148,7 +5122,10 @@ impl App {
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
-                let has_pending = !self.mailbox.is_empty();
+                let has_pending = self
+                    .registry
+                    .input_queue(hrdr_agent::MAIN_KEY)
+                    .starts_turn_after_settle();
                 // `refresh_subagent_dir` may have skipped this while the completed
                 // turn held the mutex. Retry now, before saving or launching queued
                 // steering, so every following request carries the durable id.
@@ -5421,7 +5398,10 @@ impl App {
                 self.scroll_offset = 0;
                 // Resume any queued work now that the context is compact: `run`
                 // drains the head as its opener (shown via the folded `Steered`).
-                let has_pending = !self.mailbox.is_empty();
+                let has_pending = self
+                    .registry
+                    .input_queue(hrdr_agent::MAIN_KEY)
+                    .starts_turn_after_settle();
                 if has_pending {
                     self.launch_turn();
                 }
@@ -5443,6 +5423,16 @@ impl App {
                     // The agent already emitted its Notice; the transcript
                     // renders it, and the summary is what must survive a resume.
                     self.autosave();
+                }
+                // A message sent while the idle pass ran was queued behind it
+                // (the pass marks the agent running); it gets its turn now, as
+                // after any other compaction.
+                if self
+                    .registry
+                    .input_queue(hrdr_agent::MAIN_KEY)
+                    .starts_turn_after_settle()
+                {
+                    self.launch_turn();
                 }
                 self.sync_hub_registration();
             }

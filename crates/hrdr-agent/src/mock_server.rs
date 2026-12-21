@@ -11330,3 +11330,112 @@ async fn switch_threshold_prices_attachments_for_the_incoming_backend() {
         "incoming Anthropic pricing triggers compaction"
     );
 }
+
+/// A message queued on a busy agent through its `InputQueue` reaches the model
+/// at the next round boundary: one queued while a tool round is being decided
+/// rides in the request after that round, inside the same turn; one queued
+/// while the turn's last answer is being written stays queued, and opens the
+/// next turn once this one has settled.
+#[tokio::test]
+async fn a_queued_message_reaches_the_model_at_the_next_round_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("data.txt");
+    std::fs::write(&file, "file content").unwrap();
+    let args_json =
+        serde_json::to_string(&json!({"path": file.to_string_lossy().to_string()})).unwrap();
+
+    let live = crate::AgentRegistry::new();
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let admitted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server = {
+        let live = live.clone();
+        let bodies = Arc::clone(&bodies);
+        let admitted = Arc::clone(&admitted);
+        MockServer::start_with_body_hook(
+            vec![
+                // Turn 1, round 1: a tool call.
+                MockResp::Sse(vec![
+                    tool_start_chunk("c1", "call_abc", "read"),
+                    tool_args_chunk("c1", &args_json),
+                    tool_calls_stop_chunk("c1"),
+                    "[DONE]".to_string(),
+                ]),
+                // Turn 1, round 2: the answer that ends the turn.
+                MockResp::Sse(vec![
+                    text_chunk("c2", "first answer"),
+                    stop_chunk("c2"),
+                    "[DONE]".to_string(),
+                ]),
+                // Turn 2, opened by what was still queued.
+                MockResp::Sse(vec![
+                    text_chunk("c3", "second answer"),
+                    stop_chunk("c3"),
+                    "[DONE]".to_string(),
+                ]),
+            ],
+            move |idx, body| {
+                bodies.lock().unwrap().push(body.to_string());
+                let text = match idx {
+                    0 => "steer during the tool round",
+                    1 => "queued during the last answer",
+                    _ => return,
+                };
+                let status = live
+                    .input_queue(crate::MAIN_KEY)
+                    .submit(crate::Steer::plain(text));
+                admitted.lock().unwrap().push(status);
+            },
+        )
+        .await
+    };
+    live.register_session(
+        Arc::new(tokio::sync::Mutex::new(
+            Agent::new(test_cfg(server.base_url(), dir.path())).unwrap(),
+        )),
+        Mailbox::new(),
+        "m".to_string(),
+        None,
+        server.base_url(),
+        crate::AgentUsage::default(),
+    );
+    let queue = live.input_queue(crate::MAIN_KEY);
+    assert_eq!(
+        queue.submit(crate::Steer::plain("open the turn")),
+        Ok(crate::Admitted::StartTurn),
+        "an idle agent starts a turn"
+    );
+    live.start_turn(crate::MAIN_KEY, |_| {}, |_| async {})
+        .expect("the session agent can be driven")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        *admitted.lock().unwrap(),
+        vec![Ok(crate::Admitted::Waiting), Ok(crate::Admitted::Waiting)],
+        "both arrived while the agent was busy"
+    );
+    {
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2, "turn 1 made two requests: {bodies:?}");
+        assert!(bodies[0].contains("open the turn"));
+        assert!(
+            bodies[1].contains("steer during the tool round"),
+            "the steer rides in the request after the tool round"
+        );
+    }
+    assert!(
+        queue.starts_turn_after_settle(),
+        "what arrived during the last answer opens the next turn"
+    );
+    live.start_turn(crate::MAIN_KEY, |_| {}, |_| async {})
+        .expect("the session agent can be driven")
+        .await
+        .unwrap();
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[2].contains("queued during the last answer"),
+        "and reaches the model as its opener"
+    );
+    assert!(!queue.starts_turn_after_settle(), "nothing is left queued");
+}

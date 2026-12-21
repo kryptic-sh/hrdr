@@ -61,6 +61,8 @@ pub use provider_catalog::{
     cached_models as cached_provider_models, refresh_all as refresh_models, refresh_provider,
     refresh_providers,
 };
+mod input_queue;
+pub use input_queue::{Admitted, InputQueue, InputRefused};
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{

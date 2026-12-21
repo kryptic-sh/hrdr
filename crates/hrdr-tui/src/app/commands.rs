@@ -623,19 +623,10 @@ impl super::App {
         } else {
             format!("/{arg}")
         };
-        if self.running() || self.compacting() {
-            if from_hub {
-                let (steer, inlined) = self.prepare_main_steer(&forwarded, false);
-                self.queue_main_ex(steer, &inlined, false)
-            } else {
-                let (steer, inlined) = self.steer_for_main(forwarded);
-                let _ = self.queue_main(steer, &inlined);
-                Ok(())
-            }
-        } else if from_hub {
-            self.spawn_turn_ex(forwarded, false)
+        if from_hub {
+            self.send_main_ex(&forwarded, false)
         } else {
-            self.spawn_turn(forwarded);
+            self.send_main(&forwarded);
             Ok(())
         }
     }
@@ -1458,11 +1449,11 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn send_prompt(&mut self, prompt: String, show_as_user: bool) {
         if show_as_user {
             if self.from_hub {
-                if let Err(error) = self.app.spawn_turn_ex(prompt, false) {
+                if let Err(error) = self.app.send_main_ex(&prompt, false) {
                     self.hub_error.get_or_insert(error);
                 }
             } else {
-                self.app.spawn_turn(prompt);
+                self.app.send_main(&prompt);
             }
         } else {
             self.app.scroll_offset = 0;

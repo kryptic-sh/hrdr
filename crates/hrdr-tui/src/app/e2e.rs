@@ -1296,6 +1296,61 @@ async fn an_idle_tick_compacts_while_the_prompt_cache_is_warm() {
     );
 }
 
+/// A message sent while the idle cache-warming compaction runs waits for the
+/// pass, then opens the turn it was waiting for, instead of sitting queued
+/// until the next input.
+#[tokio::test]
+async fn a_message_sent_during_an_idle_cache_compaction_opens_the_next_turn() {
+    use std::time::{Duration, Instant};
+
+    let mut h = Harness::new(vec![
+        MockReply::Text("Summary of the conversation so far.".into()),
+        MockReply::Text("ok".into()),
+    ])
+    .await;
+    {
+        let mut agent = h.app.agent.lock().await;
+        let big = "x".repeat(120_000);
+        for i in 0..3 {
+            agent.push_user_note(format!("{big} turn {i}"));
+        }
+        agent.set_context_window(Some(100_000));
+        agent.set_cache_expiry_for_test(
+            Some(Duration::from_secs(300)),
+            Some(Instant::now() - Duration::from_secs(250)),
+            None,
+        );
+    }
+
+    h.app.maybe_compact_expiring_cache();
+    assert!(h.app.running(), "the idle pass holds the agent");
+    h.type_str("sent mid-pass");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.pending(),
+        vec!["sent mid-pass".to_string()],
+        "the message waits for the pass"
+    );
+
+    h.wait_for("the idle compaction", |msg| {
+        matches!(msg, TurnMsg::CacheExpiryCompacted(_))
+    })
+    .await;
+    assert!(
+        h.app.running(),
+        "the queued message opened a turn as the pass ended"
+    );
+    h.pump().await;
+
+    assert!(h.app.pending().is_empty(), "nothing is left queued");
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 2, "the summary, then the turn");
+    assert!(
+        bodies[1].contains("sent mid-pass"),
+        "the message reached the model"
+    );
+}
+
 /// Bare `/goal` shows the list in the popup and reaches no model.
 #[tokio::test]
 async fn slash_goal_opens_the_popup_and_sends_no_prompt() {
@@ -3094,7 +3149,7 @@ async fn an_edited_message_is_queued_once_not_twice() {
 /// session state left behind. The text goes back into the composer and the pane
 /// says why; a message dropped in silence would read back as one that was sent.
 ///
-/// The agent is idle, so this is `spawn_turn`'s turn-opening path: the
+/// The agent is idle, so this is `send_main`'s turn-opening path: the
 /// reservation must come *after* the send, or a refusal would leave a minted id,
 /// a turn marked in progress, and a saved mirror naming a message nobody got.
 #[tokio::test]
@@ -3110,7 +3165,7 @@ async fn a_message_past_the_mailbox_bound_is_refused_visibly() {
     }
     assert!(
         !h.app.running(),
-        "the agent is idle, so submitting opens a turn through `spawn_turn`"
+        "the agent is idle, so submitting opens a turn through `send_main`"
     );
     assert!(h.app.state().id.is_none(), "no session has been minted yet");
 
@@ -11623,7 +11678,7 @@ async fn ctrl_d_scrolls_and_never_quits() {
 /// just not a registered one.
 ///
 /// Regression: `handle_slash` returning `false` for an unrecognized command
-/// fell straight through to `spawn_turn`, so a typo silently became a chat
+/// fell straight through to `send_main`, so a typo silently became a chat
 /// message sent to the model.
 #[tokio::test]
 async fn an_unrecognized_slash_command_is_reported_not_sent_to_the_model() {

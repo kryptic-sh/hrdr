@@ -534,13 +534,25 @@ the session's own agent or a view-only row (`SenderNotSubagent`).
 
 The in-session paths:
 
-- **Owner queue** (`AgentRegistry::enqueue`, not through the router): the TUI
-  composer's message to the main agent, a hub `Prompt` (routed as local input,
-  which refuses an empty prompt first), and a delegated run's opening brief.
-  Checks registration only (`Unavailable`). Whoever queues drives the turn that
-  drains it, so nothing is woken and the agent's run state is not consulted; the
-  composer refuses an envelope over `MAX_INBOX_BYTES` itself, to say so rather
-  than report a full queue.
+- **Owner queue** (not through the router): the user's own input. The TUI
+  composer's message to the main agent and a hub `Prompt` (routed as local
+  input, which refuses an empty prompt first) go through `InputQueue::submit`
+  (`crates/hrdr-agent/src/input_queue.rs`, `AgentRegistry::input_queue`); a
+  delegated run's opening brief goes straight to `AgentRegistry::enqueue`. Both
+  check registration only (`Unavailable`), and nothing is woken: whoever queues
+  drives the turn that drains it. `InputQueue` reads the agent's run state under
+  the lock it sends under, and answers `Admitted::StartTurn` when the agent was
+  idle (the frontend starts the turn, whose `run` drains the message as its
+  opener) or `Admitted::Waiting` when a turn or a compaction is in flight (the
+  message reaches the model before the next request, after the current tool
+  round). A turn that ends without another round, and a compaction, leave it
+  queued; `InputQueue::starts_turn_after_settle` then says a turn is due, and
+  the frontend starts it when the turn or compaction is reported done. `submit`
+  refuses a message over `MAX_INBOX_BYTES` as `InputRefused::TooLarge`, even on
+  an empty queue, so a frontend can say so rather than report a full queue. The
+  composer marks inlined `@file` paths read once the queue has taken the
+  message; that mark is skipped while a running turn holds the agent's lock
+  (`mark_inlined_files_read` only tries it).
 - **Sub-agent → own main** (`AgentRegistry::relay_subagent_to_main`):
   `Router::sender`, then `Router::deliver` to `Main` with
   `Envelope::subagent_to_main`. No main entry answers `Unavailable`. No

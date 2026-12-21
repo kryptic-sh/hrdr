@@ -316,15 +316,19 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   transcript record `{"t":"steered"}` (`Record::Steered`). Waits on the owner:
   rename the two formats as a clean pre-1.0 break (old sub-agent transcripts
   stop loading) or keep them and rename only the code.
-- **A message sent during an idle cache-expiry compaction waits for the next
-  input.** `spawn_cache_expiry_compaction` marks the main agent running, so a
-  local or hub message sent meanwhile is queued on the mailbox, but the
-  `TurnMsg::CacheExpiryCompacted` handler (`crates/hrdr-tui/src/app.rs`) ends
-  the turn without the `launch_turn` that `TurnMsg::Compacted` does for a
-  non-empty mailbox, so it sits until something else starts a turn. Fix:
-  relaunch queued input there the way `Compacted` does, with an e2e test that
-  sends a message mid-pass. Found by reading the handlers; not reproduced in a
-  test.
+- **A submit racing a late `Done` can end the turn it started.** `RunGuard`
+  clears `running` when the turn task ends, which is after it has sent
+  `TurnMsg::Done` but before the TUI handles it. A message submitted in that
+  window gets `Admitted::StartTurn` from `InputQueue::submit` and launches turn
+  2 (replacing `turn_handle`); the stale `Done` then runs `end_turn`, marking
+  turn 2 idle while it runs. Found by reading `RunGuard::drop` and the `Done`
+  arm; not reproduced. Fix: tag `Done` with the turn's generation (as `RunGuard`
+  does) and ignore a stale one, or have `submit` treat a turn whose `Done` is
+  unhandled as busy.
+- **`CommandHost::send_prompt`'s `show_as_user` branch is dead.** Every
+  production call passes `false` (`/init` and `/grill-me` in
+  `commands/dispatch.rs`, and the `send_goal_prompt` default); only the TUI's
+  impl and test hosts handle `true`. Delete the flag, or give it a caller.
 - **Provider-named replay fields in session JSON.** `persisted_messages` writes
   `anthropic_thinking_blocks` and `responses_reasoning_items`; fold into one
   tagged `provider_replay` enum, one variant per dialect (so cross-provider

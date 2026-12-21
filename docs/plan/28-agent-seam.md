@@ -28,9 +28,9 @@ record/replay test transport — each one more adapter.
   only the main pane forwards, so sub-agent events never reach the hub; hub
   prompts and commands are routed through the TUI's slash handling. Each hub
   parity gap so far has needed per-event forwarding work in the TUI.
-- **Agent logic in frontends:** the input queue and its ordering
-  ([plan 27](27-input-queue.md)) and parts of startup (auto-resume, probes,
-  hooks) live in the TUI `App`.
+- **Agent logic in frontends:** queued commands and their ordering against
+  messages ([plan 27](27-input-queue.md)) and parts of startup (auto-resume,
+  probes, hooks) live in the TUI `App`.
 - The messaging seam's `Transport` trait, `InProcess` and the two transport
   impls (`seam.rs` / `messaging/`) have no production caller: plan 26 routes
   messages through `Router` (by `AgentId`) and `SessionRouter` (by
