@@ -147,6 +147,14 @@ tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
   (`acquire_open_lock`), `.{id}.lock` id reservations, and the content-addressed
   attachment store `blobs/` (`blob_dir_in`).
 
+## Headless runs
+
+`hrdr run` is for one-off tasks: each run starts a fresh session and has no flag
+to continue an earlier one (`run_headless` in `apps/hrdr/src/main.rs`). Decided
+by the owner, 2026-12-21: multi-turn session management for scripts and other
+harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
+`session/prompt`), not to a `--resume` flag on `hrdr run`.
+
 ## Session ids
 
 - **One counter names everything the model or the user refers to** (owner

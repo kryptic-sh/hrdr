@@ -1188,12 +1188,6 @@ refusals of the first run are under Owed right now.
   a mid-run steer. Options: a `prompt` (or `user`) type for the opening message,
   or document that the first `steer` is the task.
 
-- **A `hrdr run` cannot continue an earlier run.** `run_headless` in
-  `apps/hrdr/src/main.rs` starts a fresh session every time, so each review
-  round of the CRLF slice (five runs, 2026-12-21) began cold and re-read every
-  file. Options: a `--resume <session-id>` flag on `hrdr run` plus the session
-  id in the `--json` `done` event, or leave multi-turn work to `hrdr acp`.
-
 - **`--no-auto-resume` is offered on `hrdr run` but does nothing there.**
   Auto-resume happens only in the TUI (`spawn_auto_resume`); `run_headless`
   never resumes. Options: hide the flag from `run`, or keep it shared and say in
