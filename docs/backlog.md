@@ -757,6 +757,14 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **`shell` takes an optional `description` the transcript shows** (owner,
+  2026-12-21). Like Claude Code's Bash `description`: a few words saying what
+  the command does. The TUI and hub show it as the call's row label in place of
+  the raw command, which stays one expand away; without it the row is as
+  today. `shell` only — every other tool already renders a clear label from its
+  args. The schema text asks for it on non-obvious commands; it is not
+  required, so a model that omits it loses nothing.
+
 - **Terse progress lines while working** (owner, 2026-12-21). hrdr goes
   quiet between tool calls; the user has to open reasoning blocks to see what
   it is doing. Cause: `templates/base.md` "Voice" forbids "a narration of what
