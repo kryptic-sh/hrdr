@@ -816,15 +816,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   The schema text asks for it on non-obvious commands; it is not required, so a
   model that omits it loses nothing.
 
-- **Terse progress lines while working** (owner, 2026-12-21). hrdr goes quiet
-  between tool calls; the user has to open reasoning blocks to see what it is
-  doing. Cause: `templates/base.md` "Voice" forbids "a narration of what you are
-  about to do". Change it so the model writes one short plain line before a
-  batch of tool calls and at each real finding or change of direction (what it
-  is doing or found, not that it is about to do it), and keeps the
-  no-preamble/no-filler rule for final answers. Check against the
-  prompt-snapshot tests and with a headless run.
-
 - **Read guard: drop it for `edit`, count plain shell reads for `write`**
   (owner, 2026-12-21). Models often read with `sed`/`cat`, which the read guard
   does not count, so `edit` refuses with "you haven't read … yet" (three wasted

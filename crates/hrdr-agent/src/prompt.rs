@@ -2910,6 +2910,48 @@ mod tests {
         );
         // No preamble, no sign-off, no padding to look thorough.
         assert!(says(&p, "Lead with the answer"), "{p}");
+        // The no-preamble rule is scoped to the FINAL answer: the progress
+        // lines while working are expected. "start that with" left the scope
+        // open and could be read as forbidding them too.
+        assert!(
+            says(&p, "Never start the final answer with a preamble"),
+            "the no-preamble rule names the final answer: {p}"
+        );
+        // Progress lines go in visible reply text, not only in reasoning — the
+        // owner's complaint was that activity showed only in reasoning blocks.
+        assert!(
+            says(
+                &p,
+                "in your reply text — visible to the user, not only in your reasoning"
+            ),
+            "progress lines are visible reply text: {p}"
+        );
+        assert!(
+            says(&p, "While working, write one short plain line"),
+            "progress lines while working: {p}"
+        );
+        assert!(
+            says(&p, "no preamble, no filler, no restating the request"),
+            "progress lines stay terse: {p}"
+        );
+        // Progress lines never replace the closing summary Workflow asks for.
+        assert!(
+            says(
+                &p,
+                "Progress lines do not replace the closing summary Workflow asks for: what you did and how you verified it"
+            ),
+            "progress lines do not replace the closing summary: {p}"
+        );
+        // Reasoning is scoped to the final answer and explicitly does not
+        // forbid the progress lines.
+        assert!(
+            says(&p, "Reasoning is for reaching the final answer"),
+            "reasoning is scoped to the final answer: {p}"
+        );
+        assert!(
+            says(&p, "the progress lines above are not that transcript"),
+            "progress lines are not the reasoning transcript: {p}"
+        );
         assert!(
             says(&p, "Don't pad to look thorough"),
             "length follows content: {p}"

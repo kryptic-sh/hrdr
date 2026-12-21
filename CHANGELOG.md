@@ -296,6 +296,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The system prompt asks for terse progress lines while working.** Before a
+  batch of tool calls and at each real finding or change of direction, the model
+  writes one short plain line in its visible reply text, not only in its
+  reasoning, saying what it is doing or what it found (`templates/base.md`,
+  Voice). Each line stays one sentence with no preamble, filler, or restatement
+  of the request. The no-preamble and no-closing-summary rules are scoped to the
+  final answer, which progress lines do not replace, and the reasoning rule is
+  scoped to the final answer too.
+
 - **The system prompt says that a command which may wait on a lock runs in the
   background.** A command that may first wait on something else (a lock another
   process holds, a shared build queue, a job scheduler) is to run with
