@@ -772,6 +772,16 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **`hrdr run --json` labels the task as `prompt`, not `steer`** (owner,
+  2026-12-21). The run's opening input reaches the stream as
+  `AgentEvent::Steered`, which `event_json` in `apps/hrdr/src/main.rs` writes as
+  `{"type":"steer"}`, so a consumer cannot tell the task from later input. Emit
+  the first user input as `{"type":"prompt","text":…}`. Plan 27 removed steer as
+  a delivery option (every queued message already reaches the model at the
+  earliest point), but `AgentEvent::Steered` and the `steer` JSON type remain;
+  when this lands, decide whether later queued input should also drop the
+  `steer` name.
+
 - **`shell` takes an optional `description` the transcript shows** (owner,
   2026-12-21). Like Claude Code's Bash `description`: a few words saying what
   the command does. The TUI and hub show it as the call's row label in place of
@@ -1180,13 +1190,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 Issues hrdr hit while running headless (`hrdr run --json`) as the coder on its
 own backlog (owner, 2026-12-21: log each, discuss later). The read-guard
 refusals of the first run are under Owed right now.
-
-- **`--json` reports the task prompt as a `steer` event.** Both CRLF runs
-  (2026-12-21) opened with `{"type":"steer","text":<the prompt>}`: the prompt
-  reaches the stream as `AgentEvent::Steered`, which `event_json` in
-  `apps/hrdr/src/main.rs` maps to `steer`. A consumer cannot tell the task from
-  a mid-run steer. Options: a `prompt` (or `user`) type for the opening message,
-  or document that the first `steer` is the task.
 
 - **`--no-auto-resume` is offered on `hrdr run` but does nothing there.**
   Auto-resume happens only in the TUI (`spawn_auto_resume`); `run_headless`
