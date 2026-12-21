@@ -308,6 +308,9 @@ struct Harness {
 }
 
 impl Harness {
+    const DEFAULT_WIDTH: u16 = 90;
+    const DEFAULT_HEIGHT: u16 = 30;
+
     async fn new(replies: Vec<MockReply>) -> Self {
         Self::with_max_steps(replies, 50).await
     }
@@ -627,24 +630,34 @@ impl Harness {
 
     /// Render the whole UI to a [`TestBackend`] and flatten it to text.
     fn render(&mut self) -> String {
-        self.render_h(30)
+        self.render_h(Self::DEFAULT_HEIGHT)
     }
 
     /// Render the whole UI to a [`TestBackend`] of the given height — the
     /// layout probe (e.g. the todo-panel cut-off at short terminals) renders
-    /// at every height rather than the fixed 30-row default.
+    /// at every height rather than the fixed [`Self::DEFAULT_HEIGHT`] default.
     fn render_h(&mut self, height: u16) -> String {
         buffer_to_string(&self.frame_h(height))
+    }
+
+    /// Render the whole UI to a [`TestBackend`] of the given width and
+    /// [`Self::DEFAULT_HEIGHT`], flattened to text.
+    fn render_w(&mut self, width: u16) -> String {
+        buffer_to_string(&self.frame_at(width, Self::DEFAULT_HEIGHT))
     }
 
     /// Render the whole UI to a [`TestBackend`] and hand back the painted
     /// buffer, for a test that asserts on styles or geometry rather than text.
     fn frame(&mut self) -> Buffer {
-        self.frame_h(30)
+        self.frame_h(Self::DEFAULT_HEIGHT)
     }
 
     fn frame_h(&mut self, height: u16) -> Buffer {
-        let mut term = Terminal::new(TestBackend::new(90, height)).unwrap();
+        self.frame_at(Self::DEFAULT_WIDTH, height)
+    }
+
+    fn frame_at(&mut self, width: u16, height: u16) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
         term.backend().buffer().clone()
     }
@@ -14489,7 +14502,15 @@ async fn path_style_reload_updates_cwd_chrome_and_warm_session_picker() {
         assert_eq!(h.app.current_cwd(), raw_cwd);
         assert_eq!(hrdr_agent::cwd_slug(&h.app.current_cwd()), slug);
         let selector = h.app.session_selector.take();
-        let screen = h.render();
+        // The header's fixed overhead sits well under the default width, so a
+        // width of the default plus the path's display width always fits the
+        // cwd row on one row, however long the temp directory is.
+        let width = u16::try_from(
+            usize::from(Harness::DEFAULT_WIDTH)
+                + unicode_width::UnicodeWidthStr::width(expected.as_str()),
+        )
+        .expect("test terminal width");
+        let screen = h.render_w(width);
         assert!(screen.contains(&expected), "{screen}");
         h.app.session_selector = selector;
     }
