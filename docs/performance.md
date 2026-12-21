@@ -50,10 +50,10 @@ scrolling, or waiting for the reply).
 ## Known per-frame costs
 
 **Recorded items confirmed still present (not re-recorded):** the per-frame
-full-transcript layout walk (`ui.rs` `transcript_chunks` + `draw_chunks`'s `cum`
-running total and tool hit map — O(entries) per frame, cached bodies make
-per-entry work cheap) and the per-frame cache/save pipeline (autosave turn-end,
-off-thread behind a coalescer).
+full-transcript layout walk (`ui/assembly.rs` `transcript_chunks` + `ui/mod.rs`
+`draw_chunks`'s `cum` running total and tool hit map — O(entries) per frame,
+cached bodies make per-entry work cheap) and the per-frame cache/save pipeline
+(autosave turn-end, off-thread behind a coalescer).
 
 ## Already optimized
 

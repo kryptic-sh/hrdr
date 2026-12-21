@@ -133,7 +133,7 @@ efficient than the default); `ProcessGroup`/`GroupKill` two-wrapper design;
 
 **Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs` `home_dir` copy (wrong
 dependency direction — already recorded), the `now_ms` one-line delegations in
-`oauth`/`chatgpt_models`/`login`, the `ui.rs` picker-renderer shape (each
+`oauth`/`chatgpt_models`/`login`, the `ui/modals.rs` picker-renderer shape (each
 differs in fields/dimensions; extraction speculative).
 
 **Dropped as not-tidy:** `confirm_identity_with`/`Entitlements` re-export

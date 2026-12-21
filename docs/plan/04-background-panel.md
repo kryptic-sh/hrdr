@@ -38,8 +38,8 @@ available on demand.
   through `append_background_log` (a ring capped by `COMMAND_LOG_MAX_BYTES`, 64
   KiB), and sets `done` / `result` on completion. Cancellation is a
   `tokio::sync::Notify` in `cancel_notify`; `task_cancel` notifies it.
-- **Panels.** `live_panel_chunks` (`crates/hrdr-tui/src/ui.rs`) stacks the
-  loader, the TODO/goal panel (`todo_lines`) and the sub-agent switcher
+- **Panels.** `live_panel_chunks` (`crates/hrdr-tui/src/ui/panels.rs`) stacks
+  the loader, the TODO/goal panel (`todo_lines`) and the sub-agent switcher
   (`subagent_lines`, rows from `hrdr_app::pane_rows`), the latter two through
   `panel()`, whose rows are pre-truncated to the panel's inner width and carry
   `RowHit`s. The loader does not go through `panel()`. Those hits land in
@@ -116,7 +116,7 @@ background rows but has **test-only callers** and no kind filter (it includes
 
 Files: `crates/hrdr-app/src/lib.rs` (`SLASH_COMMANDS` and `HELP_GROUPS`),
 `crates/hrdr-app/src/status.rs`, `crates/hrdr-app/src/background.rs` (the
-row/popup helpers), `crates/hrdr-tui/src/ui.rs`, and
+row/popup helpers), `crates/hrdr-tui/src/ui/{mod,modals,panels,status}.rs`, and
 `crates/hrdr-tui/src/app.rs`. No retention change.
 
 ## Slice 2 — finished commands (shipped)

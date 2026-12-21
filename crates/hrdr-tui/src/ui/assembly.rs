@@ -1,0 +1,1117 @@
+use super::*;
+
+use std::collections::HashMap;
+
+use hrdr_agent::EntryId;
+
+use super::tool_group::{
+    group_absorbs, is_groupable_tool, tool_call_block, tool_group_end, tool_group_summary_block,
+};
+use super::tool_render::{ToolState, diff_line_color, tool_lines};
+
+/// Cache key for an entry's rendered *body* — the markdown/tool render, before
+/// the block chrome around it.
+/// Fields: (content_fingerprint, render_width, verbose, full_reasoning,
+/// entry_open).
+pub(super) type BodyKey = (u64, u16, bool, bool, bool);
+
+/// Cache key for a finished *block* — the body plus the chrome that frames it,
+/// which the body key can't see: the block kind, the timestamp/stats rows lent to
+/// it by a following entry, and whether its bottom pad is dropped because the
+/// block after it is untinted too.
+type BlockKey = (BodyKey, u64);
+
+/// A render cache: one slot per transcript entry, holding the key it was rendered
+/// under and the rows it produced.
+type SlotCache<K> = RefCell<HashMap<(u64, usize), (K, Rows)>>;
+
+thread_local! {
+    // Both caches are keyed by *transcript index*, holding one slot per entry —
+    // not by content, with the whole map dropped when it outgrows a cap. A cap is
+    // what made a long session lurch: past it, every frame evicted the entries the
+    // next frame needed, so a 2000-entry transcript re-rendered itself from scratch
+    // ~8 times a second. One slot per entry can't thrash (the working set *is* the
+    // transcript), and it can't grow without bound either. `clear_transcript_cache`
+    // drops both when the indices themselves move (prune, resume, /clear).
+    static BODY_CACHE: SlotCache<BodyKey> = RefCell::new(HashMap::new());
+    static BLOCK_CACHE: SlotCache<BlockKey> = RefCell::new(HashMap::new());
+    // The complete entry scan, keyed by every state input that determines its
+    // owned descriptors. Dynamic clock and spinner values materialize later.
+    static ASSEMBLY_CACHE: RefCell<Option<CachedAssembly>> = const { RefCell::new(None) };
+    // Heights of the blocks that are rebuilt rather than cached (the header). Keyed
+    // by the same block key, so a header whose *shape* changed — a model with a
+    // longer name, an effort row appearing — is measured again rather than trusted.
+    static LAZY_HEIGHTS: RefCell<HashMap<(u64, BlockKey), usize>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+thread_local! {
+    // Counts each source transcript entry reached by `assemble_transcript`'s outer
+    // scan, including entries it then skips because a recognized tool group owns
+    // them. It measures entry-scan work, not rendered blocks.
+    static ASSEMBLY_ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_assembly_entry_visits() {
+    ASSEMBLY_ENTRY_VISITS.with(|visits| visits.set(0));
+}
+
+#[cfg(test)]
+fn assembly_entry_visits() -> usize {
+    ASSEMBLY_ENTRY_VISITS.with(std::cell::Cell::get)
+}
+
+/// Compute a stable fingerprint for the content-dependent parts of a transcript
+/// entry. Only the parts that affect the visual output are hashed; the
+/// timestamp meta line (which changes on /timestamps) is rendered separately and
+/// is intentionally excluded so timestamp-only frames still get cache hits.
+///
+/// Uses the precomputed [`Entry::content_hash`] for most entry types; a Tool
+/// entry's body is the same whether it is grouped or expanded (the group's
+/// `expand_all` flag decides whether the call is hidden behind the summary, not
+/// how its own block renders), so the plain content hash suffices.
+fn entry_content_hash(entry: &Entry) -> u64 {
+    match &entry.kind {
+        // The header animates and reads live session state; it is never cached.
+        EntryKind::Header => 0,
+        _ => entry.content_hash,
+    }
+}
+
+/// Clear the thread-local transcript render caches. Call after mutating the
+/// transcript vector (prune, clear, truncate) so stale entry indices — which are
+/// what both caches are keyed by — don't serve one entry's rows for another.
+pub(crate) fn clear_transcript_cache() {
+    BODY_CACHE.with(|c| c.borrow_mut().clear());
+    BLOCK_CACHE.with(|c| c.borrow_mut().clear());
+    ASSEMBLY_CACHE.with(|c| *c.borrow_mut() = None);
+    LAZY_HEIGHTS.with(|c| c.borrow_mut().clear());
+}
+
+/// What the session header *shows* — everything but the animation, which changes
+/// every frame and changes nothing about the header's shape.
+fn header_hash(app: &App) -> u64 {
+    let mut h = DefaultHasher::new();
+    let pane = app.panes.active_pane();
+    pane.model().hash(&mut h);
+    pane.provider().hash(&mut h);
+    pane.effort.hash(&mut h);
+    app.dir.hash(&mut h);
+    app.logo.hash(&mut h);
+    h.finish()
+}
+
+/// The rows cached in `cache` for entry `idx` when `key` still matches the
+/// slot, otherwise `render()`'s, stored under `key` for the next frame.
+fn cached<K: PartialEq>(
+    cache: &'static std::thread::LocalKey<SlotCache<K>>,
+    cache_id: u64,
+    idx: usize,
+    key: K,
+    render: impl FnOnce() -> Rows,
+) -> Rows {
+    let slot = (cache_id, idx);
+    if let Some(hit) = cache.with(|c| {
+        c.borrow()
+            .get(&slot)
+            .filter(|(k, _)| *k == key)
+            .map(|(_, rows)| Rc::clone(rows))
+    }) {
+        return hit;
+    }
+    let rows = render();
+    cache.with(|c| c.borrow_mut().insert(slot, (key, Rc::clone(&rows))));
+    rows
+}
+
+/// The rendered body of entry `idx`, from [`BODY_CACHE`] when `key` still
+/// matches the slot, otherwise from `render()`.
+///
+/// Shared by [`Rc`]: an unchanged entry costs a refcount bump per frame, not a
+/// copy of every [`Span`] in it.
+pub(super) fn cached_body<F>(cache_id: u64, idx: usize, key: BodyKey, render: F) -> Rows
+where
+    F: FnOnce() -> Vec<Line<'static>>,
+{
+    cached(&BODY_CACHE, cache_id, idx, key, || Rc::new(render()))
+}
+
+/// The finished rows of entry `idx`'s block, from [`BLOCK_CACHE`] when `key`
+/// still matches, otherwise from `render()`.
+fn cached_block<F>(cache_id: u64, idx: usize, key: BlockKey, render: F) -> Rows
+where
+    F: FnOnce() -> Rows,
+{
+    cached(&BLOCK_CACHE, cache_id, idx, key, render)
+}
+
+/// How tall the block under `key` came out the last time it was built, for the
+/// blocks whose *rows* can't be cached but whose height doesn't change: the
+/// animated header. Knowing the height is enough to place the viewport, and a
+/// viewport that doesn't reach the block never builds it.
+fn lazy_height(cache_id: u64, key: BlockKey) -> Option<usize> {
+    LAZY_HEIGHTS.with(|c| c.borrow().get(&(cache_id, key)).copied())
+}
+
+fn remember_lazy_height(cache_id: u64, key: BlockKey, height: usize) {
+    LAZY_HEIGHTS.with(|c| c.borrow_mut().insert((cache_id, key), height));
+}
+
+/// The identity of the rows cached for entry `idx`, or `None` if it has no slot.
+/// A frame that reuses a block returns the same pointer; a frame that re-rendered
+/// it returns a different one. Used by
+/// `an_unchanged_block_is_reused_not_rerendered` to hold the invariant that keeps
+/// a long transcript's frame cost flat.
+#[cfg(test)]
+pub(crate) fn block_cache_ptr(cache_id: u64, idx: usize) -> Option<usize> {
+    BLOCK_CACHE.with(|c| {
+        c.borrow()
+            .get(&(cache_id, idx))
+            .map(|(_, rows)| Rc::as_ptr(rows) as usize)
+    })
+}
+
+/// Fingerprint the parts of a block that its body key can't see: the kind (which
+/// picks the background and border), the rows lent to it by a following entry (a
+/// stats line), and whether its bottom pad is dropped.
+fn chrome_hash(kind: BlockKind, lent: &[Lent], drop_bottom: bool) -> u64 {
+    let mut h = DefaultHasher::new();
+    (kind as u8).hash(&mut h);
+    drop_bottom.hash(&mut h);
+    lent.len().hash(&mut h);
+    for l in lent {
+        // Scalars only — never the rendered text. This runs for every entry on
+        // every frame, and hashing the rows would put the transcript's *bytes* back
+        // in the frame's path, which is the cost this design exists to avoid.
+        match l {
+            Lent::Stats(key, _) => (0u8, key).hash(&mut h),
+        }
+    }
+    h.finish()
+}
+
+/// Rows a *following* entry lends to the block above it, because it has no block
+/// of its own: the stats line that closes the turn.
+#[derive(Clone)]
+pub(super) enum Lent {
+    /// Already rendered and cached under its own entry's body key — which is what
+    /// the block hashes, rather than walking the rows.
+    Stats(BodyKey, Rows),
+}
+
+/// A block whose parts are gathered but which is not yet rendered. Held for one
+/// iteration so the block after it can say whether the two need a separator
+/// between them.
+#[derive(Clone)]
+pub(super) struct PendingBlock {
+    /// Transcript index — the cache slot this block owns.
+    pub(super) idx: usize,
+    pub(super) kind: BlockKind,
+    /// The entry's own content.
+    pub(super) body: BodySource,
+    /// What a following entry lent this block. Sits below the body.
+    pub(super) lent: Vec<Lent>,
+    /// The body's cache key, extended with the chrome hash to key the block.
+    pub(super) body_key: BodyKey,
+    pub(super) tool_idx: Option<usize>,
+    /// How many numbered messages start at this block. Usually 1 (or 0 for blocks
+    /// that aren't messages); a block carrying a lent assistant label counts that
+    /// message too.
+    pub(super) msgs: usize,
+}
+
+/// A dynamic body resolved from the active transcript when the frame paints it.
+#[derive(Clone)]
+pub(super) enum DynamicBody {
+    Header {
+        entry_idx: usize,
+        entry_id: EntryId,
+    },
+    Reasoning {
+        entry_idx: usize,
+        entry_id: EntryId,
+        open: bool,
+    },
+    ToolGroup {
+        entry_idx: usize,
+        entry_id: EntryId,
+        sections: Rc<Vec<String>>,
+        running: bool,
+        all_ok: bool,
+    },
+}
+
+impl DynamicBody {
+    fn matches(&self, app: &App) -> bool {
+        let transcript = app.panes.active_transcript();
+        match self {
+            Self::Header {
+                entry_idx,
+                entry_id,
+            } => matches!(
+                transcript.get(*entry_idx),
+                Some(entry)
+                    if entry.id() == *entry_id && matches!(entry.kind, EntryKind::Header)
+            ),
+            Self::Reasoning {
+                entry_idx,
+                entry_id,
+                ..
+            } => matches!(
+                transcript.get(*entry_idx),
+                Some(entry)
+                    if entry.id() == *entry_id
+                        && matches!(entry.kind, EntryKind::Reasoning { .. })
+            ),
+            Self::ToolGroup {
+                entry_idx,
+                entry_id,
+                ..
+            } => matches!(
+                transcript.get(*entry_idx),
+                Some(entry)
+                    if entry.id() == *entry_id
+                        && matches!(entry.kind, EntryKind::Tool { .. })
+            ),
+        }
+    }
+}
+
+/// Where a block's body comes from.
+#[derive(Clone)]
+pub(super) enum BodySource {
+    /// Rendered and shared with [`BODY_CACHE`] — every entry but the header.
+    Cached(Rows),
+    /// A running tool's cached static rows; materialization supplies its spinner.
+    CachedAnimated { rows: Rows },
+    /// Rebuilt on demand from an owned descriptor. Nothing here borrows the app
+    /// or transcript, so assembly can outlive this frame.
+    Dynamic(DynamicBody),
+}
+
+impl PendingBlock {
+    /// Take what a following entry lends.
+    fn lend(&mut self, rows: Lent) {
+        self.lent.push(rows);
+    }
+}
+
+/// An owned block plus the already-decided relationship to its follower.
+/// Assembly never builds frame-borrowed chunks or lazy closures.
+#[derive(Clone)]
+struct FinalizedBlock {
+    block: PendingBlock,
+    next_bg: Option<Color>,
+}
+
+/// The owned result of scanning transcript entries before frame-local rendering.
+pub(super) struct TranscriptAssembly {
+    blocks: Vec<FinalizedBlock>,
+    /// Empty assistant messages that had no pending block attach to the chunk
+    /// position before this finalized block.
+    leading_msgs: Vec<(usize, usize)>,
+    panel_above: Option<Color>,
+}
+
+struct CachedAssembly {
+    key: AssemblyKey,
+    observed_revision: u64,
+    assembly: Rc<TranscriptAssembly>,
+}
+
+type AssemblyPrefix = (usize, Vec<FinalizedBlock>, Vec<(usize, usize)>);
+
+/// Inputs that determine an assembled transcript before dynamic frame state is
+/// materialized. Theme changes clear the cache globally.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AssemblyKey {
+    render_cache_id: u64,
+    pane_id: hrdr_app::PaneId,
+    transcript_view_revision: u64,
+    header_hash: u64,
+    tool_groups_len: usize,
+    open_entries_len: usize,
+    width: u16,
+    verbose: bool,
+    thinking: bool,
+    queued: bool,
+}
+
+fn finalize_block(
+    blocks: &mut Vec<FinalizedBlock>,
+    pending: Option<PendingBlock>,
+    next_bg: Option<Color>,
+) {
+    if let Some(block) = pending {
+        blocks.push(FinalizedBlock { block, next_bg });
+    }
+}
+
+/// Resolve an owned dynamic descriptor against the current transcript. An index
+/// reused for another entry must not paint that entry's content.
+fn materialize_dynamic_body(
+    body: &DynamicBody,
+    app: &App,
+    width: u16,
+    inner: u16,
+    now: jiff::Timestamp,
+    frame: &'static str,
+) -> Vec<Line<'static>> {
+    if !body.matches(app) {
+        return Vec::new();
+    }
+    let transcript = app.panes.active_transcript();
+    match body {
+        DynamicBody::Header {
+            entry_idx,
+            entry_id,
+        } if matches!(transcript.get(*entry_idx), Some(entry) if entry.id() == *entry_id && matches!(entry.kind, EntryKind::Header)) => {
+            header_lines(app, app.header_anchor, width)
+        }
+        DynamicBody::Reasoning {
+            entry_idx,
+            entry_id,
+            open,
+        } => {
+            let Some(entry) = transcript.get(*entry_idx) else {
+                return Vec::new();
+            };
+            if entry.id() != *entry_id {
+                return Vec::new();
+            }
+            let EntryKind::Reasoning { text, took_ms } = &entry.kind else {
+                return Vec::new();
+            };
+            if *open {
+                markdown_lines(
+                    text,
+                    &app.theme.md_theme_dim(),
+                    BlockKind::Reasoning.bg(&app.theme),
+                    inner,
+                )
+            } else {
+                thinking_summary_lines(entry, *took_ms, now, frame, &app.theme, inner)
+            }
+        }
+        DynamicBody::ToolGroup {
+            entry_idx,
+            entry_id,
+            sections,
+            running,
+            all_ok,
+        } if matches!(transcript.get(*entry_idx), Some(entry) if entry.id() == *entry_id && matches!(entry.kind, EntryKind::Tool { .. })) =>
+        {
+            let (mark, color) = if *running {
+                (frame, app.theme.warn)
+            } else if *all_ok {
+                ("✓", app.theme.success)
+            } else {
+                ("✗", app.theme.error)
+            };
+            let dim = Style::default().fg(app.theme.dim);
+            pack_loader_segments(sections, usize::from(inner))
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    let mut spans = Vec::new();
+                    if i == 0 {
+                        spans.push(Span::styled(format!("{mark} "), Style::default().fg(color)));
+                    }
+                    spans.push(Span::styled(text, dim));
+                    Line::from(spans)
+                })
+                .collect()
+        }
+        DynamicBody::Header { .. } | DynamicBody::ToolGroup { .. } => Vec::new(),
+    }
+}
+
+/// Frame-local inputs needed to materialize an owned dynamic body.
+#[derive(Clone, Copy)]
+struct DynamicFrame<'a> {
+    app: Option<&'a App>,
+    now: jiff::Timestamp,
+    spinner: &'static str,
+}
+
+/// Paint a held block, recording where its messages start and (for a tool call)
+/// the row span a click can hit.
+///
+/// `next_bg` is the background of the block that follows, if any. Every block
+/// carries a blank padded row above and below, so the gap between two blocks is
+/// tuned by what sits on either side:
+///
+/// * **tinted → tinted** — those pads carry their backgrounds, so a prompt and
+///   the tool call it triggered (or two tool calls) would merge into one slab.
+///   A separator row is added between them.
+/// * **untinted → untinted** — both pads are plain blank rows, and two of them
+///   is one too many between the model's thought and its output. One is dropped.
+/// * **mixed** — the two pads already read as a single gap. Left alone.
+/// * **anything → nothing** — the last block gets no separator of its own; the
+///   layout keeps a blank row between the transcript and the input pane below.
+fn flush<'a>(
+    chunks: &mut Vec<Chunk<'a>>,
+    msg_at: &mut Vec<usize>,
+    pending: Option<PendingBlock>,
+    next_bg: Option<Color>,
+    width: usize,
+    theme: &Theme,
+    frame_context: DynamicFrame<'a>,
+) {
+    let Some(block) = pending else { return };
+    let (idx, msgs, tool_idx) = (block.idx, block.msgs, block.tool_idx);
+    let animated = matches!(block.body, BodySource::Dynamic(_));
+    let dynamic_valid = match (&block.body, frame_context.app) {
+        (BodySource::Dynamic(dynamic), Some(app)) => dynamic.matches(app),
+        (BodySource::Dynamic(_), None) => false,
+        (BodySource::Cached(_) | BodySource::CachedAnimated { .. }, _) => true,
+    };
+    let animated_mark = match &block.body {
+        BodySource::CachedAnimated { .. } => Some(frame_context.spinner),
+        BodySource::Cached(_) | BodySource::Dynamic(_) => None,
+    };
+    let bg = block.kind.bg(theme);
+    let border = block.kind.border(theme);
+    let untinted = bg == Color::Reset;
+    let next_untinted = next_bg.map(|n| n == Color::Reset);
+    // Drop this block's bottom pad; the next block's top pad is the gap.
+    let drop_bottom = untinted && next_untinted == Some(true);
+    // Two tinted blocks would merge into one slab; give them a separator row.
+    let separate = !untinted && next_untinted == Some(false);
+
+    let key = (
+        block.body_key,
+        chrome_hash(block.kind, &block.lent, drop_bottom),
+    );
+    // Lay the block out: the body, then whatever a following entry lent it —
+    // all through the one `render_block` call, so no entry paints its own
+    // chrome.
+    let render = move || -> Rows {
+        let mut body: Vec<Line<'static>> = Vec::with_capacity(8);
+        match &block.body {
+            BodySource::Cached(rows) | BodySource::CachedAnimated { rows, .. } => {
+                body.extend(rows.iter().cloned())
+            }
+            BodySource::Dynamic(dynamic) => {
+                if let Some(app) = frame_context.app {
+                    body.extend(materialize_dynamic_body(
+                        dynamic,
+                        app,
+                        width as u16,
+                        inner_width(width),
+                        frame_context.now,
+                        frame_context.spinner,
+                    ));
+                }
+            }
+        }
+        for lent in &block.lent {
+            // The stats line sits a blank row below the turn it closes.
+            let Lent::Stats(_, rows) = lent;
+            body.push(Line::raw(""));
+            body.extend(rows.iter().cloned());
+        }
+        let mut rows = render_block(body, width, bg, border);
+        if drop_bottom {
+            rows.pop();
+        }
+        Rc::new(rows)
+    };
+
+    let cache_id = frame_context.app.map_or(0, |app| app.render_cache_id);
+    let rows = if animated {
+        // A stale descriptor cannot use the old measured height: its empty
+        // fail-safe rows must remain consistent with the height reported to
+        // viewport and hit-test calculations.
+        if !dynamic_valid {
+            ChunkRows::Ready(render())
+        } else {
+            // The header: its rows animate, its height does not. Once we know how
+            // tall it is, a frame that doesn't show it doesn't build it.
+            match lazy_height(cache_id, key) {
+                Some(height) => ChunkRows::Lazy {
+                    height,
+                    build: Box::new(render),
+                },
+                None => {
+                    let rows = render();
+                    remember_lazy_height(cache_id, key, rows.len());
+                    ChunkRows::Ready(rows)
+                }
+            }
+        }
+    } else {
+        let rows = cached_block(cache_id, idx, key, render);
+        match animated_mark {
+            Some(mark) => ChunkRows::AnimatedChrome { rows, mark },
+            None => ChunkRows::Ready(rows),
+        }
+    };
+
+    for _ in 0..msgs {
+        msg_at.push(chunks.len());
+    }
+    chunks.push(Chunk {
+        rows,
+        logo: block.kind == BlockKind::Header && dynamic_valid,
+        tool_idx,
+        row_hits: Vec::new(),
+    });
+    if separate {
+        chunks.push(separator());
+    }
+}
+
+/// A one-row gap between two blocks. Its `Rc` is cloned, not rebuilt: the row is
+/// the same blank line every time.
+pub(super) fn separator<'a>() -> Chunk<'a> {
+    thread_local! {
+        static SEP: Rc<Vec<Line<'static>>> = Rc::new(vec![Line::raw("")]);
+    }
+    Chunk::plain(ChunkRows::Ready(SEP.with(Rc::clone)), None)
+}
+
+/// Returns the transcript as a list of rendered blocks, plus the chunk each
+/// 1-based user/assistant message starts at (for `/goto`), and the background
+/// of the last chunk — what the live panels will sit off (see
+/// [`live_panel_chunks`]).
+///
+/// Nothing here is laid out against the viewport: a chunk's rows are already
+/// wrapped and padded, so the caller places the viewport by counting them. Blocks
+/// whose entry has not changed come straight out of [`BLOCK_CACHE`] as an `Rc`,
+/// which is what keeps a frame's cost proportional to what *changed* rather than
+/// to the length of the session.
+fn assemble_transcript(
+    app: &App,
+    width: u16,
+    queued: bool,
+    start: usize,
+    mut blocks: Vec<FinalizedBlock>,
+    mut leading_msgs: Vec<(usize, usize)>,
+) -> TranscriptAssembly {
+    let theme = &app.theme;
+    let md_theme = theme.md_theme();
+    // Block width and the width its content is laid out at (minus padding).
+    let w = width as usize;
+    let inner = inner_width(w);
+    let mut pending: Option<PendingBlock> = None;
+    let transcript = app.panes.active_transcript();
+    // Members of a tool group fold into its summary chunk — running calls
+    // included; they only appear as child items when the group is expanded (a
+    // streaming call expands mid-flight by expanding the group). The span also
+    // covers the invisible entries between the calls (a tool-only turn's empty
+    // assistant label, an empty thinking block), so a new tool call that lands
+    // after them merges into the same group instead of opening a new one.
+    // `group_members_end` is one past the group when one is in progress.
+    let mut group_members_end: Option<usize> = None;
+    for (i, entry) in transcript.iter().enumerate().skip(start) {
+        #[cfg(test)]
+        ASSEMBLY_ENTRY_VISITS.with(|visits| visits.set(visits.get() + 1));
+        if group_members_end.is_some_and(|end| i >= end) {
+            group_members_end = None;
+        }
+        if group_members_end.is_some_and(|end| i < end) {
+            continue;
+        }
+        // Tool groups: collapsible calls — everything but `edit`/`replace`,
+        // which always render and never group — collapse behind one
+        // `{mark} ran 2 commands · read 1 file` summary line, even for a group
+        // of one. The summary renders as its own block on the page, like a
+        // thought or the model's output, and clicking it toggles the calls'
+        // visibility: expanded, every call renders below it as an ordinary
+        // tool block — the same path every tool call uses — and a collapsed
+        // group shows only the summary, even while a call runs (the live
+        // preview is `/verbose` territory). Only an `edit`/`replace` or a
+        // visible entry (a user prompt, rendered text or reasoning, stats, a
+        // notice) breaks a run —
+        // so tool calls that stream in after an invisible turn marker merge
+        // into the group that is already open.
+        if is_groupable_tool(&entry.kind) {
+            let head = i == 0 || !is_groupable_tool(&transcript[i - 1].kind);
+            if head {
+                let end = tool_group_end(transcript, i);
+                let expanded = app.verbose || app.active_tool_group_is_open(entry.id());
+                let tool_bg = BlockKind::Tool.bg(theme);
+                // Absorbed empty-assistant turns still count as messages (for
+                // `/find` jumps to them), landing on the summary block.
+                let mut absorbed = 0usize;
+                for e in &transcript[i..end] {
+                    if let EntryKind::Assistant(text) = &e.kind
+                        && text.trim().is_empty()
+                    {
+                        absorbed += 1;
+                    }
+                }
+                finalize_block(
+                    &mut blocks,
+                    pending.take(),
+                    Some(Color::Reset), // the summary reads on the page
+                );
+                // The summary block opens the group; the visible calls follow
+                // it as their own blocks.
+                let members = &transcript[i..end];
+                pending = Some(tool_group_summary_block(app, members, i, w));
+                // Which calls are visible: every call when expanded; otherwise
+                // none — a collapsed group renders only its summary, even while
+                // a call runs (no live preview outside `/verbose`).
+                let visible: Vec<usize> = if expanded {
+                    members
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| is_groupable_tool(&m.kind))
+                        .map(|(j, _)| i + j)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let no_visible = visible.is_empty();
+                if let Some(summary) = pending.as_mut() {
+                    summary.msgs = absorbed;
+                }
+                for j in visible {
+                    finalize_block(&mut blocks, pending.take(), Some(tool_bg));
+                    pending = Some(tool_call_block(app, &transcript[j], j, w));
+                }
+                if no_visible {
+                    // No calls visible: flush the summary so the absorbed
+                    // turns have a chunk to land on; its follower decides its
+                    // bottom padding — asked the same way the renderer asks
+                    // everywhere (the follower's block background), so a
+                    // tinted follower (a notice, another user prompt) keeps
+                    // the plain blank above it.
+                    let follower_bg = transcript
+                        .get(end)
+                        .map(|e| entry_block_kind(&e.kind).bg(theme));
+                    finalize_block(&mut blocks, pending.take(), follower_bg);
+                }
+                group_members_end = Some(end);
+                continue;
+            }
+        }
+        // Body cache key shared by all arms (Reasoning skip happens before this).
+        // The header has no content of its own to hash — it reads live session
+        // state — so it hashes what it *displays*. Its rows are never cached, but
+        // its height is, and a header that grew a row (an effort field appearing, a
+        // longer model name wrapping) has to be measured again.
+        let base_hash = match entry.kind {
+            EntryKind::Header => header_hash(app),
+            _ => entry_content_hash(entry),
+        };
+        // A hidden thought the reader opened (`open_entries`) renders its full
+        // block — the same rows `/thinking on` shows — so its lazy-height slot
+        // must not collide with the collapsed summary's. The `full_reasoning`
+        // key element doubles as "this reasoning block renders in full":
+        // `thinking` covers every block at once, `reasoning_open` one at a
+        // time. `entry_open` carries a described shell call's opened command
+        // into the key too, so toggling it cannot reuse a stale body.
+        let entry_open = app.open_entries.contains(&entry.id());
+        let reasoning_open = matches!(
+            &entry.kind,
+            EntryKind::Reasoning { .. } if !app.thinking && entry_open
+        );
+        // A hidden thought is always clickable — collapsed, clicking it opens
+        // the block; open, clicking it folds it back.
+        let thinking_hidden = matches!(&entry.kind, EntryKind::Reasoning { .. } if !app.thinking);
+        let ck: BodyKey = (
+            base_hash,
+            width,
+            app.verbose,
+            app.thinking || reasoning_open,
+            entry_open,
+        );
+        // Every arm produces (kind, header rows, cached body rows) and is then
+        // funneled through the one `render_block` call below — no entry paints
+        // its own chrome.
+        // Numbered messages starting at the block this entry produces.
+        let mut msg_here = 0usize;
+        let (kind, body) = match &entry.kind {
+            // Rebuilt every frame it is *seen*: the logo animation advances with
+            // the wall clock, and the details mirror the live model/provider. A
+            // frame that has scrolled past it doesn't build it at all.
+            EntryKind::Header => (
+                BlockKind::Header,
+                BodySource::Dynamic(DynamicBody::Header {
+                    entry_idx: i,
+                    entry_id: entry.id(),
+                }),
+            ),
+            // An assistant turn that only called tools has no text, so it gets no
+            // block of its own; it still counts as a message for `/find` jumps.
+            EntryKind::Assistant(text) if text.trim().is_empty() => {
+                if let Some(block) = pending.as_mut() {
+                    block.msgs += 1;
+                } else {
+                    // Nothing to append to (it opens the transcript): the
+                    // message keeps no jump point.
+                    leading_msgs.push((blocks.len(), 1));
+                }
+                continue;
+            }
+            // A thinking block with no thought in it renders nothing at all.
+            EntryKind::Reasoning { text, .. } if text.trim().is_empty() => continue,
+            // A user prompt renders exactly like the model's output — same
+            // markdown, same colors. Only the block's background differs.
+            EntryKind::User(text) => {
+                msg_here += 1;
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    markdown_lines(text, &md_theme, BlockKind::User.bg(theme), inner)
+                });
+                (BlockKind::User, BodySource::Cached(body))
+            }
+            // Assistant text is rendered as markdown (headings, lists, emphasis,
+            // inline/code spans) via hjkl-markdown; fenced code blocks are pulled
+            // out and syntax-highlighted with syntect.
+            EntryKind::Assistant(text) => {
+                msg_here += 1;
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    markdown_lines(text, &md_theme, BlockKind::Assistant.bg(theme), inner)
+                });
+                (BlockKind::Assistant, BodySource::Cached(body))
+            }
+            // Hidden when `/thinking` is off (the default): the thought folds behind a
+            // one-line summary — `{mark} Thinking for 12s` while it streams,
+            // `{mark} Thought for 1m 32s` once it settles — with the
+            // same spinner/check marks a tool group's summary uses. A click on
+            // it opens the full thought (see `open_entries`). The body is
+            // Animated because the mark and the clock tick every frame, but
+            // its height is stable at any width, so `lazy_height` still places
+            // the viewport without building the block it can't see.
+            EntryKind::Reasoning { .. } if !app.thinking => (
+                BlockKind::Reasoning,
+                BodySource::Dynamic(DynamicBody::Reasoning {
+                    entry_idx: i,
+                    entry_id: entry.id(),
+                    open: reasoning_open,
+                }),
+            ),
+            // No `⠹ Thinking` / `Thought: 1.2s` label: the dimmer text already
+            // says it's the model thinking, and the loader above the input shows
+            // that a turn is running. (`took_ms` is still recorded — it's the
+            // only trace of how long the model thought.)
+            EntryKind::Reasoning { text, .. } => {
+                // Same markdown pipeline as assistant, in the same colors —
+                // only dimmer, so thoughts read as a quieter version of output.
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    markdown_lines(
+                        text,
+                        &theme.md_theme_dim(),
+                        BlockKind::Reasoning.bg(theme),
+                        inner,
+                    )
+                });
+                (BlockKind::Reasoning, BodySource::Cached(body))
+            }
+            EntryKind::Tool {
+                name,
+                args,
+                result,
+                ok,
+                done,
+                ..
+            } => {
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    tool_lines(
+                        theme,
+                        app.unix_style_paths(),
+                        name,
+                        args,
+                        result,
+                        ToolState {
+                            ok: *ok,
+                            done: *done,
+                            frame: SPINNER[0],
+                            // `/verbose` shows everything, a described shell
+                            // call's raw command included; otherwise its own
+                            // fold decides.
+                            detail_open: app.verbose || entry_open,
+                        },
+                        inner as usize,
+                    )
+                });
+                let body = if *done {
+                    BodySource::Cached(body)
+                } else {
+                    BodySource::CachedAnimated { rows: body }
+                };
+                (BlockKind::Tool, body)
+            }
+            // Slash-command output and status notices read like assistant output
+            // — same markdown, same colors, no dimming — on their own background.
+            EntryKind::System(text) | EntryKind::Notice(text) => {
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    markdown_lines(text, &md_theme, BlockKind::Command.bg(theme), inner)
+                });
+                (BlockKind::Command, BodySource::Cached(body))
+            }
+            // The per-turn stats line belongs to the turn that just ended, so it
+            // closes that turn's block rather than opening one of its own.
+            EntryKind::Stats(text) => {
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    text_lines(text, Style::default().fg(theme.dim))
+                });
+                match pending.as_mut() {
+                    Some(block) => {
+                        block.lend(Lent::Stats(ck, body));
+                        continue;
+                    }
+                    // Nothing to attach to (it opens the transcript): fall back
+                    // to a block of its own.
+                    None => (BlockKind::Stats, BodySource::Cached(body)),
+                }
+            }
+            // `/diff` is slash-command output too, but with diff coloring
+            // instead of markdown.
+            EntryKind::Diff(text) => {
+                let body = cached_body(app.render_cache_id, i, ck, || {
+                    text.lines()
+                        .map(|line| {
+                            Line::from(Span::styled(
+                                line.to_string(),
+                                Style::default().fg(diff_line_color(line, theme)),
+                            ))
+                        })
+                        .collect()
+                });
+                (BlockKind::Command, BodySource::Cached(body))
+            }
+        };
+        // Flush the previous block, then hold this one: a text-less assistant
+        // turn that follows appends its label to whatever is pending.
+        finalize_block(&mut blocks, pending.take(), Some(kind.bg(theme)));
+        pending = Some(PendingBlock {
+            idx: i,
+            kind,
+            body,
+            lent: Vec::new(),
+            body_key: ck,
+            tool_idx: (matches!(entry.kind, EntryKind::Tool { .. }) || thinking_hidden)
+                .then_some(i),
+            msgs: msg_here,
+        });
+    }
+    let queued_bg = queued.then(|| BlockKind::Queued.bg(theme));
+    // The surface the live panels sit off: the trailing separator a queued
+    // block leaves (Reset), else the last rendered block's background — or
+    // nothing when the transcript rendered no blocks.
+    let panel_above = if queued {
+        Some(Color::Reset)
+    } else {
+        pending.as_ref().map(|b| b.kind.bg(theme))
+    };
+    finalize_block(&mut blocks, pending.take(), queued_bg);
+
+    TranscriptAssembly {
+        blocks,
+        leading_msgs,
+        panel_above,
+    }
+}
+
+/// Turn an owned transcript assembly into frame-local chunks and lazy renderers.
+fn materialize_transcript<'a>(
+    assembly: &TranscriptAssembly,
+    app: &'a App,
+    width: u16,
+) -> (Vec<Chunk<'a>>, Vec<usize>, Option<Color>) {
+    let theme = &app.theme;
+    let now = jiff::Timestamp::now();
+    let frame_idx = (app.header_anchor.elapsed().as_millis() / SPINNER_FRAME_MS as u128) as u64;
+    let frame = SPINNER[frame_idx as usize % SPINNER.len()];
+    let frame_context = DynamicFrame {
+        app: Some(app),
+        now,
+        spinner: frame,
+    };
+    let mut chunks = Vec::new();
+    let mut msg_at = Vec::new();
+    let mut leading = assembly.leading_msgs.iter().copied().peekable();
+    for (block_idx, finalized) in assembly.blocks.iter().enumerate() {
+        while let Some(&(at, count)) = leading.peek()
+            && at == block_idx
+        {
+            msg_at.extend(std::iter::repeat_n(chunks.len(), count));
+            leading.next();
+        }
+        flush(
+            &mut chunks,
+            &mut msg_at,
+            Some(finalized.block.clone()),
+            finalized.next_bg,
+            width as usize,
+            theme,
+            frame_context,
+        );
+    }
+    for (_, count) in leading {
+        msg_at.extend(std::iter::repeat_n(chunks.len(), count));
+    }
+    (chunks, msg_at, assembly.panel_above)
+}
+
+fn suffix_restart(
+    assembly: &TranscriptAssembly,
+    transcript: &[Entry],
+    dirty: usize,
+) -> Option<AssemblyPrefix> {
+    if dirty == 0 || dirty >= transcript.len() {
+        return None;
+    }
+
+    let mut boundary = dirty;
+    if group_absorbs(&transcript[dirty].kind) {
+        let mut group_start = dirty;
+        while group_start > 0 && group_absorbs(&transcript[group_start - 1].kind) {
+            group_start -= 1;
+        }
+        let mut group_end = dirty + 1;
+        while group_end < transcript.len() && group_absorbs(&transcript[group_end].kind) {
+            group_end += 1;
+        }
+        if let Some(head) =
+            (group_start..group_end).find(|&index| is_groupable_tool(&transcript[index].kind))
+        {
+            boundary = head;
+        }
+    }
+
+    let restart_block = assembly
+        .blocks
+        .iter()
+        .rposition(|finalized| finalized.block.idx < boundary)?;
+    if assembly
+        .leading_msgs
+        .iter()
+        .any(|&(block, _)| block >= restart_block)
+    {
+        return None;
+    }
+    Some((
+        assembly.blocks[restart_block].block.idx,
+        assembly.blocks[..restart_block].to_vec(),
+        assembly.leading_msgs.clone(),
+    ))
+}
+
+pub(super) fn cached_assembly(app: &mut App, width: u16, queued: bool) -> Rc<TranscriptAssembly> {
+    let tool_groups_len = app
+        .active_tool_groups()
+        .map_or(0, std::collections::HashSet::len);
+    let (pane_id, revision) = {
+        let pane = app.panes.active_pane();
+        (pane.id, pane.transcript_revision())
+    };
+    let key = AssemblyKey {
+        render_cache_id: app.render_cache_id,
+        pane_id,
+        transcript_view_revision: app.transcript_view_revision,
+        header_hash: header_hash(app),
+        tool_groups_len,
+        open_entries_len: app.open_entries.len(),
+        width,
+        verbose: app.verbose,
+        thinking: app.thinking,
+        queued,
+    };
+    let cached = ASSEMBLY_CACHE.with(|cache| {
+        cache.borrow().as_ref().map(|cached| {
+            (
+                cached.key,
+                cached.observed_revision,
+                Rc::clone(&cached.assembly),
+            )
+        })
+    });
+    if let Some((cached_key, observed_revision, assembly)) = cached
+        && cached_key == key
+    {
+        if app
+            .panes
+            .active_pane()
+            .transcript_dirty_since(observed_revision)
+            .is_none()
+        {
+            return assembly;
+        }
+        if let Some((current_revision, dirty_from)) = app
+            .panes
+            .active_pane()
+            .transcript_dirty_since(observed_revision)
+            && let Some((start, blocks, leading_msgs)) =
+                suffix_restart(&assembly, app.panes.active_transcript(), dirty_from)
+        {
+            let assembly = Rc::new(assemble_transcript(
+                app,
+                width,
+                queued,
+                start,
+                blocks,
+                leading_msgs,
+            ));
+            ASSEMBLY_CACHE.with(|cache| {
+                *cache.borrow_mut() = Some(CachedAssembly {
+                    key,
+                    observed_revision: current_revision,
+                    assembly: Rc::clone(&assembly),
+                });
+            });
+            app.panes
+                .active_pane_mut()
+                .acknowledge_transcript_revision(current_revision);
+            return assembly;
+        }
+    }
+
+    let assembly = Rc::new(assemble_transcript(
+        app,
+        width,
+        queued,
+        0,
+        Vec::new(),
+        Vec::new(),
+    ));
+    ASSEMBLY_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(CachedAssembly {
+            key,
+            observed_revision: revision,
+            assembly: Rc::clone(&assembly),
+        });
+    });
+    app.panes
+        .active_pane_mut()
+        .acknowledge_transcript_revision(revision);
+    assembly
+}
+
+pub(super) fn transcript_chunks<'a>(
+    assembly: &TranscriptAssembly,
+    app: &'a App,
+    width: u16,
+    queued: Vec<String>,
+) -> (Vec<Chunk<'a>>, Vec<usize>, Option<Color>) {
+    let (mut chunks, msg_at, panel_above) = materialize_transcript(assembly, app, width);
+    if !queued.is_empty() {
+        let theme = &app.theme;
+        let bg = BlockKind::Queued.bg(theme);
+        let badge = Style::default().fg(Color::Black).bg(theme.warn).bold();
+        for msg in &queued {
+            let mut body = markdown_lines(msg, &theme.md_theme(), bg, inner_width(width as usize));
+            body.push(Line::raw(""));
+            body.push(Line::from(Span::styled(" Queued ", badge)));
+            chunks.push(Chunk::plain(
+                ChunkRows::Ready(Rc::new(render_block(
+                    body,
+                    width as usize,
+                    bg,
+                    BlockKind::Queued.border(theme),
+                ))),
+                None,
+            ));
+            chunks.push(separator());
+        }
+    }
+    (chunks, msg_at, panel_above)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1004,7 +1004,7 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 - **Clickable-target hover should be a background change, only on clickable
   elements, with a clickable scrollbar.** Requested 2026-12-18: `draw_hover` →
-  `paint_hover` in `crates/hrdr-tui/src/ui.rs` currently adds
+  `paint_hover` in `crates/hrdr-tui/src/ui/mod.rs` currently adds
   `Modifier::UNDERLINED` to every cell in the hit rect; it should instead change
   each cell's background by taking its current background and making it slightly
   different — 10% darker when the color is already light, 10% lighter when it is
@@ -1084,13 +1084,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **Config + slash command to show generation performance stats without verbose
   mode.** Requested 2026-12-18: the live generation stats (tok/s, output tokens,
   ttft, elapsed, ctx in/out ratio, started — rendered by `loader_line` in
-  `crates/hrdr-tui/src/ui.rs`) currently appear only when `app.verbose` is on,
-  but verbose also expands every tool result. Add a separate hrdr UI config flag
-  for the perf/loader stats (naming per AGENTS.md, e.g. a positive boolean
-  loaded through `hrdr-app`'s `UiConfig` / `UiFileConfig`), wire it into `App`,
-  and show the loader/stats when that flag is on even with verbose off (keep
-  compaction's indicator as-is). Add a slash command that toggles the setting
-  on/off (register in both `SLASH_COMMANDS` and `HELP_GROUPS`, plus TUI
+  `crates/hrdr-tui/src/ui/panels.rs`) currently appear only when `app.verbose`
+  is on, but verbose also expands every tool result. Add a separate hrdr UI
+  config flag for the perf/loader stats (naming per AGENTS.md, e.g. a positive
+  boolean loaded through `hrdr-app`'s `UiConfig` / `UiFileConfig`), wire it into
+  `App`, and show the loader/stats when that flag is on even with verbose off
+  (keep compaction's indicator as-is). Add a slash command that toggles the
+  setting on/off (register in both `SLASH_COMMANDS` and `HELP_GROUPS`, plus TUI
   `handle_slash`/`CommandHost`), persisting the setting so it survives restart;
   tests for config round-trip, loader visibility with verbose off + flag on/off,
   and the slash toggle. Not implemented.

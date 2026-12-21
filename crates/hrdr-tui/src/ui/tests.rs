@@ -1,0 +1,844 @@
+use super::status::{logo_path, logo_size};
+use super::tool_group::tool_group_end;
+use super::*;
+
+/// The rendered text of a line, padding included.
+pub(super) fn text(line: &Line<'_>) -> String {
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::clamp_u16;
+
+    /// The transcript's cumulative wrapped-row count is kept in `usize` to
+    /// avoid overflow, but the handful of places it crosses into ratatui's
+    /// `u16`-only scroll APIs must saturate at `u16::MAX`, not truncate — a
+    /// raw `as u16` on a session taller than 65535 rows wraps back down
+    /// (mod 65536) to a small, unrelated number, which would snap the
+    /// scrollbar/offset math to somewhere near the top instead of the bottom.
+    #[test]
+    fn clamp_u16_saturates_instead_of_wrapping() {
+        assert_eq!(clamp_u16(0), 0);
+        assert_eq!(clamp_u16(65_535), u16::MAX);
+        assert_eq!(clamp_u16(65_536), u16::MAX, "one past the max still clamps");
+        assert_eq!(clamp_u16(100_000), u16::MAX);
+        // What the bug actually did: `100_000 as u16` truncates to
+        // `100_000 % 65_536 = 34_464` — nowhere near u16::MAX.
+        assert_ne!(clamp_u16(100_000), (100_000usize % 65_536) as u16);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{Buffer, HitRect, Modifier, Position, Rect, paint_selection};
+
+    /// A buffer with `rows` written left-aligned, one per line.
+    fn buffer(rows: &[&str], width: u16) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, rows.len() as u16));
+        for (y, row) in rows.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                if let Some(cell) = buf.cell_mut(Position::new(x as u16, y as u16)) {
+                    cell.set_symbol(&ch.to_string());
+                }
+            }
+        }
+        buf
+    }
+
+    /// A selection inside one row copies just that run of cells, and marks them.
+    #[test]
+    fn a_one_row_selection_copies_the_run_under_it() {
+        let mut buf = buffer(&["hello world"], 20);
+        let rect = HitRect {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 1,
+        };
+
+        assert_eq!(paint_selection(&mut buf, rect, ((6, 0), (10, 0))), "world");
+        assert!(
+            buf.cell(Position::new(6, 0))
+                .expect("cell")
+                .style()
+                .add_modifier
+                .contains(Modifier::REVERSED),
+            "the selected cells are highlighted"
+        );
+        assert!(
+            !buf.cell(Position::new(5, 0))
+                .expect("cell")
+                .style()
+                .add_modifier
+                .contains(Modifier::REVERSED),
+            "and only those"
+        );
+    }
+
+    /// A selection across rows flows through the ends of the rows it crosses —
+    /// it is a terminal-style selection, not a rectangular block — and each row
+    /// loses its trailing blanks.
+    #[test]
+    fn a_multi_row_selection_flows_through_the_row_ends() {
+        let mut buf = buffer(&["first line", "second", "third line"], 20);
+        let rect = HitRect {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 3,
+        };
+
+        assert_eq!(
+            paint_selection(&mut buf, rect, ((6, 0), (4, 2))),
+            "line\nsecond\nthird"
+        );
+    }
+
+    /// Trailing blanks are trimmed per row, so a selection dragged past the end
+    /// of the text doesn't copy the padding it swept over.
+    #[test]
+    fn trailing_blanks_are_trimmed() {
+        let mut buf = buffer(&["short"], 20);
+        let rect = HitRect {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 1,
+        };
+
+        assert_eq!(paint_selection(&mut buf, rect, ((0, 0), (19, 0))), "short");
+    }
+}
+
+/// Block chrome + tool detail routing — the parts of the transcript renderer
+/// that don't need a live `App`.
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    /// Total display width of a rendered line.
+    fn w(line: &Line<'_>) -> usize {
+        line.spans.iter().map(Span::width).sum()
+    }
+
+    /// Every block is padded on all four sides: a blank row above and below, one
+    /// column of background either side of the content, and every row filled to
+    /// the full block width so the background paints a solid rectangle.
+    ///
+    /// Regression: dropping the top/bottom rows (or the right-hand fill) makes
+    /// user prompts and tool blocks bleed into the terminal background — the
+    /// visual separation between transcript entries disappears.
+    #[test]
+    fn render_block_pads_all_four_sides() {
+        let body = vec![Line::from(Span::raw("hi"))];
+        let lines = render_block(body, 10, Color::Blue, None);
+
+        assert_eq!(lines.len(), 3, "1 body row + a blank row above and below");
+        assert_eq!(text(&lines[0]).trim(), "", "top pad row is blank");
+        assert_eq!(text(&lines[2]).trim(), "", "bottom pad row is blank");
+        let body_row = text(&lines[1]);
+        assert!(
+            body_row.starts_with(&" ".repeat(BLOCK_PAD_X)),
+            "BLOCK_PAD_X columns of left padding: {body_row:?}"
+        );
+        assert_eq!(body_row.trim(), "hi");
+        assert!(
+            body_row.ends_with(&" ".repeat(BLOCK_PAD_X)),
+            "at least BLOCK_PAD_X columns on the right: {body_row:?}"
+        );
+        for line in &lines {
+            assert_eq!(w(line), 10, "every row fills the block width");
+            for span in &line.spans {
+                assert_eq!(
+                    span.style.bg,
+                    Some(Color::Blue),
+                    "every span carries the bg"
+                );
+            }
+        }
+    }
+
+    /// A body line longer than the content width wraps *inside* the block: every
+    /// continuation row keeps the left padding and the background.
+    ///
+    /// Regression: letting ratatui re-wrap the padded line put continuation rows
+    /// at column 0 with no background — the stats line visibly broke out of its
+    /// block.
+    #[test]
+    fn render_block_wraps_long_lines_inside_the_block() {
+        let body = vec![Line::from(Span::raw("aaa bbb ccc ddd"))];
+        let lines = render_block(body, 12, Color::Blue, None); // content width 8
+        assert!(lines.len() > 3, "the long line wrapped: {lines:?}");
+        let pad = " ".repeat(BLOCK_PAD_X);
+        for line in &lines {
+            assert_eq!(w(line), 12, "every row still fills the block width");
+            assert!(text(line).starts_with(&pad), "left padding on every row");
+            for span in &line.spans {
+                assert_eq!(span.style.bg, Some(Color::Blue));
+            }
+        }
+        let rows: Vec<String> = lines.iter().map(text).collect();
+        assert_eq!(
+            rows[1].trim_end(),
+            format!("{pad}aaa bbb"),
+            "breaks at whitespace"
+        );
+    }
+
+    /// Wrapping prefers a whitespace break, hard-breaks a word too long to fit,
+    /// and measures in display columns so wide glyphs don't overshoot the row.
+    #[test]
+    fn wrap_spans_breaks_on_words_then_falls_back_to_a_hard_break() {
+        let row_text =
+            |r: &Vec<Span<'static>>| -> String { r.iter().map(|s| s.content.as_ref()).collect() };
+
+        // Short enough: one row, untouched.
+        assert_eq!(wrap_spans(vec![Span::raw("abc")], 8).len(), 1);
+
+        // Word break.
+        let rows = wrap_spans(vec![Span::raw("aaa bbb ccc")], 8);
+        let texts: Vec<String> = rows.iter().map(row_text).collect();
+        assert_eq!(texts, vec!["aaa bbb ", "ccc"]);
+
+        // No whitespace to break on → hard break at the row width.
+        let rows = wrap_spans(vec![Span::raw("aaaaaaaaaaaa")], 4);
+        let texts: Vec<String> = rows.iter().map(row_text).collect();
+        assert_eq!(texts, vec!["aaaa", "aaaa", "aaaa"]);
+
+        // CJK glyphs are two columns wide: 2 per 4-column row, not 4.
+        let rows = wrap_spans(vec![Span::raw("日本語だ")], 4);
+        let texts: Vec<String> = rows.iter().map(row_text).collect();
+        assert_eq!(texts, vec!["日本", "語だ"]);
+        for r in &rows {
+            assert!(r.iter().map(Span::width).sum::<usize>() <= 4);
+        }
+    }
+
+    /// Wrapping preserves each span's style across the break, and coalesces
+    /// same-style runs rather than emitting one span per character.
+    #[test]
+    fn wrap_spans_preserves_styles_across_the_break() {
+        let red = Style::default().fg(Color::Red);
+        let blue = Style::default().fg(Color::Blue);
+        let rows = wrap_spans(
+            vec![Span::styled("aaaa", red), Span::styled("bbbb", blue)],
+            4,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 1, "one coalesced span, not four");
+        assert_eq!(rows[0][0].style.fg, Some(Color::Red));
+        assert_eq!(rows[1][0].style.fg, Some(Color::Blue));
+    }
+
+    /// An empty body renders nothing at all — no stray padded rows for entries
+    /// that produced no content (e.g. an assistant message before its first token).
+    #[test]
+    fn render_block_of_an_empty_body_is_empty() {
+        assert!(render_block(Vec::new(), 20, Color::Reset, None).is_empty());
+    }
+
+    /// A chunk of `n` rows, each naming its own index.
+    fn rows_chunk(tag: &str, n: usize) -> Chunk<'static> {
+        let rows: Vec<Line<'static>> = (0..n)
+            .map(|i| Line::from(Span::raw(format!("{tag}{i}"))))
+            .collect();
+        Chunk::plain(ChunkRows::Ready(Rc::new(rows)), None)
+    }
+
+    fn row_text(line: &Line<'_>) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    /// The viewport copies a SCREENFUL, never a blockful. A block is not bounded
+    /// by the screen — one large `read` result or diff is tens of thousands of
+    /// rows — and copying all of them per frame is what made a big block on
+    /// screen lag every keystroke.
+    #[test]
+    fn the_viewport_copies_one_screen_of_rows_not_the_whole_block() {
+        let chunks = vec![rows_chunk("a", 20_000)];
+        let rows = viewport_rows(&chunks, 5_000, 30);
+        assert_eq!(rows.len(), 30, "copied more than the viewport holds");
+        assert_eq!(
+            row_text(&rows[0]),
+            "a5000",
+            "window started at the wrong row"
+        );
+        assert_eq!(row_text(&rows[29]), "a5029");
+    }
+
+    /// The window spans blocks: it starts partway into the first and stops
+    /// partway into the last, which is what scrolling between two blocks does.
+    #[test]
+    fn the_viewport_window_spans_consecutive_blocks() {
+        let chunks = vec![rows_chunk("a", 4), rows_chunk("b", 4)];
+        let rows = viewport_rows(&chunks, 3, 3);
+        let text: Vec<String> = rows.iter().map(row_text).collect();
+        assert_eq!(text, vec!["a3", "b0", "b1"]);
+    }
+
+    /// Fewer rows available than the viewport holds — a short transcript — is
+    /// not an error and must not pad or loop.
+    #[test]
+    fn the_viewport_takes_what_there_is_when_the_rows_run_out() {
+        let chunks = vec![rows_chunk("a", 2)];
+        assert_eq!(viewport_rows(&chunks, 0, 30).len(), 2);
+        // Skipping past the end yields nothing rather than underflowing.
+        assert!(viewport_rows(&chunks, 99, 30).is_empty());
+    }
+
+    /// Content is laid out at width minus one padding column per side, so a body
+    /// line that exactly fills `inner_width` still leaves both margins intact.
+    #[test]
+    fn inner_width_reserves_the_padding_on_each_side() {
+        assert_eq!(inner_width(12) as usize, 12 - BLOCK_PAD_X * 2);
+        // Degenerate widths must not underflow or produce a zero-width layout.
+        assert_eq!(inner_width(BLOCK_PAD_X * 2), 1);
+        assert_eq!(inner_width(0), 1);
+
+        // A body line that exactly fills the content width still leaves both
+        // margins intact.
+        let inner = inner_width(12) as usize;
+        let body = vec![Line::from(Span::raw("x".repeat(inner)))];
+        let lines = render_block(body, 12, Color::Reset, None);
+        let pad = " ".repeat(BLOCK_PAD_X);
+        assert_eq!(
+            text(&lines[1]),
+            format!("{pad}{}{pad}", "x".repeat(inner)),
+            "BLOCK_PAD_X bg columns either side"
+        );
+    }
+
+    /// `truncate_spans` cuts by display columns: a span that ends exactly on the
+    /// boundary is kept whole, one that would straddle it is dropped rather than
+    /// split, and a character is never cut in half.
+    #[test]
+    fn truncate_spans_cuts_at_column_boundaries() {
+        let joined = |spans: Vec<Span<'static>>| -> String {
+            spans.iter().map(|span| span.content.as_ref()).collect()
+        };
+
+        // Exactly at the boundary: nothing is dropped and nothing more is taken.
+        assert_eq!(joined(truncate_spans(vec![Span::raw("abcd")], 4)), "abcd");
+        // A wide glyph needs two columns, so the one that would straddle the
+        // boundary is dropped whole instead of half-painted.
+        assert_eq!(
+            joined(truncate_spans(vec![Span::raw("ab界")], 3)),
+            "ab",
+            "a two-column glyph does not fit in the last column"
+        );
+        assert_eq!(
+            joined(truncate_spans(vec![Span::raw("ab界")], 4)),
+            "ab界",
+            "and it fits whole when there is room"
+        );
+        // The cut is per character, never per byte: a multi-byte one-column char
+        // is kept or dropped as a unit.
+        assert_eq!(joined(truncate_spans(vec![Span::raw("aé")], 1)), "a");
+
+        // Degenerate inputs draw nothing rather than panicking.
+        assert!(truncate_spans(Vec::new(), 5).is_empty());
+        assert!(truncate_spans(vec![Span::raw("text")], 0).is_empty());
+    }
+
+    /// The failure marker keeps its own columns even when the line fills the row:
+    /// truncating the pair afterwards would cut exactly what has to be visible.
+    #[test]
+    fn the_failure_marker_is_not_truncated_away_by_a_full_width_line() {
+        let inner = 60;
+        let line = vec![Span::raw("y".repeat(inner))];
+        let spans = custom_status_spans(&line, Some("exited with 3"), inner, Color::Reset);
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(
+            text.ends_with(" status line failed (exited with 3)"),
+            "the marker survives a full row: {text:?}"
+        );
+        assert!(
+            text.starts_with('y'),
+            "the line keeps what is left: {text:?}"
+        );
+        assert_eq!(spans.iter().map(Span::width).sum::<usize>(), inner);
+    }
+
+    /// A command that never produced a line still says why: the marker is the
+    /// whole row, in place of the native bar.
+    #[test]
+    fn without_a_line_the_failure_is_the_whole_row() {
+        let spans = custom_status_spans(&[], Some("no output"), 40, Color::Reset);
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert_eq!(text, " status line failed (no output)");
+    }
+
+    /// A row too narrow for the marker cuts it to fit rather than writing past
+    /// the row.
+    #[test]
+    fn a_failure_marker_wider_than_the_row_is_cut_to_it() {
+        let spans = custom_status_spans(&[], Some("timed out after 2s"), 10, Color::Reset);
+        assert_eq!(spans.iter().map(Span::width).sum::<usize>(), 10);
+    }
+
+    /// Backgrounds by kind: the model's voice (output + thinking) sits on the
+    /// terminal background, a tool call shares the prompt's, and the remaining
+    /// surfaces are mutually distinct so a reader can see where blocks start and
+    /// stop.
+    #[test]
+    fn block_kinds_have_the_right_backgrounds() {
+        let t = Theme::default();
+
+        // No override for the banner, the model's output, or its thinking.
+        assert_eq!(BlockKind::Header.bg(&t), Color::Reset);
+        assert_eq!(BlockKind::Assistant.bg(&t), Color::Reset);
+        assert_eq!(BlockKind::Reasoning.bg(&t), Color::Reset);
+
+        // A tool call is part of the user's turn, so it shares that background.
+        assert_eq!(BlockKind::Tool.bg(&t), t.user_bg);
+        assert_eq!(BlockKind::Queued.bg(&t), t.user_bg);
+        assert_eq!(BlockKind::User.bg(&t), t.user_bg);
+
+        assert_eq!(BlockKind::Command.bg(&t), t.command_bg);
+        assert_eq!(BlockKind::Stats.bg(&t), t.stats_bg);
+
+        // The tinted surfaces differ from each other and from the terminal.
+        let bgs = [
+            BlockKind::User.bg(&t),
+            BlockKind::Command.bg(&t),
+            BlockKind::Stats.bg(&t),
+        ];
+        for (i, a) in bgs.iter().enumerate() {
+            assert_ne!(*a, Color::Reset, "tinted blocks carry their own bg");
+            for b in &bgs[i + 1..] {
+                assert_ne!(a, b, "block backgrounds must differ: {bgs:?}");
+            }
+        }
+    }
+
+    /// **Every row a block emits is exactly one screen row.**
+    ///
+    /// `render_block` wraps each body line to the block's inner width and pads it
+    /// out to the full render width, so nothing it produces can wrap again at that
+    /// width. The frame leans on this: it places the viewport by *counting* rows
+    /// (`cum` in `draw_transcript`) instead of re-wrapping the transcript, which is
+    /// what keeps a long session's frame cost flat. If a block ever emitted a row
+    /// wider than the render width, that row would wrap on screen, every row below
+    /// it would sit one line lower than the scroll math believes, and clicks on
+    /// tool blocks would land on the wrong entry.
+    #[test]
+    fn every_block_row_is_exactly_one_screen_row() {
+        let theme = Theme::default();
+        let width = 24usize;
+        // A long unbroken word, a long sentence, a CJK run (two columns per glyph)
+        // and an empty line — every way a body line could overshoot the width.
+        let body = vec![
+            Line::from(Span::raw("supercalifragilisticexpialidocious")),
+            Line::from(Span::raw("the quick brown fox jumps over the lazy dog")),
+            Line::from(Span::raw("日本語のテキストは全角です")),
+            Line::raw(""),
+        ];
+        for kind in [BlockKind::User, BlockKind::Assistant, BlockKind::Command] {
+            let rows = render_block(body.clone(), width, kind.bg(&theme), kind.border(&theme));
+            for line in &rows {
+                let w: usize = line.spans.iter().map(Span::width).sum();
+                assert_eq!(
+                    w, width,
+                    "every block row must fill exactly the render width: {line:?}"
+                );
+            }
+        }
+    }
+
+    /// The group summary counts the calls and breaks them down by tool name in
+    /// the order they appear, and flags a still-running call (spinner) and a
+    /// failed one (✗) for the header's mark. The wording follows the group's
+    /// state: `ran 2 commands` once settled, `running 2 commands` while any
+    /// call is still going.
+    #[test]
+    fn tool_group_summary_counts_and_flags() {
+        let entry = |id: &str, name: &str, ok: bool, done: bool| {
+            Entry::now(EntryKind::Tool {
+                id: id.into(),
+                name: name.into(),
+                args: "{}".into(),
+                result: String::new(),
+                ok,
+                done,
+            })
+        };
+        let (sections, running, all_ok) = tool_group_summary(&[
+            entry("a", "shell", true, true),
+            entry("b", "read", true, true),
+            entry("c", "shell", false, true),
+        ]);
+        assert_eq!(
+            sections,
+            vec!["ran 2 commands", "read 1 file"],
+            "verb phrases in first-seen order, no tool total"
+        );
+        assert!(!running, "nothing is unfinished");
+        assert!(!all_ok, "a failed call fails the group");
+
+        let (sections, running, _) = tool_group_summary(&[
+            entry("a", "shell", true, false),
+            entry("b", "read", true, true),
+            entry("c", "grep", true, true),
+            entry("d", "ls", true, true),
+        ]);
+        assert!(running, "an unfinished call shows the spinner");
+        assert_eq!(
+            sections,
+            vec![
+                "running 1 command",
+                "reading 1 file",
+                "searching for 1 pattern",
+                "listing 1 directory",
+            ],
+            "progressive while a call is still going"
+        );
+
+        // A lone command call reads `loaded 1 command`, not a bare tool name.
+        let (sections, ..) = tool_group_summary(&[entry("s", "command", true, true)]);
+        assert_eq!(sections, vec!["loaded 1 command"]);
+
+        // Pluralization: 2 of each, and `directory` → `directories`.
+        let (sections, ..) = tool_group_summary(&[
+            entry("a", "shell", true, true),
+            entry("b", "ls", true, true),
+            entry("c", "ls", true, true),
+        ]);
+        assert_eq!(sections, vec!["ran 1 command", "listed 2 directories"]);
+    }
+
+    /// `human_duration` — the thought's length in the folded summary — uses
+    /// the same compound units as `relative_time_since`, rounding up to a
+    /// whole second.
+    #[test]
+    fn human_duration_formats_compound_units() {
+        assert_eq!(human_duration(0), "0s");
+        assert_eq!(human_duration(500), "1s"); // rounds up
+        assert_eq!(human_duration(9_000), "9s");
+        assert_eq!(human_duration(9_500), "10s"); // rounds up
+        assert_eq!(human_duration(60_000), "1m");
+        assert_eq!(human_duration(92_000), "1m 32s");
+        assert_eq!(human_duration(3_600_000), "1h");
+        assert_eq!(human_duration(5_520_000), "1h 32m");
+    }
+
+    /// The folded thinking summary reads `{mark} Thinking for 1m 32s` while
+    /// the block streams and `{mark} Thought for 1m 32s` once it settles —
+    /// mark and verb changing on one line, no age.
+    #[test]
+    fn thinking_summary_lines_settled_and_running() {
+        let theme = Theme::default();
+        let entry = Entry::now(EntryKind::Reasoning {
+            text: "secret".into(),
+            took_ms: Some(92_000),
+        });
+        let now = jiff::Timestamp::now();
+        let settled = thinking_summary_lines(&entry, Some(92_000), now, "⠋", &theme, 80);
+        assert_eq!(settled.len(), 1, "one line, however the clock ticks");
+        let line = settled[0].to_string();
+        assert_eq!(
+            line, "✓ Thought for 1m 32s",
+            "the settled summary is exactly mark + verb + duration, no age: {line:?}"
+        );
+
+        // While streaming: the loader mark, the progressive verb, no age.
+        let running = thinking_summary_lines(&entry, None, now, "⠋", &theme, 80);
+        let line = running[0].to_string();
+        assert!(
+            line.starts_with('⠋'),
+            "the loader marks a running thought: {line:?}"
+        );
+        assert!(line.contains("Thinking for"), "progressive verb: {line:?}");
+        assert!(!line.contains("Thought"), "not the settled verb: {line:?}");
+    }
+
+    /// A tool run spans consecutive collapsible calls AND the invisible entries
+    /// between them — an empty assistant turn (the marker a tool-only turn
+    /// leaves behind) — so a call that arrives after one merges into the group
+    /// already open. A visible entry (an `edit`/`replace` call, a user prompt,
+    /// text, reasoning, stats) ends the run.
+    #[test]
+    fn a_tool_run_spans_calls_and_absorbs_turn_markers() {
+        let entry = |id: &str, name: &str| {
+            Entry::now(EntryKind::Tool {
+                id: id.into(),
+                name: name.into(),
+                args: "{}".into(),
+                result: String::new(),
+                ok: true,
+                done: true,
+            })
+        };
+        // [shell][read] — one run of two.
+        let mut t = vec![entry("a", "shell"), entry("b", "read")];
+        assert_eq!(tool_group_end(&t, 0), 2, "the run spans both calls");
+        assert_eq!(tool_group_end(&t, 1), 2, "a member ends the same run");
+
+        // [shell][empty assistant turn][read][empty assistant turn][bash]
+        // — the empty turns are invisible, so all five fold into one group.
+        t.push(Entry::assistant("")); // a tool-only turn's marker
+        t.push(entry("c", "read"));
+        t.push(Entry::assistant(""));
+        t.push(entry("d", "bash"));
+        assert_eq!(
+            tool_group_end(&t, 0),
+            6,
+            "empty turn markers merge the runs"
+        );
+
+        // [shell][empty assistant][read] is the same span for a member: the
+        // run is the group's, not the call's.
+        assert_eq!(
+            tool_group_end(&t, 2),
+            6,
+            "a mid-run member ends the same run"
+        );
+
+        // An `edit`/`replace` call ends the run — it never groups.
+        t.push(entry("e", "edit"));
+        assert_eq!(tool_group_end(&t, 0), 6, "edit breaks the group");
+        assert_eq!(tool_group_end(&t, 6), 7, "edit is its own run of one");
+        t.push(entry("f", "replace"));
+        assert_eq!(tool_group_end(&t, 7), 8, "replace is its own run of one");
+        // The tool after the edit/replace opens a fresh group.
+        t.push(entry("g", "shell"));
+        assert_eq!(tool_group_end(&t, 8), 9, "a fresh group after replace");
+    }
+
+    /// Loader stats pack into width-bounded lines, breaking between ` · `-joined
+    /// segments so a wrapped line never leads with the `·` separator, with the
+    /// full content preserved in order — and every wrapped line indented one
+    /// cell so it lines up under the spinner instead of starting flush.
+    #[test]
+    fn loader_segments_pack_between_separators() {
+        let segments = vec![
+            " ⠦ generating".to_string(),
+            "ctx 454016 tok · in/out 454016/85 (5341.4:1)".to_string(),
+            "128.2 tok/s (88631 out)".to_string(),
+            "ttft 3.70s".to_string(),
+            "1074.7s".to_string(),
+            "started 20m ago".to_string(),
+        ];
+        let joined = segments.join(" · ");
+
+        // Wide enough: everything on one line — the first line keeps no indent.
+        assert_eq!(pack_loader_segments(&segments, 200), vec![joined.clone()]);
+
+        // Narrow: breaks between segments, each line fits and none starts with
+        // the separator, and stripping the indent from the wrapped rows
+        // reproduces the original content in order.
+        let lines = pack_loader_segments(&segments, 60);
+        assert!(lines.len() > 1, "a narrow width must wrap: {lines:?}");
+        assert!(
+            lines[0].starts_with(" ⠦"),
+            "the first line keeps the spinner's own space, nothing added: {:?}",
+            lines[0]
+        );
+        for (i, line) in lines.iter().enumerate() {
+            assert!(line.chars().count() <= 60, "each line fits: {line}");
+            assert!(
+                !line.trim_start().starts_with('·'),
+                "no wrapped line starts with the separator: {line}"
+            );
+            if i > 0 {
+                assert!(
+                    line.starts_with(' '),
+                    "a wrapped line is indented one cell: {line:?}"
+                );
+            }
+        }
+        let unindented: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                if i == 0 {
+                    l.as_str()
+                } else {
+                    l.strip_prefix(' ').unwrap_or(l)
+                }
+            })
+            .collect();
+        assert_eq!(
+            unindented.join(" · "),
+            joined,
+            "no content lost or reordered"
+        );
+
+        // Empty segments (a missing ttft/started) are dropped, not rendered bare.
+        assert_eq!(
+            pack_loader_segments(&[" ⠦ inferring".into(), "".into(), "3.0s".into()], 200),
+            vec![" ⠦ inferring · 3.0s"]
+        );
+    }
+
+    /// Rows are measured in display cells: a segment of wide characters (a CJK
+    /// session name, say) takes two cells per char, so packing by char count
+    /// would run past the row.
+    #[test]
+    fn loader_segments_pack_by_display_width() {
+        let segments = vec![
+            " ⠦ generating".to_string(),
+            "会话名称很长的会话".to_string(),
+        ];
+        // " ⠦ generating · " is 16 cells, the name 18: 34 in all, but 25 chars.
+        let lines = pack_loader_segments(&segments, 30);
+        assert_eq!(
+            lines.len(),
+            2,
+            "34 cells cannot share a 30-cell row: {lines:?}"
+        );
+        for line in &lines {
+            assert!(line.width() <= 30, "each row fits its cells: {line:?}");
+        }
+    }
+
+    /// Reasoning uses the same markdown roles as assistant output, only dimmer —
+    /// same hue, lower brightness.
+    #[test]
+    fn reasoning_markdown_is_a_dimmer_assistant() {
+        let t = Theme::default();
+        let (bright, dim) = (t.md_theme(), t.md_theme_dim());
+        assert_ne!(bright.text, dim.text, "reasoning text is dimmed");
+        let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (bright.text, dim.text) else {
+            panic!("default theme resolves to RGB");
+        };
+        assert!(r2 < r1 && g2 < g1 && b2 < b1, "every channel is darkened");
+    }
+
+    /// The rendered span carrying `content`, so a test can read the style an
+    /// inline element was painted with.
+    fn span_content<'a>(lines: &'a [Line<'static>], content: &str) -> &'a Span<'static> {
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|s| s.content.as_ref() == content)
+            .unwrap_or_else(|| panic!("no span {content:?} in {lines:?}"))
+    }
+
+    /// Inline code is the block's normal text colour on a slightly lighter
+    /// version of the block's background — not hjkl's default reverse video,
+    /// which paints the block background behind the glyph and a colour of its
+    /// own as the glyph.
+    #[test]
+    fn inline_code_wears_the_text_colour_on_a_lighter_block_surface() {
+        let t = Theme::default();
+        let md = t.md_theme();
+        let bg = BlockKind::Tool.bg(&t);
+        let lines = markdown_lines("run `cargo test` now", &md, bg, 40);
+        let span = span_content(&lines, "cargo test");
+
+        assert_eq!(
+            span.style.fg,
+            Some(md.text),
+            "the block's normal text colour"
+        );
+        // The tool block sits on #1e2030; lifted ~8% toward white.
+        assert_eq!(
+            span.style.bg,
+            Some(Color::Rgb(48, 50, 65)),
+            "lighter surface"
+        );
+        assert!(
+            !span.style.add_modifier.contains(Modifier::REVERSED),
+            "no reverse video: {:?}",
+            span.style
+        );
+    }
+
+    /// A block background with no channels to blend — the terminal's own
+    /// background, or a named/indexed colour — still gets a code surface.
+    #[test]
+    fn a_non_rgb_block_background_falls_back_to_the_fixed_code_surface() {
+        let t = Theme::default();
+        let md = t.md_theme();
+        for bg in [Color::Reset, Color::Blue] {
+            let lines = markdown_lines("a `x` b", &md, bg, 40);
+            let span = span_content(&lines, "x");
+            assert_eq!(
+                span.style.bg,
+                Some(Color::Rgb(0x32, 0x34, 0x3c)),
+                "fixed surface for {bg:?}"
+            );
+            assert_eq!(span.style.fg, Some(md.text), "text colour for {bg:?}");
+        }
+    }
+
+    /// Each block background lifts to its own code surface, so the span always
+    /// looks a step lighter than the block it is painted on.
+    #[test]
+    fn two_block_backgrounds_lighten_to_two_code_surfaces() {
+        let t = Theme::default();
+        let md = t.md_theme();
+        let (tool, command) = (BlockKind::Tool.bg(&t), BlockKind::Command.bg(&t));
+        assert_ne!(tool, command, "the two blocks really do differ");
+
+        let code_bg = |bg| {
+            let lines = markdown_lines("a `x` b", &md, bg, 40);
+            span_content(&lines, "x").style.bg
+        };
+
+        let (from_tool, from_command) = (code_bg(tool), code_bg(command));
+        assert_ne!(
+            from_tool, from_command,
+            "one surface for every block: {from_tool:?} vs {from_command:?}"
+        );
+        // #1e2030 and #24283b, each lifted ~8% toward white.
+        assert_eq!(from_tool, Some(Color::Rgb(48, 50, 65)));
+        assert_eq!(from_command, Some(Color::Rgb(54, 57, 75)));
+    }
+
+    /// Fenced code blocks keep the block's own background — the lighter surface
+    /// is inline code's alone.
+    #[test]
+    fn a_fenced_code_block_keeps_the_block_background() {
+        let t = Theme::default();
+        let bg = BlockKind::Tool.bg(&t);
+        let lines = markdown_lines("```\nlet x = 1;\n```\n", &t.md_theme(), bg, 40);
+        assert!(!lines.is_empty(), "the block rendered");
+        for span in lines.iter().flat_map(|line| &line.spans) {
+            assert_ne!(
+                span.style.bg,
+                Some(lighten_block_bg(bg)),
+                "inline code's surface on a fenced block: {:?}",
+                span.content
+            );
+        }
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .any(|s| s.style.bg == Some(bg)),
+            "the fenced block paints the block background: {lines:?}"
+        );
+    }
+
+    /// The animation path covers every glyph cell of whatever art it's given, so
+    /// changing the art can't leave the cursor tracing cells that aren't there.
+    #[test]
+    fn the_logo_path_is_derived_from_the_art() {
+        const ART: &str = "█ █\n███\n█ █";
+        let (rows, cols) = logo_size(ART);
+        let glyphs = ART.chars().filter(|c| !c.is_whitespace()).count();
+        let path = logo_path(ART);
+        assert_eq!(path.len(), glyphs, "one path cell per glyph");
+        for (row, col, _) in &path {
+            assert!((*row as u16) < rows && (*col as u16) < cols, "in bounds");
+        }
+    }
+
+    #[test]
+    fn tool_group_head_returns_none_for_out_of_bounds_index() {
+        assert_eq!(tool_group_head(&[], 0), None);
+        let one = [Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: "{}".into(),
+            result: String::new(),
+            ok: true,
+            done: true,
+        })];
+        assert_eq!(tool_group_head(&one, 0), Some(0));
+        assert_eq!(tool_group_head(&one, 1), None);
+        assert_eq!(tool_group_head(&one, 501), None);
+    }
+}

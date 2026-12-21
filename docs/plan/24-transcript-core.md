@@ -207,9 +207,9 @@ core.
 ### Slice 3 — TUI consumes the shared core
 
 - Replace TUI-local grouping/summary predicates and helpers in
-  `crates/hrdr-tui/src/ui.rs` with the core view model and APIs. Keep terminal
-  rendering, layout/wrapping, styles, glyphs, click handling and expansion state
-  in the TUI.
+  `crates/hrdr-tui/src/ui/tool_group.rs` with the core view model and APIs. Keep
+  terminal rendering, layout/wrapping, styles, glyphs, click handling and
+  expansion state in the TUI.
 - Render the unified activity section: thinking blocks and tool calls between
   chat outputs in one expandable group, summary with aggregate thinking time and
   tool/file counts, expanded children in original order. Preserve existing tool

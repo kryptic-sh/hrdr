@@ -1,0 +1,1165 @@
+use super::*;
+
+/// Test 5 — render-cache equivalence and invalidation.
+///
+/// `transcript_chunks()` cannot be called in unit tests (requires a live `App`
+/// and a ratatui `Frame`), so these tests exercise the pure building blocks it
+/// is made of: `entry_content_hash`, `cached_body`, and `cached_block`.  Each
+/// test targets a distinct failure mode:
+///
+/// * **wrong-content-served**: a warm cache hit returns different bytes than
+///   the closure that originally populated it (caught by `cached_body_warm_hit_equals_cold_render`).
+/// * **cross-entry contamination**: two entries share a cache slot and entry B's
+///   render is served for entry A (caught by
+///   `cached_body_different_entries_do_not_collide`).
+/// * **stale rows after an edit**: an entry's content changes but its slot still
+///   holds the old render (caught by `a_changed_key_replaces_the_slot`).
+/// * **stale chrome**: the *body* is unchanged but the rows around it are not —
+///   a timestamp ticked over, a following turn lent the block its `#N` label — and
+///   the block is served with the old chrome (caught by
+///   `cached_block_keys_on_the_chrome_around_the_body`).
+#[cfg(test)]
+mod cache_tests {
+    use super::{
+        BLOCK_CACHE, BODY_CACHE, BlockKind, BodySource, Chunk, ChunkRows, DynamicBody,
+        DynamicFrame, Lent, PendingBlock, Rc, SPINNER, SPINNER_FRAME_MS, assembly_entry_visits,
+        cached_assembly, cached_block, cached_body, chrome_hash, clear_transcript_cache,
+        entry_content_hash, flush, reset_assembly_entry_visits, transcript_chunks,
+    };
+    use crate::app::{App, Entry, EntryKind};
+    use crate::ui::tool_render::{reset_tool_lines_renders, tool_lines_renders};
+    use hrdr_agent::AgentConfig;
+    use ratatui::text::{Line, Span};
+
+    macro_rules! test_transcript_chunks {
+        ($app:expr, $width:expr) => {{
+            let app = $app;
+            let queued = app.panes.active_pane().pending.clone();
+            let assembly = cached_assembly(app, $width, !queued.is_empty());
+            transcript_chunks(&assembly, app, $width, queued)
+        }};
+    }
+
+    fn test_app() -> (tempfile::TempDir, App) {
+        let tmp = tempfile::tempdir().expect("temporary cwd");
+        let app = App::new(
+            AgentConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                model: "local://test-model".parse().expect("test model"),
+                cwd: tmp.path().to_path_buf(),
+                sandbox: hrdr_tools::SandboxMode::None,
+                ..Default::default()
+            },
+            hrdr_app::UiConfig {
+                auto_resume: false,
+                ..Default::default()
+            },
+            "logo",
+        )
+        .expect("test app");
+        (tmp, app)
+    }
+
+    type ChunkSnapshot = (
+        Vec<String>,
+        usize,
+        Option<usize>,
+        Vec<(usize, super::RowHit)>,
+    );
+
+    fn chunk_snapshot(chunks: Vec<Chunk<'_>>) -> Vec<ChunkSnapshot> {
+        chunks
+            .into_iter()
+            .map(|chunk| {
+                (
+                    chunk.rows.rows().iter().map(ToString::to_string).collect(),
+                    chunk.rows.height(),
+                    chunk.tool_idx,
+                    chunk.row_hits,
+                )
+            })
+            .collect()
+    }
+
+    /// A backend that numbers tool-call ids per request (llama.cpp's `call_0`,
+    /// …) reuses them every turn. Expanding one turn's group opens that group,
+    /// not every later group that happens to reuse its id.
+    #[test]
+    fn expanding_a_group_does_not_open_a_later_group_reusing_its_call_id() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        let call = |command: &str| {
+            Entry::now(EntryKind::Tool {
+                id: "call_0".into(),
+                name: "shell".into(),
+                args: serde_json::json!({ "command": command }).to_string(),
+                result: "done".into(),
+                ok: true,
+                done: true,
+            })
+        };
+        let first = call("echo FIRST_TURN");
+        let opened = first.id();
+        app.transcript_mut().push(first);
+        app.transcript_mut().push(Entry::user("next turn"));
+        app.transcript_mut().push(call("echo SECOND_TURN"));
+        app.active_tool_groups_mut().insert(opened);
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+        let screen = format!("{:?}", chunk_snapshot(chunks));
+        assert!(
+            screen.contains("FIRST_TURN"),
+            "the opened group shows its call: {screen}"
+        );
+        assert!(
+            !screen.contains("SECOND_TURN"),
+            "the later group stays folded: {screen}"
+        );
+    }
+
+    #[test]
+    fn interleaved_apps_do_not_share_transcript_assemblies() {
+        clear_transcript_cache();
+        let (_tmp_a, mut app_a) = test_app();
+        let (_tmp_b, mut app_b) = test_app();
+        app_b.dir.clone_from(&app_a.dir);
+        app_a.transcript_mut().clear();
+        app_b.transcript_mut().clear();
+        app_a.transcript_mut().push(Entry::assistant("only app A"));
+        app_b.transcript_mut().push(Entry::assistant("only app B"));
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app_a, 80);
+        let first = chunk_snapshot(chunks);
+        let (chunks, _, _) = test_transcript_chunks!(&mut app_b, 80);
+        let second = chunk_snapshot(chunks);
+        let first_text = format!("{first:?}");
+        let second_text = format!("{second:?}");
+        assert!(first_text.contains("only app A"));
+        assert!(second_text.contains("only app B"));
+        assert!(!second_text.contains("only app A"));
+    }
+
+    #[test]
+    fn unchanged_assembly_skips_entry_scan_and_preserves_chunks() {
+        const ENTRY_COUNT: usize = 12;
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        for index in 0..ENTRY_COUNT {
+            app.transcript_mut()
+                .push(Entry::assistant(format!("static entry {index}")));
+        }
+
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(assembly_entry_visits(), ENTRY_COUNT);
+        let first = (chunk_snapshot(chunks), msg_at, panel_above);
+
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let second = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(
+            assembly_entry_visits(),
+            0,
+            "unchanged frame must not scan transcript entries"
+        );
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn cached_assembly_shares_allocation_on_unchanged_frames() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::assistant("static entry"));
+
+        reset_assembly_entry_visits();
+        let first = cached_assembly(&mut app, 80, false);
+        assert_eq!(assembly_entry_visits(), 1);
+        reset_assembly_entry_visits();
+        let second = cached_assembly(&mut app, 80, false);
+        assert!(Rc::ptr_eq(&first, &second));
+        assert_eq!(assembly_entry_visits(), 0);
+    }
+
+    #[test]
+    fn tail_append_rebuilds_only_the_predecessor_and_tail() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        for index in 0..12 {
+            app.transcript_mut()
+                .push(Entry::assistant(format!("static entry {index}")));
+        }
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        app.panes
+            .main_mut()
+            .append_transcript(Entry::assistant("tail append"));
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let warm = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(assembly_entry_visits(), 2);
+
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(warm, (chunk_snapshot(chunks), msg_at, panel_above));
+    }
+
+    #[test]
+    fn tail_streaming_mutation_rebuilds_only_the_predecessor_and_tail() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        for index in 0..12 {
+            app.transcript_mut()
+                .push(Entry::assistant(format!("static entry {index}")));
+        }
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        app.panes
+            .main_mut()
+            .apply(&hrdr_agent::AgentEvent::Text(" coalesced".to_string()));
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let warm = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(assembly_entry_visits(), 2);
+
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(warm, (chunk_snapshot(chunks), msg_at, panel_above));
+    }
+
+    #[test]
+    fn group_tail_growth_rebuilds_from_the_predecessor() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        let tool = |id: &str| {
+            Entry::now(EntryKind::Tool {
+                id: id.to_string(),
+                name: "shell".to_string(),
+                args: "{}".to_string(),
+                result: "done".to_string(),
+                ok: true,
+                done: true,
+            })
+        };
+        app.transcript_mut().clear();
+        for index in 0..9 {
+            app.transcript_mut()
+                .push(Entry::assistant(format!("static prefix {index}")));
+        }
+        app.transcript_mut().push(tool("first"));
+        app.transcript_mut().push(Entry::assistant(""));
+        let entry = app.active_tool_entry("first");
+        app.active_tool_groups_mut().insert(entry);
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        app.panes.main_mut().append_transcript(tool("second"));
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let warm = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(assembly_entry_visits(), 4);
+
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(warm, (chunk_snapshot(chunks), msg_at, panel_above));
+    }
+
+    #[test]
+    fn appended_stats_rebuilds_only_the_predecessor_and_tail() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        for index in 0..12 {
+            app.transcript_mut()
+                .push(Entry::assistant(format!("static entry {index}")));
+        }
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        app.panes
+            .main_mut()
+            .append_transcript(Entry::now(EntryKind::Stats("stats".to_string())));
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let warm = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(assembly_entry_visits(), 2);
+        assert!(
+            warm.0
+                .last()
+                .expect("predecessor block")
+                .0
+                .iter()
+                .any(|row| row.contains("stats"))
+        );
+
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(warm, (chunk_snapshot(chunks), msg_at, panel_above));
+    }
+
+    #[test]
+    fn appended_empty_assistant_rebuilds_only_the_predecessor_and_tail() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        for index in 0..12 {
+            app.transcript_mut()
+                .push(Entry::assistant(format!("static entry {index}")));
+        }
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        app.panes.main_mut().append_transcript(Entry::assistant(""));
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let warm = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(assembly_entry_visits(), 2);
+        assert_eq!(warm.1.len(), 13);
+
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(warm, (chunk_snapshot(chunks), msg_at, panel_above));
+    }
+
+    #[test]
+    fn header_state_changes_rebuild_assembly_and_height() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        let width = 24;
+        let _ = test_transcript_chunks!(&mut app, width);
+
+        app.dir = "/a/long/working/directory/that/wraps/the/session/header".to_string();
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, width);
+        assert!(
+            assembly_entry_visits() > 0,
+            "cwd header change must rebuild assembly"
+        );
+        let warm = chunk_snapshot(chunks);
+        assert_eq!(warm[0].1, warm[0].0.len());
+        clear_transcript_cache();
+        let (chunks, cold_msg_at, cold_panel_above) = test_transcript_chunks!(&mut app, width);
+        assert_eq!(
+            (warm, msg_at, panel_above),
+            (chunk_snapshot(chunks), cold_msg_at, cold_panel_above)
+        );
+
+        let _ = test_transcript_chunks!(&mut app, width);
+        app.set_active_model_ref("local://a-much-longer-model-name".parse().expect("model"));
+        reset_assembly_entry_visits();
+        let _ = test_transcript_chunks!(&mut app, width);
+        assert!(
+            assembly_entry_visits() > 0,
+            "active pane model/provider header change must rebuild assembly"
+        );
+
+        let _ = test_transcript_chunks!(&mut app, width);
+        app.panes.active_pane_mut().effort = Some("high".to_string());
+        reset_assembly_entry_visits();
+        let _ = test_transcript_chunks!(&mut app, width);
+        assert!(
+            assembly_entry_visits() > 0,
+            "active pane effort header change must rebuild assembly"
+        );
+    }
+
+    #[test]
+    fn assembly_cache_rebuilds_for_transcript_width_queue_and_clear_changes() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.panes
+            .main_mut()
+            .append_transcript(Entry::assistant("first static entry"));
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        app.panes
+            .main_mut()
+            .append_transcript(Entry::assistant("tail append"));
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert!(
+            assembly_entry_visits() > 0,
+            "tail append must rebuild assembly"
+        );
+        let appended = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert!(
+            appended
+                .0
+                .iter()
+                .flat_map(|(rows, _, _, _)| rows)
+                .any(|line| line.contains("tail append"))
+        );
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(appended, (chunk_snapshot(chunks), msg_at, panel_above));
+
+        let _ = test_transcript_chunks!(&mut app, 80);
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 48);
+        assert!(
+            assembly_entry_visits() > 0,
+            "width change must rebuild assembly"
+        );
+        let narrow = (chunk_snapshot(chunks), msg_at, panel_above);
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 48);
+        assert_eq!(narrow, (chunk_snapshot(chunks), msg_at, panel_above));
+
+        let _ = test_transcript_chunks!(&mut app, 80);
+        app.panes
+            .main_mut()
+            .pending
+            .push("queued message".to_string());
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert!(
+            assembly_entry_visits() > 0,
+            "queued transition must rebuild final chrome"
+        );
+        let queued = (chunk_snapshot(chunks), msg_at, panel_above);
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(queued, (chunk_snapshot(chunks), msg_at, panel_above));
+
+        let _ = test_transcript_chunks!(&mut app, 80);
+        clear_transcript_cache();
+        reset_assembly_entry_visits();
+        let _ = test_transcript_chunks!(&mut app, 80);
+        assert!(
+            assembly_entry_visits() > 0,
+            "global cache clear must rebuild assembly"
+        );
+    }
+
+    #[test]
+    fn assembly_cache_rebuilds_for_expansion_view_state() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "tool-1".to_string(),
+            name: "shell".to_string(),
+            args: "{}".to_string(),
+            result: "tool result".to_string(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "reasoning detail".to_string(),
+            took_ms: Some(1),
+        }));
+        let reasoning_id = app.transcript_mut()[1].id();
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        let entry = app.active_tool_entry("tool-1");
+        app.active_tool_groups_mut().insert(entry);
+        app.invalidate_transcript_view();
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert!(
+            assembly_entry_visits() > 0,
+            "group expansion must rebuild assembly"
+        );
+        let group_open = (chunk_snapshot(chunks), msg_at, panel_above);
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(group_open, (chunk_snapshot(chunks), msg_at, panel_above));
+
+        app.open_entries.insert(reasoning_id);
+        app.invalidate_transcript_view();
+        reset_assembly_entry_visits();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert!(
+            assembly_entry_visits() > 0,
+            "reasoning expansion must rebuild assembly"
+        );
+        let reasoning_open = (chunk_snapshot(chunks), msg_at, panel_above);
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(
+            reasoning_open,
+            (chunk_snapshot(chunks), msg_at, panel_above)
+        );
+    }
+
+    #[test]
+    fn assembly_preserves_leading_and_group_absorbed_message_positions() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::assistant(""));
+        app.transcript_mut().push(Entry::assistant(""));
+
+        let (chunks, msg_at, _) = test_transcript_chunks!(&mut app, 80);
+        assert!(chunks.is_empty());
+        assert_eq!(msg_at, vec![0, 0]);
+        drop(chunks);
+
+        app.transcript_mut().push(Entry::user("visible"));
+        let (_, msg_at, _) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(msg_at, vec![0, 0, 0]);
+
+        let tool = |id: &str| {
+            Entry::now(EntryKind::Tool {
+                id: id.to_string(),
+                name: "shell".to_string(),
+                args: "{}".to_string(),
+                result: "done".to_string(),
+                ok: true,
+                done: true,
+            })
+        };
+        app.transcript_mut().clear();
+        app.transcript_mut().push(tool("first"));
+        app.transcript_mut().push(Entry::assistant(""));
+        app.transcript_mut().push(tool("second"));
+
+        let (_, collapsed_msg_at, _) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(collapsed_msg_at, vec![0]);
+        let entry = app.active_tool_entry("first");
+        app.active_tool_groups_mut().insert(entry);
+        app.invalidate_transcript_view();
+        let (_, expanded_msg_at, _) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(expanded_msg_at, vec![0]);
+    }
+
+    #[test]
+    fn queued_state_preserves_trailing_block_chrome_and_panel_background() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::user("visible"));
+
+        let user_bg = BlockKind::User.bg(&app.theme);
+        let (plain_chunks, _, plain_panel) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(plain_panel, Some(user_bg));
+        let plain_len = plain_chunks.len();
+        drop(plain_chunks);
+
+        app.panes.main_mut().pending.push("queued".to_string());
+        let (queued_chunks, _, queued_panel) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(queued_panel, Some(ratatui::style::Color::Reset));
+        assert_eq!(
+            queued_chunks.len(),
+            plain_len + 3,
+            "queued prompt adds the inter-block separator, prompt, and trailing separator"
+        );
+        drop(queued_chunks);
+
+        app.transcript_mut().clear();
+        let (_, _, empty_queued_panel) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(empty_queued_panel, Some(ratatui::style::Color::Reset));
+    }
+
+    // ── entry_content_hash ─────────────────────────────────────────────────────
+
+    /// Entries differing only in their text content must produce different hashes.
+    ///
+    /// Regression: if `entry_content_hash` were stubbed to a constant (or the
+    /// text field were accidentally excluded from the `Hash` call), two messages
+    /// with distinct text would share a cache key.  After message A warms the
+    /// cache, message B would be rendered with A's lines — wrong text displayed.
+    #[test]
+    fn entry_content_hash_differs_by_text() {
+        let a = Entry::user("hello");
+        let b = Entry::user("world");
+        assert_ne!(
+            entry_content_hash(&a),
+            entry_content_hash(&b),
+            "User entries with different text must produce different hashes"
+        );
+
+        let c = Entry::assistant("response one");
+        let d = Entry::assistant("response two");
+        assert_ne!(
+            entry_content_hash(&c),
+            entry_content_hash(&d),
+            "Assistant entries with different text must produce different hashes"
+        );
+    }
+
+    // ── cached_body ────────────────────────────────────────────────────────────
+
+    /// A warm cache hit must return exactly the same rows as the initial cold
+    /// render, and the render closure must not be called a second time.
+    ///
+    /// Regression: if `cached_body` re-rendered on every call (ignoring the
+    /// stored value), the output would only be right as long as the render
+    /// function is deterministic — and it isn't: the incremental syntax
+    /// highlighter resumes state across calls. The panic inside the warm closure
+    /// proves the cache is actually consulted.
+    #[test]
+    fn cached_body_warm_hit_equals_cold_render() {
+        BODY_CACHE.with(|c| c.borrow_mut().clear());
+
+        let key = (0xdead_beef_cafe_0001, 80, false, false, false);
+        let expected = vec![Line::from(Span::raw("cold render content"))];
+
+        // Cold miss — closure must be invoked and its result stored.
+        let cold = cached_body(0, 0, key, || expected.clone());
+        assert_eq!(
+            *cold, expected,
+            "cold render must return what the closure produced"
+        );
+
+        // Warm hit — the cached value must be returned; closure panics if called.
+        let warm = cached_body(0, 0, key, || {
+            panic!("closure must not be invoked on a warm cache hit")
+        });
+        assert_eq!(
+            *warm, expected,
+            "warm cache hit must return the same rows as the cold render"
+        );
+    }
+
+    #[test]
+    fn identical_tool_growth_remeasures_group_summary_height() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        let tool = || {
+            Entry::now(EntryKind::Tool {
+                id: "same-tool".to_string(),
+                name: "shell".to_string(),
+                args: "{}".to_string(),
+                result: String::new(),
+                ok: true,
+                done: true,
+            })
+        };
+        for _ in 0..9 {
+            app.panes.main_mut().append_transcript(tool());
+        }
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 20);
+        let first = chunk_snapshot(chunks);
+        assert_eq!(first[0].1, first[0].0.len());
+
+        app.panes.main_mut().append_transcript(tool());
+        app.panes.main_mut().append_transcript(tool());
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 20);
+        let grown = chunk_snapshot(chunks);
+        assert_ne!(first[0].0.len(), grown[0].0.len());
+        assert_eq!(
+            grown[0].1,
+            grown[0].0.len(),
+            "group growth must not reuse a colliding lazy height"
+        );
+    }
+
+    #[test]
+    fn stale_dynamic_descriptor_height_matches_materialized_rows() {
+        for preserve_id_with_wrong_kind in [false, true] {
+            clear_transcript_cache();
+            let (_tmp, mut app) = test_app();
+            app.transcript_mut().clear();
+            let header = Entry::header();
+            let header_id = header.id();
+            app.transcript_mut().push(header.clone());
+            let block = || PendingBlock {
+                idx: 0,
+                kind: BlockKind::Header,
+                body: BodySource::Dynamic(DynamicBody::Header {
+                    entry_idx: 0,
+                    entry_id: header_id,
+                }),
+                lent: Vec::new(),
+                body_key: (0xfeed, 80, false, false, false),
+                tool_idx: None,
+                msgs: 0,
+            };
+            let frame = DynamicFrame {
+                app: Some(&app),
+                now: jiff::Timestamp::now(),
+                spinner: SPINNER[0],
+            };
+            let mut chunks = Vec::new();
+            flush(
+                &mut chunks,
+                &mut Vec::new(),
+                Some(block()),
+                None,
+                80,
+                &app.theme,
+                frame,
+            );
+            assert_eq!(chunks[0].rows.height(), chunks[0].rows.rows().len());
+            drop(chunks);
+
+            let replacement = if preserve_id_with_wrong_kind {
+                let mut wrong_kind = header.clone();
+                wrong_kind.kind = EntryKind::Assistant("replacement".to_string());
+                wrong_kind
+            } else {
+                Entry::header()
+            };
+            app.transcript_mut()[0] = replacement;
+            let mut stale = Vec::new();
+            flush(
+                &mut stale,
+                &mut Vec::new(),
+                Some(block()),
+                None,
+                80,
+                &app.theme,
+                DynamicFrame {
+                    app: Some(&app),
+                    now: jiff::Timestamp::now(),
+                    spinner: SPINNER[0],
+                },
+            );
+            let reported_height = stale[0].rows.height();
+            let rows = stale[0].rows.rows();
+            assert_eq!(
+                reported_height,
+                rows.len(),
+                "stale descriptor height must match the rows it paints"
+            );
+            assert!(
+                rows.iter().all(|row| !row.to_string().contains("logo")),
+                "a stale descriptor must not paint prior entry content"
+            );
+        }
+    }
+
+    /// Two entries must never cross-serve: looking up entry B after entry A is
+    /// warm must still produce B's own content.
+    #[test]
+    fn cached_body_different_entries_do_not_collide() {
+        BODY_CACHE.with(|c| c.borrow_mut().clear());
+
+        let key_a = (0xaaaa, 80, false, false, false);
+        let key_b = (0xbbbb, 80, false, false, false);
+        let lines_a = vec![Line::from(Span::raw("entry A — unique content"))];
+        let lines_b = vec![Line::from(Span::raw("entry B — unique content"))];
+
+        let r_a = cached_body(0, 10, key_a, || lines_a.clone());
+        let r_b = cached_body(0, 11, key_b, || lines_b.clone());
+
+        assert_eq!(*r_a, lines_a, "entry 10 must return its own rows");
+        assert_eq!(*r_b, lines_b, "entry 11 must return its own rows");
+    }
+
+    /// A slot holds *one* render per entry, so a changed key must replace it —
+    /// not sit behind it.
+    ///
+    /// This is what makes streaming work: the entry the model is writing into
+    /// changes its content hash on every token, and each frame must show the text
+    /// as it now stands. It is also the eviction policy: one slot per entry means
+    /// the cache is bounded by the transcript and can never thrash (the old cache
+    /// was capped and dropped *wholesale*, so past the cap every frame threw away
+    /// what the next frame needed — a 2000-entry session re-rendered itself from
+    /// scratch several times a second).
+    #[test]
+    fn a_changed_key_replaces_the_slot() {
+        BODY_CACHE.with(|c| c.borrow_mut().clear());
+
+        let before = vec![Line::from(Span::raw("hello"))];
+        let after = vec![Line::from(Span::raw("hello world"))];
+
+        let old = cached_body(0, 3, (0x1111, 80, false, false, false), || before.clone());
+        assert_eq!(*old, before);
+
+        // Same entry, new content → new key → the slot is re-rendered.
+        let new = cached_body(0, 3, (0x2222, 80, false, false, false), || after.clone());
+        assert_eq!(*new, after, "a changed key must not serve the stale render");
+
+        BODY_CACHE.with(|c| {
+            assert_eq!(
+                c.borrow().len(),
+                1,
+                "an entry keeps one slot, however many times its content changes"
+            );
+        });
+    }
+
+    // ── animated tool cache seam ────────────────────────────────────────────────
+
+    /// The production dispatcher retains a running standalone tool's static rows
+    /// across spinner ticks, while its visible chrome advances. Content append and
+    /// completion each invalidate the static rows once; settled ticks reuse them.
+    #[test]
+    fn standalone_running_tool_dispatcher_caches_static_rows_and_animates_at_width_five() {
+        assert_running_tool_dispatcher_cache("edit", true, 5);
+    }
+
+    /// Group expansion routes a running groupable tool through `tool_call_block`.
+    /// It must use the same body-key semantics as a standalone tool.
+    #[test]
+    fn expanded_running_grouped_tool_dispatcher_caches_static_rows_and_animates() {
+        assert_running_tool_dispatcher_cache("shell", false, 80);
+    }
+
+    fn assert_running_tool_dispatcher_cache(name: &str, standalone: bool, width: u16) {
+        use std::time::{Duration, Instant};
+
+        BODY_CACHE.with(|c| c.borrow_mut().clear());
+        BLOCK_CACHE.with(|c| c.borrow_mut().clear());
+        reset_tool_lines_renders();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        let running = Entry::now(EntryKind::Tool {
+            id: "tool-1".into(),
+            name: name.into(),
+            args: "echo static".into(),
+            result: "first streamed row".into(),
+            ok: true,
+            done: false,
+        });
+        // The live tail shows only its newest rows, so at a narrow width the
+        // appended line must end differently from the first for them to change.
+        let append = Entry::now(EntryKind::Tool {
+            id: "tool-1".into(),
+            name: name.into(),
+            args: "echo static".into(),
+            result: "first streamed row\nsecond row".into(),
+            ok: true,
+            done: false,
+        });
+        let settled = Entry::now(EntryKind::Tool {
+            id: "tool-1".into(),
+            name: name.into(),
+            args: "echo static".into(),
+            result: "first streamed row\nsecond row".into(),
+            ok: true,
+            done: true,
+        });
+        app.transcript_mut().push(running.clone());
+        if !standalone {
+            let entry = app.active_tool_entry("tool-1");
+            app.active_tool_groups_mut().insert(entry);
+        }
+
+        let render = |app: &mut App, frame: u64| {
+            app.header_anchor = Instant::now() - Duration::from_millis(frame * SPINNER_FRAME_MS);
+            let (chunks, _, _) = test_transcript_chunks!(app, width);
+            chunks
+                .iter()
+                .flat_map(|chunk| {
+                    chunk
+                        .rows
+                        .rows()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+
+        let first_rows = render(&mut app, 0);
+        let tick_rows = render(&mut app, 4);
+        let first_mark = SPINNER
+            .iter()
+            .find(|mark| first_rows.contains(**mark))
+            .expect("first running frame has a spinner");
+        let tick_mark = SPINNER
+            .iter()
+            .find(|mark| tick_rows.contains(**mark))
+            .expect("second running frame has a spinner");
+        assert_ne!(
+            first_mark, tick_mark,
+            "two dispatcher frames must show different spinner glyphs"
+        );
+        assert_eq!(
+            tool_lines_renders(),
+            1,
+            "two spinner frames render static tool rows only on the cold frame"
+        );
+
+        // Updated in place, as the transcript fold does: the entry — and the
+        // expansion keyed by it — is the same one, only its content changed.
+        let entry = &mut app.transcript_mut()[0];
+        entry.kind = append.kind;
+        entry.refresh_hash();
+        let append_rows = render(&mut app, 0);
+        assert_ne!(
+            first_rows, append_rows,
+            "content append changes rendered rows"
+        );
+        assert_eq!(
+            tool_lines_renders(),
+            2,
+            "content append rebuilds static tool rows once"
+        );
+
+        let entry = &mut app.transcript_mut()[0];
+        entry.kind = settled.kind;
+        entry.refresh_hash();
+        let settled_rows = render(&mut app, 3);
+        let settled_tick_rows = render(&mut app, 6);
+        assert!(settled_rows.contains('✓'));
+        assert!(!settled_rows.contains(*first_mark));
+        assert_eq!(settled_rows, settled_tick_rows, "settled rows stay cached");
+        assert_eq!(
+            tool_lines_renders(),
+            3,
+            "completion rebuilds static tool rows once and settled ticks reuse them"
+        );
+
+        app.transcript_mut()[0] = running;
+        let cancelled_running_rows = render(&mut app, 0);
+        assert!(
+            SPINNER
+                .iter()
+                .any(|mark| cancelled_running_rows.contains(mark)),
+            "the warmed cancellation case starts with running chrome"
+        );
+        hrdr_agent::settle_restored_entries(app.transcript_mut());
+        let cancelled_rows = render(&mut app, 0);
+        assert!(
+            cancelled_rows.contains('✗'),
+            "settlement must invalidate the running body and render failure: {cancelled_rows}"
+        );
+        assert!(
+            !SPINNER.iter().any(|mark| cancelled_rows.contains(mark)),
+            "no running marker may survive settlement: {cancelled_rows}"
+        );
+    }
+
+    // ── cached_block ───────────────────────────────────────────────────────────
+
+    /// A block is its body *plus the chrome around it*, and the chrome can
+    /// change while the body does not: the block after it turns out to be
+    /// untinted so the bottom pad is dropped, or the block kind picks a
+    /// different background. All of that is invisible to the body key, so
+    /// `chrome_hash` carries it — and a block whose chrome changed must be
+    /// re-rendered.
+    #[test]
+    fn cached_block_keys_on_the_chrome_around_the_body() {
+        BLOCK_CACHE.with(|c| c.borrow_mut().clear());
+
+        let body_key = (0x3333, 80, false, false, false);
+        let none: &[Lent] = &[];
+        let h = chrome_hash(BlockKind::User, none, false);
+        assert_ne!(
+            h,
+            chrome_hash(BlockKind::User, none, true),
+            "dropping the bottom pad must change the hash"
+        );
+        assert_ne!(
+            h,
+            chrome_hash(BlockKind::Assistant, none, false),
+            "the block kind picks the background — it must change the hash"
+        );
+
+        let stale = vec![Line::from(Span::raw("with 1m ago"))];
+        let fresh = vec![Line::from(Span::raw("with 2m ago"))];
+        let first = cached_block(0, 5, (body_key, h), || Rc::new(stale.clone()));
+        assert_eq!(*first, stale);
+        let second = cached_block(0, 5, (body_key, h), || Rc::new(fresh.clone()));
+        assert_eq!(
+            *second, stale,
+            "same body, same chrome → the block is reused"
+        );
+    }
+
+    /// The header's logo animates every frame, so its block is never cached — the
+    /// frame it would serve is the one before. Instead its *height* is remembered,
+    /// and the rows are built only when the viewport actually reaches them.
+    ///
+    /// It is the most expensive block in the transcript (a span per glyph of the
+    /// logo), and in any session long enough to scroll it off the top, it is rows
+    /// nobody is looking at. Measuring must not build it; painting must.
+    #[test]
+    fn a_lazy_block_is_measured_without_being_built() {
+        use std::cell::Cell;
+
+        let builds = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&builds);
+        let chunk = ChunkRows::Lazy {
+            height: 7,
+            build: Box::new(move || {
+                counter.set(counter.get() + 1);
+                Rc::new(vec![Line::from(Span::raw("logo"))])
+            }),
+        };
+
+        // Placing the viewport asks every block how tall it is. That must be free.
+        assert_eq!(chunk.height(), 7);
+        assert_eq!(chunk.height(), 7);
+        assert_eq!(builds.get(), 0, "measuring must not lay the block out");
+
+        // Painting it does build it — and rebuilds it each frame, which is what
+        // keeps the animation moving.
+        let rows = chunk.rows();
+        assert_eq!(rows.len(), 1);
+        chunk.rows();
+        assert_eq!(
+            builds.get(),
+            2,
+            "a painted block is laid out afresh each frame"
+        );
+    }
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::*;
+
+    /// A one-content-row block of `kind`, rendered fresh (never cached, so these
+    /// tests can't serve each other's rows out of the thread-local cache).
+    fn test_block(kind: BlockKind) -> PendingBlock {
+        PendingBlock {
+            idx: 0,
+            kind,
+            body: BodySource::Cached(Rc::new(vec![Line::from(Span::raw("x"))])),
+            lent: Vec::new(),
+            body_key: (0, 10, false, false, false),
+            tool_idx: None,
+            msgs: 0,
+        }
+    }
+
+    /// The rows a list of chunks paints, in order.
+    fn flatten(chunks: &[Chunk]) -> Vec<Line<'static>> {
+        chunks
+            .iter()
+            .flat_map(|c| c.rows.rows().iter().cloned().collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// The gap between two blocks, for every pairing of tinted / untinted.
+    ///
+    /// Each block carries a blank padded row above and below, so a naive
+    /// concatenation always yields two blank rows between them. The rule tunes
+    /// that: a separator is added between two tinted blocks (whose pads carry
+    /// their backgrounds and would otherwise merge into one slab), and one pad
+    /// is dropped between two untinted ones (two plain blanks is one too many).
+    #[test]
+    fn the_gap_between_blocks_depends_on_both_backgrounds() {
+        let theme = Theme::default();
+        // A tinted kind without a left bar, so a content row is exactly "x".
+        let tinted = BlockKind::Command;
+        let plain = BlockKind::Assistant; // Color::Reset
+        assert_ne!(tinted.bg(&theme), Color::Reset);
+        assert!(tinted.border(&theme).is_none());
+        assert_eq!(plain.bg(&theme), Color::Reset);
+
+        // Paint `first`, then `second`, and count the blank rows between their
+        // one content row each.
+        let gap = |first: BlockKind, second: Option<BlockKind>| -> usize {
+            let mut chunks = Vec::new();
+            let mut starts = Vec::new();
+            flush(
+                &mut chunks,
+                &mut starts,
+                Some(test_block(first)),
+                second.map(|k| k.bg(&theme)),
+                10,
+                &theme,
+                DynamicFrame {
+                    app: None,
+                    now: jiff::Timestamp::now(),
+                    spinner: SPINNER[0],
+                },
+            );
+            let after_first: usize = chunks.iter().map(|c| c.rows.height()).sum();
+            if let Some(second) = second {
+                flush(
+                    &mut chunks,
+                    &mut starts,
+                    Some(test_block(second)),
+                    None,
+                    10,
+                    &theme,
+                    DynamicFrame {
+                        app: None,
+                        now: jiff::Timestamp::now(),
+                        spinner: SPINNER[0],
+                    },
+                );
+            }
+            let out = flatten(&chunks);
+            // Rows after the first block's content row, before the second's.
+            let content = |l: &Line<'_>| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            };
+            let first_content = out.iter().position(|l| content(l) == "x").unwrap();
+            let next_content = out
+                .iter()
+                .skip(after_first)
+                .position(|l| content(l) == "x")
+                .map(|i| i + after_first)
+                .unwrap_or(out.len());
+            next_content - first_content - 1
+        };
+
+        // tinted → tinted: bottom pad + separator + top pad.
+        assert_eq!(
+            gap(tinted, Some(tinted)),
+            3,
+            "two tinted blocks merge without a separator"
+        );
+        // untinted → untinted: one pad is dropped.
+        assert_eq!(gap(plain, Some(plain)), 1, "a thought and its output");
+        // Mixed: the two pads already read as one gap.
+        assert_eq!(gap(tinted, Some(plain)), 2, "tinted → untinted");
+        assert_eq!(gap(plain, Some(tinted)), 2, "untinted → tinted");
+
+        // Nothing follows: neither kind trails a separator of its own. The blank
+        // row between the transcript and the input pane is the layout's, not the
+        // last block's — so a tinted block ends flush with its own bottom pad.
+        let trailing = |kind: BlockKind| -> usize {
+            let mut chunks = Vec::new();
+            let mut starts = Vec::new();
+            flush(
+                &mut chunks,
+                &mut starts,
+                Some(test_block(kind)),
+                None,
+                10,
+                &theme,
+                DynamicFrame {
+                    app: None,
+                    now: jiff::Timestamp::now(),
+                    spinner: SPINNER[0],
+                },
+            );
+            flatten(&chunks).len() - 2 // minus the content row and the top pad
+        };
+        assert_eq!(trailing(tinted), 1, "bottom pad only");
+        assert_eq!(trailing(plain), 1, "bottom pad only");
+    }
+
+    /// `flush` still records which chunk a block's messages start at and, for a
+    /// tool call, which chunk a click can land on — even as the gap rules shift
+    /// rows around.
+    #[test]
+    fn flush_records_message_starts_and_tool_chunks() {
+        let theme = Theme::default();
+        let mut chunks = vec![separator()]; // something already painted
+        let mut starts = Vec::new();
+        let mut block = test_block(BlockKind::Tool);
+        block.tool_idx = Some(7);
+        block.msgs = 2; // a block carrying a borrowed assistant label
+        flush(
+            &mut chunks,
+            &mut starts,
+            Some(block),
+            None,
+            10,
+            &theme,
+            DynamicFrame {
+                app: None,
+                now: jiff::Timestamp::now(),
+                spinner: SPINNER[0],
+            },
+        );
+        assert_eq!(starts, vec![1, 1], "both messages start at the block");
+        let tools: Vec<_> = chunks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.tool_idx.map(|idx| (i, idx)))
+            .collect();
+        assert_eq!(tools, vec![(1, 7)], "the tool block is chunk 1");
+        assert!(chunks[1].rows.height() > 1, "the tool block spans rows");
+    }
+}

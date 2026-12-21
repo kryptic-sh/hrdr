@@ -82,12 +82,12 @@ stays with each renderer. "Hub-only" is network-stack state.
 
 ### `crates/hrdr-tui`
 
-- **Core:** the grouping and summary rules in `ui.rs` — `is_always_full_tool`,
-  `is_groupable_tool`, `group_absorbs`, `tool_group_end`, `tool_group_head`,
-  `tool_action`, `plural`, `tool_group_summary` and `human_duration` — and the
-  count of empty assistant turns a group absorbs (message numbering for
-  `/find`). Today a non-empty thought ends a tool group and `edit`/`replace`
-  never join one.
+- **Core:** the grouping and summary rules in `ui/tool_group.rs` —
+  `is_always_full_tool`, `is_groupable_tool`, `group_absorbs`, `tool_group_end`,
+  `tool_group_head`, `tool_action`, `plural` and `tool_group_summary` —
+  `human_duration` in `ui/mod.rs`, and the count of empty assistant turns a
+  group absorbs (message numbering for `/find`). Today a non-empty thought ends
+  a tool group and `edit`/`replace` never join one.
 - **Bespoke:** `thinking_summary_lines` (marks, colours, wrapping, and the live
   "Thinking for Ns" elapsed it computes from the wall clock),
   `tool_group_summary_block`, `tool_call_block`, `entry_block_kind`,

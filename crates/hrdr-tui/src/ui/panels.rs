@@ -1,0 +1,554 @@
+use super::assembly::separator;
+use super::modals::truncate_columns;
+use super::*;
+
+use hrdr_app::relative_time;
+
+/// Max rows (one per agent) the sub-agent panel lists; beyond this the panel
+/// scrolls its rows off the top (newest at the bottom).
+const SUBAGENT_PANEL_MAX_ROWS: u16 = 18;
+
+/// Rows clipped from the top so the newest agent sits at the bottom of a panel
+/// `height` rows tall. Pure, so the scroll math is testable without rendering.
+fn subagent_scroll(items: usize, height: u16) -> u16 {
+    (items as u16).saturating_sub(height)
+}
+
+/// TODO-panel sort order by status: the one in progress on top, the not-yet-
+/// started (pending) ones next, then completed ones, and the cancelled ones
+/// last. An unknown status is treated as pending.
+fn todo_sort_key(status: &str) -> u8 {
+    match status {
+        "in_progress" => 0,
+        "completed" => 2,
+        "cancelled" => 3,
+        _ => 1,
+    }
+}
+
+/// Whether a task is over — completed or cancelled. The panel folds these away
+/// behind one row (see [`todo_lines`]), and the status-line payload counts what
+/// is left.
+pub(crate) fn todo_is_finished(status: &str) -> bool {
+    matches!(status, "completed" | "cancelled")
+}
+
+/// Agent-panel sort order: the main agent on top, the still-running (or idle)
+/// sub-agents in the middle, the finished (Done) ones at the bottom.
+fn agent_sort_key(row: &hrdr_app::PaneRow) -> u8 {
+    if row.id.is_main() {
+        0
+    } else if row.status == hrdr_app::PaneStatus::Done {
+        2
+    } else {
+        1
+    }
+}
+
+/// One TODO panel row: `mark #id content`. The `#N` is the same stable
+/// reference the todo tools' render shows, so a row the user sees here can be
+/// pointed at from the input box (`todo#N` / `task#N`). The status mark leads —
+/// the spinner that shows the item being worked on comes before the number.
+fn todo_row(t: &hrdr_tools::TodoItem, mark: &str) -> String {
+    format!("{mark} #{} {}", t.id, t.content)
+}
+
+/// The goal panel's one row: a compact label for the goal's state, so a long
+/// intention cannot push the tasks off the panel. The goal itself lives in the
+/// popup (a bare `/goal`, or a click on this row).
+fn goal_row(goal: &hrdr_tools::Goal) -> String {
+    let state = if goal.is_paused() { "paused" } else { "active" };
+    format!("○ /goal {state}")
+}
+
+/// A live panel's laid-out body rows, plus what a click on each row does.
+type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
+
+/// The TODO panel's rows — one compact goal row first (when a goal is set),
+/// then one row per task still to do, marked by status — and what a
+/// click on each row does. `None` when the panel has nothing to show at all.
+///
+/// Active tasks past the configured `todo_panel_max_items` are folded behind a
+/// `more` row that reveals them when clicked. Finished tasks (completed,
+/// cancelled) are folded away behind a last row: the panel is about what is
+/// left, and a list that keeps everything ever done pushes the live work off the
+/// bottom. Clicking the row unfolds every finished task, until they age out of
+/// the list entirely (`todo_ttl`).
+///
+/// The list belongs to the agent on screen — every agent has its own, and the
+/// todo tools a sub-agent calls write to *its* list, not the main one's.
+///
+/// Rows are truncated to the panel's inner width, never wrapped: one row is one
+/// click target, and a wrapped row would put every hit below it one line off.
+fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
+    // Read under the goal's own lock. A poisoned lock still yields its data,
+    // as it does for the goal tools and a bare `/goal` — a poisoned goal must
+    // not make the row vanish while the popup shows it.
+    let goal_row = app
+        .panes
+        .active_pane()
+        .goal
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(goal_row);
+    // Sorted by reference under the lock: this runs every frame, and the rows
+    // below format fresh strings anyway, so cloning the items would buy nothing.
+    let todos_guard = app.panes.active_pane().todos.lock().ok();
+    let mut todos: Vec<&hrdr_tools::TodoItem> = todos_guard
+        .as_deref()
+        .map(|todos| todos.iter().collect())
+        .unwrap_or_default();
+    if goal_row.is_none() && todos.is_empty() {
+        return None;
+    }
+    // The one being worked on (in_progress) at the top, then the not-yet-started
+    // (pending) ones, then completed, then cancelled. Stable, so items keep
+    // their relative order within each group.
+    todos.sort_by_key(|t| todo_sort_key(&t.status));
+    let finished: Vec<&hrdr_tools::TodoItem> = todos
+        .iter()
+        .copied()
+        .filter(|t| todo_is_finished(&t.status))
+        .collect();
+    let mut active: Vec<&hrdr_tools::TodoItem> = todos
+        .into_iter()
+        .filter(|t| !todo_is_finished(&t.status))
+        .collect();
+    let active_total = active.len();
+    if !app.show_all_todos {
+        active.truncate(app.todo_panel_max_items);
+    }
+
+    let bg = app.theme.user_bg;
+    let frame = spinner_frame(app.header_anchor.elapsed());
+    let inner = inner_width(width) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut hits: Vec<(usize, RowHit)> = Vec::new();
+    if let Some(goal_row) = goal_row {
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&goal_row, inner),
+            Style::default().fg(app.theme.accent).bg(bg),
+        )));
+        hits.push((0, RowHit::ShowGoal));
+    }
+
+    let push_todo = |lines: &mut Vec<Line<'static>>, t: &hrdr_tools::TodoItem| {
+        let (mark, color) = match t.status.as_str() {
+            "completed" => ("✓", app.theme.success),
+            "cancelled" => ("✗", app.theme.dim),
+            "in_progress" => (frame, app.theme.warn),
+            _ => (" ", app.theme.dim),
+        };
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&todo_row(t, mark), inner),
+            Style::default().fg(color).bg(bg),
+        )));
+    };
+    for t in &active {
+        push_todo(&mut lines, t);
+    }
+    // The rest of the active work is one click away rather than silently cut —
+    // a folded count with rows missing under it is how the panel lied before.
+    if active_total > app.todo_panel_max_items {
+        let label = if app.show_all_todos {
+            "▾ show less — click to hide".to_string()
+        } else {
+            format!(
+                "▸ {} more — click to show",
+                active_total - app.todo_panel_max_items
+            )
+        };
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&label, inner),
+            Style::default().fg(app.theme.dim).bg(bg),
+        )));
+        hits.push((lines.len() - 1, RowHit::ToggleAllTodos));
+    }
+    // Every finished task is shown once unfolded — the row's count and the rows
+    // under it always agree.
+    if app.show_done_todos {
+        for t in &finished {
+            push_todo(&mut lines, t);
+        }
+    }
+    // The finished ones are still in the list (they age out after `todo_ttl`),
+    // so the panel offers them rather than pretending they never happened.
+    let done = finished.len();
+    if done > 0 {
+        let label = if app.show_done_todos {
+            format!("▾ {done} finished — click to hide")
+        } else {
+            format!("▸ {done} finished — click to show")
+        };
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&label, inner),
+            Style::default().fg(app.theme.dim).bg(bg),
+        )));
+        hits.push((lines.len() - 1, RowHit::ToggleDoneTodos));
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some((lines, hits))
+}
+
+/// The agent switcher's rows — one per agent, and the id each row switches to
+/// when clicked. `None` while the main agent is the only one: a one-row list of
+/// the thing you are already looking at is noise.
+///
+/// Beyond `SUBAGENT_PANEL_MAX_ROWS` agents the oldest rows drop off the top, so
+/// the newest stay visible.
+fn subagent_lines(app: &App, width: usize) -> Option<(Vec<Line<'static>>, Vec<hrdr_app::PaneId>)> {
+    if !app.panes.show_switcher() {
+        return None;
+    }
+    let mut items = hrdr_app::pane_rows(&app.panes);
+    if items.is_empty() {
+        return None;
+    }
+    // The main agent on top (always the way back), then the still-running
+    // sub-agents, then the finished (Done) ones at the bottom. Stable, so agents
+    // keep their spawn order within each group.
+    items.sort_by_key(agent_sort_key);
+    let scroll = subagent_scroll(items.len(), SUBAGENT_PANEL_MAX_ROWS) as usize;
+
+    let (accent, success, bg) = (app.theme.accent, app.theme.success, app.theme.user_bg);
+    // A running row leads with the same animated spinner as the inference loader
+    // (driven off the free-running header clock so it ticks even while idle).
+    let frame = spinner_frame(app.header_anchor.elapsed());
+    let inner = inner_width(width) as usize;
+    let (lines, ids) = items
+        .iter()
+        .skip(scroll)
+        .map(|item| {
+            let fg = match item.status {
+                hrdr_app::PaneStatus::Done => success,
+                _ => accent,
+            };
+            // The agent you are looking at is the highlighted row. That is the
+            // whole signal — a caret as well would be saying it twice, and it
+            // costs two columns of every other row to do it.
+            let marker = hrdr_app::pane_row_marker(item.status, frame);
+            let mut style = Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD);
+            if item.active {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            // Truncated, not wrapped: one agent is one row, which is what lets a
+            // click on row N mean agent N. Column width, not chars — a wide
+            // label would otherwise wrap and shift every hit below it.
+            let title = agent_row_title(&marker, &item.title, inner);
+            (Line::from(Span::styled(title, style)), item.id)
+        })
+        .unzip();
+    Some((lines, ids))
+}
+
+/// One switcher row's label, cut to the panel's inner **columns** — the row is
+/// a click target, so it must never wrap.
+fn agent_row_title(marker: &str, title: &str, inner: usize) -> String {
+    truncate_columns(&format!("{marker} {}", title.trim()), inner)
+}
+
+/// The background-command panel's rows — one per running detached `shell`
+/// command, and the command id each row opens. `None` while nothing is running.
+///
+/// The registry is snapshotted through [`hrdr_app::running_rows`], which copies
+/// only what a row shows (id, label and the log's last line) under the lock;
+/// formatting happens after it is released. This runs every frame, and a running
+/// command's log streams into that same lock from its spawned task. Sub-agents
+/// and crons are not here (they have their own panels, and their output is shown
+/// elsewhere); a finished command is not here either — slice 1 lists what is
+/// running, and a finished one is delivered and pruned by the agent's next drain.
+///
+/// Past [`hrdr_app::BACKGROUND_PANEL_MAX_ROWS`] the tail folds into one
+/// `… N more` row, which opens the full `/background` list.
+fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
+    let rows = hrdr_app::running_rows_across(&app.background_task_sources());
+    if rows.is_empty() {
+        return None;
+    }
+    let bg = app.theme.user_bg;
+    // The same animated marker the loader and the agent rows use, driven off the
+    // header clock so it ticks even while nothing else is moving.
+    let frame = spinner_frame(app.header_anchor.elapsed());
+    let inner = inner_width(width) as usize;
+    let max = hrdr_app::BACKGROUND_PANEL_MAX_ROWS;
+    let shown = if rows.len() > max {
+        max - 1
+    } else {
+        rows.len()
+    };
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
+    let mut hits: Vec<(usize, RowHit)> = Vec::with_capacity(shown + 1);
+    for (row, command) in rows.iter().take(shown).enumerate() {
+        // The label already carries the command type (`ShellTool` writes
+        // `<command type>: <preview>`), so the row renders marker + id +
+        // optional sub-agent owner + label.
+        let mut text = match &command.owner {
+            Some(owner) => format!("{frame} #{} [{owner}] {}", command.id, command.label),
+            None => format!("{frame} #{} {}", command.id, command.label),
+        };
+        if let Some(last) = &command.last_line {
+            text.push_str(" — ");
+            text.push_str(last);
+        }
+        // Truncated, not wrapped: one command is one click target, and a
+        // wrapped row would shift every hit below it. Sanitized first: the log
+        // line is the command's own raw output, and a raw ESC in it must not
+        // reach the terminal as a live escape.
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&expand_tabs(&text), inner),
+            Style::default().fg(app.theme.warn).bg(bg),
+        )));
+        hits.push((row, RowHit::Background(command.id, command.owner.clone())));
+    }
+    if rows.len() > max {
+        let more = rows.len() - shown;
+        lines.push(Line::from(Span::styled(
+            truncate_columns(&format!("… {more} more"), inner),
+            Style::default().fg(app.theme.dim).bg(bg),
+        )));
+        hits.push((shown, RowHit::BackgroundList));
+    }
+    Some((lines, hits))
+}
+
+/// The inference loader: spinner + live stats (context size, in/out ratio,
+/// token throughput), closing the transcript while a turn runs. `None` when the
+/// agent on screen isn't working.
+///
+/// The stats are packed into lines of at most `width` cells, breaking between
+/// ` · `-delimited segments: on a narrow terminal the line wraps by section, so
+/// a continuation row never starts with the `·` separator. A single segment
+/// wider than the terminal still wraps at word boundaries downstream.
+fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
+    if app.auto_resume_in_flight && app.panes.active().is_main() {
+        let frame = spinner_frame(app.header_anchor.elapsed());
+        let style = Style::default().fg(app.theme.warn);
+        let segments = [format!(" {frame} resuming session…")];
+        return Some(
+            pack_loader_segments(&segments, width as usize)
+                .into_iter()
+                .map(|text| Line::from(Span::styled(text, style)))
+                .collect(),
+        );
+    }
+    let pane = app.panes.active_pane();
+    // The loader is chrome — the status bar already shows the turn live — so
+    // in normal mode it stays hidden; `/verbose on` brings it back. The one
+    // exception is compaction: nothing else on screen announces that the
+    // conversation is being summarized, so its indicator shows either way.
+    if !app.verbose && !pane.compacting {
+        return None;
+    }
+    // It hides while that agent's tool calls run: the model is idle then, and a
+    // spinner would claim otherwise (the running tool's own block carries the
+    // `…` mark), and it hides entirely when the agent you are looking at is not
+    // working — even if another one is. Compaction is the agent's, like the turn
+    // clock: a sub-agent summarizing itself says so on its own pane rather than
+    // looking hung.
+    if !(pane.turn.inferring() || pane.compacting) {
+        return None;
+    }
+    // The loader describes **the agent you are looking at**, and the clock it reads
+    // is that agent's own. Watching a sub-agent work used to show the *main* agent's
+    // spinner, throughput and elapsed time — and a sub-agent grinding away under an
+    // idle main agent showed no loader at all.
+    let turn = &pane.turn;
+    // The model's own working time: the tool calls it waited on don't count, so
+    // the clock freezes while they run rather than inflating the turn.
+    let elapsed = turn.infer_elapsed();
+    let frame = spinner_frame(elapsed);
+    let speed = turn.tok_per_sec();
+
+    let ctx = match pane.state().usage.last() {
+        Some((prompt, completion)) => {
+            let ratio = if completion > 0 {
+                prompt as f64 / completion as f64
+            } else {
+                0.0
+            };
+            format!("ctx {prompt} tok · in/out {prompt}/{completion} ({ratio:.1}:1)")
+        }
+        None => "ctx —".to_string(),
+    };
+
+    // "started …" segment, in relative terms.
+    let started_at = turn.started_at.map(hrdr_app::time_from_system);
+    let started = started_at.map_or(String::new(), |t| format!("started {}", relative_time(t)));
+    // Compaction is the session's agent summarizing itself — not something a
+    // sub-agent's pane should claim to be doing.
+    let segments: Vec<String> = if pane.compacting {
+        vec![
+            format!(" {frame} compacting context — summarizing the conversation…"),
+            format!("{:.1}s", elapsed.as_secs_f64()),
+            started,
+        ]
+    } else {
+        // Time to first token: how long the provider took to start streaming.
+        let ttft = match turn.ttft() {
+            Some(secs) => format!("ttft {secs:.2}s"),
+            None => String::new(),
+        };
+        let phase = if turn.first_token_at.is_some() {
+            "generating"
+        } else {
+            "inferring"
+        };
+        vec![
+            format!(" {frame} {phase}"),
+            ctx,
+            format!("{speed:.1} tok/s ({} out)", turn.out_tokens()),
+            ttft,
+            format!("{:.1}s", elapsed.as_secs_f64()),
+            started,
+        ]
+    };
+    // Warn-colored, normal weight: the loader is a status row, not a heading,
+    // and the spinner already carries the animation's emphasis.
+    let style = Style::default().fg(app.theme.warn);
+    Some(
+        pack_loader_segments(&segments, width as usize)
+            .into_iter()
+            .map(|text| Line::from(Span::styled(text, style)))
+            .collect(),
+    )
+}
+
+/// Pack ` · `-delimited loader segments into lines of at most `width` cells,
+/// breaking between segments so a wrapped line never leads with the `·`
+/// separator. Every line after the first is indented one cell — a wrapped row
+/// lines up under the spinner instead of starting flush at the terminal's edge
+/// — and the indent counts against `width`. Empty segments (an absent
+/// ttft/started) are dropped.
+pub(super) fn pack_loader_segments(segments: &[String], width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    // The first line carries the spinner's own leading space; each line after
+    // it gets a fresh indent when it starts.
+    let mut first = true;
+    for seg in segments.iter().filter(|s| !s.is_empty()) {
+        if line.is_empty() {
+            line = if first {
+                seg.clone()
+            } else {
+                format!(" {seg}")
+            };
+            first = false;
+        } else {
+            let joined = format!("{line} · {seg}");
+            // Display cells, not chars: a wide (CJK) segment takes two cells
+            // per char and would overrun a row measured in chars.
+            if joined.width() <= width {
+                line = joined;
+            } else {
+                out.push(std::mem::take(&mut line));
+                line = format!(" {seg}");
+            }
+        }
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
+}
+
+/// The live panels that close the transcript: the inference loader, the TODO
+/// list, and the agent switcher, in that order, below the last block.
+///
+/// They used to be fixed sections between the transcript and the input, which
+/// charged the reader those rows on every frame whether or not anything was in
+/// them. As trailing chunks they cost only what they show, and they scroll away
+/// with the rest of the scrollback — so the reader's viewport is the whole
+/// window minus the input.
+///
+/// `above` is the background of the chunk that precedes them (the transcript's
+/// last block, or `None` when it rendered none). The panels sit off it exactly
+/// as a transcript block would: a **tinted** surface above gets a separator
+/// between its pad and the panel's own — the merge `flush` breaks between two
+/// tinted blocks with one — while an **untinted** surface already supplies the
+/// blank row in its bottom pad. The loader's own top is exactly one blank row
+/// off the surface above either way (the separator when that surface is tinted
+/// or absent, the block's own pad when it is untinted); it has no bottom pad,
+/// so the panels below it still get the separator. Either way the panel's bg
+/// section is preceded by exactly one blank line, like every other box.
+pub(super) fn live_panel_chunks(
+    app: &App,
+    width: u16,
+    above: Option<Color>,
+) -> Vec<Chunk<'static>> {
+    let w = width as usize;
+    let mut out = Vec::new();
+    // Whether the first panel needs a separator above it: the loader (which
+    // has no bottom pad of its own) always needs one below it; otherwise only
+    // a tinted surface above does.
+    let mut spacer = if let Some(lines) = loader_line(app, width) {
+        // No block chrome: the loader is a single status row on the terminal's
+        // own background, as it was when it sat above the input. It heads the
+        // panels — it belongs with the reply it is still writing, above the
+        // lists of what is queued up around it. Its top is exactly one blank
+        // row off the surface above: an untinted block's bottom pad already is
+        // that row, so only a tinted (or absent) surface above needs the
+        // separator. It has no bottom pad, so the panels below it still do.
+        if !above.is_some_and(|bg| bg == Color::Reset) {
+            out.push(separator());
+        }
+        out.push(Chunk::plain(ChunkRows::Ready(Rc::new(lines)), None));
+        true
+    } else {
+        above.is_some_and(|bg| bg != Color::Reset)
+    };
+    if let Some((body, hits)) = todo_lines(app, w) {
+        if spacer {
+            out.push(separator());
+        }
+        out.extend(panel(body, w, app.theme.user_bg, app.theme.success, hits));
+        // The sub-agent panel below is tinted too: it needs its own separator.
+        spacer = true;
+    }
+    if let Some((body, ids)) = subagent_lines(app, w) {
+        if spacer {
+            out.push(separator());
+        }
+        let hits = ids
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (i, RowHit::Agent(id)))
+            .collect();
+        out.extend(panel(body, w, app.theme.user_bg, app.theme.accent, hits));
+        spacer = true;
+    }
+    if let Some((body, hits)) = background_lines(app, w) {
+        if spacer {
+            out.push(separator());
+        }
+        out.extend(panel(body, w, app.theme.user_bg, app.theme.warn, hits));
+    }
+    out
+}
+
+/// One live panel: the panel itself — `bg` behind it, a `rule`-colored left
+/// edge — and `hits` saying what a click on each of its body rows does. The
+/// block wears the same chrome as every transcript entry ([`render_block`]
+/// supplies its own pad row above and below); [`live_panel_chunks`] adds the
+/// separator a tinted surface above needs, so a panel's spacing matches the
+/// blocks around it in every case. The panel never emits a separator of its
+/// own.
+fn panel(
+    body: Vec<Line<'static>>,
+    width: usize,
+    bg: Color,
+    rule: Color,
+    hits: Vec<(usize, RowHit)>,
+) -> [Chunk<'static>; 1] {
+    [Chunk {
+        rows: ChunkRows::Ready(Rc::new(render_block(body, width, bg, Some(rule)))),
+        logo: false,
+        tool_idx: None,
+        row_hits: hits,
+    }]
+}
+
+#[cfg(test)]
+mod tests;
