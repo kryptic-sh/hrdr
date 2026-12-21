@@ -1070,34 +1070,196 @@ async fn tool_call_runs_the_tool_then_finishes() {
     assert!(!h.app.running());
 }
 
+/// The user entries in the transcript, in order.
+fn user_entries(h: &Harness) -> Vec<String> {
+    h.app
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::User(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The note `/goal keep releases green` sends the agent.
+const GOAL_NOTE: &str = "The user set the goal: keep releases green";
+
+/// How many times `needle` occurs in `body`.
+fn occurrences(body: &str, needle: &str) -> usize {
+    body.matches(needle).count()
+}
+
+/// An idle `/goal <text>` sets the goal to the text at once, and the
+/// one note telling the agent opens a turn — reaching the model once, as a
+/// note, not as a message the user typed.
 #[tokio::test]
-async fn slash_goal_sends_a_hidden_goal_request_to_the_model() {
-    let mut h = Harness::new(vec![
-        MockReply::ToolCall {
-            name: "goal".to_string(),
-            args: r#"{"op":"add","content":"keep releases green"}"#.to_string(),
-        },
-        MockReply::Text("Goal set: keep releases green.".to_string()),
-    ])
-    .await;
+async fn an_idle_slash_goal_sets_the_goal_and_opens_a_turn_with_one_note() {
+    let mut replies = vec![MockReply::Text("Noted.".to_string())];
+    replies.extend((0..4).map(|i| MockReply::Text(format!("spare {i}"))));
+    let mut h = Harness::new(replies).await;
+    // Render first, so the pane's goal is the agent's own.
+    h.render();
 
-    h.submit("/goal keep releases green").await;
-
-    let goals = h.app.goals.lock().unwrap().clone();
-    assert_eq!(goals.len(), 1, "goal tool should have run: {goals:?}");
-    assert_eq!(goals[0].content, "keep releases green");
-    assert_eq!(goals[0].status, "pending");
+    h.type_str("/goal keep releases green");
+    h.press(KeyCode::Enter);
     assert_eq!(
-        h._mock.request_count(),
-        2,
-        "the setup turn should call the model once for the tool call and once for the final reply, with no goal nudge round"
+        *h.app.goal.lock().unwrap(),
+        Some(hrdr_agent::Goal::new("keep releases green".to_string())),
+        "set at once, to exactly the text"
     );
-    let kinds: Vec<&EntryKind> = h.app.transcript().iter().map(|e| &e.kind).collect();
+    assert!(h.app.running(), "the note opened a turn");
+
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert_eq!(occurrences(&bodies[0], GOAL_NOTE), 1, "{}", bodies[0]);
+    let last = bodies.last().unwrap();
+    assert_eq!(occurrences(last, GOAL_NOTE), 1, "delivered once: {last}");
     assert!(
-        !kinds
-            .iter()
-            .any(|k| matches!(k, EntryKind::User(t) if t.contains("/goal"))),
-        "the slash command should not be recorded as a literal user message: {kinds:?}"
+        user_entries(&h).is_empty(),
+        "the note is not a user message: {:?}",
+        user_entries(&h)
+    );
+    assert_eq!(h.app.queued_commands(), 0);
+}
+
+/// A harness whose first turn ("hello") runs a tool round, so a `/goal` typed
+/// once the tool has started lands while that turn runs. Spare text replies
+/// follow, so the goal reminder's extra round never goes unanswered.
+async fn harness_behind_a_running_turn() -> Harness {
+    let mut replies = vec![
+        MockReply::ToolCall {
+            name: "nonexistent_tool".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("first turn done".to_string()),
+    ];
+    replies.extend((0..4).map(|i| MockReply::Text(format!("spare {i}"))));
+    let mut h = Harness::new(replies).await;
+    h.render();
+    h.type_str("hello");
+    h.press(KeyCode::Enter);
+    h.wait_for("the tool call", |msg| {
+        matches!(
+            msg,
+            TurnMsg::Event(hrdr_agent::AgentEvent::ToolStart { .. })
+        )
+    })
+    .await;
+    h
+}
+
+/// `/goal <text>` while a turn runs sets the goal at once and tells the agent
+/// by the same note an idle `/goal` sends: the very next request of the running
+/// turn carries it, once, and no other turn opens and no command is queued.
+#[tokio::test]
+async fn a_busy_slash_goal_reaches_the_running_turns_next_request_once() {
+    if no_user_shell() {
+        return;
+    }
+    // The turn's tool round runs long enough for `/goal` to land inside it, so
+    // the next request is the first one that can carry the note.
+    let mut replies = vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"sleep 2"}"#.to_string(),
+        },
+        MockReply::Text("first turn done".to_string()),
+    ];
+    replies.extend((0..4).map(|i| MockReply::Text(format!("spare {i}"))));
+    let mut h = Harness::new(replies).await;
+    h.render();
+    h.type_str("hello");
+    h.press(KeyCode::Enter);
+    h.await_tool_start("shell").await;
+    h.type_str("/goal keep releases green");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        *h.app.goal.lock().unwrap(),
+        Some(hrdr_agent::Goal::new("keep releases green".to_string())),
+        "set at once, while the turn runs"
+    );
+    assert_eq!(h.app.queued_commands(), 0, "nothing is queued as a command");
+    h.render();
+    assert!(
+        h.app.pending().is_empty() && h.app.panes.main().pending.is_empty(),
+        "the waiting note is not listed as a queued message"
+    );
+
+    let mut turns_ended = 0;
+    let wait = async {
+        loop {
+            let msg = h.rx.recv().await.expect("turn channel closed");
+            if matches!(msg, TurnMsg::Done(..)) {
+                turns_ended += 1;
+            }
+            h.app.on_turn_msg(msg);
+            if !h.app.running() && h.app.turn_handle.is_none() {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .expect("the turn ends");
+    assert_eq!(turns_ended, 1, "the note opened no turn of its own");
+    let bodies = h._mock.bodies();
+    assert_eq!(occurrences(&bodies[0], GOAL_NOTE), 0, "{}", bodies[0]);
+    assert_eq!(
+        occurrences(&bodies[1], GOAL_NOTE),
+        1,
+        "the request after the tool round carries it: {}",
+        bodies[1]
+    );
+    let last = bodies.last().unwrap();
+    assert_eq!(occurrences(last, GOAL_NOTE), 1, "delivered once: {last}");
+    assert_eq!(user_entries(&h), vec!["hello".to_string()]);
+    assert!(h.app.pending().is_empty());
+}
+
+/// A turn that ends on a text answer with no round boundary after `/goal`
+/// leaves the note queued; once that end is handled, the note opens the next
+/// turn, as any input queued that late does.
+#[tokio::test]
+async fn a_note_left_when_the_turn_ends_without_another_round_opens_the_next_turn() {
+    let mut replies = vec![MockReply::Text("Noted.".to_string())];
+    replies.extend((0..4).map(|i| MockReply::Text(format!("spare {i}"))));
+    let mut h = Harness::new(replies).await;
+    h.render();
+    // A turn in flight whose model has already answered: no round boundary
+    // will come to take the note.
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.type_str("/goal keep releases green");
+    h.press(KeyCode::Enter);
+    assert_eq!(h._mock.request_count(), 0, "nothing reached the model yet");
+
+    h.app.on_turn_msg(TurnMsg::Done(None));
+    assert!(h.app.running(), "the note opened the next turn");
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert_eq!(occurrences(&bodies[0], GOAL_NOTE), 1, "{}", bodies[0]);
+    let last = bodies.last().unwrap();
+    assert_eq!(occurrences(last, GOAL_NOTE), 1, "delivered once: {last}");
+}
+
+/// Cancelling the turn before its next round drops the note with the
+/// cancelled turn — it never lands in the composer — and the goal stays set.
+#[tokio::test]
+async fn cancelling_before_the_note_is_taken_drops_it_and_keeps_the_goal() {
+    let mut h = harness_behind_a_running_turn().await;
+    h.type_str("/goal keep releases green");
+    h.press(KeyCode::Enter);
+
+    h.app.cancel_turn();
+    assert!(h.app.pending().is_empty(), "nothing is left queued");
+    assert_eq!(
+        h.app.editor.content(),
+        "",
+        "the note is not the user's draft"
+    );
+    assert_eq!(
+        *h.app.goal.lock().unwrap(),
+        Some(hrdr_agent::Goal::new("keep releases green".to_string()))
     );
 }
 
@@ -1106,8 +1268,8 @@ async fn goal_rows_render_above_todo_rows_in_the_todo_panel() {
     let mut h = Harness::new(vec![
         MockReply::ToolCalls(vec![
             (
-                "goal".to_string(),
-                r#"{"op":"add","content":"keep releases green"}"#.to_string(),
+                "goal_set".to_string(),
+                r#"{"content":"keep releases green"}"#.to_string(),
             ),
             (
                 "todo_create".to_string(),
@@ -1125,7 +1287,7 @@ async fn goal_rows_render_above_todo_rows_in_the_todo_panel() {
         .lines()
         .find(|line| line.contains("○ /goal active"))
         .unwrap_or_else(|| panic!("goal row missing:\n{screen}"));
-    // One compact row for the whole list: the intention itself is not on it.
+    // One compact row: the intention itself is not on it.
     assert!(
         !goal_line.contains("keep releases green"),
         "the row carries no goal text: {goal_line}"
@@ -1141,19 +1303,19 @@ async fn goal_rows_render_above_todo_rows_in_the_todo_panel() {
 }
 
 /// Clicking the panel's `/goal` row is the same implementation as a bare
-/// `/goal`: the goals themselves live in the popup, not the panel.
+/// `/goal`: the goal itself lives in the popup, not the panel.
 #[tokio::test]
-async fn clicking_the_goal_row_opens_the_goals_popup() {
+async fn clicking_the_goal_row_opens_the_goal_popup() {
     let mut h = Harness::new(vec![
         MockReply::ToolCall {
-            name: "goal".to_string(),
-            args: r#"{"op":"add","content":"keep releases green"}"#.to_string(),
+            name: "goal_set".to_string(),
+            args: r#"{"content":"keep releases green"}"#.to_string(),
         },
         MockReply::Text("Tracked.".to_string()),
     ])
     .await;
     h.submit("track work").await;
-    // The first render is what adopts the agent's goal list onto the pane.
+    // The first render is what adopts the agent's goal onto the pane.
     let screen = h.render();
     let row = (0..30)
         .find(|&y| {
@@ -1166,14 +1328,13 @@ async fn clicking_the_goal_row_opens_the_goals_popup() {
 
     click_at(&mut h.app, 2, row);
 
-    let popup = h.app.popup.as_ref().expect("the goals popup is open");
-    assert!(popup.text.contains("goal#1"), "{}", popup.text);
-    assert!(popup.text.contains("keep releases green"), "{}", popup.text);
+    let popup = h.app.popup.as_ref().expect("the goal popup is open");
+    assert_eq!(popup.text, "goal — pending\n\n○ keep releases green");
 }
 
-/// No goals means no goal row: the panel is the tasks alone.
+/// No goal means no goal row: the panel is the tasks alone.
 #[tokio::test]
-async fn no_goals_means_no_goal_row() {
+async fn no_goal_means_no_goal_row() {
     let mut h = Harness::new(vec![
         MockReply::ToolCall {
             name: "todo_create".to_string(),
@@ -1190,56 +1351,15 @@ async fn no_goals_means_no_goal_row() {
     assert!(!screen.contains("/goal active"), "{screen}");
 }
 
-/// Several goals — a shape only a session saved before the one-goal rule can
-/// still hold — are still one row, labelled with how many are active, never one
-/// row each, so a long intention cannot push the tasks off the panel.
-#[tokio::test]
-async fn several_goals_show_their_count_in_the_panel() {
-    let mut h = Harness::new(vec![]).await;
-    h.render();
-    {
-        let mut goals = h.app.goals.lock().unwrap();
-        for (id, content) in ["first intention", "second intention", "third intention"]
-            .iter()
-            .enumerate()
-        {
-            goals.push(hrdr_agent::Goal {
-                content: content.to_string(),
-                id: id as u64 + 1,
-                status: "pending".to_string(),
-            });
-        }
-    }
-
-    let screen = h.render();
-    let row = screen
-        .lines()
-        .find(|line| line.contains("/goal active"))
-        .unwrap_or_else(|| panic!("goal row missing:\n{screen}"));
-    assert!(row.contains("○ /goal active ×3"), "{row}");
-    assert_eq!(
-        screen.matches("○ /goal active").count(),
-        1,
-        "the whole list is one row, not one row each:\n{screen}"
-    );
-    for content in ["first intention", "second intention", "third intention"] {
-        assert!(
-            !screen.contains(content),
-            "no goal content is on the panel: {content} in\n{screen}"
-        );
-    }
-}
-
 /// A paused goal still gets a panel row — the session is holding it — but the
 /// label says `paused`, not `active`.
 #[tokio::test]
 async fn a_paused_goal_shows_a_paused_row() {
     let mut h = Harness::new(vec![]).await;
     h.render();
-    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal {
         content: "on hold".to_string(),
-        id: 1,
-        status: "paused".to_string(),
+        status: hrdr_agent::GoalStatus::Paused,
     });
 
     let screen = h.render();
@@ -1400,95 +1520,103 @@ async fn a_message_sent_during_an_idle_cache_compaction_opens_the_next_turn() {
     );
 }
 
-/// Bare `/goal` shows the list in the popup and reaches no model.
+/// Bare `/goal` shows the goal in the popup and reaches no model.
 #[tokio::test]
 async fn slash_goal_opens_the_popup_and_sends_no_prompt() {
     let mut h = Harness::new(vec![]).await;
-    // Render first: the pane adopts the agent's goal list on the first sync.
+    // Render first: the pane adopts the agent's goal on the first sync.
     h.render();
-    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
-        content: "keep releases green".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    });
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("keep releases green".to_string()));
 
     h.submit("/goal").await;
 
-    let popup = h.app.popup.as_ref().expect("the goals popup is open");
-    assert!(
-        popup
-            .text
-            .contains("goal#1 · pending · keep releases green"),
-        "{}",
-        popup.text
-    );
+    let popup = h.app.popup.as_ref().expect("the goal popup is open");
+    assert_eq!(popup.text, "goal — pending\n\n○ keep releases green");
     assert_eq!(h._mock.request_count(), 0);
 
-    // Reading again re-opens the popup with the list as it is NOW, not the one
+    // Reading again re-opens the popup with the goal as it is NOW, not the one
     // the first read froze. Dismiss first: an open popup swallows input.
     h.press(KeyCode::Esc);
     assert!(h.app.popup.is_none(), "Esc dismissed the popup");
-    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
-        content: "ship the docs".to_string(),
-        id: 2,
-        status: "pending".to_string(),
-    });
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("ship the docs".to_string()));
     h.submit("/goal").await;
     let popup = h.app.popup.as_ref().expect("the popup is open again");
-    assert!(
-        popup.text.contains("goal#2 · pending · ship the docs"),
-        "the second read shows the current list: {}",
-        popup.text
+    assert_eq!(
+        popup.text, "goal — pending\n\n○ ship the docs",
+        "the second read shows the current goal"
     );
     assert_eq!(h._mock.request_count(), 0);
 }
 
-/// `/goal clear` removes the goals from the frontend — no model turn, and old
-/// goals are cleaned up rather than left as cancelled tombstones.
+/// `/goal pause`, `/goal resume` and `/goal clear` act on the goal from the
+/// frontend, with no model turn, and say what they did — with a goal and
+/// without one. A bare `/goal` with none says so.
 #[tokio::test]
-async fn slash_goal_clear_removes_goals_without_a_turn() {
+async fn slash_goal_pause_resume_and_clear_act_on_the_goal_without_a_turn() {
     let mut h = Harness::new(vec![]).await;
     h.render();
-    {
-        let mut goals = h.app.goals.lock().unwrap();
-        goals.push(hrdr_agent::Goal {
-            content: "keep releases green".to_string(),
-            id: 1,
-            status: "pending".to_string(),
-        });
-        goals.push(hrdr_agent::Goal {
-            content: "old intention".to_string(),
-            id: 2,
-            status: "cancelled".to_string(),
-        });
+    let goal = h.app.goal.clone();
+    let reply = async |h: &mut Harness, line: &str| {
+        h.submit(line).await;
+        h.app.toasts.last_body().unwrap_or_default().to_string()
+    };
+
+    assert_eq!(reply(&mut h, "/goal").await, "no goal");
+    assert_eq!(reply(&mut h, "/goal pause").await, "no goal to pause");
+    assert_eq!(reply(&mut h, "/goal resume").await, "no paused goal");
+    assert_eq!(reply(&mut h, "/goal clear").await, "no goal to clear");
+    assert_eq!(*goal.lock().unwrap(), None, "no word set a goal");
+
+    *goal.lock().unwrap() = Some(hrdr_agent::Goal::new("keep releases green".to_string()));
+    assert_eq!(reply(&mut h, "/goal pause").await, "goal paused");
+    assert!(
+        goal.lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(hrdr_agent::Goal::is_paused)
+    );
+    assert_eq!(reply(&mut h, "/goal pause").await, "goal already paused");
+    assert_eq!(reply(&mut h, "/goal resume").await, "goal resumed");
+    assert!(
+        goal.lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(hrdr_agent::Goal::is_active)
+    );
+    assert_eq!(reply(&mut h, "/goal resume").await, "goal already active");
+    assert_eq!(reply(&mut h, "/goal clear").await, "goal cleared");
+    assert_eq!(*goal.lock().unwrap(), None);
+    assert_eq!(h._mock.request_count(), 0, "none of them reached the model");
+}
+
+/// The words `/goal` acts on are reserved, whatever their case: `/goal pause`
+/// with no goal set pauses nothing and does not become the goal "pause".
+#[tokio::test]
+async fn the_reserved_goal_words_are_not_goal_text() {
+    let mut h = Harness::new(vec![]).await;
+    h.render();
+    for word in ["pause", "resume", "clear", "Pause"] {
+        h.submit(&format!("/goal {word}")).await;
+        assert_eq!(
+            *h.app.goal.lock().unwrap(),
+            None,
+            "`/goal {word}` set no goal"
+        );
     }
-
-    h.submit("/goal clear").await;
-    let goals = h.app.goals.lock().unwrap().clone();
-    assert!(goals.is_empty(), "{goals:?}");
     assert_eq!(h._mock.request_count(), 0);
-    assert_eq!(h.app.toasts.last_body(), Some("cleared 1 active goal"));
-
-    h.submit("/goal clear").await;
-    assert_eq!(h.app.toasts.last_body(), Some("no active goals to clear"));
-    assert_eq!(h._mock.request_count(), 0);
+    assert!(user_entries(&h).is_empty(), "{:?}", user_entries(&h));
 }
 
 /// `/goal clear` runs while a turn holds the agent lock. Dispatch is synchronous
 /// here on purpose: an implementation that awaited that lock could not have
-/// changed the list before the guard drops — it would have had to wait for the
-/// turn instead. The frontend-local commands touch only the goal list's own
-/// mutex.
+/// changed the goal before the guard drops — it would have had to wait for the
+/// turn instead. The frontend-local commands touch only the goal's own mutex.
 #[tokio::test]
 async fn slash_goal_clear_does_not_wait_on_the_agent_lock() {
     let mut h = Harness::new(vec![]).await;
-    // Render first, so the pane's goal list is the agent's own.
+    // Render first, so the pane's goal is the agent's own.
     h.render();
-    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
-        content: "keep releases green".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    });
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("keep releases green".to_string()));
 
     let agent = h.app.agent.clone();
     let guard = agent.lock().await;
@@ -1496,8 +1624,7 @@ async fn slash_goal_clear_does_not_wait_on_the_agent_lock() {
     h.press(KeyCode::Enter);
     drop(guard);
 
-    let goals = h.app.goals.lock().unwrap().clone();
-    assert!(goals.is_empty(), "{goals:?}");
+    assert_eq!(*h.app.goal.lock().unwrap(), None);
     assert_eq!(h._mock.request_count(), 0);
 }
 
@@ -5651,23 +5778,15 @@ async fn resumed_different_unknown_identity_clears_the_outgoing_context_window()
 }
 
 #[tokio::test]
-async fn resumed_session_normalizes_goals_and_crons_before_adoption() {
+async fn resumed_session_normalizes_the_goal_and_crons_before_adoption() {
     let mut h = Harness::new(vec![]).await;
     let saved = hrdr_app::SessionState {
         cwd: h.app.current_cwd(),
         messages: vec![hrdr_agent::Message::system("saved system")],
-        goals: vec![
-            hrdr_agent::Goal {
-                id: 7,
-                status: "cancelled".to_string(),
-                content: " \u{1b}finish\r\n\tthe 日本語 audit\u{85} ".to_string(),
-            },
-            hrdr_agent::Goal {
-                id: 8,
-                status: "pending".to_string(),
-                content: "\u{1b}\r\u{1}\u{85}\u{9f}".to_string(),
-            },
-        ],
+        goal: Some(hrdr_agent::Goal {
+            status: hrdr_agent::GoalStatus::Paused,
+            content: " \u{1b}finish\r\n\tthe 日本語 audit\u{85} ".to_string(),
+        }),
         crons: vec![
             hrdr_agent::Cron {
                 id: 9,
@@ -5688,23 +5807,44 @@ async fn resumed_session_normalizes_goals_and_crons_before_adoption() {
 
     {
         let state = h.app.state();
-        assert_eq!(state.goals.len(), 1);
-        assert_eq!(state.goals[0].id, 7);
-        assert_eq!(state.goals[0].status, "cancelled");
-        assert_eq!(state.goals[0].content, "finish\n\tthe 日本語 audit");
+        let goal = state.goal.as_ref().expect("the goal is kept");
+        assert_eq!(goal.status, hrdr_agent::GoalStatus::Paused);
+        assert_eq!(goal.content, "finish\n\tthe 日本語 audit");
         assert_eq!(state.crons.len(), 1);
         assert_eq!(state.crons[0].id, 9);
         assert_eq!(state.crons[0].schedule, "not a cron");
         assert_eq!(state.crons[0].content, "review\n\tthe 日本語 release");
     }
 
-    let goals = h.app.goals.lock().unwrap();
-    assert_eq!(goals.len(), 1, "only normalized goals are shared");
-    assert_eq!(goals[0].content, "finish\n\tthe 日本語 audit");
-    drop(goals);
+    let goal = h.app.goal.lock().unwrap().clone();
+    assert_eq!(
+        goal.map(|g| g.content).as_deref(),
+        Some("finish\n\tthe 日本語 audit"),
+        "the normalized goal is shared"
+    );
     let crons = h.app.crons.lock().unwrap();
     assert_eq!(crons.len(), 1, "only normalized crons are armed/shared");
     assert_eq!(crons[0].content, "review\n\tthe 日本語 release");
+}
+
+/// A saved goal with nothing left once normalized is dropped on resume rather
+/// than adopted as an empty goal.
+#[tokio::test]
+async fn a_resumed_goal_with_no_content_left_is_dropped() {
+    let mut h = Harness::new(vec![]).await;
+    let saved = hrdr_app::SessionState {
+        cwd: h.app.current_cwd(),
+        messages: vec![hrdr_agent::Message::system("saved system")],
+        goal: Some(hrdr_agent::Goal::new(
+            "\u{1b}\r\u{1}\u{85}\u{9f}".to_string(),
+        )),
+        ..Default::default()
+    };
+
+    h.app.auto_resume_state(saved, "empty-goal".to_string());
+
+    assert_eq!(h.app.state().goal, None);
+    assert_eq!(*h.app.goal.lock().unwrap(), None);
 }
 
 /// A resume onto a model whose window nothing derives — no configured window, no
@@ -8354,7 +8494,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -8499,7 +8639,7 @@ fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_agent::Agent
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -9058,7 +9198,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -9138,7 +9278,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -9245,7 +9385,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -9392,7 +9532,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         // A small local window, most of it already used — nothing like the
         // parent's.
@@ -10067,11 +10207,7 @@ async fn panel_rows_publish_hits_on_the_rows_they_render() {
         |ui| ui.todo_panel_max_items = 2,
     )
     .await;
-    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
-        content: "keep releases green".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    });
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("keep releases green".to_string()));
     let mut todos: Vec<hrdr_agent::Todo> = (1..=3)
         .map(|id| hrdr_agent::Todo {
             content: format!("task {id}"),
@@ -10106,12 +10242,12 @@ async fn panel_rows_publish_hits_on_the_rows_they_render() {
             .unwrap_or_else(|| panic!("{hit:?} published no hit:\n{screen}"))
     };
 
-    let goal_y = y_for(crate::ui::RowHit::ShowGoals);
+    let goal_y = y_for(crate::ui::RowHit::ShowGoal);
     let more_y = y_for(crate::ui::RowHit::ToggleAllTodos);
     let done_y = y_for(crate::ui::RowHit::ToggleDoneTodos);
     assert!(
         line_at(goal_y).contains("○ /goal active"),
-        "ShowGoals lands on the goal row: {:?}",
+        "ShowGoal lands on the goal row: {:?}",
         line_at(goal_y)
     );
     assert!(
@@ -10270,11 +10406,7 @@ async fn the_todo_panel_orders_completed_before_cancelled() {
 #[tokio::test]
 async fn the_goal_row_and_the_finished_row_are_separate_click_targets() {
     let mut h = Harness::new(vec![]).await;
-    h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
-        content: "keep releases green".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    });
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("keep releases green".to_string()));
     *h.app.todos.lock().unwrap() = vec![
         hrdr_agent::Todo {
             content: "ship it".to_string(),
@@ -10314,7 +10446,7 @@ async fn the_goal_row_and_the_finished_row_are_separate_click_targets() {
     assert!(goal_y < fold_y, "the goal row leads:\n{screen}");
 
     click_at(&mut h.app, 4, goal_y);
-    let popup = h.app.popup.as_ref().expect("the goals popup is open");
+    let popup = h.app.popup.as_ref().expect("the goal popup is open");
     assert!(popup.text.contains("keep releases green"), "{}", popup.text);
     h.app.popup = None;
 
@@ -10341,7 +10473,7 @@ async fn the_goal_row_and_the_finished_row_are_separate_click_targets() {
     // And the goal row still opens the popup with the panel grown.
     let goal_y = row_of(&screen, "○ /goal active");
     click_at(&mut h.app, 4, goal_y);
-    let popup = h.app.popup.as_ref().expect("the goals popup still opens");
+    let popup = h.app.popup.as_ref().expect("the goal popup still opens");
     assert!(popup.text.contains("keep releases green"), "{}", popup.text);
 }
 
@@ -10350,13 +10482,7 @@ async fn the_goal_row_and_the_finished_row_are_separate_click_targets() {
 #[tokio::test]
 async fn a_narrow_panel_truncates_rows_so_the_fold_row_still_clicks() {
     let mut h = Harness::new(vec![]).await;
-    for (id, content) in [(1, "first"), (2, "second"), (3, "third")] {
-        h.app.goals.lock().unwrap().push(hrdr_agent::Goal {
-            content: content.to_string(),
-            id,
-            status: "pending".to_string(),
-        });
-    }
+    *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal::new("first".to_string()));
     *h.app.todos.lock().unwrap() = vec![
         hrdr_agent::Todo {
             // Twelve chars, twenty-four display columns: truncating by chars
@@ -10830,7 +10956,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -16008,7 +16134,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: sub_todos.clone(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -16096,7 +16222,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: sub_todos.clone(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -16873,7 +16999,7 @@ async fn resumed_session_panels_are_not_cut_off_with_a_finished_subagent() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -17067,7 +17193,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
-        goals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -17137,7 +17263,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -18705,7 +18831,7 @@ async fn subagent_background_commands_appear_session_wide_in_status_panel_list_a
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::Read,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: std::sync::Arc::clone(&sub_bg),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
@@ -21356,7 +21482,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_app::SessionUsage {
             tokens_in: 4_000,
@@ -21399,7 +21525,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_app::SessionUsage {
             tokens_in: 2_000,
@@ -23536,7 +23662,6 @@ async fn hub_slash_busy_and_invalid_refusals_fail_ack_and_valid_slash_succeeds()
     for (command, needle) in [
         ("/init", "/init"),
         ("/grill-me", "/grill-me"),
-        ("/goal finish tests", "/goal"),
         ("/resume some-session", "/resume"),
     ] {
         let req = hub.send(HubCommand::Prompt {
@@ -23549,6 +23674,18 @@ async fn hub_slash_busy_and_invalid_refusals_fail_ack_and_valid_slash_succeeds()
             "{command} error names the refused command"
         );
     }
+    // `/goal <text>` is the exception: never refused for being busy, it sets
+    // the goal now and tells the agent with a note, queuing no command.
+    let req = hub.send(HubCommand::Prompt {
+        text: "/goal finish tests".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "/goal while busy succeeds: {err:?}");
+    assert_eq!(
+        *h.app.goal.lock().unwrap(),
+        Some(hrdr_agent::Goal::new("finish tests".to_string()))
+    );
+    assert_eq!(h.app.queued_commands(), 0);
     h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
 
     // Invalid arguments fail the acknowledgement without changing state.

@@ -1198,23 +1198,6 @@ impl TuiHost<'_> {
         true
     }
 
-    /// Mutate the visible pane's goal list under its own mutex, then autosave
-    /// when the main pane's copy changed. Only the main agent's goals are session
-    /// state; the save `try_lock`s the agent and is skipped mid-turn, which is
-    /// fine because the turn-end autosave persists the already-mutated list.
-    fn edit_goals(&mut self, edit: impl FnOnce(&mut Vec<hrdr_agent::Goal>) -> usize) -> usize {
-        let goals = self.app.panes.active_pane().goals.clone();
-        let mut list = goals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed = edit(&mut list);
-        drop(list);
-        if changed > 0 && self.app.panes.active() == hrdr_app::PaneId::MAIN {
-            self.autosave();
-        }
-        changed
-    }
-
     /// Open the unfiltered `/model` picker for `choices`, queueing a background
     /// provider-list refresh first — even when the sync list is empty, which is
     /// exactly the cold-cache case the refresh is meant to fill. `chatgpt_ready`
@@ -1469,35 +1452,39 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             self.app.launch_hidden(prompt);
         }
     }
-    fn send_goal_prompt(&mut self, prompt: String) {
-        self.app.scroll_offset = 0;
-        self.app.launch_hidden_without_goal_nudge(prompt);
-    }
-    /// The frontend-local goal commands act on the *visible* pane's list, while
-    /// `/goal <text>` launches a turn on the main agent — the asymmetry is
-    /// deliberate: reading and clearing are views of what is on screen, while
-    /// setting a goal is a conversation with the session's agent.
+    /// Showing, pausing, resuming and clearing act on the *visible* pane's goal,
+    /// while `/goal <text>` sets the main agent's and tells it — the asymmetry
+    /// is deliberate: reading and clearing are views of what is on screen,
+    /// while setting a goal is a conversation with the session's agent.
     ///
-    /// Both read and mutate the goal list under its own mutex, and neither blocks
-    /// on the agent lock, so they work while a turn runs.
-    fn goals(&self) -> Vec<hrdr_agent::Goal> {
-        let goals = self.app.panes.active_pane().goals.clone();
-        let list = goals
+    /// Both read and change the goal under its own mutex, and neither blocks on
+    /// the agent lock, so they work while a turn runs.
+    fn goal(&self) -> Option<hrdr_agent::Goal> {
+        let goal = self.app.panes.active_pane().goal.clone();
+        let slot = goal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        list.clone()
+        slot.clone()
     }
-    fn prune_goals(&mut self) -> usize {
-        self.edit_goals(hrdr_app::keep_only_current_goal)
+    /// Only the main agent's goal is session state, so a change to it is saved;
+    /// the save `try_lock`s the agent and is skipped mid-turn, which is fine
+    /// because the turn-end autosave persists the already-changed goal.
+    fn apply_goal(&mut self, op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome {
+        let (goal, main) = if matches!(op, hrdr_agent::GoalOp::Set(_)) {
+            (self.app.goal.clone(), true)
+        } else {
+            let main = self.app.panes.active() == hrdr_app::PaneId::MAIN;
+            (self.app.panes.active_pane().goal.clone(), main)
+        };
+        let outcome = hrdr_agent::apply_goal_op(&goal, op);
+        if outcome.changed() && main {
+            self.autosave();
+        }
+        outcome
     }
-    fn clear_goals(&mut self) -> usize {
-        self.edit_goals(hrdr_app::clear_all_goals)
-    }
-    fn pause_goals(&mut self) -> usize {
-        self.edit_goals(|goals| hrdr_app::pause_goals(goals))
-    }
-    fn resume_goals(&mut self) -> usize {
-        self.edit_goals(|goals| hrdr_app::resume_goals(goals))
+    fn send_goal_note(&mut self, goal: String) -> Result<(), String> {
+        self.app.scroll_offset = 0;
+        self.app.send_goal_note(&goal)
     }
     fn set_input(&mut self, text: String) {
         if self.refuse_hub_input() {
@@ -1533,6 +1520,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn queue_compaction(&mut self, instructions: Option<String>) {
         self.app.queue_compaction(instructions);
     }
+
     fn persist_setting(&mut self, key: &str, value: hrdr_agent::ConfigValue) {
         // The TUI version also suppresses the config hot-reload it would cause.
         self.app.persist_setting(key, value);

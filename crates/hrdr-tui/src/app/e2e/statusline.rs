@@ -814,7 +814,7 @@ fn register_sub(h: &Harness, label: &str, provider: &str) -> u64 {
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),

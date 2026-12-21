@@ -1282,7 +1282,7 @@ fn register_subagent_entry(
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::Read,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: Default::default(),
         events: hrdr_agent::event_log(),

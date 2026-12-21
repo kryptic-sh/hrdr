@@ -45,10 +45,10 @@ available on demand.
   `RowHit`s. The loader does not go through `panel()`. Those hits land in
   `App::row_hits` and are dispatched by `App::click_transcript`
   (`crates/hrdr-tui/src/app.rs`). `RowHit` today carries `Agent(PaneId)`,
-  `ShowGoals`, `ToggleDoneTodos`, and — added by slice 1 — `Background(id)` for
-  a command row and `BackgroundList` for the panel's `… N more` row.
+  `ShowGoal`, `ToggleDoneTodos`, and — added by slice 1 — `Background(id)` for a
+  command row and `BackgroundList` for the panel's `… N more` row.
 - **Detail view.** `NoticePopup` is a snapshot (an owned `String`), not a live
-  view: `RowHit::ShowGoals` routes to `hrdr_app::CommandHost::show_goals`, which
+  view: `RowHit::ShowGoal` routes to `hrdr_app::CommandHost::show_goal`, which
   builds the text and calls the host's `popup`. Esc / Ctrl+C close it
   (`App::popup_key` in `crates/hrdr-tui/src/app/commands.rs`).
 - **Status bar.** `StatusInputs` / `status_sections` / `StatusRole`

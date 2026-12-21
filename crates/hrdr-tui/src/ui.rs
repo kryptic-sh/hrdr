@@ -410,8 +410,8 @@ fn popup_bar(theme: &Theme, height: u16) -> Vec<Line<'static>> {
 
 /// Split a notice popup's text into the page title and the scrolling body.
 ///
-/// A popup that opens with a heading line (`/help`'s "Commands", the goals
-/// summary, a background command's label) shows that line in the title row and
+/// A popup that opens with a heading line (`/help`'s "Commands", the goal's
+/// status, a background command's label) shows that line in the title row and
 /// scrolls the rest. A single-line popup (`/cost`, `/status`) has no heading —
 /// it is one line of data — so it keeps the whole line in the body under a
 /// generic title instead of having the data cut to the title row's width.
@@ -1718,32 +1718,19 @@ fn todo_row(t: &hrdr_tools::TodoItem, mark: &str) -> String {
     format!("{mark} #{} {}", t.id, t.content)
 }
 
-/// The goal panel's one row: a compact label for the whole list, so a long
-/// intention cannot push the tasks off the panel. The goals themselves live in
-/// the popup (a bare `/goal`, or a click on this row).
-fn goal_row(active: usize, paused: usize) -> String {
-    let label = |n: usize, what: &str| {
-        if n == 1 {
-            what.to_string()
-        } else {
-            format!("{what} ×{n}")
-        }
-    };
-    let mut parts = Vec::new();
-    if active > 0 {
-        parts.push(label(active, "active"));
-    }
-    if paused > 0 {
-        parts.push(label(paused, "paused"));
-    }
-    format!("○ /goal {}", parts.join(" · "))
+/// The goal panel's one row: a compact label for the goal's state, so a long
+/// intention cannot push the tasks off the panel. The goal itself lives in the
+/// popup (a bare `/goal`, or a click on this row).
+fn goal_row(goal: &hrdr_tools::Goal) -> String {
+    let state = if goal.is_paused() { "paused" } else { "active" };
+    format!("○ /goal {state}")
 }
 
 /// A live panel's laid-out body rows, plus what a click on each row does.
 type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
 
-/// The TODO panel's rows — one compact goal row first (when any goal is
-/// active), then one row per task still to do, marked by status — and what a
+/// The TODO panel's rows — one compact goal row first (when a goal is set),
+/// then one row per task still to do, marked by status — and what a
 /// click on each row does. `None` when the panel has nothing to show at all.
 ///
 /// Active tasks past the configured `todo_panel_max_items` are folded behind a
@@ -1759,23 +1746,17 @@ type PanelBody = (Vec<Line<'static>>, Vec<(usize, RowHit)>);
 /// Rows are truncated to the panel's inner width, never wrapped: one row is one
 /// click target, and a wrapped row would put every hit below it one line off.
 fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
-    // Counted under the list's own lock, without cloning it: the panel only
-    // needs the number, and the popup is where the items are read. A poisoned
-    // lock still yields its data, as it does for the `goal` tool and a bare
-    // `/goal` — a poisoned list must not make the row vanish while the popup
-    // lists it.
-    let (active_goals, paused_goals) = {
-        let goals = app
-            .panes
-            .active_pane()
-            .goals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (
-            goals.iter().filter(|goal| goal.is_active()).count(),
-            goals.iter().filter(|goal| goal.is_paused()).count(),
-        )
-    };
+    // Read under the goal's own lock. A poisoned lock still yields its data,
+    // as it does for the goal tools and a bare `/goal` — a poisoned goal must
+    // not make the row vanish while the popup shows it.
+    let goal_row = app
+        .panes
+        .active_pane()
+        .goal
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(goal_row);
     // Sorted by reference under the lock: this runs every frame, and the rows
     // below format fresh strings anyway, so cloning the items would buy nothing.
     let todos_guard = app.panes.active_pane().todos.lock().ok();
@@ -1783,7 +1764,7 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         .as_deref()
         .map(|todos| todos.iter().collect())
         .unwrap_or_default();
-    if active_goals == 0 && paused_goals == 0 && todos.is_empty() {
+    if goal_row.is_none() && todos.is_empty() {
         return None;
     }
     // The one being worked on (in_progress) at the top, then the not-yet-started
@@ -1809,12 +1790,12 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     let inner = inner_width(width) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<(usize, RowHit)> = Vec::new();
-    if active_goals > 0 || paused_goals > 0 {
+    if let Some(goal_row) = goal_row {
         lines.push(Line::from(Span::styled(
-            truncate_columns(&goal_row(active_goals, paused_goals), inner),
+            truncate_columns(&goal_row, inner),
             Style::default().fg(app.theme.accent).bg(bg),
         )));
-        hits.push((0, RowHit::ShowGoals));
+        hits.push((0, RowHit::ShowGoal));
     }
 
     let push_todo = |lines: &mut Vec<Line<'static>>, t: &hrdr_tools::TodoItem| {
@@ -1908,20 +1889,16 @@ mod todo_panel_tests {
     }
 
     #[test]
-    fn a_single_active_goal_is_one_compact_row() {
-        assert_eq!(goal_row(1, 0), "○ /goal active");
+    fn an_active_goal_is_one_compact_row() {
+        let goal = hrdr_tools::Goal::new("ship it".to_string());
+        assert_eq!(goal_row(&goal), "○ /goal active");
     }
 
     #[test]
-    fn several_active_goals_show_their_count() {
-        assert_eq!(goal_row(3, 0), "○ /goal active ×3");
-    }
-
-    #[test]
-    fn a_paused_goal_says_paused_and_a_mixed_list_says_both() {
-        assert_eq!(goal_row(0, 1), "○ /goal paused");
-        assert_eq!(goal_row(0, 2), "○ /goal paused ×2");
-        assert_eq!(goal_row(1, 2), "○ /goal active · paused ×2");
+    fn a_paused_goal_says_paused() {
+        let mut goal = hrdr_tools::Goal::new("ship it".to_string());
+        goal.pause();
+        assert_eq!(goal_row(&goal), "○ /goal paused");
     }
 
     /// A switcher row is a click target too: a wide sub-agent label must be cut
@@ -3613,8 +3590,8 @@ impl<'a> Chunk<'a> {
 pub(crate) enum RowHit {
     /// Switch the view to this agent.
     Agent(hrdr_app::PaneId),
-    /// Show the agent's goals in the notice popup (`/goal`).
-    ShowGoals,
+    /// Show the agent's goal in the notice popup (`/goal`).
+    ShowGoal,
     /// Reveal (or fold back) the active TODO items past the panel's cap.
     ToggleAllTodos,
     /// Unfold (or fold) the finished TODO items.

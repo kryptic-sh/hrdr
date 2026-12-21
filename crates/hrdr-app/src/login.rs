@@ -1349,11 +1349,11 @@ mod tests {
         info_lines: Vec<String>,
         opened: Vec<String>,
         refreshed_providers: Vec<String>,
-        /// The list a bare `/goal` shows and `/goal clear` cancels. Stored here
-        /// rather than read from the agent: a routing test that set goals could
-        /// not otherwise observe them, and a held agent lock would answer "none"
-        /// instead of failing.
-        goals: Vec<hrdr_agent::Goal>,
+        /// The goal a bare `/goal` shows and `/goal clear` removes. Stored here
+        /// rather than read from the agent: a routing test that set a goal
+        /// could not otherwise observe it, and a held agent lock would answer
+        /// "none" instead of failing.
+        goal: Option<hrdr_agent::Goal>,
     }
 
     impl RouteTestHost {
@@ -1373,7 +1373,7 @@ mod tests {
                 opened: Vec::new(),
                 info_lines: Vec::new(),
                 refreshed_providers: Vec::new(),
-                goals: Vec::new(),
+                goal: None,
             }
         }
     }
@@ -1433,20 +1433,11 @@ mod tests {
             false
         }
         fn send_prompt(&mut self, _prompt: String, _show_as_user: bool) {}
-        fn goals(&self) -> Vec<hrdr_agent::Goal> {
-            self.goals.clone()
+        fn goal(&self) -> Option<hrdr_agent::Goal> {
+            self.goal.clone()
         }
-        fn prune_goals(&mut self) -> usize {
-            crate::commands::keep_only_current_goal(&mut self.goals)
-        }
-        fn clear_goals(&mut self) -> usize {
-            crate::commands::clear_all_goals(&mut self.goals)
-        }
-        fn pause_goals(&mut self) -> usize {
-            crate::commands::pause_goals(&mut self.goals)
-        }
-        fn resume_goals(&mut self) -> usize {
-            crate::commands::resume_goals(&mut self.goals)
+        fn apply_goal(&mut self, op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome {
+            hrdr_agent::Goal::apply(&mut self.goal, op)
         }
         fn set_input(&mut self, _text: String) {}
         fn prepend_input(&mut self, _text: String) {}
@@ -1455,5 +1446,8 @@ mod tests {
             String::new()
         }
         fn start_compaction(&mut self, _instructions: Option<String>) {}
+        fn send_goal_note(&mut self, _goal: String) -> Result<(), String> {
+            Ok(())
+        }
     }
 }

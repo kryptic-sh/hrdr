@@ -7,8 +7,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 use super::{
-    Agent, AgentConfig, AgentEvent, ChatMessage, Envelope, GoalItem, Mailbox, MessageOrigin, Role,
-    TodoItem,
+    Agent, AgentConfig, AgentEvent, ChatMessage, Envelope, Goal, GoalStatus, Mailbox,
+    MessageOrigin, Role, TodoItem,
 };
 
 use hrdr_llm::{FunctionCall, ToolCall};
@@ -1220,9 +1220,9 @@ async fn agent_run_nudges_once_then_ends_on_pending_todos() {
 /// response queued, so a second round (were one wrongly triggered) would
 /// hang the request and fail the `.unwrap()` below.
 #[tokio::test]
-async fn agent_run_nudges_once_then_ends_on_pending_goals() {
+async fn agent_run_nudges_once_then_ends_on_a_pending_goal() {
     let server = MockServer::start(vec![
-        // Round 1: text-only, no tool calls, goals still pending.
+        // Round 1: text-only, no tool calls, the goal still pending.
         MockResp::Sse(vec![
             text_chunk("c1", "I've done what I can for now."),
             stop_chunk("c1"),
@@ -1240,18 +1240,7 @@ async fn agent_run_nudges_once_then_ends_on_pending_goals() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.goals().lock().unwrap() = vec![
-        GoalItem {
-            content: "ship the release".to_string(),
-            id: 1,
-            status: "pending".to_string(),
-        },
-        GoalItem {
-            content: "fix the CI".to_string(),
-            id: 2,
-            status: "pending".to_string(),
-        },
-    ];
+    *agent.goal().lock().unwrap() = Some(Goal::new("ship the release".to_string()));
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
@@ -1259,8 +1248,8 @@ async fn agent_run_nudges_once_then_ends_on_pending_goals() {
         .await
         .unwrap();
 
-    // Exactly one nudge message, naming both pending goals and carrying
-    // the cancel instruction.
+    // Exactly one nudge message, naming the pending goal and carrying the
+    // clear instruction.
     let nudges: Vec<&ChatMessage> = agent
         .messages()
         .iter()
@@ -1268,22 +1257,22 @@ async fn agent_run_nudges_once_then_ends_on_pending_goals() {
         .collect();
     assert_eq!(nudges.len(), 1, "exactly one nudge injected: {nudges:?}");
     let body = nudges[0].content.as_deref().unwrap();
-    assert!(body.contains("ship the release"), "{body}");
-    assert!(body.contains("fix the CI"), "{body}");
+    assert!(body.contains("○ ship the release\n"), "{body}");
     assert!(
         body.contains("not yet achieved"),
         "states the turn was about to end early: {body}"
     );
     assert!(
-        body.contains("goal cancel <id>"),
-        "tells the model how to cancel: {body}"
+        body.contains("`goal_clear` (with a `reason`") && body.contains("`goal_pause`"),
+        "tells the model how to clear or pause it, with no id: {body}"
     );
+    assert!(!body.contains("<id>"), "{body}");
     assert_ne!(nudges[0].origin, MessageOrigin::User);
 
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("the goal pending"))),
         "a Notice explains the nudge: {events:?}"
     );
 
@@ -1303,11 +1292,11 @@ async fn agent_run_nudges_once_then_ends_on_pending_goals() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
-/// A cancelled goal is a resolved goal — the nudge stays silent, exactly
+/// A cleared goal is a resolved goal — the nudge stays silent, exactly
 /// as a completed/cancelled TODO does. One mock response queued, so a
 /// wrongly-triggered second round would hang the `.unwrap()`.
 #[tokio::test]
-async fn agent_run_no_nudge_when_goals_all_cancelled() {
+async fn agent_run_no_nudge_when_the_goal_is_cleared() {
     let server = MockServer::start(vec![MockResp::Sse(vec![
         text_chunk("c1", "All goals resolved."),
         stop_chunk("c1"),
@@ -1317,11 +1306,12 @@ async fn agent_run_no_nudge_when_goals_all_cancelled() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.goals().lock().unwrap() = vec![GoalItem {
-        content: "was the goal".to_string(),
-        id: 1,
-        status: "cancelled".to_string(),
-    }];
+    let goal = agent.goal();
+    *goal.lock().unwrap() = Some(Goal::new("was the goal".to_string()));
+    assert!(matches!(
+        crate::apply_goal_op(&goal, crate::GoalOp::Clear),
+        crate::GoalOutcome::Cleared(_)
+    ));
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
@@ -1334,7 +1324,7 @@ async fn agent_run_no_nudge_when_goals_all_cancelled() {
             .messages()
             .iter()
             .any(|m| m.origin == MessageOrigin::Nudge),
-        "a cancelled goal must not nudge"
+        "a cleared goal must not nudge"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
@@ -1408,11 +1398,10 @@ async fn agent_run_reminds_mid_turn_when_a_goal_is_active() {
     cfg.goal_nudge_timeout_secs = Some(1);
     let mut agent = Agent::new(cfg).unwrap();
     assert!(agent.register_tool(Arc::new(SlowTool)));
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "ship the release".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    }];
+        status: GoalStatus::Pending,
+    });
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
@@ -1563,11 +1552,10 @@ async fn agent_run_no_mid_turn_reminder_for_a_paused_goal() {
     cfg.goal_nudge_timeout_secs = Some(1);
     let mut agent = Agent::new(cfg).unwrap();
     assert!(agent.register_tool(Arc::new(SlowTool)));
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "later".to_string(),
-        id: 1,
-        status: "paused".to_string(),
-    }];
+        status: GoalStatus::Paused,
+    });
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
@@ -1591,23 +1579,22 @@ async fn agent_run_no_mid_turn_reminder_for_a_paused_goal() {
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
 
-/// The `goal` tool works through the model's own tool call: the model
-/// adds a goal, and when it then tries to end the turn text-only, the
+/// `goal_set` works through the model's own tool call: the model
+/// sets a goal, and when it then tries to end the turn text-only, the
 /// turn-end nudge names the goal it just set. Three rounds: the tool
 /// call, the text-only "done" that triggers the nudge, and the reply
 /// after the nudge.
 #[tokio::test]
 async fn agent_run_goal_tool_call_then_turn_end_nudges_with_the_new_goal() {
-    let add_args = serde_json::to_string(&json!({
-        "op": "add",
+    let set_args = serde_json::to_string(&json!({
         "content": "ship the release",
     }))
     .unwrap();
     let server = MockServer::start(vec![
-        // Round 1: the model calls `goal add`.
+        // Round 1: the model calls `goal_set`.
         MockResp::Sse(vec![
-            tool_start_chunk("c1", "call_goal", "goal"),
-            tool_args_chunk("c1", &add_args),
+            tool_start_chunk("c1", "call_goal", "goal_set"),
+            tool_args_chunk("c1", &set_args),
             tool_calls_stop_chunk("c1"),
             "[DONE]".to_string(),
         ]),
@@ -1638,16 +1625,14 @@ async fn agent_run_goal_tool_call_then_turn_end_nudges_with_the_new_goal() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::ToolEnd { name, ok: true, .. } if name == "goal")),
+            .any(|e| matches!(e, AgentEvent::ToolEnd { name, ok: true, .. } if name == "goal_set")),
         "goal tool must have run ok: {events:?}"
     );
-    let binding = agent.goals();
-    let goals = binding.lock().unwrap();
-    assert_eq!(goals.len(), 1, "the goal is stored: {goals:?}");
-    assert_eq!(goals[0].content, "ship the release");
-    assert_eq!(goals[0].status, "pending");
-    drop(goals);
-    drop(binding);
+    assert_eq!(
+        *agent.goal().lock().unwrap(),
+        Some(Goal::new("ship the release".to_string())),
+        "the goal is stored"
+    );
 
     // The turn-end nudge names the goal the model itself just set.
     let nudges: Vec<&ChatMessage> = agent
@@ -1658,41 +1643,31 @@ async fn agent_run_goal_tool_call_then_turn_end_nudges_with_the_new_goal() {
     assert_eq!(nudges.len(), 1, "exactly one nudge: {nudges:?}");
     let body = nudges[0].content.as_deref().unwrap();
     assert!(body.contains("ship the release"), "{body}");
-    assert!(body.contains("goal cancel <id>"), "{body}");
+    assert!(body.contains("`goal_clear` (with a `reason`"), "{body}");
 }
 
-/// Pausing a goal via `goal` (`op: pause`) lets the turn end cleanly without a
-/// pending-goal nudge, and calling `op: resume` restores the pending-goal nudge
+/// Pausing a goal via `goal_pause` lets the turn end cleanly without a
+/// pending-goal nudge, and calling `goal_resume` restores the pending-goal nudge
 /// on the next turn.
 #[tokio::test]
 async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
-    let add_args = serde_json::to_string(&json!({
-        "op": "add",
+    let set_args = serde_json::to_string(&json!({
         "content": "ship the release",
     }))
     .unwrap();
-    let pause_args = serde_json::to_string(&json!({
-        "op": "pause",
-        "id": 1,
-    }))
-    .unwrap();
-    let resume_args = serde_json::to_string(&json!({
-        "op": "resume",
-        "id": 1,
-    }))
-    .unwrap();
+    let no_args = "{}";
     let server = MockServer::start(vec![
-        // Turn 1, round 1: add goal #1.
+        // Turn 1, round 1: set the goal.
         MockResp::Sse(vec![
-            tool_start_chunk("c1", "call_add", "goal"),
-            tool_args_chunk("c1", &add_args),
+            tool_start_chunk("c1", "call_set", "goal_set"),
+            tool_args_chunk("c1", &set_args),
             tool_calls_stop_chunk("c1"),
             "[DONE]".to_string(),
         ]),
-        // Turn 1, round 2: pause goal #1.
+        // Turn 1, round 2: pause the goal.
         MockResp::Sse(vec![
-            tool_start_chunk("c2", "call_pause", "goal"),
-            tool_args_chunk("c2", &pause_args),
+            tool_start_chunk("c2", "call_pause", "goal_pause"),
+            tool_args_chunk("c2", no_args),
             tool_calls_stop_chunk("c2"),
             "[DONE]".to_string(),
         ]),
@@ -1702,10 +1677,10 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
             stop_chunk("c3"),
             "[DONE]".to_string(),
         ]),
-        // Turn 2, round 1: resume goal #1.
+        // Turn 2, round 1: resume the goal.
         MockResp::Sse(vec![
-            tool_start_chunk("c4", "call_resume", "goal"),
-            tool_args_chunk("c4", &resume_args),
+            tool_start_chunk("c4", "call_resume", "goal_resume"),
+            tool_args_chunk("c4", no_args),
             tool_calls_stop_chunk("c4"),
             "[DONE]".to_string(),
         ]),
@@ -1727,7 +1702,7 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
 
-    // Turn 1: add + pause ends cleanly without nudging.
+    // Turn 1: set + pause ends cleanly without nudging.
     let mut turn1_events: Vec<AgentEvent> = Vec::new();
     agent
         .run_input("set a goal then park it", |ev| turn1_events.push(ev))
@@ -1735,13 +1710,10 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
         .unwrap();
 
     {
-        let binding = agent.goals();
-        let goals = binding.lock().unwrap();
-        assert_eq!(goals.len(), 1, "paused goal stays stored: {goals:?}");
-        assert_eq!(goals[0].id, 1);
+        let goal = agent.goal().lock().unwrap().clone();
         assert!(
-            goals[0].is_paused(),
-            "goal must be paused: {goals:?}, events: {turn1_events:?}"
+            goal.as_ref().is_some_and(Goal::is_paused),
+            "the paused goal stays stored: {goal:?}, events: {turn1_events:?}"
         );
     }
     assert!(
@@ -1765,11 +1737,11 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
         .unwrap();
 
     {
-        let binding = agent.goals();
-        let goals = binding.lock().unwrap();
-        assert_eq!(goals.len(), 1, "resumed goal stays stored: {goals:?}");
-        assert_eq!(goals[0].id, 1);
-        assert!(goals[0].is_active(), "goal must be active: {goals:?}");
+        let goal = agent.goal().lock().unwrap().clone();
+        assert!(
+            goal.as_ref().is_some_and(Goal::is_active),
+            "the resumed goal stays stored and active: {goal:?}"
+        );
     }
     let nudges: Vec<&ChatMessage> = agent
         .messages()
@@ -2427,7 +2399,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         auto_compact_at: None,
         sandbox: hrdr_tools::SandboxMode::None,
         todos: Default::default(),
-        goals: Default::default(),
+        goal: Default::default(),
         background_tasks: Default::default(),
         usage: crate::AgentUsage::default(),
         events: crate::event_log(),
@@ -2513,11 +2485,10 @@ async fn agent_run_no_goal_nudge_while_a_background_subagent_is_running() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "ship the fix".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    }];
+        status: GoalStatus::Pending,
+    });
     register_background_subagent(&agent, 1, 1, dir.path());
     assert!(agent.has_running_subagent());
 
@@ -2537,7 +2508,7 @@ async fn agent_run_no_goal_nudge_while_a_background_subagent_is_running() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("the goal pending"))),
         "no goal nudge Notice: {events:?}"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
@@ -2571,11 +2542,10 @@ async fn agent_run_no_goal_nudge_while_a_background_shell_command_is_running() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "ship the fix".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    }];
+        status: GoalStatus::Pending,
+    });
     agent
         .background_tasks()
         .lock()
@@ -2600,7 +2570,7 @@ async fn agent_run_no_goal_nudge_while_a_background_shell_command_is_running() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("the goal pending"))),
         "no goal nudge Notice: {events:?}"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
@@ -2626,11 +2596,10 @@ async fn agent_run_nudges_pending_goals_once_the_background_shell_command_has_fi
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "ship the fix".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    }];
+        status: GoalStatus::Pending,
+    });
     agent
         .background_tasks()
         .lock()
@@ -2662,8 +2631,8 @@ async fn agent_run_nudges_pending_goals_once_the_background_shell_command_has_fi
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
-        "expected pending goals Notice: {events:?}"
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("the goal pending"))),
+        "expected a goal-pending Notice: {events:?}"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
@@ -2769,11 +2738,10 @@ async fn agent_run_nudges_pending_goal_when_subagent_is_settled_and_retained() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "ship the fix".to_string(),
-        id: 1,
-        status: "pending".to_string(),
-    }];
+        status: GoalStatus::Pending,
+    });
     let handle = tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     });
@@ -2821,8 +2789,8 @@ async fn agent_run_nudges_pending_goal_when_subagent_is_settled_and_retained() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("pending goals"))),
-        "expected pending goals Notice: {events:?}"
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n.contains("the goal pending"))),
+        "expected a goal-pending Notice: {events:?}"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
 }
@@ -4542,13 +4510,13 @@ fn agent_with_history_to_compact(base_url: String, cwd: &std::path::Path) -> Age
     agent
 }
 
-/// After a compaction the model's view of its todo list and goals came only
+/// After a compaction the model's view of its todo list and goal came only
 /// from the summary, so it rebuilt the list from memory and the replacing call
 /// dropped every open item the summary left out. The continuation message now
 /// carries the live lists from the store — here through a shrunk (elided)
 /// stage, since every stage installs the same continuation.
 #[tokio::test]
-async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
+async fn a_compaction_carries_the_open_todos_and_the_goal_into_the_continuation() {
     let server = MockServer::start(vec![
         MockResp::HttpErrorBody(
             400,
@@ -4588,11 +4556,10 @@ async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
             waits_on: None,
         },
     ];
-    *agent.goals().lock().unwrap() = vec![GoalItem {
+    *agent.goal().lock().unwrap() = Some(Goal {
         content: "PENDING_GOAL".to_string(),
-        id: 43,
-        status: "pending".to_string(),
-    }];
+        status: GoalStatus::Pending,
+    });
 
     let report = agent
         .compact(crate::CompactionReason::ContextOverflow, None, &mut |_| {})
@@ -4623,40 +4590,39 @@ async fn a_compaction_carries_the_open_todos_and_goals_into_the_continuation() {
         text.contains("1 completed or cancelled todo is not shown."),
         "{text}"
     );
-    assert!(text.contains("- #43 [pending] PENDING_GOAL\n"), "{text}");
+    assert!(
+        text.contains("\nGoal:\n- [pending] PENDING_GOAL\n"),
+        "{text}"
+    );
     assert!(text.contains("authoritative"), "{text}");
 }
 
-/// The frontend's `/goal pause|resume|clear` writes the shared goal list while
+/// The frontend's `/goal pause|resume|clear` writes the shared goal while
 /// a turn runs, so a goal cleared while the summary was being written must not
 /// come back in the continuation. The request hook clears it as the summarizer
 /// call arrives, before the summary is answered, so the order is fixed.
 #[tokio::test]
 async fn a_goal_cleared_during_the_summary_is_not_carried() {
     let dir = tempfile::tempdir().unwrap();
-    let goals: Arc<std::sync::Mutex<Vec<GoalItem>>> = Default::default();
-    let cleared = Arc::clone(&goals);
+    let goal: Arc<std::sync::Mutex<Option<Goal>>> = Default::default();
+    let cleared = Arc::clone(&goal);
     let server = MockServer::start_with_body_hook(
         vec![MockResp::Sse(vec![
             text_chunk("s1", "Summary of the conversation so far."),
             stop_chunk("s1"),
             "[DONE]".to_string(),
         ])],
-        move |_, _| cleared.lock().unwrap().clear(),
+        move |_, _| *cleared.lock().unwrap() = None,
     )
     .await;
     let mut agent = agent_with_history_to_compact(server.base_url(), dir.path());
-    agent.ctx.goals = Arc::clone(&goals);
-    *goals.lock().unwrap() = vec![GoalItem {
-        content: "CLEARED_GOAL".to_string(),
-        id: 5,
-        status: "pending".to_string(),
-    }];
+    agent.ctx.goal = Arc::clone(&goal);
+    *goal.lock().unwrap() = Some(Goal::new("CLEARED_GOAL".to_string()));
     agent
         .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
         .await
         .expect("the summarizer succeeds");
-    assert!(goals.lock().unwrap().is_empty(), "control: the hook ran");
+    assert!(goal.lock().unwrap().is_none(), "control: the hook ran");
     let text = agent.messages[1].content.as_deref().unwrap_or_default();
     assert!(!text.contains("CLEARED_GOAL"), "{text}");
     assert!(!text.contains("<session_lists>"), "{text}");

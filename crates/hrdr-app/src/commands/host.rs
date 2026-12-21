@@ -6,7 +6,7 @@ use hrdr_agent::Agent;
 use tokio::sync::Mutex;
 
 use super::dispatch::open_system_handler;
-use super::helpers::goals_popup_text;
+use super::helpers::goal_popup_text;
 use super::types::{ExpandMode, LineFuture, LineKind};
 
 /// The sink [`CommandHost::identity_poster`] hands to a switch task: the identity the
@@ -201,37 +201,25 @@ pub trait CommandHost {
     /// Launch a model turn with `prompt`. `show_as_user` displays it as a user
     /// message; `false` keeps it out of the transcript (`/init`).
     fn send_prompt(&mut self, prompt: String, show_as_user: bool);
-    /// Launch the hidden setup turn for `/goal`. Frontends with an agent loop can
-    /// suppress the pending-goal turn-end backstop for this one run.
-    fn send_goal_prompt(&mut self, prompt: String) {
-        self.send_prompt(prompt, false);
+    /// The goal of the agent commands act on, copied under its own mutex.
+    /// Nothing here blocks on the agent lock, so a command can read it while a
+    /// turn runs.
+    fn goal(&self) -> Option<hrdr_agent::Goal>;
+    /// Show that agent's goal in the frontend popup, or say there is none. The
+    /// one implementation behind a bare `/goal` and a click on the TODO panel's
+    /// goal row.
+    fn show_goal(&mut self) {
+        match self.goal() {
+            Some(goal) => self.popup(goal_popup_text(&goal)),
+            None => self.info("no goal".to_string()),
+        }
     }
-    /// The goal list of the agent commands act on, copied under the list's own
-    /// mutex. Nothing here blocks on the agent lock, so a command can read it
-    /// while a turn runs.
-    fn goals(&self) -> Vec<hrdr_agent::Goal>;
-    /// Drop every goal but the current one — the most recently set still-active
-    /// goal — from the frontend, with no model turn. Returns how many entries
-    /// were removed.
-    fn prune_goals(&mut self) -> usize;
-    /// Show that agent's goals in the frontend popup. The one implementation
-    /// behind a bare `/goal` and a click on the TODO panel's goal row. Old
-    /// goals are cleaned up first, so the popup only ever shows the current one.
-    fn show_goals(&mut self) {
-        self.prune_goals();
-        let text = goals_popup_text(&self.goals());
-        self.popup(text);
-    }
-    /// Empty that agent's goal list from the frontend, with no model turn.
-    /// Returns how many entries were still active (0 when none were).
-    fn clear_goals(&mut self) -> usize;
-    /// Pause that agent's pending goals from the frontend, with no model turn.
-    /// A paused goal stays in the list but stops driving the turn-end nudge.
-    /// Returns how many changed (0 when none were pending).
-    fn pause_goals(&mut self) -> usize;
-    /// Resume that agent's paused goals from the frontend, with no model turn.
-    /// Returns how many changed (0 when none were paused).
-    fn resume_goals(&mut self) -> usize;
+    /// Change the goal from the frontend, with no model turn, through the one
+    /// goal API the `goal_*` tools use ([`hrdr_agent::Goal::apply`]). `Set`
+    /// (`/goal <text>`) acts on the session's main agent, which
+    /// [`Self::send_goal_note`] then tells; `/goal pause`, `resume` and `clear`
+    /// act on the agent the commands act on.
+    fn apply_goal(&mut self, op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome;
     /// Replace the input buffer.
     fn set_input(&mut self, text: String);
     /// Prepend text to the input buffer (`/add` attaches a file block).
@@ -336,6 +324,12 @@ pub trait CommandHost {
     /// (the spinner line that replaces the generating message) already shows
     /// the compaction in progress.
     fn start_compaction(&mut self, instructions: Option<String>);
+
+    /// Tell the session's agent the user set its goal to `goal`, with one note
+    /// ([`crate::goal_set_note`]) sent the way any input is: an idle agent
+    /// opens a turn with it, a busy one takes it at its next round boundary.
+    /// `Err` says why it was not sent; the goal stays set either way.
+    fn send_goal_note(&mut self, goal: String) -> Result<(), String>;
 
     /// Queue a `/compact` requested while the agent is mid-turn: it runs after
     /// the current turn ends, instead of refusing or reaching the model like a

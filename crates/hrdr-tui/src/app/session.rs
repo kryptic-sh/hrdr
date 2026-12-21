@@ -43,13 +43,13 @@ impl super::App {
         self.todos.lock().map(|t| t.clone()).unwrap_or_default()
     }
 
-    /// The agent's goal list, copied under its lock for a session write — the
-    /// goals persist so a resume keeps the standing intentions the turn-end
-    /// nudge reads back.
-    fn goals_snapshot(&self) -> Vec<hrdr_agent::Goal> {
+    /// The agent's goal, copied under its lock for a session write — the goal
+    /// persists so a resume keeps the standing intention the turn-end nudge
+    /// reads back.
+    fn goal_snapshot(&self) -> Option<hrdr_agent::Goal> {
         // Recover the data from a poisoned lock, as every other goal reader does:
-        // writing an empty list would delete the rows the panel still shows.
-        self.goals
+        // writing no goal would delete the row the panel still shows.
+        self.goal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -497,7 +497,7 @@ impl super::App {
     /// open-lock — is synchronous and only ever runs here on the UI thread).
     pub(super) fn persist_mid_turn(&mut self, messages: &[hrdr_agent::Message]) {
         let todos = self.todos_snapshot();
-        let goals = self.goals_snapshot();
+        let goal = self.goal_snapshot();
         let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
@@ -524,7 +524,7 @@ impl super::App {
             state.messages = messages.to_vec();
         }
         state.todos = todos;
-        state.goals = goals;
+        state.goal = goal;
         state.crons = crons;
         state.cwd = cwd;
         state.turn_in_progress = turn_in_progress;
@@ -753,7 +753,7 @@ impl super::App {
             self.state_mut().name = name;
         }
         let todos = self.todos_snapshot();
-        let goals = self.goals_snapshot();
+        let goal = self.goal_snapshot();
         let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
@@ -761,7 +761,7 @@ impl super::App {
         let last_id = self.registry.ids().last();
         let naming = self.cfg.session_naming;
         let state = self.state_mut();
-        state.sync_from(messages, todos, goals, crons, cwd, naming, acp_session);
+        state.sync_from(messages, todos, goal, crons, cwd, naming, acp_session);
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -1184,14 +1184,10 @@ impl super::App {
         // The state *is* the main pane's — transcript, counters and all — so
         // adopting a session is one assignment. There is nothing left to hand back.
         let mut state = state.restored();
-        state.goals = state
-            .goals
-            .into_iter()
-            .filter_map(|mut goal| {
-                goal.content = hrdr_tools::normalize_cron_goal_content(&goal.content);
-                (!goal.content.is_empty()).then_some(goal)
-            })
-            .collect();
+        state.goal = state.goal.and_then(|mut goal| {
+            goal.content = hrdr_tools::normalize_cron_goal_content(&goal.content);
+            (!goal.content.is_empty()).then_some(goal)
+        });
         state.crons = state
             .crons
             .into_iter()
@@ -1267,7 +1263,7 @@ impl super::App {
         // the next draw quietly restores the ones we just replaced.
         self.publish_main_agent();
 
-        let (messages, todos, goals, crons, acp_session) = {
+        let (messages, todos, goal, crons, acp_session) = {
             let s = self.state();
             let acp_session = s
                 .acp_session
@@ -1276,7 +1272,7 @@ impl super::App {
             (
                 s.messages.clone(),
                 s.todos.clone(),
-                s.goals.clone(),
+                s.goal.clone(),
                 s.crons.clone(),
                 acp_session,
             )
@@ -1369,8 +1365,8 @@ impl super::App {
         if let Ok(mut t) = self.todos.lock() {
             *t = todos;
         }
-        if let Ok(mut g) = self.goals.lock() {
-            *g = goals;
+        if let Ok(mut g) = self.goal.lock() {
+            *g = goal;
         }
         if let Ok(mut c) = self.crons.lock() {
             *c = crons;

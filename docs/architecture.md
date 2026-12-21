@@ -164,21 +164,18 @@ verification accept _different_ syntax; `split_shell_words` deliberately
 recovers unterminated quotes where `shell-words` errors; LSP pending-request
 correlation vs MCP's — a subsystem refactor, not a tidy.
 
-**Dropped (not proposed):** merging `render_goals` (goal.rs) with `render_todos`
-(todo.rs) — same `#N mark content` row shape but different item types, status
-sets, marks and an evidence echo; a mark-closure helper for two callers is
-over-abstraction, and the goal.rs doc explicitly keeps the renderer its own. The
-per-backend SSE event loops (the `chat_stream` loops in client.rs, anthropic.rs
-and codex.rs) share a skeleton but diverge per dialect (`[DONE]`/mid-stream
-error objects are OpenAI-only; `map_event` shapes differ); the drain is already
-the shared `sse::next_sse_events`. `BackgroundTask` construction
-(`WatchTool::execute` in watch.rs, `deliver` in cron.rs) differs in every field;
-a 10-arg factory is not a win. The todo/goal turn-end nudge blocks (in
-turn_loop.rs's `Agent::run`, the ones rendering `render_unfinished_todos` vs
-`render_pending_goals`) are documented sister backstops with divergent messages
-and the todo watch. The session-id threading that mirrors `prompt_cache_key`
-(agent_impl.rs: `Agent::new_inner`, `clear`, `set_session_id`, `adopt_resolved`)
-is explicitly documented parallel state — same class as 08-30 #5; left alone.
+**Dropped (not proposed):** The per-backend SSE event loops (the `chat_stream`
+loops in client.rs, anthropic.rs and codex.rs) share a skeleton but diverge per
+dialect (`[DONE]`/mid-stream error objects are OpenAI-only; `map_event` shapes
+differ); the drain is already the shared `sse::next_sse_events`.
+`BackgroundTask` construction (`WatchTool::execute` in watch.rs, `deliver` in
+cron.rs) differs in every field; a 10-arg factory is not a win. The todo/goal
+turn-end nudge blocks (in turn_loop.rs's `Agent::run`, the ones rendering
+`render_unfinished_todos` vs `render_pending_goal`) are documented sister
+backstops with divergent messages and the todo watch. The session-id threading
+that mirrors `prompt_cache_key` (agent_impl.rs: `Agent::new_inner`, `clear`,
+`set_session_id`, `adopt_resolved`) is explicitly documented parallel state —
+same class as 08-30 #5; left alone.
 
 ## Dependency gotchas
 

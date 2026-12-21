@@ -362,8 +362,8 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   `/tools`, `/verbose`, `/paste`, `/background` (list background commands —
   running ones, plus finished ones for the retention window
   (`retention_command_purge_after`, seven days by default) — and open one's
-  output), `/goal` (set a tracked goal; bare shows the list; `pause`, `resume`
-  or `clear`)
+  output), `/goal` (bare shows the goal; `/goal <text>` sets it to the text and
+  tells the agent; `pause`, `resume` or `clear`)
 - **Reply** — `/copy [code|all|msg N]`, `/export [--json]`, `/cost` (alias
   `/usage`; session tokens + estimated USD, priced from the models.dev catalog,
   sub-agents included; the agent reads the same provider cards, as the page last
@@ -782,12 +782,12 @@ schedule itself is fixed.
 
 `goal_nudge_timeout_secs` (env `$HRDR_GOAL_NUDGE_TIMEOUT_SECS`; default 30
 minutes; `0` disables) is how long a turn can keep calling tools before the
-model is reminded of the active goal(s) and asked for a two-sentence progress
+model is reminded of the active goal and asked for a two-sentence progress
 update. The timer is checked between rounds, before each model request, so a
 turn blocked inside one long tool call is not reminded until that round returns.
 It applies to every agent's turn, sub-agents included, and each agent's reminder
-names only its own active goal(s): a sub-agent does not see the goals of the
-session that delegated to it.
+names only its own active goal: a sub-agent does not see the goal of the session
+that delegated to it.
 
 ```toml
 goal_nudge_timeout_secs = 1800  # seconds between mid-turn goal reminders (0 disables)

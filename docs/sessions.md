@@ -97,7 +97,7 @@ tree 2026-12-21; `crates/hrdr-agent/src/session.rs`, `transcript_log.rs`,
   seconds of the last agent interaction, which retention reads), `attachments`
   (omitted when empty) and the flattened `SessionState` (`name`,
   `named_by_user`, `read_only`, `model`, `base_url`, `cwd`, `messages` through
-  `persisted_messages`, `todos`, `goals`, `crons`, `usage`, `turn_in_progress`,
+  `persisted_messages`, `todos`, `goal`, `crons`, `usage`, `turn_in_progress`,
   `active_background_tasks`, `clean_shutdown`, `subagent_runs`, `last_id`,
   `acp_session`). `SessionState.transcript` is never serialized
   (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
@@ -158,14 +158,14 @@ harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
 ## Session ids
 
 - **One counter names everything the model or the user refers to** (owner
-  decision 2026-12-20). Todos, goals, crons, background `shell` commands,
-  detached tool calls, cron deliveries and every agent's `task#N` / pane key
-  mint from one `SessionIds` counter, owned by the session's `AgentRegistry` and
-  shared by its sub-agents, so an id argument names exactly one thing. The
-  session file stores the counter's high-water mark (`last_id`), and a resume
-  seeds it above every persisted id of every kind. A bare `ToolContext::new`
-  gets a counter of its own: the fallback for tests and tools driven outside a
-  session, unique within that context only.
+  decision 2026-12-20). Todos, crons, background `shell` commands, detached tool
+  calls, cron deliveries and every agent's `task#N` / pane key mint from one
+  `SessionIds` counter, owned by the session's `AgentRegistry` and shared by its
+  sub-agents, so an id argument names exactly one thing. The session file stores
+  the counter's high-water mark (`last_id`), and a resume seeds it above every
+  persisted id of every kind. A bare `ToolContext::new` gets a counter of its
+  own: the fallback for tests and tools driven outside a session, unique within
+  that context only.
 - **Why:** three process-global counters plus per-list numbering let ids collide
   across kinds and across a resume. In one session an `agent_cancel` aimed at a
   new process's background shell stamped `finished_at` on a persisted sub-agent

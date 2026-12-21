@@ -483,7 +483,13 @@ impl App {
                         "Discarded {peer_count} queued peer messages on cancellation."
                     )));
                 }
-                let human_count = pending.len() - peer_count;
+                // A harness note (`/goal <text>`'s) is dropped, not counted as
+                // the user's message.
+                let note_count = pending
+                    .iter()
+                    .filter(|e| e.from == hrdr_agent::Origin::System)
+                    .count();
+                let human_count = pending.len() - peer_count - note_count;
                 self.push_entry(super::Entry::system(hrdr_app::cancel_message(human_count)));
                 if human_count > 0 {
                     parts.push(format!("discarded {human_count} queued message(s)"));

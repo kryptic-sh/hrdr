@@ -291,7 +291,7 @@ use hrdr_llm::{
     Accumulator, Backend, ChatMessage, ChatStream, Client, RetryAttempt, RetryBudget, Role,
     ToolDef, UNNAMED_MODEL,
 };
-use hrdr_tools::{GoalItem, TodoItem, ToolContext, ToolRegistry};
+use hrdr_tools::{TodoItem, ToolContext, ToolRegistry};
 
 #[derive(Clone)]
 struct PublicModelRuntime {
@@ -1141,10 +1141,6 @@ pub struct Agent {
     /// idle window an `auto` server is stopped after.
     lsp_mode: LspMode,
     lsp_idle_secs: u64,
-    /// Headless setup turns (currently `/goal`) can set this before launching a
-    /// hidden run so the goal they create is recorded, not immediately treated as
-    /// unfinished work by the turn-end backstop.
-    suppress_goal_nudge_once: bool,
     /// The prompt-token reading at which a proactive compaction last failed, so
     /// a summariser that fails for a non-transient reason (a 401, a model that
     /// refuses the request) is not retried on every subsequent round.
@@ -1659,12 +1655,12 @@ pub use hrdr_llm::{CompactionReason, MessageOrigin};
 /// dependency, the same way [`RetryPolicy`] is.
 pub use hrdr_llm::{RateLimitBucket, RateLimits};
 pub use hrdr_tools::CronItem as Cron;
-pub use hrdr_tools::GoalItem as Goal;
 pub use hrdr_tools::TodoItem as Todo;
 pub use hrdr_tools::{
     AskQueue, AskReply, AskRequest, DEFAULT_MAX_ASK_OPTIONS, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS,
     SessionIds,
 };
+pub use hrdr_tools::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
 
 /// Downgrade `messages` out of the tool-call protocol entirely — no
 /// `Role::Tool` message and no assistant `tool_calls` survive.
@@ -5938,9 +5934,9 @@ mod tests {
         // how a prompt sends a model after something it cannot call, and
         // `the_unconditional_prompt_names_only_tools_a_read_only_agent_has`
         // (in `prompt.rs`) now fails if the two ever drift apart again.
-        // `goal` is in on the same terms as the todo tools: it mutates a list held in
-        // this agent's own `ToolContext` and touches nothing on disk, and the
-        // turn-end goal nudge (which reads that same list) applies to a
+        // The goal tools are in on the same terms as the todo tools: they change the
+        // goal held in this agent's own `ToolContext` and touch nothing on disk, and
+        // the turn-end goal nudge (which reads that same goal) applies to a
         // read-only agent as much as a write-capable one.
         // The cron tools are in on the same terms too: they read or change a
         // list held in this agent's own `ToolContext` and deliver reminders as
@@ -5960,7 +5956,11 @@ mod tests {
             "cron_create",
             "cron_list",
             "fetch",
-            "goal",
+            "goal_clear",
+            "goal_pause",
+            "goal_resume",
+            "goal_set",
+            "goal_show",
             // The memory readers: they read the store and write nothing, so a
             // read-only agent consults memory too. Their writing siblings
             // (`memory_write`, `memory_edit`, `memory_delete`) are pruned.
@@ -5985,6 +5985,34 @@ mod tests {
         assert_eq!(tools("review"), readers);
         // `plan` is read-only too: same reader set, no writers.
         assert_eq!(tools("plan"), readers);
+
+        // The old single `goal` tool is gone from every built-in profile, with
+        // no alias; each that carries the todo tools has the five goal tools
+        // instead (`prisoner`'s jail set has neither).
+        for profile in super::builtin_subagent_profiles() {
+            let names = tools(&profile.name);
+            assert!(
+                !names.contains(&"goal".to_string()),
+                "{}: {names:?}",
+                profile.name
+            );
+            if !names.contains(&"todo_list".to_string()) {
+                continue;
+            }
+            for goal_tool in [
+                "goal_set",
+                "goal_show",
+                "goal_pause",
+                "goal_resume",
+                "goal_clear",
+            ] {
+                assert!(
+                    names.contains(&goal_tool.to_string()),
+                    "{} has {goal_tool}: {names:?}",
+                    profile.name
+                );
+            }
+        }
 
         // A general sub-agent has the full set, shell included…
         let general = tools("general");
@@ -6967,7 +6995,7 @@ mod tests {
                 auto_compact_at: None,
                 sandbox: hrdr_tools::SandboxMode::None,
                 todos: Default::default(),
-                goals: Default::default(),
+                goal: Default::default(),
                 background_tasks: Default::default(),
                 usage: crate::AgentUsage::default(),
                 events: registry::event_log(),
@@ -7511,7 +7539,7 @@ mod tests {
                     auto_compact_at: None,
                     sandbox: hrdr_tools::SandboxMode::None,
                     todos: Default::default(),
-                    goals: Default::default(),
+                    goal: Default::default(),
                     background_tasks: Default::default(),
                     usage: crate::AgentUsage::default(),
                     events: registry::event_log(),
@@ -7637,7 +7665,7 @@ mod tests {
                     auto_compact_at: None,
                     sandbox: hrdr_tools::SandboxMode::None,
                     todos: Default::default(),
-                    goals: Default::default(),
+                    goal: Default::default(),
                     background_tasks: Default::default(),
                     usage: crate::AgentUsage::default(),
                     events: registry::event_log(),

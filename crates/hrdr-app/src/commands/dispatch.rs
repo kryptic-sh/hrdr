@@ -457,44 +457,51 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.send_prompt(grill_me_prompt(&arg), false);
         }
         "goal" => {
-            // Frontend-local subcommands first, so they work while a turn runs.
-            match arg.to_ascii_lowercase().as_str() {
-                "" => host.show_goals(),
-                "pause" => {
-                    let n = host.pause_goals();
-                    host.info(match n {
-                        0 => "no active goals to pause".to_string(),
-                        1 => "paused 1 goal".to_string(),
-                        n => format!("paused {n} goals"),
-                    });
+            use hrdr_agent::{GoalOp, GoalOutcome};
+            // `pause`, `resume` and `clear` are reserved: never goal text. None
+            // of `/goal` waits for the agent, so it all works while a turn runs.
+            let reply = match arg.trim().to_ascii_lowercase().as_str() {
+                "" => {
+                    host.show_goal();
+                    return true;
                 }
-                "resume" => {
-                    let n = host.resume_goals();
-                    host.info(match n {
-                        0 => "no paused goals to resume".to_string(),
-                        1 => "resumed 1 goal".to_string(),
-                        n => format!("resumed {n} goals"),
-                    });
-                }
-                "clear" => {
-                    let n = host.clear_goals();
-                    host.info(match n {
-                        0 => "no active goals to clear".to_string(),
-                        1 => "cleared 1 active goal".to_string(),
-                        n => format!("cleared {n} active goals"),
-                    });
-                }
-                _ => {
-                    // The original case is the goal's text, so it goes in
-                    // unchanged.
-                    if host.is_busy() {
-                        host.error(busy_guard("/goal"));
+                "pause" => match host.apply_goal(GoalOp::Pause) {
+                    GoalOutcome::Paused(_) => "goal paused",
+                    GoalOutcome::AlreadyPaused(_) => "goal already paused",
+                    _ => "no goal to pause",
+                },
+                "resume" => match host.apply_goal(GoalOp::Resume) {
+                    GoalOutcome::Resumed(_) => "goal resumed",
+                    GoalOutcome::AlreadyActive(_) => "goal already active",
+                    _ => "no paused goal",
+                },
+                "clear" => match host.apply_goal(GoalOp::Clear) {
+                    GoalOutcome::Cleared(_) => "goal cleared",
+                    _ => "no goal to clear",
+                },
+                // Anything else is the goal, set now to the text (normalized as
+                // `goal_set` normalizes it), then told to the agent in one note,
+                // the same way busy or idle.
+                _ => match host.apply_goal(GoalOp::Set(arg.clone())) {
+                    GoalOutcome::Set { goal, .. } => {
+                        let notice = match host.send_goal_note(goal.content.clone()) {
+                            Ok(()) => format!("goal set: {}", goal.content),
+                            Err(reason) => {
+                                format!("goal set; the agent was not told: {reason}")
+                            }
+                        };
+                        host.info(notice);
                         return true;
                     }
-                    host.info("/goal — asking the model to set a tracked goal…".to_string());
-                    host.send_goal_prompt(goal_prompt(&arg));
-                }
-            }
+                    _ => {
+                        host.error(
+                            "the goal is empty — `/goal <text>` needs some text".to_string(),
+                        );
+                        return true;
+                    }
+                },
+            };
+            host.info(reply.to_string());
         }
         "todo-ttl" | "todottl" | "todos" => {
             if arg.is_empty() {
@@ -850,18 +857,6 @@ pub fn grill_me_prompt(topic: &str) -> String {
     }
 }
 
-/// Instruction sent to the model by `/goal <description>`.
-fn goal_prompt(description: &str) -> String {
-    format!(
-        "The user wants to add a durable long-horizon goal from this description:\n\n\
-         ```text\n{description}\n```\n\n\
-         Turn it into one concise, actionable goal in your own words, then call the \
-         `goal` tool with `op: add` and that goal as `content`. Do not do other \
-         project work for this command. After the tool call succeeds, reply with one \
-         terse line naming the goal you set."
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,6 +894,10 @@ mod tests {
         input: String,
         /// What prompts command dispatch asked the frontend to run, with visibility.
         prompts: Vec<(String, bool)>,
+        /// The goals `send_goal_note` was asked to tell the agent, in order.
+        goal_notes: Vec<String>,
+        /// Why `send_goal_note` refuses, when a test makes it refuse.
+        refuse_goal_note: Option<String>,
         /// `/compact` runs started (idle dispatch), in order.
         started_compactions: Vec<Option<String>>,
         /// `/compact` requests queued (busy dispatch), in order.
@@ -912,8 +911,8 @@ mod tests {
         /// Whether the pane on screen is a **restored** transcript — history with
         /// no agent behind it, the TUI's view-only row.
         view_only: bool,
-        /// The goal list a bare `/goal` and `/goal clear` act on.
-        goals: Vec<hrdr_agent::Goal>,
+        /// The goal a bare `/goal` and `/goal clear` act on.
+        goal: Option<hrdr_agent::Goal>,
         resumed: Option<(String, Session)>,
         thinking: bool,
     }
@@ -941,12 +940,14 @@ mod tests {
                 model: "local://test-model".parse().unwrap(),
                 input: String::new(),
                 prompts: Vec::new(),
+                goal_notes: Vec::new(),
+                refuse_goal_note: None,
                 started_compactions: Vec::new(),
                 queued_compactions: Vec::new(),
                 cache: None,
                 clipboard: None,
                 resumed: None,
-                goals: Vec::new(),
+                goal: None,
                 sub_agent: None,
                 view_only: false,
                 thinking: false,
@@ -1019,20 +1020,18 @@ mod tests {
         fn send_prompt(&mut self, prompt: String, show_as_user: bool) {
             self.prompts.push((prompt, show_as_user));
         }
-        fn goals(&self) -> Vec<hrdr_agent::Goal> {
-            self.goals.clone()
+        fn goal(&self) -> Option<hrdr_agent::Goal> {
+            self.goal.clone()
         }
-        fn prune_goals(&mut self) -> usize {
-            crate::commands::keep_only_current_goal(&mut self.goals)
+        fn apply_goal(&mut self, op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome {
+            hrdr_agent::Goal::apply(&mut self.goal, op)
         }
-        fn clear_goals(&mut self) -> usize {
-            crate::commands::clear_all_goals(&mut self.goals)
-        }
-        fn pause_goals(&mut self) -> usize {
-            crate::commands::pause_goals(&mut self.goals)
-        }
-        fn resume_goals(&mut self) -> usize {
-            crate::commands::resume_goals(&mut self.goals)
+        fn send_goal_note(&mut self, goal: String) -> Result<(), String> {
+            if let Some(reason) = &self.refuse_goal_note {
+                return Err(reason.clone());
+            }
+            self.goal_notes.push(goal);
+            Ok(())
         }
         fn set_input(&mut self, text: String) {
             self.input = text;
@@ -1391,237 +1390,150 @@ mod tests {
         });
     }
 
-    /// `/goal` starts a hidden model turn: the model, not the slash parser,
-    /// normalizes the user's words and writes the goal through the `goal` tool.
-    #[tokio::test]
-    async fn goal_command_asks_the_model_to_create_the_goal() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
-
-        assert!(dispatch(&mut host, "/goal keep releases green"));
-
-        assert_eq!(host.prompts.len(), 1);
-        let (prompt, show_as_user) = &host.prompts[0];
-        assert!(
-            !show_as_user,
-            "the synthetic instruction stays out of transcript"
-        );
-        assert!(prompt.contains("keep releases green"), "{prompt}");
-        assert!(prompt.contains("`goal` tool"), "{prompt}");
-        assert!(prompt.contains("`op: add`"), "{prompt}");
-        assert!(prompt.contains("Do not do other project work"), "{prompt}");
+    fn goal(content: &str) -> Option<hrdr_agent::Goal> {
+        Some(hrdr_agent::Goal::new(content.to_string()))
     }
 
-    /// A bare `/goal` reads the list from the frontend, and a goal description
-    /// still needs an idle agent so it cannot be misread as ordinary project
-    /// work.
+    /// `/goal <text>` sets the goal to the text — normalized as `goal_set`
+    /// normalizes it, never reworded — and tells the agent once, the same way
+    /// whether it is busy or idle.
     #[tokio::test]
-    async fn bare_goal_shows_the_list_and_a_goal_text_needs_an_idle_agent() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
+    async fn goal_text_is_set_unreworded_and_the_agent_told_once_busy_or_idle() {
+        for busy in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = TestHost::new(dir.path().to_path_buf());
+            host.busy = busy;
 
-        assert!(dispatch(&mut host, "/goal"));
-        assert!(host.prompts.is_empty());
-        assert!(
-            host.popup_log
-                .last()
-                .is_some_and(|l| l.contains("(no goals)")),
-            "{:?}",
-            host.popup_log
-        );
-        assert!(host.info_log.is_empty(), "{:?}", host.info_log);
+            assert!(dispatch(&mut host, "/goal  keep releases GREEN, ok? "));
 
-        host.busy = true;
-        assert!(dispatch(&mut host, "/goal keep releases green"));
-        assert!(host.prompts.is_empty());
-        assert!(
-            host.info_log
-                .last()
-                .is_some_and(|l| l.contains("can't /goal while a turn is running")),
-            "{:?}",
-            host.info_log
-        );
-    }
-
-    fn goal(id: u64, status: &str, content: &str) -> hrdr_agent::Goal {
-        hrdr_agent::Goal {
-            content: content.to_string(),
-            id,
-            status: status.to_string(),
+            assert_eq!(host.goal, goal("keep releases GREEN, ok?"), "busy: {busy}");
+            assert_eq!(
+                host.goal_notes,
+                vec!["keep releases GREEN, ok?"],
+                "busy: {busy}"
+            );
+            assert!(host.prompts.is_empty(), "no prompt: {:?}", host.prompts);
+            assert_eq!(
+                host.info_log.last().map(String::as_str),
+                Some("goal set: keep releases GREEN, ok?")
+            );
         }
     }
 
-    /// A bare `/goal` is frontend-local: it shows the current goal in the popup
-    /// and never reaches the model. Old goals are cleaned up on the way in, so
-    /// the popup cannot show more than the one the session is working on.
+    /// A note the agent's queue refuses leaves the goal set, and the notice
+    /// says why the agent was not told.
     #[tokio::test]
-    async fn goal_with_no_args_opens_the_popup_without_a_model_turn() {
+    async fn a_refused_goal_note_keeps_the_goal_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
-        host.goals = vec![
-            goal(1, "cancelled", "old intention"),
-            goal(2, "pending", "keep releases green"),
-        ];
+        host.refuse_goal_note = Some("the agent's queue is full".to_string());
 
-        assert!(dispatch(&mut host, "/goal"));
+        assert!(dispatch(&mut host, "/goal keep releases green"));
 
-        assert!(host.prompts.is_empty());
-        assert!(host.info_log.is_empty(), "{:?}", host.info_log);
-        let popup = host.popup_log.last().expect("the goals popup is open");
-        assert!(
-            popup.contains("goal#2 · pending · keep releases green"),
-            "{popup}"
-        );
-        assert!(!popup.contains("old intention"), "{popup}");
+        assert_eq!(host.goal, goal("keep releases green"));
         assert_eq!(
-            host.goals.len(),
-            1,
-            "old goals are pruned: {:?}",
-            host.goals
+            host.info_log.last().map(String::as_str),
+            Some("goal set; the agent was not told: the agent's queue is full")
         );
-        assert_eq!(host.goals[0].id, 2);
+    }
 
-        // Idempotent: reading again offers the same list, still with no turn.
-        assert!(dispatch(&mut host, "/goal"));
-        assert_eq!(host.popup_log.len(), 2);
+    /// The note's exact wording: it informs, with no instruction to the model.
+    #[test]
+    fn the_goal_note_says_only_that_the_user_set_the_goal() {
+        assert_eq!(
+            crate::goal_set_note("keep releases green"),
+            "The user set the goal: keep releases green"
+        );
+    }
+
+    /// Text that is empty once normalized sets nothing and sends nothing.
+    #[tokio::test]
+    async fn goal_text_with_nothing_left_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        assert!(dispatch(&mut host, "/goal \u{1b}"));
+
+        assert_eq!(host.goal, None);
+        assert!(host.goal_notes.is_empty());
         assert!(
-            host.popup_log[1].contains("goal#2 · pending · keep releases green"),
+            host.info_log
+                .last()
+                .is_some_and(|l| l.contains("the goal is empty")),
             "{:?}",
-            host.popup_log[1]
+            host.info_log
+        );
+    }
+
+    /// A bare `/goal` shows the goal in the popup, or says there is none, and
+    /// never reaches the model.
+    #[tokio::test]
+    async fn bare_goal_shows_the_goal_or_says_there_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        assert!(dispatch(&mut host, "/goal"));
+        assert!(host.popup_log.is_empty(), "{:?}", host.popup_log);
+        assert_eq!(host.info_log.last().map(String::as_str), Some("no goal"));
+
+        host.goal = goal("keep releases green");
+        assert!(dispatch(&mut host, "/goal"));
+        assert_eq!(
+            host.popup_log.last().map(String::as_str),
+            Some("goal — pending\n\n○ keep releases green")
+        );
+        assert_eq!(
+            host.goal,
+            goal("keep releases green"),
+            "showing changes nothing"
         );
         assert!(host.prompts.is_empty(), "{:?}", host.prompts);
     }
 
-    /// `read` is no longer a reserved subcommand: `/goal read` is a goal
-    /// description and reaches the model like any other text.
+    /// `pause`, `resume` and `clear` act on the goal with singular replies,
+    /// with and without one set, and never start a turn.
     #[tokio::test]
-    async fn goal_read_is_treated_as_a_goal_description() {
+    async fn goal_pause_resume_and_clear_act_on_the_goal() {
         let dir = tempfile::tempdir().unwrap();
         let mut host = TestHost::new(dir.path().to_path_buf());
+        host.busy = true;
+        let reply = |host: &mut TestHost, line: &str| {
+            assert!(dispatch(host, line));
+            host.info_log.last().cloned().unwrap_or_default()
+        };
+
+        assert_eq!(reply(&mut host, "/goal pause"), "no goal to pause");
+        assert_eq!(reply(&mut host, "/goal resume"), "no paused goal");
+        assert_eq!(reply(&mut host, "/goal clear"), "no goal to clear");
+        assert_eq!(host.goal, None);
+
+        host.goal = goal("keep releases green");
+        assert_eq!(reply(&mut host, "/goal pause"), "goal paused");
+        assert!(host.goal.as_ref().is_some_and(hrdr_agent::Goal::is_paused));
+        assert_eq!(reply(&mut host, "/goal pause"), "goal already paused");
+        assert_eq!(reply(&mut host, "/goal resume"), "goal resumed");
+        assert!(host.goal.as_ref().is_some_and(hrdr_agent::Goal::is_active));
+        assert_eq!(reply(&mut host, "/goal resume"), "goal already active");
+        assert_eq!(reply(&mut host, "/goal clear"), "goal cleared");
+        assert_eq!(host.goal, None);
+        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
+    }
+
+    /// `pause`, `resume` and `clear` are reserved, in any case: they are never
+    /// goal text. Any other word, `read` included, is goal text.
+    #[tokio::test]
+    async fn the_reserved_words_are_not_goal_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+
+        for word in ["pause", "resume", "clear", "PAUSE", " Clear "] {
+            assert!(dispatch(&mut host, &format!("/goal {word}")));
+            assert_eq!(host.goal, None, "`/goal {word}` set no goal");
+        }
+        assert!(host.goal_notes.is_empty());
 
         assert!(dispatch(&mut host, "/goal read"));
-
-        assert!(host.popup_log.is_empty(), "{:?}", host.popup_log);
-        assert_eq!(host.prompts.len(), 1);
-        let (prompt, show_as_user) = &host.prompts[0];
-        assert!(!show_as_user);
-        assert!(prompt.contains("```text\nread\n```"), "{prompt}");
-        assert!(prompt.contains("`goal` tool"), "{prompt}");
-    }
-
-    /// `/goal clear` removes every goal and reports how many were still active;
-    /// a cancelled leftover is cleaned up too, and a second call has nothing
-    /// left to do.
-    #[tokio::test]
-    async fn goal_clear_removes_goals_and_reports_the_count() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
-        host.goals = vec![
-            goal(1, "pending", "keep releases green"),
-            goal(2, "cancelled", "old intention"),
-            goal(3, "pending", "ship the docs"),
-        ];
-
-        assert!(dispatch(&mut host, "/goal clear"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("cleared 2 active goals")
-        );
-        assert!(host.goals.is_empty(), "{:?}", host.goals);
-        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
-
-        host.info_log.clear();
-        assert!(dispatch(&mut host, "/goal clear"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("no active goals to clear")
-        );
-        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
-    }
-
-    /// `/goal pause` and `/goal resume` are frontend-local: they change status
-    /// without a model turn, work while a turn runs, and are idempotent.
-    #[tokio::test]
-    async fn goal_pause_and_resume_are_frontend_local_and_idempotent() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
-        host.busy = true;
-        host.goals = vec![
-            goal(1, "pending", "keep releases green"),
-            goal(2, "paused", "already paused"),
-        ];
-
-        assert!(dispatch(&mut host, "/goal pause"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("paused 1 goal")
-        );
-        assert!(host.goals.iter().all(|g| g.status == "paused"));
-
-        host.info_log.clear();
-        assert!(dispatch(&mut host, "/goal pause"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("no active goals to pause")
-        );
-
-        host.info_log.clear();
-        assert!(dispatch(&mut host, "/goal resume"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("resumed 2 goals")
-        );
-        assert!(host.goals.iter().all(|g| g.status == "pending"));
-
-        host.info_log.clear();
-        assert!(dispatch(&mut host, "/goal resume"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("no paused goals to resume")
-        );
-        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
-        assert!(
-            host.info_log
-                .iter()
-                .all(|l| !l.contains("can't /goal while a turn is running")),
-            "{:?}",
-            host.info_log
-        );
-    }
-
-    /// Both local subcommands run while the agent is busy: neither is gated by
-    /// the turn, and neither launches one.
-    #[tokio::test]
-    async fn goal_list_and_clear_run_while_the_agent_is_busy() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = TestHost::new(dir.path().to_path_buf());
-        host.busy = true;
-        host.goals.push(goal(1, "pending", "keep releases green"));
-
-        assert!(dispatch(&mut host, "/goal"));
-        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
-        assert!(
-            host.info_log
-                .iter()
-                .all(|l| !l.contains("can't /goal while a turn is running")),
-            "{:?}",
-            host.info_log
-        );
-        assert!(
-            host.popup_log
-                .last()
-                .is_some_and(|p| p.contains("goal#1 · pending")),
-            "{:?}",
-            host.popup_log
-        );
-
-        host.info_log.clear();
-        assert!(dispatch(&mut host, "/goal clear"));
-        assert_eq!(
-            host.info_log.last().map(String::as_str),
-            Some("cleared 1 active goal")
-        );
-        assert!(host.prompts.is_empty(), "{:?}", host.prompts);
+        assert_eq!(host.goal, goal("read"));
     }
 
     /// `/model` always opens the picker — an argument no longer switches

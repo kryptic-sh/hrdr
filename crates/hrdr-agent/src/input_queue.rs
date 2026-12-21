@@ -109,7 +109,21 @@ impl InputQueue<'_> {
     /// which its peer wake also counts) is invisible here. A message queued
     /// behind a command never starts a turn: the command runs first.
     pub fn submit(&self, message: Steer) -> Result<Admitted, InputRefused> {
-        let envelope = Envelope::user(message);
+        self.admit(Envelope::user(message))
+    }
+
+    /// Queue a harness note for the model — `/goal <text>`'s "The user set the
+    /// goal" — and say whether it starts a turn. It takes the same way as a
+    /// message ([`Self::submit`]): an idle agent opens a turn with it, a busy one
+    /// takes it at its next round boundary. It reaches history as a nudge
+    /// ([`Envelope::system`]), never merges with the user's messages, and is not
+    /// theirs to take back.
+    pub fn submit_note(&self, text: impl Into<String>) -> Result<Admitted, InputRefused> {
+        self.admit(Envelope::system(text))
+    }
+
+    /// Queue `envelope` in submission order and say whether it starts a turn.
+    fn admit(&self, envelope: Envelope) -> Result<Admitted, InputRefused> {
         let bytes = envelope.len_bytes();
         if bytes > MAX_INBOX_BYTES {
             return Err(InputRefused::TooLarge { bytes });
@@ -220,6 +234,30 @@ mod tests {
             content_type: crate::messaging::DEFAULT_CONTENT_TYPE.to_string(),
             attachments: Vec::new(),
         })
+    }
+
+    /// A harness note goes the way a message does — a turn takes it from the
+    /// queue — but it is not listed among the queued messages, and it never
+    /// merges with the user's.
+    #[test]
+    fn a_pending_note_is_queued_but_not_listed_as_a_message() {
+        let live = idle_main();
+        live.begin_turn(MAIN_KEY);
+        let queue = live.input_queue(MAIN_KEY);
+        queue.submit(Steer::plain("typed")).unwrap();
+        assert_eq!(
+            queue.submit_note("The user set the goal: ship"),
+            Ok(Admitted::Waiting)
+        );
+        assert_eq!(
+            queued(&live),
+            vec![
+                (Origin::User, "typed".to_string()),
+                (Origin::System, "The user set the goal: ship".to_string()),
+            ],
+            "on the queue, unmerged"
+        );
+        assert_eq!(live.pending(MAIN_KEY), vec!["typed".to_string()]);
     }
 
     #[test]

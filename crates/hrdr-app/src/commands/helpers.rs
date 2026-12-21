@@ -13,77 +13,13 @@ pub fn busy_generic() -> String {
     "busy — try again after the current turn".to_string()
 }
 
-/// The `/goal` popup body: one line per goal with its status, under a
-/// count of how many are still active. The list is the agent's own, in stored
-/// order — the order the `goal` tool shows it in.
-pub fn goals_popup_text(goals: &[hrdr_agent::Goal]) -> String {
-    if goals.is_empty() {
-        return "(no goals)".to_string();
-    }
-    let active = goals.iter().filter(|g| g.is_active()).count();
-    let mut out = format!("goals — {active} active · {} total\n\n", goals.len());
-    let rows: Vec<String> = goals
-        .iter()
-        .map(|g| {
-            let mark = if g.is_active() { "○" } else { "✗" };
-            // A goal's text may contain line breaks (`normalize_cron_goal_content`
-            // keeps them), so the popup folds them: one goal, one row.
-            let content = g.content.replace(['\n', '\r', '\t'], " ");
-            format!("{mark} goal#{} · {} · {content}", g.id, g.status)
-        })
-        .collect();
-    out.push_str(&rows.join("\n"));
-    out
-}
-
-/// Drop every goal but the current one — the most recently set still-active
-/// goal — in place (a bare `/goal`'s cleanup). Old and cancelled goals are
-/// removed, so the smallest list that still carries the intention survives.
-/// Returns how many entries were removed.
-pub fn keep_only_current_goal(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
-    let before = goals.len();
-    match goals.iter().rposition(|g| g.is_live()) {
-        Some(index) => {
-            let current = goals.remove(index);
-            goals.clear();
-            goals.push(current);
-        }
-        None => goals.clear(),
-    }
-    before - goals.len()
-}
-
-/// Pause every pending goal in place (`/goal pause`), returning how many
-/// changed. A paused goal stays in the list but stops driving the turn-end
-/// nudge and stops counting as active.
-pub fn pause_goals(goals: &mut [hrdr_agent::Goal]) -> usize {
-    let mut paused = 0;
-    for goal in goals.iter_mut().filter(|g| g.is_active()) {
-        goal.status = "paused".to_string();
-        paused += 1;
-    }
-    paused
-}
-
-/// Resume every paused goal in place (`/goal resume`), returning how many
-/// changed.
-pub fn resume_goals(goals: &mut [hrdr_agent::Goal]) -> usize {
-    let mut resumed = 0;
-    for goal in goals.iter_mut().filter(|g| g.is_paused()) {
-        goal.status = "pending".to_string();
-        resumed += 1;
-    }
-    resumed
-}
-
-/// Empty the goal list (`/goal clear`), returning how many entries were still
-/// active. Old goals are removed rather than marked cancelled: the frontend
-/// keeps only the current goal, so a tombstone would be cleaned up on the next
-/// popup anyway.
-pub fn clear_all_goals(goals: &mut Vec<hrdr_agent::Goal>) -> usize {
-    let active = goals.iter().filter(|g| g.is_active()).count();
-    goals.clear();
-    active
+/// The `/goal` popup body: a heading with the goal's status, then the goal.
+pub fn goal_popup_text(goal: &hrdr_agent::Goal) -> String {
+    let mark = if goal.is_paused() { "⏸" } else { "○" };
+    // A goal's text may contain line breaks (`normalize_cron_goal_content`
+    // keeps them), so the popup folds them onto one row.
+    let content = goal.content.replace(['\n', '\r', '\t'], " ");
+    format!("goal — {}\n\n{mark} {content}", goal.status.as_str())
 }
 
 /// `/verbose` status lines.
@@ -100,6 +36,13 @@ pub mod thinking_msg {
 
 /// `/reload` + hot-reload status lines.
 pub const RELOAD_MANUAL_MSG: &str = "reloaded config (theme, effort, toggles)";
+
+/// The note `/goal <text>` sends the model once the goal is set. It only
+/// informs: the model decides what to do with it, and the goal reminders carry
+/// on as they would for any goal.
+pub fn goal_set_note(goal: &str) -> String {
+    format!("The user set the goal: {goal}")
+}
 
 /// Hot-reload notice, naming the config file that changed (home collapsed to
 /// `~`). Falls back to the bare notice when there's no resolvable config path
@@ -1032,33 +975,22 @@ mod clipboard_paste_tests {
 
 #[cfg(test)]
 mod goal_helpers_tests {
-    use super::{
-        clear_all_goals, goals_popup_text, keep_only_current_goal, pause_goals, resume_goals,
-    };
+    use super::goal_popup_text;
+    use hrdr_agent::Goal;
 
-    fn goal(id: u64, status: &str, content: &str) -> hrdr_agent::Goal {
-        hrdr_agent::Goal {
-            content: content.to_string(),
-            id,
-            status: status.to_string(),
-        }
-    }
-
-    /// The popup counts the active goals and then lists every one — cancelled
-    /// included, marked `✗`, in stored order.
+    /// The popup's heading is the goal's status, and the goal is its one row,
+    /// marked `○` when pending and `⏸` when paused.
     #[test]
-    fn the_goals_popup_lists_every_goal_with_its_status() {
-        let goals = [
-            goal(1, "pending", "keep releases green"),
-            goal(2, "cancelled", "old intention"),
-            goal(3, "pending", "ship the docs"),
-        ];
+    fn the_goal_popup_shows_the_goal_under_its_status() {
+        let mut goal = Goal::new("keep releases green".to_string());
         assert_eq!(
-            goals_popup_text(&goals),
-            "goals — 2 active · 3 total\n\n\
-             ○ goal#1 · pending · keep releases green\n\
-             ✗ goal#2 · cancelled · old intention\n\
-             ○ goal#3 · pending · ship the docs"
+            goal_popup_text(&goal),
+            "goal — pending\n\n○ keep releases green"
+        );
+        goal.pause();
+        assert_eq!(
+            goal_popup_text(&goal),
+            "goal — paused\n\n⏸ keep releases green"
         );
     }
 
@@ -1067,85 +999,9 @@ mod goal_helpers_tests {
     /// let one goal masquerade as two.
     #[test]
     fn a_goal_with_line_breaks_is_still_one_popup_row() {
-        let goals = [goal(1, "pending", "line one\nline two\tindented")];
-        let text = goals_popup_text(&goals);
+        let goal = Goal::new("line one\nline two\tindented".to_string());
+        let text = goal_popup_text(&goal);
         assert_eq!(text.lines().count(), 3, "header, blank, one row: {text:?}");
         assert!(text.contains("line one line two indented"), "{text:?}");
-    }
-
-    #[test]
-    fn an_empty_goal_list_renders_the_empty_state() {
-        assert_eq!(goals_popup_text(&[]), "(no goals)");
-    }
-
-    /// Only the current goal survives the popup's cleanup: the most recently set
-    /// entry that is still live (pending or paused), with earlier and cancelled
-    /// goals dropped. With none live the list is emptied rather than left
-    /// holding tombstones.
-    #[test]
-    fn keep_only_current_goal_drops_old_and_cancelled_entries() {
-        let mut goals = vec![
-            goal(1, "cancelled", "old intention"),
-            goal(2, "pending", "keep releases green"),
-            goal(3, "cancelled", "abandoned"),
-            goal(4, "pending", "ship the docs"),
-        ];
-        assert_eq!(keep_only_current_goal(&mut goals), 3);
-        assert_eq!(goals.len(), 1);
-        assert_eq!(goals[0].id, 4);
-        assert!(goals[0].is_active());
-
-        // Paused is still the current goal; only cancelled is dropped.
-        let mut paused_last = vec![
-            goal(5, "pending", "older"),
-            goal(6, "paused", "the current one"),
-        ];
-        assert_eq!(keep_only_current_goal(&mut paused_last), 1);
-        assert_eq!(paused_last.len(), 1);
-        assert_eq!(paused_last[0].id, 6);
-        assert!(paused_last[0].is_paused());
-
-        // Idempotent: one current goal has nothing left to remove.
-        assert_eq!(keep_only_current_goal(&mut goals), 0);
-        assert_eq!(goals.len(), 1);
-
-        let mut all_cancelled = vec![goal(7, "cancelled", "done"), goal(8, "cancelled", "too")];
-        assert_eq!(keep_only_current_goal(&mut all_cancelled), 2);
-        assert!(all_cancelled.is_empty());
-    }
-
-    /// Pausing stops a goal counting as active without removing it; resuming
-    /// puts it back. Both are idempotent and count only what changed.
-    #[test]
-    fn pause_and_resume_move_between_pending_and_paused() {
-        let mut goals = vec![
-            goal(1, "pending", "keep releases green"),
-            goal(2, "paused", "already paused"),
-            goal(3, "cancelled", "legacy tombstone"),
-        ];
-        assert_eq!(pause_goals(&mut goals), 1);
-        assert_eq!(goals[0].status, "paused");
-        assert_eq!(goals[2].status, "cancelled", "cancel is left alone");
-        assert_eq!(pause_goals(&mut goals), 0);
-
-        assert_eq!(resume_goals(&mut goals), 2);
-        assert_eq!(goals[0].status, "pending");
-        assert_eq!(goals[1].status, "pending");
-        assert_eq!(goals[2].status, "cancelled");
-        assert_eq!(resume_goals(&mut goals), 0);
-    }
-
-    /// Clearing removes every entry and reports how many were still active, so a
-    /// cancelled tombstone is not left behind and a second call reports zero.
-    #[test]
-    fn clear_all_goals_removes_the_list_and_counts_the_active_ones() {
-        let mut goals = vec![
-            goal(1, "pending", "keep releases green"),
-            goal(2, "cancelled", "old intention"),
-            goal(3, "pending", "ship the docs"),
-        ];
-        assert_eq!(clear_all_goals(&mut goals), 2);
-        assert!(goals.is_empty());
-        assert_eq!(clear_all_goals(&mut goals), 0);
     }
 }

@@ -20,11 +20,14 @@ decisions, and tool designs already declined.
   - _Separate `prefix_subcommand` tools_ — a tool whose subcommands are verbs is
     one tool per verb, each with its own exact schema and no `op` or `action`
     selector (owner, 2026-12-21): `cron_create` / `cron_cancel` / `cron_list`,
-    the memory tools (`memory_view`, `memory_write`, …), the todo tools,
-    `agent_cancel`. No alias keeps the old name before 1.0. One mega-schema
-    would leave most fields meaningless per verb — that is the real
-    hallucination trap. `goal` still carries a selector (its `op` enum) until
-    its split lands.
+    the memory tools (`memory_view`, `memory_write`, …), the todo tools, the
+    goal tools (`goal_set`, `goal_show`, `goal_pause`, `goal_resume`,
+    `goal_clear`), `agent_cancel`. No alias keeps the old name before 1.0. One
+    mega-schema would leave most fields meaningless per verb — that is the real
+    hallucination trap. With an exact schema, an unknown key, including one
+    another verb takes, is refused by the registry before the tool runs
+    (`check_arg_keys`), and a missing required field by the tool's own argument
+    parse before it acts, rather than by per-op checks inside it.
   - _CLI args-array passthrough_ — reserved for wrapping an **existing,
     well-known** CLI behind an allowlist (the removed `git` tool was the one
     case). Never the shape for a bespoke tool. A model that wants raw CLI
@@ -94,10 +97,10 @@ decisions, and tool designs already declined.
   since a bare string there could just as well be one path.
 - **Id arguments take a number or a string holding one.** Every argument that
   names a session id (`agent_cancel`/`agent_release`/`agent_peer_access` `id`,
-  `goal` and `cron_cancel` `id`, `todo_update`'s `id`, the todo tools'
-  `waits_on`, a sub-agent's `session_message` `target`) reads `26`, `"26"`,
-  `"#26"` and `"task#26"` through `hrdr_tools::parse_id`, because models copy
-  `#26` and `task#26` straight out of tool output. The integer schemas stay
+  `cron_cancel`'s `id`, `todo_update`'s `id`, the todo tools' `waits_on`, a
+  sub-agent's `session_message` `target`) reads `26`, `"26"`, `"#26"` and
+  `"task#26"` through `hrdr_tools::parse_id`, because models copy `#26` and
+  `task#26` straight out of tool output. The integer schemas stay
   `"type": "integer"`; `target` stays `"type": "string"`, and a bare number is
   accepted there too. Nothing validates arguments against the schema before
   `execute`, and no tool schema in the tree uses a type union
@@ -216,7 +219,7 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   type (the refusal names the field, the type it needs and the type it got), a
   new completion without `evidence`, more than one `in_progress` item in the
   list it would leave, a link on a finished item, a self-link, a waiting loop
-  (counted after finished items drop their links), a link to a live goal, cron
+  (counted after finished items drop their links), a link to a live cron
   schedule, running cron delivery or detached tool call (the refusal names what
   the id is), and a link to an id the session never handed out. `todo_create`'s
   refusal of a second `in_progress` item says to add it as pending or move the
@@ -241,6 +244,51 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   a full plan by the protocol, so `acp_plan_entries_to_todos` replaces the list
   with positional ids (`1..N`) outside the session counter; the hrdr model never
   edits an ACP agent's list.
+
+## Goal
+
+- **One goal, no id** (owner decision 2026-12-21). A session holds at most one
+  goal (`ToolContext::goal`, `Option<Goal>`), persisted as the session file's
+  `goal`. It takes no id and mints nothing from the session counter. Its status
+  is `pending` or `paused` (`GoalStatus`); clearing removes it, so there is no
+  cancelled state.
+- **Five tools, one per subcommand** (owner decision 2026-12-21; the shape rule
+  is in [Tool interface shape](#tool-interface-shape)): `goal_set {content}`
+  (replaces the goal; `content` required), `goal_show {}`, `goal_pause {}`,
+  `goal_resume {}` and `goal_clear {reason}` (`reason` required: achieved or
+  abandoned, and why; echoed in the result). Pause, resume and clear act on the
+  goal there is and refuse when none is set. All five are read-only and, but for
+  `goal_show`, not concurrent, as the todo tools are. The old single `goal`
+  tool, its `op` names and its `id` are gone with no alias.
+- **One API.** Every change to a goal goes through `Goal::apply` (a `GoalOp` in,
+  a `GoalOutcome` out; `apply_goal_op` on a shared goal): the goal tools and
+  `/goal <text>`, `pause`, `resume` and `clear` alike.
+- **`/goal`** (owner decision 2026-12-21). Bare `/goal` shows the goal in the
+  popup, or says "no goal". `/goal <text>` sets the goal at once to the text,
+  normalized the same way `goal_set` normalizes it
+  (`normalize_cron_goal_content`: trimmed, control characters stripped, CRLF
+  turned into LF), with no model involved (owner's final decision 2026-12-21,
+  replacing a reword turn the model had to answer with `goal_set`); a user who
+  wants it reworded asks the model, which calls `goal_set`. Setting a goal
+  informs the session so it can act on it (owner decision 2026-12-21): the agent
+  is told with one note, "The user set the goal: <text>" (`goal_set_note`),
+  which only informs — the model decides what to do with it. The note takes the
+  one path any input takes, the same busy or idle (`InputQueue::submit_note`):
+  an idle agent opens a turn with it, a running turn takes it at its next round,
+  or, if it ends without one, the note opens the next turn; either way it is
+  delivered once. It is not listed among the queued messages (`pending_display`
+  leaves `Origin::System` out). It reaches history as a harness note
+  (`Origin::System`, recorded as `MessageOrigin::Nudge`), not as the user
+  speaking, and a cancel before it is taken drops it while the goal stays set.
+  The goal reminders and the turn-end nudge are unchanged. `pause`, `resume` and
+  `clear` are reserved words, never goal text; there is no `set` subcommand, and
+  `/goal resume` on an active goal says "goal already active".
+- **Reminders.** A `pending` goal drives the turn-end nudge and the mid-turn
+  reminder (`Agent::active_goal`); a paused one drives neither. Compaction
+  carries the goal into the continuation (`render_carried_lists`), or says it is
+  set but too long to show.
+- **Old session files.** A file written with the earlier `goals` list loads with
+  no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 
 ## Cron
 

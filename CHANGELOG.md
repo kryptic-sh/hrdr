@@ -70,6 +70,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   transcript folder as an absolute path), so their rows come back without their
   history; attachments move with the folder.
 
+- **The `goal` tool is split into `goal_set`, `goal_show`, `goal_pause`,
+  `goal_resume` and `goal_clear`, and a session holds one goal with no id.**
+  Each subcommand is its own tool with an exact schema, as the todo tools are:
+  `goal_set` takes a required `content` and replaces the goal, `goal_clear`
+  takes a required `reason` (achieved or abandoned, and why) and echoes it, and
+  the other three take no arguments. The single `goal` tool is gone with no
+  alias, and so are its `op` names and its `id`: pause, resume and clear act on
+  the goal there is and say so when none is set, and any key a tool does not
+  declare is refused before it runs. A goal's status is `pending` or `paused`;
+  the `cancelled` state is gone. The session file stores the single goal as
+  `goal` in place of the `goals` list; a file written with `goals` loads with no
+  goal set. The turn-end and mid-turn goal reminders, the compaction carry-over
+  and the `/goal` popup and panel row speak of the one goal, without `#N`.
+  `hrdr_tools::GoalItem` is now `Goal` (with `GoalStatus`), `GoalTool` is the
+  five `Goal*Tool`s, `ToolContext::goals` is `goal: Arc<Mutex<Option<Goal>>>`,
+  and `Agent::goals()` is `goal()`. Every change to a goal, from a tool or from
+  `/goal`, goes through `Goal::apply` (`GoalOp` in, `GoalOutcome` out).
+  `CommandHost`'s `goals`, `prune_goals`, `show_goals`, `clear_goals`,
+  `pause_goals`, `resume_goals` and `send_goal_prompt` are replaced by `goal`,
+  `show_goal`, `apply_goal` and `send_goal_note`, and
+  `Agent::push_user_note_without_goal_nudge` is gone. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tui`).
+- **`/goal <text>` sets the goal to the text, at once, and tells the agent.**
+  The text is normalized the same way `goal_set` normalizes it (trimmed, control
+  characters stripped, CRLF turned into LF), and no model rewords it. To have it
+  reworded, ask the model, which calls `goal_set`. The agent is told with one
+  note, "The user set the goal: <text>", sent the way any input is: an idle
+  agent opens a turn with it, and a running turn takes it at its next round, or,
+  if it ends without one, the note opens the next turn. It is delivered once,
+  and it is not listed among the queued messages. The note reaches history as a
+  harness note, not as a message the user typed, and a cancel before it is taken
+  drops it while the goal stays set. While a turn runs `/goal <text>` is no
+  longer refused. A bare `/goal` with no goal says "no goal". `/goal pause`,
+  `/goal resume` and `/goal clear` reply in the singular ("goal paused", "no
+  goal to pause", "goal resumed", "goal already active", "no paused goal", "goal
+  cleared", "no goal to clear"), and `pause`, `resume` and `clear` are never
+  taken as goal text. (`crates/hrdr-app`, `crates/hrdr-tui`).
 - **The hub's steer option is removed; `prompt` is its one message route.** A
   queued message already reaches the model at the earliest point one can, so
   steering added no behaviour. `POST /api/sessions/:hub_session_id/prompt` takes
@@ -119,8 +156,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`TodoItem::waits_on_todo` is gone; a saved link of that kind is dropped on
   load). A link to an id that is gone — a task that has finished, a todo no
   longer listed, a run from before a restart — is dropped with a note instead of
-  refusing the call. A link to a live goal, cron schedule, running cron delivery
-  or detached tool call is refused, naming what the id is, and so is an id the
+  refusing the call. A link to a live cron schedule, running cron delivery or
+  detached tool call is refused, naming what the id is, and so is an id the
   session never handed out. The turn-end todo nudge names each unfinished item
   by id and points at `todo_update`, and the backstop that re-nudged a model for
   deleting nudged items is gone, since no call can delete one.
@@ -497,20 +534,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Origin::Orchestrator` / `MessageOrigin::User`. (`crates/hrdr-agent`).
 
 - **Every id is session-scoped, one counter for all kinds, and survives a
-  resume.** Todos, goals, crons, background `shell` commands, sub-agent
-  `task#N`, detached tool calls, cron deliveries and every agent's pane key now
-  mint from one per-session counter (`SessionIds`, owned by the session's
-  `AgentRegistry` and shared by its sub-agents) instead of three process-global
-  counters and a highest-in-list-plus-one per todo, goal and cron list, so an id
-  names exactly one thing: a todo can no longer share its number with a
-  background command or a goal. A new sub-agent's `task#N`, its pane key and its
-  `NNN-<slug>` transcript file carry the same number. The session file records
-  the counter's high-water mark (`last_id`), and a resume seeds the counter
-  above every persisted id (todos, goals, crons, sub-agent runs, running
-  background tasks), so an id from before a restart never names something new.
-  `BackgroundTask::next_id`, `AgentRegistry::next_key` and `hrdr_tools::next_id`
-  are replaced by `ToolContext::ids` and `AgentRegistry::next_id`.
-  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+  resume.** Todos, crons, background `shell` commands, sub-agent `task#N`,
+  detached tool calls, cron deliveries and every agent's pane key now mint from
+  one per-session counter (`SessionIds`, owned by the session's `AgentRegistry`
+  and shared by its sub-agents) instead of three process-global counters and a
+  highest-in-list-plus-one per todo and cron list, so an id names exactly one
+  thing: a todo can no longer share its number with a background command or a
+  cron. A new sub-agent's `task#N`, its pane key and its `NNN-<slug>` transcript
+  file carry the same number. The session file records the counter's high-water
+  mark (`last_id`), and a resume seeds the counter above every persisted id
+  (todos, crons, sub-agent runs, running background tasks), so an id from before
+  a restart never names something new. `BackgroundTask::next_id`,
+  `AgentRegistry::next_key` and `hrdr_tools::next_id` are replaced by
+  `ToolContext::ids` and `AgentRegistry::next_id`. (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Removed
 
@@ -698,14 +735,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it — and any notice after it — stayed unshown and out of the session's
   `.jsonl` until the agent's next turn, and was lost if none came. Ending the
   turn now closes the thought and writes what was held. (`crates/hrdr-agent`).
-- **Compaction keeps the todo list and goals in view.** After a compaction the
-  model saw its todo list and goals only through the summary, so it could
+- **Compaction keeps the todo list and the goal in view.** After a compaction
+  the model saw its todo list and goal only through the summary, so it could
   rebuild the list from memory and drop every open item the summary left out;
   the stored list survived, the model's view of it did not. The message that
   replaces the history now ends with a `<session_lists>` section read from the
   session as the compaction finishes: every open todo (`pending`, `in_progress`)
   with its id, status and wait links, a count of completed and cancelled ones,
-  and every goal still set (`pending`, or `paused` and on hold until resumed).
+  and the goal if one is set (`pending`, or `paused` and on hold until resumed).
   It says the list is authoritative, never to be rebuilt from the summary, and
   that `todo_update` changes only the items it names, so the todos only counted
   stay as they are, and `todo_list` shows them. Each list shows whole items, on
@@ -717,12 +754,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `agent_release` and `agent_peer_access` refused `"26"` with "needs an integer
   `id`", so a model copying `#26` or `task#26` out of tool output got stuck, and
   a finished run it failed to release stayed retained. Every argument that names
-  an id — those three, `goal` and `cron`'s `id`, `todo_update`'s `id`, the todo
-  tools' `waits_on`, and a sub-agent's `session_message` `target` — now reads
-  `26`, `"26"`, `"#26"` and `"task#26"` through one parser
-  (`hrdr_tools::parse_id`), and refuses anything else with the JSON type and
-  value it received. A todo `waits_on` that is not an id is refused instead of
-  silently dropped. (`crates/hrdr-tools`, `crates/hrdr-agent`).
+  an id — those three, `cron`'s `id`, `todo_update`'s `id`, the todo tools'
+  `waits_on`, and a sub-agent's `session_message` `target` — now reads `26`,
+  `"26"`, `"#26"` and `"task#26"` through one parser (`hrdr_tools::parse_id`),
+  and refuses anything else with the JSON type and value it received. A todo
+  `waits_on` that is not an id is refused instead of silently dropped.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
 - **The session cost includes sub-agents as their calls land.** Every agent in a
   session already added its spend to one shared counter (the one `max_cost` is
@@ -826,13 +863,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is cut to one row. (`crates/hrdr-tui`).
 
 - **The turn-end goal nudge waits for running background work.** A turn that
-  ended with goals pending was nudged ("turn ended with N pending goals") unless
-  a sub-agent was running, so a model waiting on a background `shell` command (a
-  long gate under `gatr job`) was nudged at every turn end and answered with
-  filler. The nudge is now skipped while any background `shell` command,
-  detached tool call or sub-agent of the agent is still running. An interactive
-  session wakes on its delivery and reconsiders the goals then; a headless run
-  does not wait for background commands. (`crates/hrdr-agent`).
+  ended with its goal pending was nudged unless a sub-agent was running, so a
+  model waiting on a background `shell` command (a long gate under `gatr job`)
+  was nudged at every turn end and answered with filler. The nudge is now
+  skipped while any background `shell` command, detached tool call or sub-agent
+  of the agent is still running. An interactive session wakes on its delivery
+  and reconsiders the goal then; a headless run does not wait for background
+  commands. (`crates/hrdr-agent`).
 - **Sub-agent run records get the right `finished_at`.** Releasing a finished
   sub-agent (`agent_release`) now stamps its persisted run with the time it
   settled, instead of leaving it unstamped because the release aborted the

@@ -189,6 +189,17 @@ impl Envelope {
         }
     }
 
+    /// A harness note for the model (`Origin::System`): delivered into history as
+    /// a nudge, not as the user speaking.
+    pub fn system(text: impl Into<String>) -> Self {
+        Self {
+            from: Origin::System,
+            body: Steer::plain(text),
+            content_type: None,
+            peer_attachments: Vec::new(),
+        }
+    }
+
     /// A main agent's instructing one of its own sub-agents: delivered as a
     /// user-like instruction from the orchestrator, never as a peer message.
     pub fn orchestrator(body: Steer) -> Self {

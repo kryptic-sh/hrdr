@@ -113,8 +113,8 @@ pub struct Pane {
     pub sandbox: hrdr_tools::SandboxMode,
     /// This agent's live TODO list — the one its own todo tools write.
     pub todos: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::TodoItem>>>,
-    /// This agent's live goal list — the one its own `goal` tool writes.
-    pub goals: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::GoalItem>>>,
+    /// This agent's live goal — the one its own goal tools write.
+    pub goal: std::sync::Arc<std::sync::Mutex<Option<hrdr_tools::Goal>>>,
     /// The `task` call that spawned this agent, when there was one — what
     /// [`apply_replayed`] matches a finished `task` block against. Set at
     /// registration, never changes (see [`crate::AgentEntry::tool_id`]).
@@ -308,7 +308,7 @@ impl Default for PaneSet {
                 auto_compact_at: None,
                 sandbox: hrdr_tools::SandboxMode::None,
                 todos: Default::default(),
-                goals: Default::default(),
+                goal: Default::default(),
                 tool_id: None,
                 delegation: None,
                 consumed: 0,
@@ -484,7 +484,7 @@ impl PaneSet {
                         auto_compact_at: None,
                         sandbox: s.sandbox,
                         todos: Default::default(),
-                        goals: Default::default(),
+                        goal: Default::default(),
                         tool_id: None,
                         delegation: None,
                         consumed: 0,
@@ -515,7 +515,7 @@ impl PaneSet {
             pane.auto_compact_at = s.auto_compact_at;
             pane.sandbox = s.sandbox;
             pane.todos = s.todos;
-            pane.goals = s.goals;
+            pane.goal = s.goal;
             // The registry still carries the agent's identity as two values; it is
             // paired back up here, at the edge, exactly as the session file's is.
             pane.state.model = crate::ModelRef::new(
@@ -583,7 +583,7 @@ struct LiveSnapshot {
     auto_compact_at: Option<u32>,
     sandbox: hrdr_tools::SandboxMode,
     todos: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::TodoItem>>>,
-    goals: std::sync::Arc<std::sync::Mutex<Vec<hrdr_tools::GoalItem>>>,
+    goal: std::sync::Arc<std::sync::Mutex<Option<hrdr_tools::Goal>>>,
     usage: crate::SessionUsage,
     turn: crate::TurnStats,
     running: bool,
@@ -634,7 +634,7 @@ impl From<&AgentEntry> for LiveSnapshot {
             auto_compact_at: e.auto_compact_at,
             sandbox: e.sandbox,
             todos: std::sync::Arc::clone(&e.todos),
-            goals: std::sync::Arc::clone(&e.goals),
+            goal: std::sync::Arc::clone(&e.goal),
             usage: e.usage.clone(),
             turn: e.turn,
             running: e.running,
@@ -644,7 +644,7 @@ impl From<&AgentEntry> for LiveSnapshot {
                 .mailbox
                 .waiting()
                 .iter()
-                .map(crate::registry::pending_display)
+                .filter_map(crate::registry::pending_display)
                 .collect(),
             tool_id: e.tool_id.clone(),
             delegation: delegation_of(e),
@@ -676,12 +676,12 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
     };
     // Compare on the same presentation the snapshot builds, so a peer and a
     // human entry can never look equal to a pane showing the other.
-    let queued = entry.mailbox.waiting();
-    let pending_holds = queued.len() == pane.pending.len()
-        && queued
-            .iter()
-            .zip(&pane.pending)
-            .all(|(envelope, p)| crate::registry::pending_display(envelope) == *p);
+    let pending_holds = entry
+        .mailbox
+        .waiting()
+        .iter()
+        .filter_map(crate::registry::pending_display)
+        .eq(pane.pending.iter().map(String::as_str));
     pane.status == status
         && pane.turn == entry.turn
         && pane.compacting == entry.compacting
@@ -692,8 +692,8 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         && pane.sandbox == entry.sandbox
         // Same Arc means an in-place todo-tool mutation is visible without a rebuild.
         && std::sync::Arc::ptr_eq(&pane.todos, &entry.todos)
-        // Same for goals: each displayed agent owns its own goal list.
-        && std::sync::Arc::ptr_eq(&pane.goals, &entry.goals)
+        // Same for the goal: each displayed agent owns its own.
+        && std::sync::Arc::ptr_eq(&pane.goal, &entry.goal)
         && pane.state.usage == entry.usage
         && pane.state.model.provider().as_str() == entry.provider.as_deref().unwrap_or("local")
         && pane.state.model.model() == entry.model
@@ -804,36 +804,31 @@ mod tests {
     }
 
     #[test]
-    fn active_pane_carries_its_own_goal_list() {
+    fn active_pane_carries_its_own_goal() {
         let live = live_with(&[crate::MAIN_KEY, 1]);
         live.update(crate::MAIN_KEY, |e| {
-            e.goals.lock().unwrap().push(hrdr_tools::GoalItem {
-                id: 1,
-                content: "main goal".to_string(),
-                status: "pending".to_string(),
-            });
+            *e.goal.lock().unwrap() = Some(hrdr_tools::Goal::new("main goal".to_string()));
         });
         live.update(1, |e| {
-            e.goals.lock().unwrap().push(hrdr_tools::GoalItem {
-                id: 2,
-                content: "sub-agent goal".to_string(),
-                status: "pending".to_string(),
-            });
+            *e.goal.lock().unwrap() = Some(hrdr_tools::Goal::new("sub-agent goal".to_string()));
         });
+        let content = |goal: &std::sync::Mutex<Option<hrdr_tools::Goal>>| {
+            goal.lock().unwrap().as_ref().map(|g| g.content.clone())
+        };
 
         let mut panes = PaneSet::new();
         panes.sync(&live);
         assert_eq!(
-            panes.main().goals.lock().unwrap()[0].content,
-            "main goal",
-            "main pane keeps the main agent's goals"
+            content(&panes.main().goal).as_deref(),
+            Some("main goal"),
+            "main pane keeps the main agent's goal"
         );
 
         panes.focus(PaneId(1));
         assert_eq!(
-            panes.active_pane().goals.lock().unwrap()[0].content,
-            "sub-agent goal",
-            "sub-agent pane must not render the main agent's goals"
+            content(&panes.active_pane().goal).as_deref(),
+            Some("sub-agent goal"),
+            "sub-agent pane must not render the main agent's goal"
         );
     }
 
@@ -1272,7 +1267,7 @@ mod tests {
             auto_compact_at: None,
             sandbox: hrdr_tools::SandboxMode::Write,
             todos: Default::default(),
-            goals: Default::default(),
+            goal: Default::default(),
             background_tasks: Default::default(),
             usage: crate::AgentUsage::default(),
             events: crate::event_log(),
@@ -1333,7 +1328,7 @@ mod tests {
                 auto_compact_at: None,
                 sandbox: hrdr_tools::SandboxMode::None,
                 todos: Default::default(),
-                goals: Default::default(),
+                goal: Default::default(),
                 background_tasks: Default::default(),
                 usage: crate::AgentUsage::default(),
                 events: crate::event_log(),

@@ -566,10 +566,17 @@ The in-session paths:
   A queued `/compact` refused when it comes due (its pane's agent was released)
   sends no `TurnMsg`, so `App::run_due_input` asks `take_due` again at once and
   the messages it released get their turn. A `/compact` typed during the idle
-  cache-warming pass runs when that pass ends. Held messages count against the
-  mailbox's bounds, show as pending after the queued ones (`Mailbox::waiting`),
-  are what Up takes back first, and are handed back by a cancel; a cancel drops
-  the queued commands and says how many
+  cache-warming pass runs when that pass ends. `/goal <text>`'s note to the
+  agent ("The user set the goal: <text>") is queued the way a message is
+  (`InputQueue::submit_note`, the same admission as `submit`), as a harness note
+  (`Envelope::system`, `Origin::System`): it opens a turn on an idle agent and
+  is taken at the next round boundary of a running one, never merges with the
+  user's messages, is never taken back by Up, and a cancel drops it rather than
+  handing it back. `deliver_user_message` records it as a nudge
+  (`MessageOrigin::Nudge`), with no hook, recall or `Steered` row. Held messages
+  count against the mailbox's bounds, show as pending after the queued ones
+  (`Mailbox::waiting`), are what Up takes back first, and are handed back by a
+  cancel; a cancel drops the queued commands and says how many
   (`Dropped N queued command(s) on cancellation.`); the hub's Cancel names them
   in its reply (`dropped N queued command(s)`), and `/clear` drops them too and
   says `Dropped N queued command(s) with the cleared conversation.` These three

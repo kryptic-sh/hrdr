@@ -294,7 +294,7 @@ struct LinkTargets {
     /// Background `shell` commands and `agent` sub-agents still running: the
     /// tasks a todo can wait on.
     waitable: HashSet<u64>,
-    /// Live things that are not something a todo can wait on — a goal, a cron
+    /// Live things that are not something a todo can wait on — a cron
     /// schedule, a running cron delivery or detached tool call — with what each
     /// is, for the refusal.
     other: HashMap<u64, &'static str>,
@@ -322,15 +322,6 @@ impl LinkTargets {
                 other.insert(task.id, what);
             }
         }
-        for goal in ctx
-            .goals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|g| g.is_live())
-        {
-            other.insert(goal.id, "a goal");
-        }
         for cron in ctx
             .crons
             .lock()
@@ -352,8 +343,8 @@ impl LinkTargets {
 /// `(item, target)` pair the call itself set.
 ///
 /// Refuses — leaving the stored list as it was — a new completion without
-/// evidence, a link on a finished item, a self-link, a link to a live goal,
-/// cron schedule, running cron delivery or detached tool call, a link to an id
+/// evidence, a link on a finished item, a self-link, a link to a live cron
+/// schedule, running cron delivery or detached tool call, a link to an id
 /// the session never handed out, a waiting loop between open todos, and more
 /// than one `in_progress` item. A link to an id that is gone — a finished task,
 /// a todo aged out or cleared, a run from before a restart — is dropped from
@@ -1039,7 +1030,7 @@ mod tests {
     /// An id above anything the session has given out cannot be a finished
     /// task, so it is refused. (A small list position is usually at or below
     /// the counter: that is dropped as gone, or refused when it names a live
-    /// goal, cron or other non-waitable thing.)
+    /// cron or other non-waitable thing.)
     #[tokio::test]
     async fn a_link_to_an_id_never_given_out_is_refused() {
         let ctx = ctx_with(vec![item(1, "deploy", "pending")]);
@@ -1339,8 +1330,8 @@ mod tests {
         );
     }
 
-    /// A live goal, cron schedule, running cron delivery or detached tool call
-    /// is not gone, so a link to one is not dropped as stale: it is refused,
+    /// A live cron schedule, running cron delivery or detached tool call is
+    /// not gone, so a link to one is not dropped as stale: it is refused,
     /// saying what the id names.
     #[tokio::test]
     async fn a_link_to_something_live_that_cannot_block_is_refused_naming_it() {
@@ -1350,11 +1341,6 @@ mod tests {
             .lock()
             .unwrap()
             .extend([task(52, Cron, false), task(53, Tool, false)]);
-        ctx.goals.lock().unwrap().push(crate::GoalItem {
-            content: "ship".into(),
-            id: 54,
-            status: "pending".into(),
-        });
         ctx.crons.lock().unwrap().push(crate::CronItem {
             id: 55,
             schedule: "0 9 * * *".into(),
@@ -1364,7 +1350,6 @@ mod tests {
         for (target, what) in [
             (52, "a running cron delivery"),
             (53, "a running detached tool call"),
-            (54, "a goal"),
             (55, "a cron schedule"),
         ] {
             let err = format!(

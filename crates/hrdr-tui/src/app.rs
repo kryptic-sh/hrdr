@@ -1082,9 +1082,9 @@ pub(crate) struct App {
     pub(crate) max_scroll: usize,
     /// Shared TODO list updated live by the todo tools.
     pub(crate) todos: Arc<Mutex<Vec<Todo>>>,
-    /// Shared goal list updated live by the `goal` tool (persisted with the
-    /// session so a resume keeps the standing intentions).
-    pub(crate) goals: Arc<Mutex<Vec<hrdr_agent::Goal>>>,
+    /// Shared goal updated live by the goal tools (persisted with the
+    /// session so a resume keeps the standing intention).
+    pub(crate) goal: Arc<Mutex<Option<hrdr_agent::Goal>>>,
     /// Shared recurring-reminder list updated live by the cron tools
     /// (persisted with the session; schedulers re-armed on resume).
     pub(crate) crons: Arc<Mutex<Vec<hrdr_agent::Cron>>>,
@@ -1368,7 +1368,7 @@ impl App {
         let pending_asks = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let ask_arrived = Arc::new(tokio::sync::Notify::new());
         let todos = agent.todos();
-        let goals = agent.goals();
+        let goal = agent.goal();
         let crons = agent.crons();
         let registry = agent.registry();
         registry.set_cross_session_messaging(messaging.cross_session_context());
@@ -1582,7 +1582,7 @@ impl App {
             scrollback,
             max_scroll: 0,
             todos,
-            goals,
+            goal,
             crons,
             todo_turn: 0,
             todo_completed_at: HashMap::new(),
@@ -2935,14 +2935,14 @@ impl App {
                 crate::ui::RowHit::ToggleAllTodos => {
                     self.show_all_todos = !self.show_all_todos;
                 }
-                crate::ui::RowHit::ShowGoals => {
+                crate::ui::RowHit::ShowGoal => {
                     // The panel's row and a bare `/goal` are one implementation.
                     let mut host = commands::TuiHost {
                         app: self,
                         from_hub: false,
                         hub_error: None,
                     };
-                    hrdr_app::CommandHost::show_goals(&mut host);
+                    hrdr_app::CommandHost::show_goal(&mut host);
                 }
                 crate::ui::RowHit::Background(id, owner) => {
                     // The row and `/background <id>` are one implementation.
@@ -4298,9 +4298,13 @@ impl App {
                 "Dropped {dropped_commands} queued command(s) on cancellation."
             )));
         }
+        // A harness note (`/goal <text>`'s) is not the user's to edit: it is
+        // dropped with the cancelled turn, and the goal it announced stays set.
         let pending: Vec<String> = pending
             .into_iter()
-            .filter(|envelope| !envelope.from.is_peer())
+            .filter(|envelope| {
+                !envelope.from.is_peer() && envelope.from != hrdr_agent::Origin::System
+            })
             .map(|envelope| envelope.body.display)
             .collect();
         let discarded = pending.len();
@@ -4622,6 +4626,33 @@ impl App {
         admitted.map(|_| ())
     }
 
+    /// Tell the session's agent the user set its goal: one harness note,
+    /// "The user set the goal: <text>", sent the way any input is sent
+    /// ([`hrdr_agent::InputQueue::submit_note`]) — an idle agent opens a turn
+    /// with it, a busy one takes it at its next round boundary. The note
+    /// informs; the model decides what to do with it. A refusal is returned
+    /// for the caller to report; the goal stays set either way.
+    pub(crate) fn send_goal_note(&mut self, text: &str) -> Result<(), String> {
+        self.cancel_pending_auto_resume();
+        let admitted = self
+            .registry
+            .input_queue(hrdr_agent::MAIN_KEY)
+            .submit_note(hrdr_app::goal_set_note(text))
+            .map_err(input_refusal)?;
+        let start = admitted == hrdr_agent::Admitted::StartTurn;
+        if start {
+            // As `send_main_ex`: reserve the id before launching — seeded from
+            // what the user typed, so a session `/goal` opens is named for the
+            // goal.
+            self.reserve_session_id_with_turn(text, true);
+        }
+        self.run_deferred_startup_work();
+        if start {
+            self.launch_turn();
+        }
+        Ok(())
+    }
+
     /// Queue a message for the session's agent, or put it back where it was
     /// typed and say so.
     ///
@@ -4662,13 +4693,13 @@ impl App {
         let msg = match refused {
             // Refused on an empty queue too, so calling it a full queue would
             // promise a retry that cannot work.
-            hrdr_agent::InputRefused::TooLarge { bytes } => format!(
-                "that message costs {bytes} against the agent's {}-byte queue budget — \
-                 shorten it or split it into several messages",
-                hrdr_agent::seam::MAX_INBOX_BYTES
+            hrdr_agent::InputRefused::TooLarge { .. } => format!(
+                "{} — shorten it or split it into several messages",
+                input_refusal(refused)
             ),
-            hrdr_agent::InputRefused::Unavailable => not_queued("there is no agent to send to"),
-            hrdr_agent::InputRefused::QueueFull => not_queued("the agent's queue is full"),
+            hrdr_agent::InputRefused::Unavailable | hrdr_agent::InputRefused::QueueFull => {
+                not_queued(&input_refusal(refused))
+            }
         };
         if restore_on_refusal {
             self.restore_composer(&display, attachments);
@@ -4751,35 +4782,22 @@ impl App {
     /// path is deliberately not used: it emits `Steered`, which the frontend would
     /// fold into a visible user entry.
     fn launch_hidden(&mut self, prompt: String) {
-        self.push_hidden_note(prompt, false);
+        self.push_hidden_note(prompt);
         self.launch_turn();
     }
 
-    fn launch_hidden_without_goal_nudge(&mut self, prompt: String) {
-        self.push_hidden_note(prompt, true);
-        self.launch_turn();
-    }
-
-    fn push_hidden_note(&mut self, prompt: String, suppress_goal_nudge: bool) {
+    fn push_hidden_note(&mut self, prompt: String) {
         // The command guard ensured no turn is running, so the lock is free; push
         // the note synchronously so it precedes the request the opener-less turn
         // issues. On the off chance the lock is momentarily held, fall back to a
         // task — it still lands before `run`'s first request, which waits on the
         // same lock.
-        let push = move |a: &mut hrdr_agent::Agent, prompt| {
-            if suppress_goal_nudge {
-                a.push_user_note_without_goal_nudge(prompt);
-            } else {
-                a.push_user_note(prompt);
-            }
-        };
         match self.agent.try_lock() {
-            Ok(mut a) => push(&mut a, prompt),
+            Ok(mut a) => a.push_user_note(prompt),
             Err(_) => {
                 let agent = self.agent.clone();
                 tokio::spawn(async move {
-                    let mut agent = agent.lock().await;
-                    push(&mut agent, prompt);
+                    agent.lock().await.push_user_note(prompt);
                 });
             }
         }
@@ -5670,6 +5688,19 @@ impl App {
     }
 }
 
+/// Why the session agent's input queue refused something, in the words a pane
+/// shows the user.
+fn input_refusal(refused: hrdr_agent::InputRefused) -> String {
+    match refused {
+        hrdr_agent::InputRefused::TooLarge { bytes } => format!(
+            "that message costs {bytes} against the agent's {}-byte queue budget",
+            hrdr_agent::seam::MAX_INBOX_BYTES
+        ),
+        hrdr_agent::InputRefused::Unavailable => "there is no agent to send to".to_string(),
+        hrdr_agent::InputRefused::QueueFull => "the agent's queue is full".to_string(),
+    }
+}
+
 /// Show one of `pane`'s agent's tool events, which it emitted at `at`, to the
 /// file watcher, returning the changes the event settles.
 fn track_watched_tool_event(
@@ -5850,7 +5881,7 @@ mod tests {
             auto_compact_at: None,
             sandbox: hrdr_tools::SandboxMode::None,
             todos: Default::default(),
-            goals: Default::default(),
+            goal: Default::default(),
             background_tasks: Default::default(),
             usage: Default::default(),
             events: hrdr_agent::event_log(),
@@ -7525,11 +7556,11 @@ mod tests {
         );
     }
 
-    /// Todos, goals and crons mint from the session's counter, which a resume
-    /// seeds above every persisted id, so a new one never takes an id the file
+    /// Todos and crons mint from the session's counter, which a resume seeds
+    /// above every persisted id, so a new one never takes an id the file
     /// already gave to something else — of its own kind or another.
     #[tokio::test]
-    async fn after_a_resume_a_new_todo_goal_or_cron_shares_no_id_with_anything_on_record() {
+    async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record() {
         let (mut app, _key, tmp) = app_viewing_a_sub_agent();
         // Ids of every kind from one session's counter, each list's own highest
         // below the file's highest (a background command's), so minting from
@@ -7560,24 +7591,18 @@ mod tests {
                 command_type: None,
                 last_log: None,
             }],
-            goals: vec![hrdr_tools::GoalItem {
-                content: "ship it".to_string(),
-                id: 6,
-                status: "pending".to_string(),
-            }],
             ..Default::default()
         };
         app.adopt_state_inner(state, None, false, false);
 
         // The main agent's own lists, minting from the session's counter as its
         // tools do (`Agent::new` points the agent's context at its registry's).
-        let (todos, goals, crons) = app
-            .with_agent(|a| (a.todos(), a.goals(), a.crons()))
+        let (todos, crons) = app
+            .with_agent(|a| (a.todos(), a.crons()))
             .expect("the agent is free");
         let ctx = hrdr_tools::ToolContext {
             ids: app.registry.ids(),
             todos,
-            goals,
             crons,
             ..hrdr_tools::ToolContext::new(tmp.path())
         };
@@ -7592,13 +7617,6 @@ mod tests {
             )
             .await
             .expect("the todo call lands");
-        hrdr_tools::GoalTool
-            .execute(
-                serde_json::json!({"op": "add", "content": "ship it, for real"}),
-                &ctx,
-            )
-            .await
-            .expect("the goal is set");
         hrdr_tools::CronCreateTool
             .execute(
                 serde_json::json!({"schedule": "0 9 * * *", "content": "standup"}),
@@ -7609,17 +7627,13 @@ mod tests {
 
         let todo_ids: Vec<u64> = ctx.todos.lock().unwrap().iter().map(|t| t.id).collect();
         assert_eq!(todo_ids[0], 5, "the resumed todo keeps its id");
-        let fresh = [
-            todo_ids[1],
-            ctx.goals.lock().unwrap()[0].id,
-            ctx.crons.lock().unwrap().last().unwrap().id,
-        ];
+        let fresh = [todo_ids[1], ctx.crons.lock().unwrap().last().unwrap().id];
         assert!(
             fresh.iter().all(|id| *id > 10),
-            "a new todo, goal and cron each mint above every persisted id: {fresh:?}"
+            "a new todo and cron each mint above every persisted id: {fresh:?}"
         );
         assert!(
-            fresh[0] != fresh[1] && fresh[1] != fresh[2] && fresh[0] != fresh[2],
+            fresh[0] != fresh[1],
             "and never share one with each other: {fresh:?}"
         );
     }

@@ -127,7 +127,7 @@ pub use ask::{
 };
 pub use edit::EditTool;
 pub use find::FindTool;
-pub use goal::GoalTool;
+pub use goal::{GoalClearTool, GoalPauseTool, GoalResumeTool, GoalSetTool, GoalShowTool};
 pub use grep::GrepTool;
 pub use ls::LsTool;
 pub use read::ReadTool;

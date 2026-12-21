@@ -673,20 +673,11 @@ mod tests {
                 false
             }
             fn send_prompt(&mut self, _prompt: String, _show_as_user: bool) {}
-            fn goals(&self) -> Vec<hrdr_agent::Goal> {
-                Vec::new()
+            fn goal(&self) -> Option<hrdr_agent::Goal> {
+                None
             }
-            fn prune_goals(&mut self) -> usize {
-                0
-            }
-            fn clear_goals(&mut self) -> usize {
-                0
-            }
-            fn pause_goals(&mut self) -> usize {
-                0
-            }
-            fn resume_goals(&mut self) -> usize {
-                0
+            fn apply_goal(&mut self, _op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome {
+                hrdr_agent::GoalOutcome::NoGoal
             }
             fn set_input(&mut self, _text: String) {}
             fn prepend_input(&mut self, _text: String) {}
@@ -695,6 +686,9 @@ mod tests {
                 String::new()
             }
             fn start_compaction(&mut self, _instructions: Option<String>) {}
+            fn send_goal_note(&mut self, _goal: String) -> Result<(), String> {
+                Ok(())
+            }
             fn agent(&self) -> Option<Arc<Mutex<hrdr_agent::Agent>>> {
                 Some(Arc::clone(&self.agent))
             }

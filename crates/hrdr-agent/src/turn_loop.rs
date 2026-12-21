@@ -462,16 +462,10 @@ pub(crate) fn render_unfinished_todos(todos: &[TodoItem]) -> String {
         .join("\n")
 }
 
-/// Render the goal reminders (turn-end and mid-turn) — the `pending` goals only
-/// — as `○ content` lines, one per goal: the goal counterpart of
-/// [`render_unfinished_todos`]. A paused goal stays in the list but not here.
-pub(crate) fn render_pending_goals(goals: &[GoalItem]) -> String {
-    goals
-        .iter()
-        .filter(|g| g.is_active())
-        .map(|g| format!("○ {}", g.content))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// Render the goal for the goal reminders (turn-end and mid-turn) as an
+/// `○ content` line: the goal counterpart of [`render_unfinished_todos`].
+fn render_pending_goal(goal: &Goal) -> String {
+    format!("○ {}", goal.content)
 }
 
 /// Whether a mid-turn goal reminder is due.
@@ -926,7 +920,6 @@ impl Agent {
         // At most one turn-end nudge (see below) per turn — a genuinely blocked
         // or deferring model must still be able to stop.
         let mut nudged_this_turn = false;
-        let suppress_goal_nudge = std::mem::take(&mut self.suppress_goal_nudge_once);
         // The wall-clock timer behind the mid-turn goal reminder. Starting it
         // here means a turn shorter than the timeout never nudges, and it is
         // reset only when a reminder is actually sent.
@@ -952,32 +945,27 @@ impl Agent {
             // A long tool-calling turn never reaches the turn-end goal nudge, so
             // remind the model on a wall-clock cadence instead: same delivery
             // channel, but the round budget is left alone. Skipped in the
-            // wrap-up tail, where the wrap-up warning already speaks, and for a
-            // hidden goal-recording turn that must not be told to pause or
-            // cancel the goal it is writing.
-            if !suppress_goal_nudge && self.max_steps.saturating_sub(step) > WRAP_UP_WARNING_ROUNDS
-            {
-                let pending = self.active_goals();
+            // wrap-up tail, where the wrap-up warning already speaks.
+            if self.max_steps.saturating_sub(step) > WRAP_UP_WARNING_ROUNDS {
                 let timeout = self
                     .goal_nudge_timeout_secs
                     .map(std::time::Duration::from_secs);
-                if !pending.is_empty()
+                if let Some(pending) = self.active_goal()
                     && goal_nudge_due(last_goal_nudge, std::time::Instant::now(), timeout)
                 {
                     last_goal_nudge = std::time::Instant::now();
-                    on_event(AgentEvent::Notice(format!(
-                        "mid-turn goal reminder sent — {} goal(s) still active",
-                        pending.len()
-                    )));
+                    on_event(AgentEvent::Notice(
+                        "mid-turn goal reminder sent — the goal is still active".to_string(),
+                    ));
                     self.push_user_message(
                         format!(
-                            "[Goal reminder while this turn is still running. These goals are \
-                             not yet achieved:\n{}\nGive a two-sentence terse progress update — \
-                             where you are and what is left — then keep working toward them, \
-                             pause a goal you are setting aside (`goal pause <id>`), \
-                             or cancel each one you consider already achieved or abandoned with \
-                             the goal tool (`goal cancel <id>`).]",
-                            render_pending_goals(&pending)
+                            "[Goal reminder while this turn is still running. This goal is not \
+                             yet achieved:\n{}\nGive a two-sentence terse progress update — \
+                             where you are and what is left — then keep working toward it, \
+                             pause it with `goal_pause` if you are setting it aside, or clear \
+                             it with `goal_clear` (with a `reason`) if you consider it already \
+                             achieved or abandoned.]",
+                            render_pending_goal(&pending)
                         ),
                         MessageOrigin::Nudge,
                     );
@@ -1169,40 +1157,39 @@ impl Agent {
                         continue;
                     }
                 }
-                // The same backstop for standing goals: a model that ends its
-                // turn with goals still pending either keeps working toward
-                // them, pauses one it is setting aside (`goal pause <id>`), or
-                // cancels each one explicitly (achieved or abandoned). Not
-                // while background work is running (a long gate in a
+                // The same backstop for the standing goal: a model that ends
+                // its turn with the goal still pending either keeps working
+                // toward it, pauses it if it is setting it aside
+                // (`goal_pause`), or clears it explicitly (achieved or
+                // abandoned).
+                // Not while background work is running (a long gate in a
                 // background `shell`, a sub-agent): ending the turn to wait
                 // for it is the right move. An interactive session wakes on
-                // its delivery and reconsiders the goals then; a headless run
+                // its delivery and reconsiders the goal then; a headless run
                 // does not wait for background commands.
-                if !suppress_goal_nudge && !nudged_this_turn && !self.has_running_background_work()
+                if !nudged_this_turn
+                    && !self.has_running_background_work()
+                    && let Some(pending) = self.active_goal()
                 {
-                    let pending = self.active_goals();
-                    if !pending.is_empty() {
-                        nudged_this_turn = true;
-                        on_event(AgentEvent::Notice(format!(
-                            "turn ended with {} pending goals — nudging the model to \
-                             continue, pause, or cancel them explicitly",
-                            pending.len()
-                        )));
-                        self.push_user_message(
-                            format!(
-                                "[Your turn was about to end, but these goals are not yet \
-                                 achieved:\n{}\nEither continue working toward them, pause a \
-                                 goal you are setting aside (`goal pause <id>`), or cancel \
-                                 each one you consider already achieved or abandoned with the \
-                                 goal tool (`goal cancel <id>`), saying plainly why. A \
-                                 cancelled goal is a resolved goal — do not just drop it from \
-                                 the list.]",
-                                render_pending_goals(&pending)
-                            ),
-                            MessageOrigin::Nudge,
-                        );
-                        continue;
-                    }
+                    nudged_this_turn = true;
+                    on_event(AgentEvent::Notice(
+                        "turn ended with the goal pending — nudging the model to \
+                         continue, pause, or clear it explicitly"
+                            .to_string(),
+                    ));
+                    self.push_user_message(
+                        format!(
+                            "[Your turn was about to end, but this goal is not yet \
+                             achieved:\n{}\nEither continue working toward it, pause it \
+                             with `goal_pause` if you are setting it aside, or clear it with \
+                             `goal_clear` (with a `reason` saying plainly why) if you \
+                             consider it already achieved or abandoned. A cleared goal is a \
+                             resolved goal — do not just leave it standing.]",
+                            render_pending_goal(&pending)
+                        ),
+                        MessageOrigin::Nudge,
+                    );
+                    continue;
                 }
                 // The model answered without calling a tool: the turn is over,
                 // even if a steering message is pending. It has no tool result to
@@ -2105,10 +2092,7 @@ impl Agent {
         // Routing is explicit for every origin rather than "peer vs everything
         // else": a background report or a harness nudge is not the user speaking.
         // Taking the user path below would give either `user_prompt` hooks,
-        // memory recall and a human-looking `Steered` row it must not have. The
-        // tool origin has a producer (`drain_background`), so it has its own arm;
-        // the nudge origin still has none — the debug suite trips the moment one
-        // is sent.
+        // memory recall and a human-looking `Steered` row it must not have.
         match &from {
             Origin::Peer(sender, kind) => {
                 let text = PeerMessage {
@@ -2126,19 +2110,15 @@ impl Agent {
                 self.push_user_message(text, MessageOrigin::Peer);
                 return Ok(());
             }
-            Origin::Tool(_) => {
-                // A report is context, not a turn: no hook, no recall, no
-                // `Steered` row — exactly what a direct `MessageOrigin::Tool`
-                // push did before it travelled the seam.
+            // A report is context, not a turn, and a harness note (`/goal
+            // <text>`'s) is the harness speaking: no hook, no recall, no
+            // `Steered` row — exactly what a direct push with that provenance
+            // does.
+            Origin::Tool(_) | Origin::System => {
                 self.push_user_message(msg.sent, from.message_origin());
                 return Ok(());
             }
             Origin::User | Origin::Orchestrator => {}
-            Origin::System => debug_assert!(
-                false,
-                "a harness nudge reached the user delivery path: it would run user_prompt \
-                 hooks and memory recall and be shown as a human turn"
-            ),
         }
         let mut sent = msg.sent;
         // The user's original text, before any hook/recall augmentation — recall
@@ -2835,27 +2815,6 @@ mod tests {
         assert_eq!(retry_delay_label(ms(1_000)), "1s");
         assert_eq!(retry_delay_label(ms(5_312)), "5s");
         assert_eq!(retry_delay_label(ms(60_000)), "60s");
-    }
-
-    /// The turn-end nudge lists only goals that are still pending: a paused
-    /// goal is kept for the popup but must not stand in the way of ending a
-    /// turn, and a legacy cancelled item is not pending either.
-    #[test]
-    fn render_pending_goals_skips_paused_and_cancelled_goals() {
-        let goal = |id: u64, status: &str, content: &str| GoalItem {
-            content: content.to_string(),
-            id,
-            status: status.to_string(),
-        };
-        assert_eq!(
-            render_pending_goals(&[
-                goal(1, "pending", "ship the release"),
-                goal(2, "paused", "later"),
-                goal(3, "cancelled", "done"),
-            ]),
-            "○ ship the release"
-        );
-        assert!(render_pending_goals(&[goal(4, "paused", "later")]).is_empty());
     }
 
     /// The mid-turn reminder is time-based: no timeout and a zero timeout both

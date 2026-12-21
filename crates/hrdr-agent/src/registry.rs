@@ -46,11 +46,15 @@ pub const MAIN_KEY: u64 = 0;
 /// What a same-session relay answers when the sending key names no entry.
 const SENDER_UNREGISTERED: &str = "calling sub-agent is no longer registered";
 
-/// Queue presentation preserves peer provenance without exposing terminal controls.
-pub(crate) fn pending_display(envelope: &Envelope) -> String {
+/// Queue presentation preserves peer provenance without exposing terminal
+/// controls. A harness note (`/goal <text>`'s, [`Origin::System`]) is not
+/// listed: it is not a message anyone typed or sent, so it does not show among
+/// the queued ones (`None`).
+pub(crate) fn pending_display(envelope: &Envelope) -> Option<String> {
     match &envelope.from {
-        Origin::Peer(sender, kind) => sender.presentation(&envelope.body.display, *kind),
-        _ => envelope.body.display.clone(),
+        Origin::Peer(sender, kind) => Some(sender.presentation(&envelope.body.display, *kind)),
+        Origin::System => None,
+        _ => Some(envelope.body.display.clone()),
     }
 }
 
@@ -499,8 +503,8 @@ pub struct AgentEntry {
     /// This agent's TODO list — the live one its todo tools write. Every agent
     /// has its own; a frontend showing this agent shows *its* list.
     pub todos: Arc<Mutex<Vec<hrdr_tools::TodoItem>>>,
-    /// This agent's goal list — the live one its `goal` tool writes.
-    pub goals: Arc<Mutex<Vec<hrdr_tools::GoalItem>>>,
+    /// This agent's goal — the live one its goal tools write.
+    pub goal: Arc<Mutex<Option<hrdr_tools::Goal>>>,
     /// This agent's background task registry — the live one its `shell` tool
     /// writes detached commands into. Every agent owns delivery and retention of
     /// its own rows; exposing the handle here lets frontends observe background
@@ -1116,7 +1120,7 @@ impl AgentRegistry {
                 auto_compact_at: None,
                 sandbox,
                 todos: Default::default(),
-                goals: Default::default(),
+                goal: Default::default(),
                 background_tasks: Default::default(),
                 usage,
                 events: event_log(),
@@ -1234,7 +1238,7 @@ impl AgentRegistry {
             auto_compact_at: None,
             sandbox: record.sandbox,
             todos: Default::default(),
-            goals: Default::default(),
+            goal: Default::default(),
             background_tasks: Default::default(),
             usage,
             events: event_log(),
@@ -1822,7 +1826,11 @@ impl AgentRegistry {
     pub fn pending(&self, key: u64) -> Vec<String> {
         self.with(|v| {
             v.iter().find(|e| e.key == key).map_or_else(Vec::new, |e| {
-                e.mailbox.waiting().iter().map(pending_display).collect()
+                e.mailbox
+                    .waiting()
+                    .iter()
+                    .filter_map(pending_display)
+                    .collect()
             })
         })
     }
@@ -2342,7 +2350,7 @@ impl AgentRegistry {
                 auto_compact_at: None,
                 sandbox,
                 todos: Default::default(),
-                goals: Default::default(),
+                goal: Default::default(),
                 background_tasks: Default::default(),
                 usage: crate::AgentUsage::default(),
                 events: event_log(),
@@ -2780,7 +2788,7 @@ pub(crate) mod tests {
             auto_compact_at: None,
             sandbox: hrdr_tools::SandboxMode::None,
             todos: Default::default(),
-            goals: Default::default(),
+            goal: Default::default(),
             background_tasks: Default::default(),
             usage: crate::AgentUsage::default(),
             events: event_log(),

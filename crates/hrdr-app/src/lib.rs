@@ -117,7 +117,7 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ),
     ("/init", "analyze the project and write an AGENTS.md"),
     ("/grill-me", "interview me on a plan or design ([topic])"),
-    ("/goal", "set a goal (bare lists; pause, resume, clear)"),
+    ("/goal", "set a goal (bare shows; pause, resume, clear)"),
     ("/statusbar", "set status bar (none|truncate|wrap)"),
     ("/background", "list background commands, or one's output"),
     ("/errors", "recent warnings and errors (alias /log)"),

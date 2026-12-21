@@ -68,14 +68,15 @@ pub use proc::{
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronCancelTool, CronCreateTool, CronListTool, arm_crons};
+pub use tools::goal::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
 pub use tools::{
     AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
     CommandRun as ShellCommandRun, DEFAULT_MAX_ASK_OPTIONS, DEFAULT_TOOL_TIMEOUT_SECS, EditTool,
-    FindTool, GoalTool, GrepTool, LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, ReplaceTool,
-    Shell, ShellTool, StartedBackgroundCommand, TodoCreateTool, TodoListTool, TodoUpdateTool,
-    TreeTool, WriteTool, available_shell_tools, redact_secret_diffs, start_background_command,
-    start_user_command, todo_is_blocked, unified_diff, waits_on_running_watch,
-    watch_dependents_note,
+    FindTool, GoalClearTool, GoalPauseTool, GoalResumeTool, GoalSetTool, GoalShowTool, GrepTool,
+    LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, ReplaceTool, Shell, ShellTool,
+    StartedBackgroundCommand, TodoCreateTool, TodoListTool, TodoUpdateTool, TreeTool, WriteTool,
+    available_shell_tools, redact_secret_diffs, start_background_command, start_user_command,
+    todo_is_blocked, unified_diff, waits_on_running_watch, watch_dependents_note,
 };
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
@@ -176,50 +177,6 @@ pub fn normalize_cron_goal_content(content: &str) -> String {
         .to_string()
 }
 
-/// A single goal tracked by `goal` — a longer-horizon objective the model set
-/// for itself and is nudged about when it tries to end a turn without having
-/// resolved it. Distinct from a TODO: a TODO is the current task list
-/// (replace-whole-list, statuses including `in_progress`); a goal is the one
-/// standing intention the harness reminds it of at turn end, mirroring the TODO
-/// nudge.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct GoalItem {
-    pub content: String,
-    /// Stable per-goal reference id, minted by the `goal` tool and shown to the
-    /// model as `#N` so it can pause, resume, or cancel a specific goal. `0` =
-    /// unassigned (legacy items saved before this field existed).
-    #[serde(default)]
-    pub id: u64,
-    /// `pending` | `paused` | `cancelled`. The tool writes `pending` when it
-    /// sets or resumes the goal and removes it on cancel; `paused` is set by
-    /// `goal` (`op: pause`) or the frontend's `/goal pause`, and `cancelled`
-    /// survives only in sessions saved by an older build (pruned on the next
-    /// popup read).
-    #[serde(default = "default_status")]
-    pub status: String,
-}
-
-impl GoalItem {
-    /// Whether this goal drives the goal reminders — turn-end and mid-turn —
-    /// `pending` only. A paused goal is still the current intention but is not
-    /// standing right now.
-    pub fn is_active(&self) -> bool {
-        self.status == "pending"
-    }
-
-    /// A paused goal stays in the list and the popup without counting as
-    /// active or driving the nudge.
-    pub fn is_paused(&self) -> bool {
-        self.status == "paused"
-    }
-
-    /// Whether this goal is still part of the list — everything except a legacy
-    /// `cancelled` tombstone. The popup cleanup keeps the newest of these.
-    pub fn is_live(&self) -> bool {
-        self.status != "cancelled"
-    }
-}
-
 /// A single recurring reminder tracked by the cron tools — a schedule
 /// (5-field cron expression) plus the reminder content delivered to the model
 /// each time it fires. The per-cron scheduler task is spawned by
@@ -287,7 +244,7 @@ pub enum BackgroundKind {
 }
 
 /// A session's id counter: the one source of every id the model or the user
-/// refers to across kinds — todos, goals, crons, background `shell` commands,
+/// refers to across kinds — todos, crons, background `shell` commands,
 /// sub-agent `task#N`, detached tool calls and cron deliveries — so an id names
 /// exactly one thing.
 ///
@@ -679,10 +636,10 @@ pub struct ToolContext {
     pub unix_style_paths: bool,
     /// Shared TODO list, mutated by `todo_create` / `todo_update`, surfaced to the UI.
     pub todos: Arc<Mutex<Vec<TodoItem>>>,
-    /// Shared goal list, mutated by `goal`, read by the goal reminders (a turn
-    /// that would end with pending goals, or keeps running past the nudge
-    /// timeout, gets reminded of them, mirroring the TODO nudge).
-    pub goals: Arc<Mutex<Vec<GoalItem>>>,
+    /// The session's one goal, set by `goal_set`, read by the goal reminders (a
+    /// turn that would end with the goal pending, or keeps running past the
+    /// nudge timeout, gets reminded of it, mirroring the TODO nudge).
+    pub goal: Arc<Mutex<Option<Goal>>>,
     /// Shared recurring-reminder list, mutated by `cron_create` and
     /// `cron_cancel`; the per-cron scheduler task reads it each cycle (to know
     /// the schedule and whether the cron still exists) and delivers each fire
@@ -805,7 +762,7 @@ impl ToolContext {
             cwd: cwd.into(),
             unix_style_paths: true,
             todos: Arc::new(Mutex::new(Vec::new())),
-            goals: Arc::new(Mutex::new(Vec::new())),
+            goal: Arc::new(Mutex::new(None)),
             crons: Arc::new(Mutex::new(Vec::new())),
             cron_armed: Arc::new(Mutex::new(std::collections::HashSet::new())),
             max_output: DEFAULT_MAX_OUTPUT,
@@ -2187,7 +2144,11 @@ impl ToolRegistry {
         r.register(Arc::new(TodoListTool));
         r.register(Arc::new(TodoCreateTool));
         r.register(Arc::new(TodoUpdateTool));
-        r.register(Arc::new(GoalTool));
+        r.register(Arc::new(GoalSetTool));
+        r.register(Arc::new(GoalShowTool));
+        r.register(Arc::new(GoalPauseTool));
+        r.register(Arc::new(GoalResumeTool));
+        r.register(Arc::new(GoalClearTool));
         r.register(Arc::new(CronCreateTool));
         r.register(Arc::new(CronCancelTool));
         r.register(Arc::new(CronListTool));
@@ -2543,7 +2504,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// Read an id argument: a number (`26`), or a string holding one, bare or
 /// prefixed (`"26"`, `"#26"`, `"task#26"`). Every tool argument that names a
-/// session id — a todo, goal, cron, background command or sub-agent — reads it
+/// session id — a todo, cron, background command or sub-agent — reads it
 /// here, so the spelling the model sees in one tool's output works in every
 /// other tool. `None` for anything else, including a sign, a fraction or an
 /// empty string.
@@ -3170,8 +3131,8 @@ mod tests {
     }
 
     /// Every kind mints from the one session counter, so an id argument names
-    /// exactly one thing: a todo, goal, cron and background command started in
-    /// one session never share an id.
+    /// exactly one thing: a todo, cron and background command started in one
+    /// session never share an id.
     #[tokio::test]
     async fn no_two_kinds_share_an_id_within_a_session() {
         let dir = tempfile::tempdir().unwrap();
@@ -3188,10 +3149,6 @@ mod tests {
             )
             .await
             .unwrap();
-        GoalTool
-            .execute(serde_json::json!({"op": "add", "content": "ship it"}), &ctx)
-            .await
-            .unwrap();
         CronCreateTool
             .execute(
                 serde_json::json!({"schedule": "0 9 * * *", "content": "standup"}),
@@ -3202,7 +3159,6 @@ mod tests {
 
         let mut ids = vec![command];
         ids.extend(ctx.todos.lock().unwrap().iter().map(|t| t.id));
-        ids.extend(ctx.goals.lock().unwrap().iter().map(|g| g.id));
         ids.extend(ctx.crons.lock().unwrap().iter().map(|c| c.id));
         let distinct: std::collections::HashSet<u64> = ids.iter().copied().collect();
         assert_eq!(

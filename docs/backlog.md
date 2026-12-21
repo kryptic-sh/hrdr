@@ -212,9 +212,9 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source):
-- **Minor:** the goal was re-`add`ed 17 times just to bump a "slice N/10"
-  counter in its text (about 900 characters each) — a goal edit op or a cadence
-  counter would avoid it.
+- **Minor:** the goal was re-`set` 17 times just to bump a "slice N/10" counter
+  in its text (about 900 characters each) — a goal edit op or a cadence counter
+  would avoid it.
 - **Headless `hrdr run` drops background command reports (2026-12-20).** It
   exits with background `shell` commands still running, and their reports are
   lost: `wait_for_main_work` (`apps/hrdr/src/headless_messaging.rs`) waits only
@@ -274,9 +274,8 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   layout scanned by the retention and sub-agent sweeps (`sweep_sessions`,
   `session.rs`); the bespoke "old split provider/model keys" error
   (`legacy_error`, `agents_dir.rs`); the `session_message` `agent` argument
-  ("Legacy cross-session selector", `session_tools.rs`); legacy `cancelled`
-  goals (`goal.rs`); the raw-name fallback in `auth_store`. Fix: one deletion
-  slice per item, with its migration tests.
+  ("Legacy cross-session selector", `session_tools.rs`); the raw-name fallback
+  in `auth_store`. Fix: one deletion slice per item, with its migration tests.
 - **`AgentEntry` still splits the model identity.** `AgentEntry.model: String`
   plus `provider: Option<String>` (`registry.rs`); production always fills
   `provider`, only tests pass `None`, and the TUI rebuilds the pair with
@@ -316,8 +315,8 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   unhandled as busy.
 - **`CommandHost::send_prompt`'s `show_as_user` branch is dead.** Every
   production call passes `false` (`/init` and `/grill-me` in
-  `commands/dispatch.rs`, and the `send_goal_prompt` default); only the TUI's
-  impl and test hosts handle `true`. Delete the flag, or give it a caller.
+  `commands/dispatch.rs`); only the TUI's impl and test hosts handle `true`.
+  Delete the flag, or give it a caller.
 - **Provider-named replay fields in session JSON.** `persisted_messages` writes
   `anthropic_thinking_blocks` and `responses_reasoning_items`; fold into one
   tagged `provider_replay` enum, one variant per dialect (so cross-provider
@@ -773,8 +772,9 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     commands alike (`/compact <instructions>` back as typed), in submission
     order, one item per line, instead of dropping commands
     (`App::cancel_model_turn`, `Mailbox::drain_all`, the hub's Cancel and
-    `/clear`). The goal split's held reword turn is not user input — its `/goal`
-    already set the goal — so it is dropped, as that slice does.
+    `/clear`). The goal split's note to the agent ("The user set the goal") is
+    not user input — its `/goal` already set the goal — so it is dropped, as
+    that slice does.
   - **A draft is split by line on submit.** Each line starting with `/` (a slash
     command) or `!` (a shell escape, `:!` too) is one queued item, and each run
     of consecutive other lines is one message, however many lines it spans;
@@ -870,12 +870,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   prompt plus tool schemas, so every prompt or tool addition breaks it; three
   slices raised it on 2026-12-21 alone. Derive the window from the measured
   fixed cost instead of a literal.
-
-- **Split `goal` into `prefix_subcommand` tools.** The owner decided on
-  2026-12-21 that a tool whose subcommands are verbs is one tool per verb
-  ([tools.md](tools.md#tool-interface-shape)). `goal` still takes an `op` enum.
-  It splits into one tool per verb with its own exact schema, no alias for the
-  old name, and a Breaking changelog entry.
 
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
   visibility slice to land** (both touch `delegation.rs` / `usage_report.rs`):

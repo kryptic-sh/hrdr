@@ -84,7 +84,7 @@ record/replay test transport — each one more adapter.
 
 Seam review (2026-12-20) confirmed the TUI paths to move: `CommandHost::agent()`
 returning `Arc<Mutex<Agent>>`; parallel input calls (`send_prompt`,
-`send_goal_prompt`, `start_compaction`, `queue_compaction`); `TurnMsg` carrying
+`send_goal_note`, `start_compaction`, `queue_compaction`); `TurnMsg` carrying
 both agent events and hub commands; session saving in the TUI
 (`persist_mid_turn` on `History`, `autosave`); and the hub's route through the
 TUI (`TuiHost { from_hub, hub_error }`, `CommandHost::is_hub_origin` early

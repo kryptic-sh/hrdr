@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use crate::Entry;
 use crate::{DEFAULT_MODEL_REF, Message, ModelRef, ModelSpec, cwd_slug};
 use anyhow::{Context, Result};
-use hrdr_tools::{CronItem, GoalItem, TodoItem};
+use hrdr_tools::{CronItem, Goal, TodoItem};
 use serde::{Deserialize, Serialize};
 
 /// How long (in seconds) a reservation lock must exist before it may be
@@ -340,11 +340,10 @@ pub struct SessionState {
     /// TODO items from the todo tools (the shared list is their runtime owner).
     #[serde(default)]
     pub todos: Vec<TodoItem>,
-    /// Goals from the `goal` tool (the shared list is its runtime owner) —
+    /// The goal from the goal tools (the shared slot is its runtime owner) —
     /// restored on resume so the turn-end nudge and the mid-turn reminder keep
-    /// their standing intentions.
-    #[serde(default)]
-    pub goals: Vec<GoalItem>,
+    /// the standing intention.
+    pub goal: Option<Goal>,
     /// Recurring reminders from `cron_create` (the shared list is its runtime
     /// owner) — restored on resume so each cron's scheduler can be re-armed.
     #[serde(default)]
@@ -441,7 +440,7 @@ impl Default for SessionState {
             cwd: String::new(),
             messages: Vec::new(),
             todos: Vec::new(),
-            goals: Vec::new(),
+            goal: None,
             crons: Vec::new(),
             transcript: Vec::new(),
             usage: SessionUsage::default(),
@@ -502,8 +501,7 @@ impl<'de> Deserialize<'de> for SessionState {
             messages: Vec<Message>,
             #[serde(default)]
             todos: Vec<TodoItem>,
-            #[serde(default)]
-            goals: Vec<GoalItem>,
+            goal: Option<Goal>,
             #[serde(default)]
             crons: Vec<CronItem>,
             #[serde(default)]
@@ -584,7 +582,7 @@ impl<'de> Deserialize<'de> for SessionState {
             cwd: raw.cwd,
             messages: raw.messages,
             todos: raw.todos,
-            goals: raw.goals,
+            goal: raw.goal,
             crons: raw.crons,
             transcript: raw.transcript,
             usage: raw.usage,
@@ -672,17 +670,15 @@ mod persisted_messages {
 
 impl SessionState {
     /// The highest id this file carries, of every kind: the saved counter
-    /// ([`Self::last_id`]), todos, goals, crons, sub-agent runs and the
+    /// ([`Self::last_id`]), todos, crons, sub-agent runs and the
     /// background tasks that were running. A resume seeds the session's id
     /// counter above it so no new id names something already on record.
     pub fn highest_persisted_id(&self) -> u64 {
         let todos = self.todos.iter().map(|t| t.id);
-        let goals = self.goals.iter().map(|g| g.id);
         let crons = self.crons.iter().map(|c| c.id);
         let runs = self.subagent_runs.iter().map(|r| r.spawn_bg_id);
         let tasks = self.active_background_tasks.iter().map(|t| t.id);
         todos
-            .chain(goals)
             .chain(crons)
             .chain(runs)
             .chain(tasks)
@@ -696,7 +692,7 @@ impl SessionState {
         &mut self,
         messages: Vec<Message>,
         todos: Vec<TodoItem>,
-        goals: Vec<GoalItem>,
+        goal: Option<Goal>,
         crons: Vec<CronItem>,
         cwd: String,
         naming: SessionNaming,
@@ -704,7 +700,7 @@ impl SessionState {
     ) {
         self.messages = messages;
         self.todos = todos;
-        self.goals = goals;
+        self.goal = goal;
         self.crons = crons;
         self.cwd = cwd;
         self.acp_session = acp_session;
@@ -3546,7 +3542,7 @@ mod tests {
         st.sync_from(
             vec![Message::user("first line")],
             vec![],
-            vec![],
+            None,
             vec![],
             "/tmp/p".into(),
             SessionNaming::Cwd,
@@ -3573,7 +3569,7 @@ mod tests {
         st.sync_from(
             vec![Message::user("first line")],
             vec![],
-            vec![],
+            None,
             vec![],
             "/tmp/p".into(),
             SessionNaming::Msg,
@@ -3589,7 +3585,7 @@ mod tests {
         st.sync_from(
             vec![Message::user("other")],
             vec![],
-            vec![],
+            None,
             vec![],
             "/tmp/p".into(),
             SessionNaming::Msg,
@@ -3602,7 +3598,7 @@ mod tests {
         st.sync_from(
             vec![],
             vec![],
-            vec![],
+            None,
             vec![],
             "/tmp/my-proj".into(),
             SessionNaming::Msg,
@@ -3615,7 +3611,7 @@ mod tests {
         st.sync_from(
             vec![Message::user("first line")],
             vec![],
-            vec![],
+            None,
             vec![],
             "/".into(),
             SessionNaming::Cwd,
@@ -3626,7 +3622,7 @@ mod tests {
         st.sync_from(
             vec![],
             vec![],
-            vec![],
+            None,
             vec![],
             "/".into(),
             SessionNaming::Msg,
@@ -6259,7 +6255,7 @@ mod tests {
                     "created",
                     "crons",
                     "cwd",
-                    "goals",
+                    "goal",
                     "messages",
                     "model",
                     "name",
@@ -6639,11 +6635,10 @@ mod roundtrip_audit {
                 evidence: None,
                 waits_on: None,
             }],
-            goals: vec![hrdr_tools::GoalItem {
+            goal: Some(hrdr_tools::Goal {
                 content: "a goal".into(),
-                id: 1,
-                status: "pending".into(),
-            }],
+                status: hrdr_tools::GoalStatus::Paused,
+            }),
             crons: vec![hrdr_tools::CronItem {
                 id: 1,
                 schedule: "*/30 * * * *".into(),
@@ -6746,9 +6741,10 @@ mod roundtrip_audit {
         assert_eq!(back.acp_session, state.acp_session);
         assert_eq!(back.todos.len(), 1);
         assert_eq!(back.todos[0].content, "task");
-        assert_eq!(back.goals.len(), 1);
-        assert_eq!(back.goals[0].content, "a goal");
-        assert_eq!(back.goals[0].status, "pending");
+        assert_eq!(
+            back.goal, state.goal,
+            "the one goal round-trips, status and all"
+        );
         assert_eq!(back.crons.len(), 1);
         assert_eq!(back.crons[0].schedule, "*/30 * * * *");
         assert_eq!(back.crons[0].content, "check the CI");
@@ -6760,6 +6756,17 @@ mod roundtrip_audit {
             back.transcript.is_empty(),
             "transcript is not embedded in the .json"
         );
+    }
+
+    /// A file written before a session held one goal carries a `goals` list.
+    /// It is not read: the file still loads, with no goal set.
+    #[test]
+    fn a_file_with_the_old_goals_list_loads_with_no_goal() {
+        let json = r#"{"version":2,"created":0,"updated":0,"name":"old",
+            "goals":[{"content":"ship","id":4,"status":"cancelled"}]}"#;
+        let back = serde_json::from_str::<Session>(json).unwrap().state;
+        assert_eq!(back.name, "old", "the rest of the file is read");
+        assert_eq!(back.goal, None);
     }
 
     /// A resume seeds the session's id counter from this, so it must see the
@@ -6776,11 +6783,6 @@ mod roundtrip_audit {
         let base = || SessionState {
             last_id: 2,
             todos: vec![todo(3)],
-            goals: vec![hrdr_tools::GoalItem {
-                content: "g".into(),
-                id: 4,
-                status: "pending".into(),
-            }],
             crons: vec![hrdr_tools::CronItem {
                 id: 5,
                 schedule: "*/30 * * * *".into(),
@@ -6806,9 +6808,6 @@ mod roundtrip_audit {
         let mut s = base();
         s.todos.push(todo(91));
         assert_eq!(s.highest_persisted_id(), 91, "a todo's id");
-        let mut s = base();
-        s.goals[0].id = 92;
-        assert_eq!(s.highest_persisted_id(), 92, "a goal's id");
         let mut s = base();
         s.crons[0].id = 93;
         assert_eq!(s.highest_persisted_id(), 93, "a cron's id");

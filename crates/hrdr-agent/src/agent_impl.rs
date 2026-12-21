@@ -675,7 +675,6 @@ impl Agent {
             todo_ttl: config.todo_ttl,
             lsp_mode: config.lsp,
             lsp_idle_secs: config.lsp_idle_secs,
-            suppress_goal_nudge_once: false,
             compaction_tail_turns: config.compaction_tail_turns,
             preserve_recent_tokens: config.preserve_recent_tokens,
             project_instructions,
@@ -851,7 +850,6 @@ impl Agent {
         // whatever made the summarizer fail belonged to the old history (or was
         // transient), not to this agent for the rest of the session.
         self.self_compact_failed_at = None;
-        self.suppress_goal_nudge_once = false;
         // A cleared conversation is a NEW conversation: it must not keep the
         // previous one's gateway session id (OpenCode / Command Code), or the
         // gateway would group two unrelated conversations together.
@@ -1096,11 +1094,11 @@ impl Agent {
         // showing this agent (or aggregating session-wide background commands)
         // reads *its* live state rather than only the main agent's.
         let todos = Arc::clone(&self.ctx.todos);
-        let goals = Arc::clone(&self.ctx.goals);
+        let goal = Arc::clone(&self.ctx.goal);
         let background_tasks = Arc::clone(&self.ctx.background_tasks);
         live.update(key, |e| {
             e.todos = todos;
-            e.goals = goals;
+            e.goal = goal;
             e.background_tasks = background_tasks;
         });
         self.live_home = Some((live, key));
@@ -1434,14 +1432,6 @@ impl Agent {
         Arc::make_mut(&mut self.messages).push(ChatMessage::user(text));
     }
 
-    /// Append a hidden setup note and let exactly its next run finish without the
-    /// pending-goal backstop. Used by `/goal`: the turn's purpose is to record a
-    /// standing goal, so nudging it to resolve that goal would be backwards.
-    pub fn push_user_note_without_goal_nudge(&mut self, text: impl Into<String>) {
-        self.push_user_note(text);
-        self.suppress_goal_nudge_once = true;
-    }
-
     /// Status of the post-edit LSP layer for `/doctor`: the mode, the per-edit
     /// wait, the `auto` idle window, and one row per configured server, or `None`
     /// when diagnostics are off.
@@ -1620,23 +1610,21 @@ impl Agent {
         self.ctx.todos.clone()
     }
 
-    /// Shared goal list, mutated by the `goal` tool, read by the goal
+    /// The session's one goal, set by the goal tools, read by the goal
     /// reminders.
-    pub fn goals(&self) -> Arc<Mutex<Vec<GoalItem>>> {
-        self.ctx.goals.clone()
+    pub fn goal(&self) -> Arc<Mutex<Option<Goal>>> {
+        self.ctx.goal.clone()
     }
 
-    /// The goals currently driving the goal reminders — the `pending` ones,
-    /// cloned out of the shared list.
-    pub(crate) fn active_goals(&self) -> Vec<GoalItem> {
+    /// The goal when it drives the goal reminders — `pending`, not paused —
+    /// cloned out of the shared slot.
+    pub(crate) fn active_goal(&self) -> Option<Goal> {
         self.ctx
-            .goals
+            .goal
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|g| g.is_active())
-            .cloned()
-            .collect()
+            .clone()
+            .filter(Goal::is_active)
     }
 
     /// Shared recurring-reminder list, mutated by `cron_create` and
