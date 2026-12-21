@@ -825,12 +825,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   the same report for that sub-agent. No aliases; the CHANGELOG's Breaking entry
   names each rename, since custom agent profiles listing an old name fail
   closed. `models` stays one tool (its `mode` values are filters, not verbs).
-  After those, `session_message` splits by destination: `message_agent {id}` (an
-  agent in this session — a sub-agent passes `main` or a sibling's id),
-  `message_session {session_id | cwd}` (another local session) and
-  `message_peer {peer, session_id?}` (a paired machine), each also taking
-  `message` and `attachments`; `session_list` stays. The split matches the
-  two-router shape, which bears on the plan 26 router question.
+  After those, `session_message` splits by destination into `agent_message {id}`
+  (an agent in this session — a sub-agent passes `main` or a sibling's id),
+  `session_message {session_id | cwd}` (another local session; same name,
+  narrowed fields) and `peer_message {peer, session_id?}` (a paired machine),
+  each also taking `message` and `attachments`. `session_list` stays; a
+  `peer_list` of its own is undecided. The split matches the two-router shape,
+  which bears on the plan 26 router question.
 
 - **Dependency majors waiting for their own change:** `windows-sys` 0.61 →
   0.101. Our own crates (`apps/hrdr`, `hrdr-tools`, `hrdr-tui`) pin 0.61 and
