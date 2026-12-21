@@ -1229,23 +1229,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   (`read_to_string` rejects non-UTF-8 today) and a ring buffer for `-C`; worth
   it only if large-but-under-cap files show up in profiles.
 
-## Headless coder runs: issues to discuss
-
-Issues hrdr hit while running headless (`hrdr run --json`) as the coder on its
-own backlog (owner, 2026-12-21: log each, discuss later). The read-guard
-refusals of the first run are under Owed right now.
-
-- **The progress-lines prompt rule does not take on deepseek-v4.1-flash.** With
-  the rule live (`e46f7a5`, `templates/base.md` Voice; the installed binary was
-  checked for the wording), three headless runs on `go://deepseek-v4.1-flash`
-  (2026-12-21, 16 tool calls) wrote no visible text before any tool call; the
-  narration stayed in reasoning. Runs whose user brief asked for progress lines
-  did write them, so the model can. Options: (a) move the rule out of Voice into
-  Workflow with an example exchange, and test other models; (b) a frontend
-  fallback that shows the first line of the reasoning before a tool call when no
-  text came; (c) per-model prompt tuning. Untested on Claude, GPT and GLM
-  models.
-
 ## Behaviour decisions waiting on the owner
 
 - **Servers that reuse tool-call ids across turns.** A server that numbers its

@@ -62,6 +62,14 @@ Decisions and observations about the system prompt hrdr assembles for the model.
   stops selecting. Neither is a defect; both are what is left of "the always-on
   prompt is too long".
 
+- **Progress lines are a request, not a guarantee.** The Voice rule asking for
+  one visible line before each batch of tool calls (2026-12-21) did not take on
+  `go://deepseek-v4.1-flash`: three headless runs, 16 tool calls, no visible
+  text before any call; the narration stayed in reasoning. The same model writes
+  them when the user's own message asks. The owner kept the rule as is
+  (2026-12-21): a model that works quietly is acceptable, and the rule costs
+  nothing on models that follow it. Untested on Claude, GPT and GLM models.
+
 ## Declined
 
 - **Capping `AGENTS.md` by token count rather than bytes — declined
