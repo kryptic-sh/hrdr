@@ -194,15 +194,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source):
-- **The parent cannot see what a running sub-agent is doing.** A coder ran
-  `gatr job` in the foreground behind another session's perf lock until its 1200
-  s timeout; the main agent could only guess from file mtimes and the owner had
-  to explain it. `task_output`/`task_list` were removed (605ce63);
-  `running_tasks_hint` and the steer reply carry labels and ids only. Fix: add
-  the current tool, its elapsed time and last output line to
-  `running_tasks_hint` and the steer reply (or a read-only `agent_status`), and
-  tell the prompt that a `gatr job` that may wait on a lock runs with
-  `background: true`.
 - **A foreground `shell` command is credited with a background command's write**
   (2026-12-21). The foreground path in `ShellTool` snapshots `tracked_sigs()`
   before and after its own run, so a file a concurrent background command wrote
@@ -382,18 +373,16 @@ small.
    storage slices.
 7. [Plan 30](plan/30-ttyr-migration.md) — terminal migration from crossterm to
    `ttyr 0.3`; the Windows cursor flicker is re-checked on it.
-8. Sub-agent visibility for the parent: current tool, elapsed time and last
-   output in `running_tasks_hint` and the steer reply.
-9. Delete the back-compat paths that break "no migration before 1.0" (one slice
+8. Delete the back-compat paths that break "no migration before 1.0" (one slice
    per path; entry under "Seam review findings").
-10. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
-    calls mapped to canonical tool categories at the ACP boundary.
+9. `AgentEntry.model: ModelRef` and one model string on the hub wire; ACP tool
+   calls mapped to canonical tool categories at the ACP boundary.
 
 Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
 of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
 
-11. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
+10. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
     `kryptic-sh/infr` `AGENTS.md` "How the docs are organized"). The rules are
     in hrdr's `AGENTS.md` and `docs/README.md`; left: deleting plans 04 and 05,
     which are shipped and still on disk (leftovers to the backlog, what they

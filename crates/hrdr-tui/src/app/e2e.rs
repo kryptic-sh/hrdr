@@ -15543,10 +15543,10 @@ async fn switched_identity_reaches_autosave_after_agent_unlock() {
     h.app.state_mut().messages = outgoing_messages;
     let pre_switch = h.app.state().messages.clone();
     // The window must leave room below its compaction trigger for the fixed
-    // prompt and tool schemas; a 40k window is now smaller than that fixed cost,
-    // so no summary could bring the context under the trigger.
+    // prompt and tool schemas; a 48k window is now too small for that fixed
+    // cost, so no summary could bring the context under the trigger.
     h.app
-        .apply_model_choice_for_test("deepseek", "test-model", Some(48_000));
+        .apply_model_choice_for_test("deepseek", "test-model", Some(64_000));
 
     loop {
         let msg = h.rx.recv().await.expect("switch task posts completion");

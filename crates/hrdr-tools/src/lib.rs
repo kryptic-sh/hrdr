@@ -409,6 +409,10 @@ pub struct BackgroundTask {
     /// drops its running subprocess future and kills the process tree
     /// immediately.
     pub cancel_notify: Option<Arc<tokio::sync::Notify>>,
+    /// When it started running, for kinds that say how long they have run: a
+    /// detached [`BackgroundKind::Command`] and a [`BackgroundKind::Tool`] call
+    /// moved out of its turn. `None` for every other kind.
+    pub started_at: Option<std::time::Instant>,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the

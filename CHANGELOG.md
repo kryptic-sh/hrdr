@@ -129,6 +129,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The parent agent is told what a sub-agent is doing.** A `session_message` to
+  `task#<id>` now answers with the sub-agent's tool call in flight and each
+  background command it is running, with how long each has run and the last line
+  it printed (for example: background #12 "shell: cargo build" for 4m 2s, last
+  output: "Blocking waiting for file lock"), and the list of tasks that
+  `session_message`, `agent_cancel`, `agent_release` and `agent_peer_access`
+  append when given a wrong id carries the same for each. The line is the last
+  non-blank output line with escape sequences and control characters removed,
+  cut to a fixed width; nothing is added when the sub-agent runs neither.
+  Before, a parent could only guess from file times whether a sub-agent was
+  working or stuck (`crates/hrdr-agent`). `hrdr_tools::BackgroundTask` gains
+  `started_at`, set for background commands and parked calls
+  (`crates/hrdr-tools`).
+
 - **An `agent_usage` tool: the agent reads the `/usage` page's provider cards.**
   The main agent and hrdr sub-agents can call it (it takes no arguments and is
   read-only, so read-only profiles keep it; jail's fixed tool set and a profile
@@ -219,6 +233,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the ACP session open. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Changed
+
+- **The system prompt says that a command which may wait on a lock runs in the
+  background.** A command that may first wait on something else (a lock another
+  process holds, a shared build queue, a job scheduler) is to run with
+  `background: true` even when the next step needs its result: in the foreground
+  the wait can spend the whole `timeout_secs`, the command is killed at the end
+  of it, and the turn is blocked meanwhile (`templates/shell.md`). The
+  delegation guidance says where a sub-agent's current activity is reported
+  (`templates/delegate.md`).
 
 - **The system prompt explains the user-message timestamp and tightens the
   bookkeeping rules.** Every agent is told that the

@@ -87,7 +87,13 @@ Shell:
   the command finishes (cancel with `agent_cancel <id>`). Tag background
   commands with `type: "watch"` when waiting on an external event or
   `type: "verify"` for a CI gate check; a TODO item can name the returned id in
-  `waits_on`.
+  `waits_on`. A command that may first wait on something else — a lock another
+  process holds, a shared build queue, a job scheduler — runs with
+  `background: true` even when your next step needs its result. In the
+  foreground the wait can spend the whole `timeout_secs`, the command is killed
+  at the end of it with its work lost, and your turn is blocked all the while;
+  in the background your turn is free, and you are woken with its result. Give
+  it a `timeout_secs` that covers the wait either way.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a

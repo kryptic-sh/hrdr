@@ -663,6 +663,7 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
             tool_id: tool_id.clone(),
             label,
             cancel_notify: Some(Arc::clone(&cancel)),
+            started_at: Some(std::time::Instant::now()),
             ..Default::default()
         });
     }
@@ -821,6 +822,7 @@ fn wait_out_tool_call(
             kind: hrdr_tools::BackgroundKind::Tool,
             tool_id: tool_id.clone(),
             label,
+            started_at: Some(std::time::Instant::now()),
             ..Default::default()
         });
     }

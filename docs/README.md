@@ -26,8 +26,8 @@ below when it is added; `plan/` holds one file per phase, listed in
 
 ## Reference
 
-- [agents.md](agents.md): sub-agent behaviour that looks like a bug and is
-  deliberate.
+- [agents.md](agents.md): what a parent is told about a running sub-agent, and
+  sub-agent behaviour that looks like a bug and is deliberate.
 - [architecture.md](architecture.md): crate ownership, the terminal-only
   frontend, threading, the transcript model, no migration before 1.0, and the
   refactors and dedups already declined.

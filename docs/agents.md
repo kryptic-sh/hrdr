@@ -1,7 +1,63 @@
 # Agents
 
 Sub-agent behaviour that looks like a bug and is deliberate, such as a steer and
-a cancel in one tool batch.
+a cancel in one tool batch, and what a parent is told about a sub-agent it
+cannot see.
+
+## What the parent sees of a running sub-agent
+
+The user watches each sub-agent in its own pane; the parent agent has no pane
+and no `task_output`/`task_list` tool. It learns what a sub-agent is doing in
+two places, both in `crates/hrdr-agent/src/delegation.rs`:
+
+- **The reply to a steer.** `session_message` to `task#<id>` answers
+  `Queued instruction for background task #N.`, followed by what `tool_activity`
+  reports when there is anything: the tool call in flight, then each background
+  command the sub-agent is running, each with how long it has run (written by
+  `format_duration`) and its last output line. A run with neither gets the bare
+  acknowledgement.
+- **The id list an error appends.** `running_tasks_hint` lists the running and
+  still-steerable ids whenever `session_message`, `agent_cancel`,
+  `agent_release` or `agent_peer_access` is given an id that will not work; each
+  row carries the same activity. A settled, still-steerable run shows its
+  background commands too: it can settle with one still running, and that
+  command is what the parent needs to see.
+
+**The call in flight** comes from the open-calls index the agent's event log
+already keeps (`Events::open_tools`): each `OpenTool` holds the call's name, the
+instant its `ToolStart` was recorded and a tail of its streamed output bounded
+by `OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES`. A `ToolEnd`, a detach (a parked call) or a
+new turn removes it, so a finished call is never reported as running. When a
+round runs several calls at once, the newest is named and the others are
+counted. It is read only while the run is in flight.
+
+**Background work** comes from the sub-agent's own background rows
+(`AgentEntry::background_tasks`), read by `background_activity`: every
+`BackgroundKind::Command` (a `shell` call with `background: true`) and
+`BackgroundKind::Tool` (a call an interrupt parked) that is neither done nor
+cancelled, shown with its id, its label, its age from
+`BackgroundTask::started_at` and the last line of its log. A parked call has no
+log — its output is not kept once it leaves the turn — so it shows no last line.
+The rows are snapshotted outside `AgentRegistry::with`, because the lock order
+is `background_tasks` before the registry. This is what covers a command that
+waits on a lock: the prompt sends such a command to the background, where it is
+no longer a call in flight.
+
+**The last line** is the last non-blank line of the output's tail, cleaned by
+`hrdr_tools::ansi::clean` (escapes, carriage-return redraws), with other control
+characters turned into spaces, cut to `LAST_OUTPUT_LINE_MAX_CHARS`, and shown
+escaped in double quotes (Rust's `{:?}`), so a quote or backslash it contains
+reads as `\"` or `\\`. A background row's label is quoted the same way. All of
+it is output the sub-agent's own transcript and background rows already hold in
+full, so the parent is shown nothing they do not.
+
+A running sub-agent with no call in flight and nothing in the background (the
+model is generating) gets no activity text.
+
+Considered and not chosen: a read-only `agent_status` tool. The two existing
+answers already reach the parent exactly when it asks about a sub-agent, and a
+tool would put another schema entry in front of the model every turn for a
+question it rarely needs to ask.
 
 ## Steer-then-cancel in one tool batch
 

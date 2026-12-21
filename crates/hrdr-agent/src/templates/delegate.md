@@ -89,10 +89,14 @@ Delegating with `agent`:
   id comes from the `agent` call that started the run. You do NOT need anything
   to collect results — a finished task's report is delivered to you
   automatically.
-- There is no way to watch a running task, and you do not need one. The USER
-  sees each sub-agent live in its own pane; you get the result when it lands. If
-  you have lost an id, `session_message`/`agent_cancel`/`agent_release` list
-  what is running when you pass a wrong one — but do not fish for that
+- There is no way to stream a running task's output, and you do not need one.
+  The USER sees each sub-agent live in its own pane; you get the result when it
+  lands. When you `session_message` a running task, the reply says what it is
+  doing right now: the tool call in flight and each background command it is
+  running, how long each has run and the last line it printed — enough to tell a
+  task that is working from one stuck waiting. If you have lost an id,
+  `session_message`/`agent_cancel`/`agent_release` list what is running, and
+  what each is doing, when you pass a wrong one — but do not fish for that
   deliberately.
 - REVIEW THE WORK, NOT THE RUN. When a task finishes, its report says what it
   claims and `git diff` says what it did; the difference between those two is

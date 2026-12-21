@@ -2599,6 +2599,18 @@ mod tests {
             ),
             "background watch shell is named, or the model re-invents the sleep loop: {p}"
         );
+        // A command that may queue behind a lock is a wait too, just one that
+        // does not look like it: in the foreground it can spend the whole
+        // timeout, be killed at the end of it and block the turn meanwhile.
+        assert!(
+            says(&p, "A command that may first wait on something else")
+                && says(
+                    &p,
+                    "runs with `background: true` even when your next step needs its result"
+                )
+                && says(&p, "the command is killed at the end of it"),
+            "a command that may block on a lock runs in the background, and why: {p}"
+        );
         // `watch` is no longer registered as a separate tool — `shell` handles it.
         assert!(
             !tools.defs().iter().any(|d| d.function.name == "watch"),
@@ -3721,6 +3733,9 @@ mod tests {
         let p = render_flags(true, true, false, Some(hrdr_tools::Shell::Bash), false);
         // Explain the ownership split to the user as soon as delegation starts.
         assert!(says(&p, "Tell the user what you delegated"), "{p}");
+        // A parent cannot see a sub-agent's pane, so it is told where what a
+        // running one is doing is reported — rather than guessing from mtimes.
+        assert!(says(&p, "the reply says what it is doing right now"), "{p}");
         assert!(
             says(&p, "kept and why it is better handled directly"),
             "{p}"

@@ -1003,6 +1003,7 @@ pub fn start_background_command(
             cancelled: false,
             finished_at: None,
             cancel_notify: Some(std::sync::Arc::clone(&cancel)),
+            started_at: Some(std::time::Instant::now()),
         });
     }
     // Detached context: replace the caller's stream sink with a private bounded

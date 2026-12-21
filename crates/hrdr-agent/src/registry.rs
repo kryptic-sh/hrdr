@@ -69,8 +69,7 @@ pub struct Events {
     /// Absolute index of `events[0]` — cursors are absolute, so compaction is
     /// invisible to a reader.
     base: usize,
-    /// The tool calls started here and not yet ended, `(id, name)`, in start
-    /// order.
+    /// The tool calls started here and not yet ended, in start order.
     ///
     /// Kept beside the log rather than derived from it, because the log is not a
     /// durable record: a frontend that keeps up compacts each event away as it
@@ -78,7 +77,7 @@ pub struct Events {
     /// `ToolStart` whose entry is still spinning has usually already been
     /// dropped. This index survives that, which is what lets a crashed turn
     /// close the calls it left open (see [`AgentRegistry::open_tool_ends`]).
-    open_tools: Vec<(String, String)>,
+    open_tools: Vec<OpenTool>,
     /// `ToolEnd`s of calls an interrupted turn moved out of itself, held back
     /// because a later call with the same id is in flight (a server that numbers
     /// its calls per response reuses `call_0`). The transcript closes the
@@ -89,13 +88,97 @@ pub struct Events {
     held_parked_ends: Vec<crate::AgentEvent>,
 }
 
+/// How much of a running call's streamed output [`OpenTool`] keeps: enough to
+/// hold its last line, never the whole stream. A line longer than this is kept
+/// from its end.
+const OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES: usize = 4 * 1024;
+
+/// One tool call in flight on an agent: what it is, since when, and the tail of
+/// what it has printed so far — what a parent is told about a sub-agent it
+/// cannot see ([`OpenTool::last_output_line`]).
+#[derive(Debug, Clone)]
+pub struct OpenTool {
+    pub id: String,
+    pub name: String,
+    /// When its `ToolStart` was recorded.
+    pub started: std::time::Instant,
+    /// The end of its streamed output, at most
+    /// [`OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES`], cut on a char boundary.
+    output_tail: String,
+}
+
+impl OpenTool {
+    fn new(id: &str, name: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            name: name.to_string(),
+            started: std::time::Instant::now(),
+            output_tail: String::new(),
+        }
+    }
+
+    fn push_output(&mut self, chunk: &str) {
+        // Only a chunk's own tail can survive, so copy no more than that.
+        let chunk = output_tail(chunk);
+        let excess =
+            (self.output_tail.len() + chunk.len()).saturating_sub(OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES);
+        if excess > 0 {
+            let cut = self.output_tail.ceil_char_boundary(excess);
+            self.output_tail.drain(..cut);
+        }
+        self.output_tail.push_str(chunk);
+    }
+
+    /// The last line of output this call has printed that is not blank
+    /// ([`last_output_line`]). `None` until it has printed something.
+    pub fn last_output_line(&self, max_chars: usize) -> Option<String> {
+        last_output_line(&self.output_tail, max_chars)
+    }
+}
+
+/// The last [`OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES`] of `output`, cut on a char
+/// boundary.
+fn output_tail(output: &str) -> &str {
+    let start =
+        output.ceil_char_boundary(output.len().saturating_sub(OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES));
+    &output[start..]
+}
+
+/// The last line of `output` that is not blank, as one line of plain text:
+/// read from the end of the output only ([`output_tail`]), escape sequences
+/// dropped and what a carriage return overwrote reduced to what a terminal
+/// would show ([`hrdr_tools::ansi::clean`]), every other control character
+/// turned into a space, and cut to `max_chars`. `None` when nothing but blank
+/// lines was printed.
+pub(crate) fn last_output_line(output: &str, max_chars: usize) -> Option<String> {
+    let cleaned = hrdr_tools::ansi::clean(output_tail(output));
+    let line = cleaned.lines().rev().find(|l| !l.trim().is_empty())?;
+    Some(hrdr_tools::truncate_inline(
+        one_plain_line(line).trim(),
+        max_chars,
+    ))
+}
+
+/// `text` with every control character turned into a space, so it cannot
+/// break the line it is quoted on.
+pub(crate) fn one_plain_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 impl Events {
     pub fn push(&mut self, ev: crate::AgentEvent) {
         match &ev {
             crate::AgentEvent::ToolStart { id, name, .. } => {
-                self.open_tools.push((id.clone(), name.clone()));
+                self.open_tools.push(OpenTool::new(id, name));
             }
-            crate::AgentEvent::ToolEnd { id, .. } => self.open_tools.retain(|(i, _)| i != id),
+            crate::AgentEvent::ToolOutput { id, chunk } => {
+                if let Some(open) = self.open_tools.iter_mut().rev().find(|t| &t.id == id) {
+                    open.push_output(chunk);
+                }
+            }
+            crate::AgentEvent::ToolEnd { id, .. } => self.open_tools.retain(|t| &t.id != id),
             _ => {}
         }
         self.events.push_back(ev);
@@ -105,7 +188,7 @@ impl Events {
     /// The tool calls still running, in start order. A round can put several in
     /// flight at once — a batch of read-only calls runs concurrently — so this
     /// is a list, not a single call.
-    pub fn open_tools(&self) -> &[(String, String)] {
+    pub fn open_tools(&self) -> &[OpenTool] {
         &self.open_tools
     }
 
@@ -147,7 +230,7 @@ impl Events {
     /// no longer this agent's call in flight, and a later call reusing the id
     /// is told apart from it.
     pub(crate) fn detach_open_tool(&mut self, id: &str) {
-        if let Some(i) = self.open_tools.iter().rposition(|(i, _)| i == id) {
+        if let Some(i) = self.open_tools.iter().rposition(|t| t.id == id) {
             self.open_tools.remove(i);
         }
     }
@@ -1441,7 +1524,7 @@ impl AgentRegistry {
                     .events
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if log.open_tools().iter().any(|(i, _)| i == id) {
+                if log.open_tools().iter().any(|t| &t.id == id) {
                     log.held_parked_ends.push(ev.clone());
                     return None;
                 }
@@ -1548,9 +1631,9 @@ impl AgentRegistry {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             log.open_tools()
                 .iter()
-                .map(|(id, name)| crate::AgentEvent::ToolEnd {
-                    id: id.clone(),
-                    name: name.clone(),
+                .map(|t| crate::AgentEvent::ToolEnd {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
                     result: format!("(this call never returned — {reason})"),
                     ok: false,
                 })
@@ -2609,6 +2692,65 @@ impl Drop for RunGuard {
 pub(crate) mod tests {
     use super::*;
     use crate::AgentConfig;
+
+    /// An open call fed `chunks` of streamed output, as `Events` feeds it.
+    fn open_tool_after(chunks: &[&str]) -> OpenTool {
+        let mut events = Events::default();
+        events.push(crate::AgentEvent::ToolStart {
+            id: "call_1".to_string(),
+            name: "shell".to_string(),
+            args: "{}".to_string(),
+        });
+        for chunk in chunks {
+            events.push(crate::AgentEvent::ToolOutput {
+                id: "call_1".to_string(),
+                chunk: chunk.to_string(),
+            });
+        }
+        events.open_tools()[0].clone()
+    }
+
+    /// What a parent is shown of a sub-agent's output is one line of plain
+    /// text: the last one that says something, with escapes, overwritten
+    /// progress and control characters gone, across however the stream was
+    /// chunked.
+    #[test]
+    fn an_open_calls_last_output_line_is_plain_text() {
+        assert_eq!(open_tool_after(&[]).last_output_line(80), None);
+        let tool = open_tool_after(&[
+            "first line\n\x1b[1;33mwarn",
+            "ing\x1b[0m: unused\x07 import\t here\n",
+            "\n   \n",
+        ]);
+        assert_eq!(
+            tool.last_output_line(80).as_deref(),
+            Some("warning: unused  import  here"),
+            "escapes dropped, control characters spaced out, blank lines skipped"
+        );
+        let progress = open_tool_after(&["downloading 10%\rdownloading 99%"]);
+        assert_eq!(
+            progress.last_output_line(80).as_deref(),
+            Some("downloading 99%"),
+            "a line a carriage return redrew reads as the terminal shows it"
+        );
+    }
+
+    /// The line is cut to the caller's width, and the call keeps only a bounded
+    /// tail of its output however much it prints.
+    #[test]
+    fn an_open_calls_output_is_bounded() {
+        let tool = open_tool_after(&["abcdefghij\n"]);
+        assert_eq!(tool.last_output_line(4).as_deref(), Some("abcd…"));
+
+        let line = "é".repeat(OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES);
+        let tool = open_tool_after(&[&line, &line, "\nlast"]);
+        assert!(
+            tool.output_tail.len() <= OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES,
+            "{} bytes kept",
+            tool.output_tail.len()
+        );
+        assert_eq!(tool.last_output_line(80).as_deref(), Some("last"));
+    }
 
     pub(crate) fn entry(key: u64) -> AgentEntry {
         let agent = Agent::new(AgentConfig {
