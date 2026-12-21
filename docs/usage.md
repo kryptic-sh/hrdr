@@ -73,8 +73,8 @@ Verified against the tree on 2026-12-21.
   key and no `base_url`, `USAGE_NO_BASE_URL_ERROR`; everything else is `Metered`
   with source `none`. A built-in preset's `console_url` and `usage_route` come
   from the table behind `builtin_provider` (`BuiltinUsageFacts`, read with
-  `builtin_usage_facts` in `config.rs`), only for the preset itself, not a
-  `[providers.<name>]` entry that replaces it. Fetches run at most
+  `builtin_usage_facts` in `config/providers.rs`), only for the preset itself,
+  not a `[providers.<name>]` entry that replaces it. Fetches run at most
   `PROVIDER_USAGE_MAX_CONCURRENCY` at once under `PROVIDER_USAGE_HTTP_TIMEOUT`.
 - **Live rate limits** come only from `RateLimits::from_headers`
   (`crates/hrdr-llm/src/ratelimit.rs`), which reads Anthropic's

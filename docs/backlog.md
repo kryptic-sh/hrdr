@@ -1194,8 +1194,8 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 - **Slash command to change sub-agent concurrency limits globally or per
   session.** Requested 2026-12-18: `max_readonly_subagents` and
-  `max_write_subagents` in `AgentConfig` (`hrdr-agent/src/config.rs`) bound the
-  concurrent sub-agents a session may run (`SubagentSlots` in
+  `max_write_subagents` in `AgentConfig` (`hrdr-agent/src/config/mod.rs`) bound
+  the concurrent sub-agents a session may run (`SubagentSlots` in
   `delegation/slots.rs`, `DelegationRuntime` in `lib.rs`). Add a slash command
   (e.g. `/limit` with `/limits` alias; pick final names per AGENTS.md and
   register in `SLASH_COMMANDS` + `HELP_GROUPS`) taking a limit name, a value,

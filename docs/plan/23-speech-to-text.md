@@ -17,13 +17,14 @@ hub and PWA are consumers of core capabilities, commands and audio abstractions.
   the tree today; no audio or ASR crate (`cpal`, `rodio`, `rubato`, `hound`,
   `sherpa-onnx`, `whisper-rs`, `vosk`) is a workspace dependency. Adding any of
   these is a new-dependency decision for the owner (AGENTS.md).
-- Core configuration lives in `crates/hrdr-agent/src/config.rs` (`AgentConfig`,
-  `config_dir()` = `hjkl_xdg::config_dir("hrdr")`), while frontend display
-  settings live in `crates/hrdr-app/src/config.rs` (`UiConfig`/`UiFileConfig`).
-  Shared data is under `hjkl_xdg::data_dir("hrdr")` (for example
-  `sessions_dir()`), cache data under `hjkl_xdg::cache_dir("hrdr")` (for example
-  `chatgpt_models.json` in `crates/hrdr-agent/src/chatgpt_models.rs`). Proposed
-  speech model/cache paths should follow these roots.
+- Core configuration lives in `crates/hrdr-agent/src/config/` (`AgentConfig` in
+  `mod.rs`, `config_dir()` in `persist.rs` = `hjkl_xdg::config_dir("hrdr")`),
+  while frontend display settings live in `crates/hrdr-app/src/config.rs`
+  (`UiConfig`/`UiFileConfig`). Shared data is under `hjkl_xdg::data_dir("hrdr")`
+  (for example `sessions_dir()`), cache data under `hjkl_xdg::cache_dir("hrdr")`
+  (for example `chatgpt_models.json` in
+  `crates/hrdr-agent/src/chatgpt_models.rs`). Proposed speech model/cache paths
+  should follow these roots.
 - The TUI is `crates/hrdr-tui` (with `crates/hrdr-editor` for the vim/editor
   input path); headless `hrdr run` is in `apps/hrdr/src/headless.rs`; the hub
   server/PWA are `crates/hrdr-agent/src/hub/server.rs` and the Svelte 5 app in
