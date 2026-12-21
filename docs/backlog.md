@@ -1206,6 +1206,29 @@ refusals of the first run are under Owed right now.
 
 ## Behaviour decisions waiting on the owner
 
+- **`hrdr run` failure reporting, tested 2026-12-21.** Four deliberate runs
+  (`--max-steps 1`, `--max-cost 0.000001`, an unknown model, an unknown
+  provider). What holds: a provider or cost failure exits 1 and ends the
+  `--json` stream with `{"type":"error","message":…}` (`run_headless` in
+  `apps/hrdr/src/main.rs`); at the step limit the model wraps up honestly and
+  says what it did not do. Open, each needing a call:
+  - **A step-limited run exits 0 like a finished one.** The only sign is a
+    `notice` ("tool-round limit reached"), so a script cannot tell a partial run
+    from a complete one. Options: a distinct exit code, a `reason` on the `done`
+    event (`completed` / `step_limit`), or both.
+  - **A failure before the run starts emits nothing on `--json`.** An unknown
+    provider exits 1 with the error on stderr only and an empty stdout, unlike a
+    failure inside the run. Option: emit the same `error` event for every
+    failure once `--json` is parsed.
+  - **The cost-cap message rounds to cents.** `budget_cap_check` in
+    `crates/hrdr-agent/src/budget.rs` formats `${spent:.2}`, so a sub-cent cap
+    reads "est. $0.00 ≥ cap $0.00", and `--json` carries it twice (a `notice`,
+    then the `error`). Options: format like the status line's cost
+    (`fmt_cost_maybe_partial`, which lives in `hrdr-app`), and send it once.
+  - **Every failure exits 1.** Provider error, cost cap and config error are
+    indistinguishable by status. Option: distinct codes per class, or leave it
+    to the `error` event's text.
+
 - **Queued `/compact` and the input queue — raised 2026-12-21
   ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
   queue").** A busy `/compact` is now a `QueuedCommand` held on the session
