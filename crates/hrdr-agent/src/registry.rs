@@ -1734,11 +1734,12 @@ impl AgentRegistry {
     }
 
     /// What is still waiting to reach agent `key`, with peers attributed and
-    /// terminal-safe rather than presented as human input.
+    /// terminal-safe rather than presented as human input. Input held behind a
+    /// queued command is included, after the rest ([`Mailbox::waiting`]).
     pub fn pending(&self, key: u64) -> Vec<String> {
         self.with(|v| {
             v.iter().find(|e| e.key == key).map_or_else(Vec::new, |e| {
-                e.mailbox.snapshot().iter().map(pending_display).collect()
+                e.mailbox.waiting().iter().map(pending_display).collect()
             })
         })
     }
@@ -1766,12 +1767,14 @@ impl AgentRegistry {
     }
 
     /// Atomically take all queued messages, retaining provenance for the caller
-    /// to distinguish user drafts from peer, tool and system deliveries.
+    /// to distinguish user drafts from peer, tool and system deliveries. Input
+    /// held behind a queued command comes last, and the queued commands are
+    /// dropped ([`Mailbox::drain_all`]).
     pub fn drain_pending(&self, key: u64) -> Vec<Envelope> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .map(|e| std::iter::from_fn(|| e.mailbox.try_recv()).collect())
+                .map(|e| e.mailbox.drain_all())
                 .unwrap_or_default()
         })
     }

@@ -250,14 +250,128 @@ impl Envelope {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Envelope>,
-    /// The queued envelopes' [`Envelope::len_bytes`], kept in step with the queue.
+    /// User input queued behind a command, in submission order: empty, or headed
+    /// by a [`Held::Command`]. Nothing here is drained by a turn — the command
+    /// has to run first ([`Mailbox::take_due_command`]).
+    held: VecDeque<Held>,
+    /// The queued and held envelopes' [`Envelope::len_bytes`], kept in step with
+    /// both.
     bytes: usize,
     /// No new envelope is admitted; what is queued is still drained.
     closed: bool,
 }
 
+impl State {
+    /// Envelopes queued or held — what the count bound applies to. A held
+    /// command is not a message and does not count.
+    fn messages(&self) -> usize {
+        self.queue.len()
+            + self
+                .held
+                .iter()
+                .filter(|item| matches!(item, Held::Message(_)))
+                .count()
+    }
+
+    /// Whether `envelope` merges into `last`, then whether it fits: `Ok(merge)`,
+    /// or the refusal. Two adjacent user-like envelopes of the same origin merge:
+    /// a burst of typed lines is one thought, and so is consecutive orchestrator
+    /// instructions to a sub-agent. A peer message's framing must reach the
+    /// model as its own message, and a tool report or harness nudge is a
+    /// distinct event whose provenance the merge would overwrite with the
+    /// previous entry's origin.
+    fn admit(&self, envelope: &Envelope, last: Option<&Envelope>) -> Result<bool, SendStatus> {
+        if self.closed {
+            return Err(SendStatus::Unavailable);
+        }
+        let merge =
+            envelope.from.delivers_as_user() && last.is_some_and(|last| last.from == envelope.from);
+        // The count bound is on queued messages, and a merge adds none — so it
+        // applies only where the envelope would be pushed.
+        if !merge && self.messages() >= MAX_INBOX_MESSAGES {
+            return Err(SendStatus::QueueFull);
+        }
+        let separator = if merge { MERGE_SEPARATOR_BYTES } else { 0 };
+        if self.bytes + envelope.len_bytes() + separator > MAX_INBOX_BYTES {
+            return Err(SendStatus::QueueFull);
+        }
+        Ok(merge)
+    }
+
+    /// Put `envelope` on the queue, merging it into the queue's last envelope
+    /// where the rule says to, or refuse it. `before_visible` runs once it is
+    /// admitted, before it is on the queue.
+    fn enqueue(&mut self, envelope: Envelope, before_visible: impl FnOnce()) -> SendStatus {
+        let merge = match self.admit(&envelope, self.queue.back()) {
+            Ok(merge) => merge,
+            Err(status) => return status,
+        };
+        before_visible();
+        let incoming = envelope.len_bytes();
+        if merge && let Some(last) = self.queue.back_mut() {
+            merge_into(last, envelope);
+            self.bytes += incoming + MERGE_SEPARATOR_BYTES;
+        } else {
+            self.queue.push_back(envelope);
+            self.bytes += incoming;
+        }
+        SendStatus::Accepted
+    }
+
+    /// Hold `envelope` behind the held command, merging it into the held
+    /// message before it where the rule says to, or refuse it.
+    fn hold(&mut self, envelope: Envelope) -> SendStatus {
+        let last = match self.held.back() {
+            Some(Held::Message(last)) => Some(&**last),
+            _ => None,
+        };
+        let merge = match self.admit(&envelope, last) {
+            Ok(merge) => merge,
+            Err(status) => return status,
+        };
+        let incoming = envelope.len_bytes();
+        if merge && let Some(Held::Message(last)) = self.held.back_mut() {
+            merge_into(last, envelope);
+            self.bytes += incoming + MERGE_SEPARATOR_BYTES;
+        } else {
+            self.held.push_back(Held::Message(Box::new(envelope)));
+            self.bytes += incoming;
+        }
+        SendStatus::Accepted
+    }
+}
+
+/// What a merge adds to the byte budget: a `'\n'` in front of each of the
+/// merged envelope's two strings.
+const MERGE_SEPARATOR_BYTES: usize = 2;
+
+/// One item queued behind a command in a [`Mailbox`]. A message is boxed: an
+/// envelope is many times a command's size.
+enum Held {
+    Command(crate::QueuedCommand),
+    Message(Box<Envelope>),
+}
+
+/// Append `envelope`'s text and attachments to `last`, the envelope it merges
+/// into. The merged text still refers to the attachments, so they merge too —
+/// dropping them would leave the labels in `sent` pointing at images the model
+/// never received.
+fn merge_into(last: &mut Envelope, envelope: Envelope) {
+    last.body.display.push('\n');
+    last.body.display.push_str(&envelope.body.display);
+    last.body.sent.push('\n');
+    last.body.sent.push_str(&envelope.body.sent);
+    last.body.attachments.extend(envelope.body.attachments);
+}
+
 /// An agent's queue of incoming envelopes — the only place the queueing policy
 /// lives: bounds, FIFO order, and the merge rule for adjacent user messages.
+///
+/// The user's input can also be held behind a queued command
+/// ([`crate::InputQueue`]): what is held is in the bounds and in the order, but
+/// no receive takes it until the command ahead of it has run, so a turn never
+/// drains it. [`Self::len`], [`Self::is_empty`], [`Self::snapshot`] and every
+/// receive see the queue alone.
 pub struct Mailbox {
     state: Mutex<State>,
     notify: Notify,
@@ -295,51 +409,118 @@ impl Mailbox {
         envelope: Envelope,
         before_visible: F,
     ) -> SendStatus {
+        let status = self.lock().enqueue(envelope, before_visible);
+        if status == SendStatus::Accepted {
+            self.notify.notify_one();
+        }
+        status
+    }
+
+    /// Queue `envelope` in submission order: behind a held command when there
+    /// is one, so it waits for that command to run; otherwise as [`Self::send`]
+    /// does. The same merge rule applies, never across a command.
+    ///
+    /// One lock decides and sends, so a command held concurrently is either
+    /// ahead of the envelope or behind it, never in between.
+    pub fn send_in_order(&self, envelope: Envelope) -> SendStatus {
+        let mut state = self.lock();
+        if !state.held.is_empty() {
+            // Held input wakes no receiver: nothing may drain it yet.
+            return state.hold(envelope);
+        }
+        let status = state.enqueue(envelope, || {});
+        drop(state);
+        if status == SendStatus::Accepted {
+            self.notify.notify_one();
+        }
+        status
+    }
+
+    /// Queue `command` behind everything already queued or held. It runs once
+    /// what is queued ahead of it has been drained ([`Self::take_due_command`]),
+    /// and input sent after it ([`Self::send_in_order`]) waits for it. A held
+    /// command directly before it that collapses into it
+    /// ([`crate::QueuedCommand::collapses_into`]) is replaced by it, so the
+    /// held commands are only those that will run.
+    pub fn hold_command(&self, command: crate::QueuedCommand) -> SendStatus {
         let mut state = self.lock();
         if state.closed {
             return SendStatus::Unavailable;
         }
-        // Two adjacent user-like envelopes of the same origin merge: a burst of
-        // typed lines is one thought, and so is consecutive orchestrator
-        // instructions to a sub-agent. A peer message's framing must reach the
-        // model as its own message, and a tool report or harness nudge is a
-        // distinct event whose provenance the merge would overwrite with the
-        // queue's back entry's origin.
-        let merge = envelope.from.delivers_as_user()
-            && state
-                .queue
-                .back()
-                .is_some_and(|last| last.from == envelope.from);
-        // The count bound is on queued messages, and a merge adds none — so it
-        // applies only where the envelope would be pushed.
-        if !merge && state.queue.len() >= MAX_INBOX_MESSAGES {
-            return SendStatus::QueueFull;
-        }
-        // A merge puts a `'\n'` in front of each of the two strings, and those
-        // bytes count against the same budget.
-        let separator = if merge { 2 } else { 0 };
-        if state.bytes + envelope.len_bytes() + separator > MAX_INBOX_BYTES {
-            return SendStatus::QueueFull;
-        }
-        before_visible();
-        let incoming = envelope.len_bytes();
-        if merge && let Some(last) = state.queue.back_mut() {
-            last.body.display.push('\n');
-            last.body.display.push_str(&envelope.body.display);
-            last.body.sent.push('\n');
-            last.body.sent.push_str(&envelope.body.sent);
-            // The merged text still refers to them, so the attachments merge too
-            // — dropping them here would leave the labels in `sent` pointing at
-            // images the model never received.
-            last.body.attachments.extend(envelope.body.attachments);
-            state.bytes += incoming + separator;
+        if let Some(Held::Command(last)) = state.held.back_mut()
+            && last.collapses_into(&command)
+        {
+            *last = command;
         } else {
-            state.queue.push_back(envelope);
-            state.bytes += incoming;
+            state.held.push_back(Held::Command(command));
+        }
+        SendStatus::Accepted
+    }
+
+    /// Take the held command that is due: nothing is queued ahead of it, so it
+    /// runs now. The input held behind it, up to the next command, moves onto
+    /// the queue, where it waits for the command to finish like anything sent
+    /// while it runs.
+    ///
+    /// `None` while anything is queued (it runs first) or nothing is held.
+    pub fn take_due_command(&self) -> Option<crate::QueuedCommand> {
+        let mut state = self.lock();
+        if !state.queue.is_empty() {
+            return None;
+        }
+        let command = match state.held.pop_front() {
+            Some(Held::Command(command)) => command,
+            // Empty, or (never, while the held part is headed by a command) a
+            // message, which stays where it was.
+            other => {
+                if let Some(item) = other {
+                    state.held.push_front(item);
+                }
+                return None;
+            }
+        };
+        while let Some(Held::Message(_)) = state.held.front() {
+            if let Some(Held::Message(envelope)) = state.held.pop_front() {
+                state.queue.push_back(*envelope);
+            }
         }
         drop(state);
         self.notify.notify_one();
-        SendStatus::Accepted
+        Some(command)
+    }
+
+    /// How many commands are held.
+    pub fn held_commands(&self) -> usize {
+        self.lock()
+            .held
+            .iter()
+            .filter(|item| matches!(item, Held::Command(_)))
+            .count()
+    }
+
+    /// Every envelope still waiting, oldest first and cloned: the queue, then
+    /// the input held behind a command. What a frontend shows as pending;
+    /// [`Self::snapshot`] is the queue alone.
+    pub fn waiting(&self) -> Vec<Envelope> {
+        let state = self.lock();
+        let held = state.held.iter().filter_map(|item| match item {
+            Held::Message(envelope) => Some(&**envelope),
+            Held::Command(_) => None,
+        });
+        state.queue.iter().chain(held).cloned().collect()
+    }
+
+    /// Take everything waiting: the queue, then the input held behind a
+    /// command, oldest first. Held commands are dropped with them.
+    pub fn drain_all(&self) -> Vec<Envelope> {
+        let mut state = self.lock();
+        let mut taken: Vec<Envelope> = state.queue.drain(..).collect();
+        taken.extend(state.held.drain(..).filter_map(|item| match item {
+            Held::Message(envelope) => Some(*envelope),
+            Held::Command(_) => None,
+        }));
+        state.bytes = 0;
+        taken
     }
 
     /// Take the oldest queued envelope, if any.
@@ -405,10 +586,36 @@ impl Mailbox {
     ///
     /// "Newest" is what a recall needs: taking the most recent human message back
     /// for editing must not disturb a peer delivery queued after it.
-    pub fn take_newest(&self, matches: impl FnMut(&Envelope) -> bool) -> Option<Envelope> {
+    ///
+    /// Input held behind a command is newer than anything on the queue, so it
+    /// is searched first. Taking a held message can leave two commands
+    /// adjacent; the earlier is then replaced by the later where it collapses
+    /// into it, as [`Self::hold_command`] does.
+    pub fn take_newest(&self, mut matches: impl FnMut(&Envelope) -> bool) -> Option<Envelope> {
         let mut state = self.lock();
-        let index = state.queue.iter().rposition(matches)?;
-        let envelope = state.queue.remove(index)?;
+        let held = state.held.iter().rposition(|item| match item {
+            Held::Message(envelope) => matches(envelope),
+            Held::Command(_) => false,
+        });
+        let taken = held.and_then(|index| Some((index, state.held.remove(index)?)));
+        let envelope = match taken {
+            Some((index, Held::Message(envelope))) => {
+                // `index` now names the item after the one taken.
+                if let Some(before_index) = index.checked_sub(1)
+                    && let (Some(Held::Command(before)), Some(Held::Command(after))) =
+                        (state.held.get(before_index), state.held.get(index))
+                    && before.collapses_into(after)
+                {
+                    state.held.remove(before_index);
+                }
+                *envelope
+            }
+            // `held` only ever indexes a message, so this arm is the queue's.
+            _ => {
+                let index = state.queue.iter().rposition(matches)?;
+                state.queue.remove(index)?
+            }
+        };
         state.bytes -= envelope.len_bytes();
         Some(envelope)
     }

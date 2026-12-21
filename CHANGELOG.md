@@ -241,6 +241,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the backlog and send the Cleared and Coverage sections to the topic's doc,
   and `:tickets` no longer assumes declined ideas sit in the backlog
   (`templates/commands/`). All in `crates/hrdr-agent`.
+- **Cancelling a turn drops a queued `/compact`.** Before, it stayed queued and
+  ran after whichever turn ended next. Cancelling now hands queued messages back
+  to the input box as before and drops the queued `/compact` with them, saying
+  "Dropped 1 queued command(s) on cancellation."; the hub's Cancel and `/clear`
+  report it too. (`crates/hrdr-tui`).
 
 - **Usage events and counters carry the provider's quota report.**
   `AgentEvent::Usage` and `AgentUsage` gain `quota`
@@ -402,6 +407,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-app`).
 
 ### Fixed
+
+- **A queued `/compact` now runs before the messages sent after it.** A
+  `/compact` typed while a turn runs waits for the turn to end, but a message
+  sent after it could still steer that turn, or open the next turn ahead of the
+  compaction. Now messages sent before the `/compact` are handled as before, and
+  the ones sent after it are held until it has run: they show as queued, never
+  reach the turn it is waiting on, and open their own turn once the compaction
+  finishes. A `/compact` typed during the idle cache-warming compaction now runs
+  as soon as that pass ends, instead of waiting for the next turn to finish.
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 - **ChatGPT OAuth plan windows now reach `/usage` and the status line.** 0.29.0
   promised OAuth rate-limit windows on the `/usage` page, but the Codex backend

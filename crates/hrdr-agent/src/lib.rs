@@ -62,7 +62,7 @@ pub use provider_catalog::{
     refresh_providers,
 };
 mod input_queue;
-pub use input_queue::{Admitted, InputQueue, InputRefused};
+pub use input_queue::{Admitted, Due, InputQueue, InputRefused, QueuedCommand};
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{

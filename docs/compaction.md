@@ -114,3 +114,13 @@ steer adds a turn a second compaction could fold.
   first request, so the submitted message appears immediately and the model's
   answer waits on the summarization call. Intended; noted because it reads as a
   hang.
+
+- **A queued `/compact` runs in order with the messages around it.** Typed while
+  the session is busy, it runs once what was queued before it has had its turn,
+  alone; messages sent after it wait for it and then get their own turn. This
+  includes the idle cache-warming pass: a `/compact` typed during it runs when
+  it ends, and the pass itself never starts while a `/compact` is queued.
+  Back-to-back `/compact`s run once, with the later instructions, and cancelling
+  the turn drops a queued `/compact` (provisional: [backlog](backlog.md),
+  "Behaviour decisions waiting on the owner"). How the queue holds it:
+  [messaging.md](messaging.md), "Owner queue".

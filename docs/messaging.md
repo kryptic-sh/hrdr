@@ -546,8 +546,38 @@ The in-session paths:
   opener) or `Admitted::Waiting` when a turn or a compaction is in flight (the
   message reaches the model before the next request, after the current tool
   round). A turn that ends without another round, and a compaction, leave it
-  queued; `InputQueue::starts_turn_after_settle` then says a turn is due, and
-  the frontend starts it when the turn or compaction is reported done. `submit`
+  queued; once the turn or compaction is reported done the frontend asks
+  `InputQueue::take_due` what runs next (`App::run_due_input` in the TUI): a
+  turn for anything still queued (`Due::Turn`), else a queued command
+  (`Due::Command`). A `/compact` typed while the session is busy is such a
+  command (`InputQueue::queue_command`, `QueuedCommand::Compact`, naming the
+  agent on screen when it was typed). It cannot be an envelope, since a turn
+  drains every envelope, so the `Mailbox` holds it apart: messages queued before
+  it drain as usual, and the user's messages submitted after it
+  (`Mailbox::send_in_order`) are held behind it, out of reach of the running
+  turn, and answered `Waiting`. A command is due only when nothing is queued
+  ahead of it; taking it (`Mailbox::take_due_command`) moves the messages held
+  behind it, up to the next command, onto the queue, where they wait for the
+  command to finish and then get their own turn, so a message never merges
+  across a command. A `/compact` queued directly after another of the same agent
+  replaces it (`QueuedCommand::collapses_into`, at `Mailbox::hold_command`), so
+  two back to back run once, with the later one's instructions; so do two left
+  adjacent when the message between them is taken back (`Mailbox::take_newest`).
+  A queued `/compact` refused when it comes due (its pane's agent was released)
+  sends no `TurnMsg`, so `App::run_due_input` asks `take_due` again at once and
+  the messages it released get their turn. A `/compact` typed during the idle
+  cache-warming pass runs when that pass ends. Held messages count against the
+  mailbox's bounds, show as pending after the queued ones (`Mailbox::waiting`),
+  are what Up takes back first, and are handed back by a cancel; a cancel drops
+  the queued commands and says how many
+  (`Dropped N queued command(s) on cancellation.`); the hub's Cancel names them
+  in its reply (`dropped N queued command(s)`), and `/clear` drops them too and
+  says `Dropped N queued command(s) with the cleared conversation.` These three
+  behaviours (the cancel drop, no merge across a command, peers skipping the
+  hold, below) are provisional: [backlog](backlog.md), "Behaviour decisions
+  waiting on the owner". Peer deliveries bypass the hold: they go onto the
+  queue, so a peer message arriving behind a queued `/compact` gets a turn
+  before it. Ctrl+Enter flushes only the queue, never what is held. `submit`
   refuses a message over `MAX_INBOX_BYTES` as `InputRefused::TooLarge`, even on
   an empty queue, so a frontend can say so rather than report a full queue. The
   composer marks inlined `@file` paths read once the queue has taken the

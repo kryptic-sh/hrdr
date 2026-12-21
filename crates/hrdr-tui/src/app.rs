@@ -103,6 +103,8 @@ pub(crate) struct UserShell {
 pub(crate) struct CancelOutcome {
     pub(crate) peer_count: usize,
     pub(crate) discarded: usize,
+    /// Queued commands (`/compact`) dropped with the queue.
+    pub(crate) dropped_commands: usize,
 }
 
 /// What cancelling a user `!command` actually did, so a remote `Cancel` can
@@ -1101,11 +1103,6 @@ pub(crate) struct App {
     /// i.e. right after a round's tool results — so a queued message rides in
     /// with them. Empty when no turn is running.
     mailbox: std::sync::Arc<hrdr_agent::Mailbox>,
-    /// A `/compact` typed while the agent was busy: the pane it was requested
-    /// for and the summary-steering message, run once the turn ends. Deliberately
-    /// NOT a steer — a steer reaches the model mid-turn; a compaction must wait
-    /// for the turn to finish so the summary sees the whole conversation.
-    pending_compaction: Option<(hrdr_app::PaneId, Option<String>)>,
     /// Discovery and peer delivery for this session (`session_messaging`).
     pub(crate) messaging: messaging::MessagingState,
     /// A turn finished and the user has not interacted since: the terminal
@@ -1592,7 +1589,6 @@ impl App {
             todo_ttl,
             todo_panel_max_items,
             mailbox: hrdr_agent::Mailbox::new(),
-            pending_compaction: None,
             messaging,
             turn_unseen: false,
             popup: None,
@@ -3182,7 +3178,7 @@ impl App {
         if self.turn_handle.is_some()
             || self.user_command_running()
             || self.save_in_flight
-            || self.pending_compaction.is_some()
+            || self.queued_commands() > 0
         {
             return true;
         }
@@ -4286,6 +4282,11 @@ impl App {
         // Leaving them on the queue instead would have them ride out silently on
         // whatever turn came next, minutes later. The composer is the one place
         // they are visible and under the user's control.
+        //
+        // A queued command (`/compact`) is dropped with them: it was queued to run
+        // after work the user has just stopped, and the composer has no place for
+        // it among the messages.
+        let dropped_commands = self.queued_commands();
         let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
         let peer_count = pending
             .iter()
@@ -4294,6 +4295,11 @@ impl App {
         if peer_count != 0 {
             self.push_entry(Entry::system(format!(
                 "Discarded {peer_count} queued peer messages on cancellation."
+            )));
+        }
+        if dropped_commands != 0 {
+            self.push_entry(Entry::system(format!(
+                "Dropped {dropped_commands} queued command(s) on cancellation."
             )));
         }
         let pending: Vec<String> = pending
@@ -4307,6 +4313,7 @@ impl App {
             return CancelOutcome {
                 peer_count,
                 discarded,
+                dropped_commands,
             };
         }
         if pending.is_empty() {
@@ -4314,6 +4321,7 @@ impl App {
             return CancelOutcome {
                 peer_count,
                 discarded,
+                dropped_commands,
             };
         }
         let restored = pending.join("\n");
@@ -4332,6 +4340,7 @@ impl App {
         CancelOutcome {
             peer_count,
             discarded,
+            dropped_commands,
         }
     }
 
@@ -4586,7 +4595,8 @@ impl App {
     /// what happens next ([`hrdr_agent::InputQueue::submit`]): an idle agent
     /// gets a turn now, and a busy one reads the message before its next
     /// request. When the turn or compaction ends without one, the `Done`,
-    /// `Compacted` and `CacheExpiryCompacted` handlers relaunch for it.
+    /// `Compacted` and `CacheExpiryCompacted` handlers relaunch for it
+    /// ([`Self::run_due_input`]).
     fn send_main_ex(&mut self, input: &str, take_pending_attachments: bool) -> Result<(), String> {
         self.cancel_pending_auto_resume();
         // Prepare the outgoing message: expand `@file` mentions and route any
@@ -4824,12 +4834,17 @@ impl App {
     /// Run a compaction pass on the background task, reporting via `TurnMsg`.
     fn spawn_compaction(&mut self, instructions: Option<String>) {
         let pane = self.panes.active();
-        self.spawn_compaction_for(pane, instructions);
+        // Refused with a notice when the pane has no agent; nothing else to do.
+        let _ = self.spawn_compaction_for(pane, instructions);
     }
 
-    /// The queued-`/compact` entry point: remember the request (and the pane it
-    /// was made on) and announce it. The turn-end handler runs it via
-    /// [`Self::drain_pending_compaction`] once the agent is idle.
+    /// The queued-`/compact` entry point: queue the request (and the pane it
+    /// was made on) on the session's input queue, in order with the messages
+    /// around it, and announce it. [`Self::run_due_input`] runs it once what
+    /// was queued before it has had its turn; messages sent after it wait for
+    /// it. Deliberately NOT a steer — a steer reaches the model mid-turn; a
+    /// compaction must wait for the turn to finish so the summary sees the
+    /// whole conversation.
     ///
     /// Refused on a pane with no agent behind it (a run restored from a saved
     /// session, or one released while being read): there is no conversation to
@@ -4841,32 +4856,75 @@ impl App {
             self.system(notice);
             return;
         }
-        self.pending_compaction = Some((pane, instructions));
-        self.system("compact queued — runs after the current turn ends".to_string());
+        let command = hrdr_agent::QueuedCommand::Compact {
+            agent: pane.key(),
+            instructions,
+        };
+        let current = if self.turn_handle_is_compaction {
+            "compaction"
+        } else {
+            "turn"
+        };
+        let notice = match self
+            .registry
+            .input_queue(hrdr_agent::MAIN_KEY)
+            .queue_command(command)
+        {
+            Ok(()) => format!("compact queued — runs after the current {current} ends"),
+            Err(_) => "there is no agent to send to — that /compact was not queued".to_string(),
+        };
+        self.system(notice);
     }
 
-    /// If a `/compact` was queued while the agent was busy and nothing is
-    /// running any more, run it now. Called at the end of turn and compaction
-    /// completion, AFTER any queued-steer relaunch — a fresh turn keeps the
-    /// compaction queued, because it must see the whole conversation.
-    fn drain_pending_compaction(&mut self) {
-        if self.running() || self.compacting() || self.turn_handle.is_some() {
-            return; // still busy — the queued compaction waits
-        }
-        let Some((pane, instructions)) = self.pending_compaction.take() else {
+    /// How many commands wait on the session's input queue.
+    pub(crate) fn queued_commands(&self) -> usize {
+        self.registry
+            .input_queue(hrdr_agent::MAIN_KEY)
+            .queued_commands()
+    }
+
+    /// Run whatever the session's input queue says is due now that a turn or a
+    /// compaction has ended ([`hrdr_agent::InputQueue::take_due`]): a turn for
+    /// the messages still queued — `run` drains the head as its opener and emits
+    /// `Steered`, which the frontend folds into the user entry — or a queued
+    /// `/compact`, alone, once the messages queued before it have had theirs.
+    /// Nothing while the agent, or this frontend's own task slot, is busy.
+    ///
+    /// A queued `/compact` refused when it comes due (its pane's agent was
+    /// released since) starts nothing and sends no `TurnMsg`, so nothing would
+    /// ask again: the queue is asked again at once, and the messages it
+    /// released get their turn.
+    fn run_due_input(&mut self) {
+        if self.turn_handle.is_some() {
             return;
-        };
-        self.spawn_compaction_for(pane, instructions);
+        }
+        while let Some(due) = self.registry.input_queue(hrdr_agent::MAIN_KEY).take_due() {
+            let started = match due {
+                hrdr_agent::Due::Turn => {
+                    self.launch_turn();
+                    true
+                }
+                hrdr_agent::Due::Command(hrdr_agent::QueuedCommand::Compact {
+                    agent,
+                    instructions,
+                }) => self.spawn_compaction_for(hrdr_app::PaneId(agent), instructions),
+            };
+            if started {
+                return;
+            }
+        }
     }
 
     /// Run a compaction pass on the background task for a specific pane,
-    /// reporting via `TurnMsg`.
+    /// reporting via `TurnMsg`. Whether it started: a refused pass sends no
+    /// `TurnMsg`, so nothing will settle after it.
     ///
     /// Refused when the pane has no agent behind it: a run restored from a saved
     /// session is view-only history. The registry is checked *before*
     /// `begin_turn`, so a refused pass records no turn (and no events) against a
     /// row it never ran.
-    fn spawn_compaction_for(&mut self, id: hrdr_app::PaneId, instructions: Option<String>) {
+    #[must_use]
+    fn spawn_compaction_for(&mut self, id: hrdr_app::PaneId, instructions: Option<String>) -> bool {
         // Compaction acts on the conversation you are looking at. `run_compaction`
         // takes any agent — a sub-agent's history fills a context window like any
         // other, and it is the agent's own to manage.
@@ -4877,7 +4935,7 @@ impl App {
         let Some(agent) = self.agent_for(id) else {
             let notice = self.no_agent_notice_for(id);
             self.system(notice);
-            return;
+            return false;
         };
         self.registry.begin_turn(id.key());
         let tx = self.tx.clone();
@@ -4898,6 +4956,7 @@ impl App {
         self.turn_handle = Some(handle);
         self.turn_handle_is_compaction = true;
         self.sync_hub_registration();
+        true
     }
 
     /// On an idle tick, compact while the session's prompt cache is still warm.
@@ -4910,7 +4969,7 @@ impl App {
         if self.running()
             || self.compacting()
             || self.turn_handle.is_some()
-            || self.pending_compaction.is_some()
+            || self.queued_commands() > 0
         {
             return;
         }
@@ -5122,10 +5181,6 @@ impl App {
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
-                let has_pending = self
-                    .registry
-                    .input_queue(hrdr_agent::MAIN_KEY)
-                    .starts_turn_after_settle();
                 // `refresh_subagent_dir` may have skipped this while the completed
                 // turn held the mutex. Retry now, before saving or launching queued
                 // steering, so every following request carries the durable id.
@@ -5180,18 +5235,11 @@ impl App {
                 // copy of the same threshold only re-compacted what the agent had
                 // just compacted. `/compact` remains, as a deliberate user action.
                 // The turn ended without draining what was queued (the model
-                // answered instead of calling a tool). Launch a fresh turn if
-                // anything is still queued: `run` drains the head as its opener and
-                // emits `Steered`, which the frontend folds into the user entry. Any
-                // further queued messages steer that new turn, exactly as before.
-                if has_pending {
-                    self.launch_turn();
-                }
-                // A `/compact` queued while the turn ran waits for a quiet moment:
-                // this one, unless the relaunch above made the agent busy again
-                // (then it waits for that turn too — a compaction must see the
-                // whole conversation, and the steer that just started is part of it).
-                self.drain_pending_compaction();
+                // answered instead of calling a tool), or with a `/compact` queued:
+                // run what is due. Messages queued before the `/compact` get their
+                // turn first (a compaction must see the whole conversation); the
+                // ones after it wait for it.
+                self.run_due_input();
             }
             TurnMsg::MessagingStarted(published, provisional, result) => {
                 self.on_messaging_started(published, provisional, result);
@@ -5396,18 +5444,10 @@ impl App {
                     self.autosave();
                 }
                 self.scroll_offset = 0;
-                // Resume any queued work now that the context is compact: `run`
-                // drains the head as its opener (shown via the folded `Steered`).
-                let has_pending = self
-                    .registry
-                    .input_queue(hrdr_agent::MAIN_KEY)
-                    .starts_turn_after_settle();
-                if has_pending {
-                    self.launch_turn();
-                }
-                // Another `/compact` typed while this one ran: run it now that the
-                // agent is idle (or wait, if the relaunch above started a turn).
-                self.drain_pending_compaction();
+                // Resume any queued work now that the context is compact: the
+                // messages that waited for it, or another `/compact` typed while
+                // this one ran.
+                self.run_due_input();
                 self.sync_hub_registration();
             }
             TurnMsg::CacheExpiryCompacted(report) => {
@@ -5424,16 +5464,10 @@ impl App {
                     // renders it, and the summary is what must survive a resume.
                     self.autosave();
                 }
-                // A message sent while the idle pass ran was queued behind it
-                // (the pass marks the agent running); it gets its turn now, as
-                // after any other compaction.
-                if self
-                    .registry
-                    .input_queue(hrdr_agent::MAIN_KEY)
-                    .starts_turn_after_settle()
-                {
-                    self.launch_turn();
-                }
+                // A message or a `/compact` sent while the idle pass ran was
+                // queued behind it (the pass marks the agent running); it runs
+                // now, as after any other compaction.
+                self.run_due_input();
                 self.sync_hub_registration();
             }
         }

@@ -457,11 +457,25 @@ impl App {
                     outcome.peer_count
                 ));
             }
+            if outcome.dropped_commands > 0 {
+                parts.push(format!(
+                    "dropped {} queued command(s)",
+                    outcome.dropped_commands
+                ));
+            }
             if had_ask {
                 parts.push("discarded pending ask prompt".to_string());
             }
         } else {
+            // Read before the drain, which drops them.
+            let dropped_commands = self.queued_commands();
             let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
+            if dropped_commands > 0 {
+                self.push_entry(super::Entry::system(format!(
+                    "Dropped {dropped_commands} queued command(s) on cancellation."
+                )));
+                parts.push(format!("dropped {dropped_commands} queued command(s)"));
+            }
             if !pending.is_empty() {
                 let peer_count = pending.iter().filter(|e| e.from.is_peer()).count();
                 if peer_count != 0 {

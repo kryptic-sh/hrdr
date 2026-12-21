@@ -425,9 +425,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
         "compact" => {
             // A message after `/compact` steers the summary's focus. While the
             // agent is mid-turn the compaction is queued, not refused and not
-            // steered: it runs after the turn ends (the frontend drains the
-            // queue at turn completion), so the model is never interrupted with
-            // it the way a steer would be.
+            // steered: it runs after the turn ends, in order with the messages
+            // around it (the agent's `InputQueue`), so the model is never
+            // interrupted with it the way a steer would be.
             let instructions = (!arg.is_empty()).then(|| arg.clone());
             if host.is_busy() {
                 host.queue_compaction(instructions);

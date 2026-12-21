@@ -642,7 +642,7 @@ impl From<&AgentEntry> for LiveSnapshot {
             compacting: e.compacting,
             pending: e
                 .mailbox
-                .snapshot()
+                .waiting()
                 .iter()
                 .map(crate::registry::pending_display)
                 .collect(),
@@ -676,7 +676,7 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
     };
     // Compare on the same presentation the snapshot builds, so a peer and a
     // human entry can never look equal to a pane showing the other.
-    let queued = entry.mailbox.snapshot();
+    let queued = entry.mailbox.waiting();
     let pending_holds = queued.len() == pane.pending.len()
         && queued
             .iter()

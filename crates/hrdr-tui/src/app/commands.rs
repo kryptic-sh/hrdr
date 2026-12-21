@@ -701,6 +701,10 @@ impl super::App {
         // then write the old history into a brand-new session. Cancel the turn
         // first, then clear through an awaited lock (the abort releases it at
         // the task's next yield).
+        // Queued commands (`/compact`) belong to the conversation being replaced;
+        // counted before the cancel or the drain below drops them, and reported
+        // after the reset like the peers.
+        let dropped_commands = self.queued_commands();
         let mut discarded_peers = if restore_queued {
             if self.running() || self.turn_handle.is_some() {
                 self.cancel_turn()
@@ -788,6 +792,11 @@ impl super::App {
         if discarded_peers > 0 {
             self.system(format!(
                 "Discarded {discarded_peers} queued peer message(s) whose senders were told they were accepted"
+            ));
+        }
+        if dropped_commands > 0 {
+            self.system(format!(
+                "Dropped {dropped_commands} queued command(s) with the cleared conversation."
             ));
         }
         if let Ok(mut todos) = self.todos.lock() {

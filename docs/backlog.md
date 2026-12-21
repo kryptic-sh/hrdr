@@ -550,6 +550,9 @@ only the list. Delete a line when its question is answered.
   _Behaviour decisions waiting on the owner._
 - **Attachments on every message route** (plan 26). _Behaviour decisions waiting
   on the owner._
+- **Queued `/compact` and the input queue (plan 27): cancel drops it, messages
+  never merge across a command, peers skip the hold.** Three calls on behaviour
+  already implemented provisionally. _Behaviour decisions waiting on the owner._
 - **`agent_usage` before the first `/usage` refresh**: leave it empty, collect
   once at startup, or seed it from what panes already hold. _Behaviour decisions
   waiting on the owner._
@@ -1062,6 +1065,39 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   it only if large-but-under-cap files show up in profiles.
 
 ## Behaviour decisions waiting on the owner
+
+- **Queued `/compact` and the input queue — raised 2026-12-21
+  ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
+  queue").** A busy `/compact` is now a `QueuedCommand` held on the session
+  agent's `Mailbox`, in order with the messages around it. Three behaviours were
+  implemented without an owner call and are provisional:
+  - **(i) Cancel drops a queued `/compact`.** `App::cancel_model_turn` drops it
+    with the queue and says "Dropped N queued command(s) on cancellation." (the
+    hub's Cancel and `/clear` say so too). Before plan 27 it survived the cancel
+    and ran after whichever turn ended next. Options: (a) drop it (current); (b)
+    keep it queued, which needs something to run it on the idle agent, since no
+    turn will end to ask `InputQueue::take_due` — run it straight after the
+    cancel, which makes Esc start work; (c) hand it back to the input box as
+    `/compact <instructions>`, which works only when no messages come back with
+    it, because a joined draft starting with a message is sent as one message.
+    Recommended: (a) — cancel stops, and the user can type `/compact` again.
+  - **(ii) Messages never merge across a command.** Plan 27 proposed no; it is
+    implemented as no by construction: a command runs only once nothing is
+    queued ahead of it, so the messages before it have had their turn before the
+    ones after it are released (`Mailbox::take_due_command`). Options: (a) keep
+    (current); (b) let messages either side of a command share one turn after
+    it, which means the earlier ones wait for the compaction. Recommended: (a) —
+    (b) contradicts scenario (b), where only the later messages wait.
+  - **(iii) Peer messages skip the hold.** A peer delivery goes onto the queue
+    (`Mailbox::send`), not behind a held command, so a peer message arriving
+    after a queued `/compact` gets a turn before it (`Due::Turn` wins), and a
+    steady peer stream can keep the `/compact` from ever running. That departs
+    from "one queue in submission order". Options: (a) keep (current): peers are
+    the earliest-delivery channel, not the user's input; (b) hold peers behind a
+    queued command too, so the user's order is total, at the cost of peers
+    waiting on a compaction they did not ask for; (c) keep (a) but run the
+    command first once it has waited one turn. Recommended: (b) — it is what the
+    direction says, and a compaction delays a peer by one summary call.
 
 - **Windows consoles without VT processing — raised 2026-12-21
   ([plan 30](plan/30-ttyr-migration.md)).** crossterm runs each command through
@@ -1606,6 +1642,21 @@ What the redesign taught is in
   prune or only flag?
 
 ## Consistency / robustness
+
+- **A sub-agent's queued `/compact` can be overrun by a main turn.** The TUI
+  queues every busy `/compact` on the session agent's queue
+  (`App::queue_compaction`, `QueuedCommand::Compact { agent }`), so a sub-agent
+  pane's `/compact` makes main's later messages wait for it. When it runs,
+  `spawn_compaction_for` marks only the sub-agent running and takes the TUI's
+  one `turn_handle`, while main stays idle: an idle submit (`InputQueue::submit`
+  answers `StartTurn`, `send_main_ex` calls `launch_turn`) or the
+  background-report wake (`maybe_deliver_background`, which checks only main's
+  `running`/`compacting`) launches a main turn and overwrites `turn_handle`, so
+  the compaction's handle is lost. The overwrite itself predates plan 27 (an
+  idle `/compact` on a sub-agent pane has the same window); plan 27 adds the
+  held messages released into that window. Fix: give a sub-agent compaction its
+  own handle, or count the TUI's `turn_handle` as busy in both launch paths. Not
+  reproduced in a test.
 
 - **An ACP quota push that arrives mid-turn shows only after the turn.** The
   status bar reads a pane's live ACP snapshot through `Agent::acp_quota` with

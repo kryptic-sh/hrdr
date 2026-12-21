@@ -1,10 +1,10 @@
 # 27 — One typed input queue for messages and commands
 
 Status: **in progress** — tier 2 in the [backlog priority order](../backlog.md).
-Messages go through `InputQueue` in `hrdr-agent` (see
-[messaging.md](../messaging.md), "Send Paths and Their Checks"); queued commands
-are left. Slice list to be confirmed against the seam review. Direction recorded
-2026-12-18 and 2026-12-20.
+Messages and a queued `/compact` go through `InputQueue` in `hrdr-agent` (see
+[messaging.md](../messaging.md), "Send Paths and Their Checks"); the other
+queued commands are left. Slice list to be confirmed against the seam review.
+Direction recorded 2026-12-18 and 2026-12-20.
 
 **Direction (owner):** every user message and every slash command that interacts
 with the model or the transcript goes through one queue, in submission order;
@@ -22,21 +22,21 @@ already reaches the model at the earliest point it can.
 - **Parallel input paths, all in the TUI.** `App::submit_input_routed`
   (`crates/hrdr-tui/src/app.rs`) dispatches slash commands through
   `handle_slash` before any busy check; messages go through `App::send_main_ex`
-  into the agent's `InputQueue`, which decides whether they start a turn;
-  `/compact` has its own `pending_compaction` (`queue_compaction` /
-  `drain_pending_compaction`); startup input waiting on the model picker sits in
-  `held_startup_input`; commands such as `/model`, `/resume`, `/init`, `/goal`,
-  `/new`, `/clear`, `/rename` refuse or act ad hoc when busy
-  (`CommandHost::is_busy`). `TurnMsg::Done` launches a queued turn before
-  `drain_pending_compaction`, so a queued `/compact` can run after messages
-  queued behind it.
+  into the agent's `InputQueue`, which decides whether they start a turn; a busy
+  `/compact` is queued there too (`QueuedCommand::Compact`, held in the
+  `Mailbox` apart from what a turn drains), and `App::run_due_input` runs
+  whatever `InputQueue::take_due` says is next; startup input waiting on the
+  model picker sits in `held_startup_input`; commands such as `/model`,
+  `/resume`, `/init`, `/goal`, `/new`, `/clear`, `/rename` refuse or act ad hoc
+  when busy (`CommandHost::is_busy`).
 - **Merge rule.** `Mailbox::send` (`seam.rs`) merges adjacent user messages;
   commands must never merge into them.
-- **Command ordering lives in a frontend.** Messages are ordered and started by
-  `InputQueue` (`crates/hrdr-agent/src/input_queue.rs`), but queued commands and
-  the decision to run `/compact` after a turn sit in the TUI `App`, so the hub
-  cannot share them; they belong in `hrdr-agent` behind the agent seam
-  ([plan 28](28-agent-seam.md)).
+- **Command ordering lives in `hrdr-agent` for `/compact` only.** Messages and a
+  queued `/compact` are ordered by `InputQueue`
+  (`crates/hrdr-agent/src/input_queue.rs`); the TUI still decides, through
+  `CommandHost::is_busy`, whether a command queues or runs, and the other
+  commands' busy handling sits in the TUI `App`, so the hub cannot share it; it
+  belongs in `hrdr-agent` behind the agent seam ([plan 28](28-agent-seam.md)).
 
 ## Design
 
@@ -44,10 +44,8 @@ already reaches the model at the earliest point it can.
   attachments; the TUI still marks inlined `@file` paths read itself, when the
   queue takes the message) or a queued command (`/compact`, a `/model` switch,
   `/new`, `/clear`, `/resume`, …), with the agent's state deciding when the head
-  runs. It carries messages today, on the agent's own `Mailbox`; a command is
-  not an envelope the turn loop may drain, so the command slices decide where a
-  queued command is held so that it stays ordered against the messages around
-  it.
+  runs. A further command is a further `QueuedCommand` variant; see
+  [messaging.md](../messaging.md) for where commands are held and how they run.
 - **Command classification.** Every entry in `SLASH_COMMANDS` / `HELP_GROUPS` is
   classified instant or queued, recorded beside the command definition and
   checked by a test that walks the registry. Owner examples: `/model` opens its
@@ -63,16 +61,11 @@ already reaches the model at the earliest point it can.
 
 ## Slice order
 
-1. **Queued commands: `/compact`** moves into the queue (retiring
-   `pending_compaction`), with scenarios (a) and (b) as tests. The
-   `TurnMsg::CacheExpiryCompacted` handler relaunches queued messages but never
-   calls `drain_pending_compaction`, so a `/compact` typed during the idle
-   cache-warming pass waits for the next turn to end; the queue should run it
-   when that pass ends.
-2. **The command audit and the rest of the queued commands** (`/model` switches,
+1. **The command audit and the rest of the queued commands** (`/model` switches,
    `/new`, `/clear`, `/resume`, `/init`, `/goal`, `/rename`, startup held
-   input), retiring the ad-hoc busy refusals; the classification test.
-3. **The hub uses the same queue** through the agent seam. `submit` answers
+   input), retiring the ad-hoc busy refusals; the classification test. Each
+   becomes a `QueuedCommand` variant, run from `App::run_due_input`.
+2. **The hub uses the same queue** through the agent seam. `submit` answers
    `StartTurn` without reserving the turn: the caller's `begin_turn` runs later,
    under a separate lock, which is safe only while one single-threaded frontend
    submits. A second caller needs `submit` to reserve the turn itself, so two
@@ -80,7 +73,9 @@ already reaches the model at the earliest point it can.
 
 ## Open decisions
 
+- Cancel dropping a queued `/compact`, messages never merging across a command,
+  and peer messages skipping the hold are implemented provisionally; the options
+  are in the [backlog](../backlog.md), "Behaviour decisions waiting on the
+  owner".
 - Whether a queued command can be cancelled or reordered from the UI before it
-  runs.
-- Whether adjacent messages separated by a queued command merge across it once
-  the command has run (proposed: no).
+  runs. Today only cancelling the turn drops it, with the rest of the queue.

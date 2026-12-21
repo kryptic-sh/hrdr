@@ -339,8 +339,9 @@ pub trait CommandHost {
 
     /// Queue a `/compact` requested while the agent is mid-turn: it runs after
     /// the current turn ends, instead of refusing or reaching the model like a
-    /// steer. A host without a queue drops it (the default); the TUI implements
-    /// the queue and announces it.
+    /// steer, and messages sent after it wait for it. A host without a queue
+    /// drops it (the default); the TUI queues it on the agent's `InputQueue`
+    /// and announces it.
     fn queue_compaction(&mut self, _instructions: Option<String>) {}
 
     /// Turns a completed TODO stays visible before pruning.

@@ -11423,8 +11423,9 @@ async fn a_queued_message_reaches_the_model_at_the_next_round_boundary() {
             "the steer rides in the request after the tool round"
         );
     }
-    assert!(
-        queue.starts_turn_after_settle(),
+    assert_eq!(
+        queue.take_due(),
+        Some(crate::Due::Turn),
         "what arrived during the last answer opens the next turn"
     );
     live.start_turn(crate::MAIN_KEY, |_| {}, |_| async {})
@@ -11437,5 +11438,5 @@ async fn a_queued_message_reaches_the_model_at_the_next_round_boundary() {
         bodies[2].contains("queued during the last answer"),
         "and reaches the model as its opener"
     );
-    assert!(!queue.starts_turn_after_settle(), "nothing is left queued");
+    assert_eq!(queue.take_due(), None, "nothing is left queued");
 }
