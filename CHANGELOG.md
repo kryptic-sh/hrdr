@@ -6,21 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- **The Alpine `.apk` now names a maintainer in its APKBUILD.** `alpine-apk`
-  writes a `# Maintainer:` header from its default when hrdr leaves `maintainer`
-  unset, so the package metadata names the maintainer from the next release on.
-
-### Removed
-
-- **Intel macOS (`x86_64-apple-darwin`) binaries are no longer built or
-  published, and the Homebrew formula installs on Apple Silicon only.** The
-  `macos` CI job builds, packages and uploads `aarch64-apple-darwin` alone, and
-  the `brew-tap` job passes `targets: aarch64-apple-darwin`, so the generated
-  formula carries `depends_on arch: :arm64` with no x86_64 branch.
-
-## [0.33.0] - 2026-12-21
+## [0.33.0] - 2026-12-22
 
 ### Breaking
 
@@ -622,6 +608,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a restart never names something new. (`crates/hrdr-tools`,
   `crates/hrdr-agent`, `crates/hrdr-tui`).
 
+- **The Alpine `.apk` now names a maintainer in its APKBUILD.** `alpine-apk`
+  writes a `# Maintainer:` header from its default when hrdr leaves `maintainer`
+  unset, so the package metadata names the maintainer from this release on.
+
 ### Removed
 
 - **`agent_steer` tool.** `SteerTool` and its registration/ACP bridge entry are
@@ -630,6 +620,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are updated; `agent_steer` stays only as a documented historical name in
   `TASK_TOOLS` guardrail matching so a model still reaching for it is corrected.
   (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-app`).
+
+- **Intel macOS (`x86_64-apple-darwin`) binaries are no longer built or
+  published, and the Homebrew formula installs on Apple Silicon only.** The
+  `macos` CI job builds, packages and uploads `aarch64-apple-darwin` alone, and
+  the `brew-tap` job passes `targets: aarch64-apple-darwin`, so the generated
+  formula carries `depends_on arch: :arm64` with no x86_64 branch.
 
 ### Fixed
 
@@ -853,10 +849,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   shows the main agent (`main: …`) rather than the focused pane, so the main
   agent's own spend stays on the page and a focused sub-agent is listed once. An
   agent none of whose calls was priced — any unpriced model, a local server
-  included, and every ACP agent, which reports no cost — shows `cost unknown`
-  where nothing was shown before; one with only some calls priced shows a floor
-  (`≥ $X`). `max_cost` is still enforced against the shared session counter.
-  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+  included, and an ACP agent on subscription billing or one that reports no USD
+  cost — shows `cost unknown` where nothing was shown before; one with only some
+  calls priced shows a floor (`≥ $X`). `max_cost` is still enforced against the
+  shared session counter. (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Hub auto-connect waits for startup auto-resume.** Auto-connect and manual
   `/remote-control on` now defer starting the hub client while startup
   `auto_resume` is pending or in flight, so the initial registration carries the
