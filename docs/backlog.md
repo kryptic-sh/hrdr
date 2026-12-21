@@ -532,6 +532,56 @@ where noted.
   `gh secret set <NAME> --env release -R kryptic-sh/hrdr`, then narrows or
   removes the organisation's copies.
 
+- **One CI job per OS** (owner via infr, 2026-12-21; the single macOS job landed
+  in `917c151`). Every repo in the org shares the concurrent-job limit, so cut
+  hrdr's per-push job count: one job each for Linux, Windows and macOS. Cheap
+  checks first (fmt, clippy, docs, audit/deny, cross-target checks), then the
+  tests; every check its own step that runs even after an earlier failure
+  (`if: ${{ !cancelled() }}`-style), with the job red if any non-informational
+  step failed; the packaging dry run stays on every push and is labelled as one.
+  Keep failure coverage identical and the publish jobs' artifact names
+  unchanged; verify with `workflow_dispatch` on its branch before it lands (pull
+  requests no longer run CI). Fold in (owner via infr, 2026-12-21): use the
+  shared `kryptic-sh/actions` templates wherever one fits, not only for
+  publishing — `rust-setup`, `cargo-audit`, `cargo-deny`, `machete`, `miri` (in
+  `cron.yml`/`fuzz.yml`), `ci-verdict` (as the single required check, in place
+  of `ci-result`), `alpine-apk`, and the publish actions (`github-release`,
+  `crates-publish`, `aur-bin`, `brew-tap`, `scoop-bucket`). Pin each by SHA with
+  a version comment: v0.6.4 is `70a74f0c11e1d292a9f60511fd4e47a1ee1da217`
+  (re-check the latest tag when the work starts). hrdr pins some of these today
+  by tag (`kryptic-sh/actions/rust-setup@v0.6.3`); dependabot PR #32 bumps them.
+  When `kryptic-sh/actions` tags its `rust-checks` composite (the one-job-per-OS
+  check sequence — fmt, clippy, docs, audit, tests, each running after an
+  earlier failure, the job failing at the end — written by the dotfiles session
+  from infr's version), hrdr's per-OS jobs call it instead of keeping the
+  sequence inline. `ci-result` already calls `kryptic-sh/actions/ci-verdict`
+  with `toJSON(needs)` over every check job (publish jobs outside it), but with
+  `allow-skipped: '*'`. Owner (via infr, 2026-12-21): `allow-skipped` names only
+  the jobs skipped by design (the `changes`-gated Rust and PWA checks, and the
+  darwin/`build` legs), so an unexpected skip fails the verdict.
+- **Drop Intel macOS (`x86_64-apple-darwin`)** (owner, 2026-12-21: "macOS x86 is
+  old, let's drop support for it now"). Remove the target from the `macos` job
+  (its build, package and upload steps), the README's install line ("Apple
+  Silicon + Intel"), and pass `brew-tap` `targets` without it, with a `Removed`
+  changelog entry. Blocked on `kryptic-sh/actions/brew-tap`: at v0.6.3 it
+  requires both architectures of each OS it names, so an aarch64-only darwin
+  release cannot generate its formula. The dotfiles session is cutting
+  `kryptic-sh/actions` v0.7.0 (breaking: `targets` defaults to
+  `aarch64-apple-darwin` alone; a template still naming x86_64 fails loudly);
+  pin every kryptic-sh/actions use to its SHA with `# v0.7.0`.
+- **Dormant pull-request paths in `ci.yml`** (since the `pull_request` trigger
+  was dropped, 2026-12-22): the `changes` job's filtering,
+  `scripts/ci-changes.sh`, every `github.event_name != 'pull_request'` guard and
+  the comments describing PR behaviour (the `macos` and `build` jobs) never run.
+  The per-OS CI rework removes them.
+- **Next release cut** (owner, 2026-12-22): the v0.33.0 bump on `b4dbfb0` was
+  never tagged (its CI was cancelled when the plan-31 stack landed). Cut the
+  release once the CI changes land (the single macOS job and the dropped
+  `pull_request` trigger are in; Intel macOS dropped with `kryptic-sh/actions`
+  v0.7.0 pinned is left), and include everything done or started by then: finish
+  in-flight slices first. The version and changelog heading need re-auditing on
+  the new tip.
+
 ## Questions for the owner — index, 2026-10-15
 
 Everything below that waits on an owner decision rather than on work. Each line
@@ -664,6 +714,62 @@ README's vim section (under Keybindings) describes the behaviour as it is,
    walk history only at its first/last line. S.
 
 ## Older open items
+
+- **`apps/hrdr/src/main.rs` becomes a thin entry point** (owner, 2026-12-21;
+  plan 31's `main.rs` row). After the headless move it is still ~2,400 lines
+  holding at least six jobs. Target: `main` parses the CLI and dispatches;
+  everything else lives in a module named for what it owns. Move-only commits
+  first, one per seam (verbatim; visibility and `use` lines only), then one
+  behaviour-neutral commit splitting `run_main`:
+  - `cli.rs`: `Cli`, `Command`, `CompletionShell`, `RetentionCliArgs` (and its
+    `impl`), `ui_launch_overrides`, `apply_ui_flags`, with `cli_tests` and
+    `retention_cli_tests`.
+  - `startup.rs`: `settle_identity`, `startup_checks`, `StartupFailure`,
+    `StartupPlan`, `plan_startup_failure`, with `refused_model_tests`.
+  - `trust.rs`: `TrustGate`, `trust_gate`, `trust_gate_with`, `ask_to_trust`,
+    with `trust_gate_tests`.
+  - `chrome.rs` (stderr chrome and error output): `colour_stderr`,
+    `colour_wanted`, `chrome_line`, `print_error`, with `colour_tests`;
+    `emit_run_json_error`, `setup_failure` and `run_exit_help` join
+    `run_exit.rs`.
+  - `sandbox_exec.rs`: `run_sandbox_exec_wrapper` (the Windows `__sandbox-exec`
+    path; cfg-gated, so the windows-gnu clippy cross-check and CI).
+  - `list_models` and `LOGO_ART` go with the command or the UI code that uses
+    them.
+  - Then `run_main` (~520 lines: setup, hub/peer dispatch, config and flag
+    application, startup checks, the trust gate, and the per-command `match`) is
+    split at its steps into named functions, one per command arm, so `run_main`
+    reads as the sequence. Not a move: reviewed as a refactor, with the existing
+    CLI, trust-gate and headless tests unchanged and green.
+- **Flaky on macOS:
+  `transcript_log::tests::tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries`**
+  (2026-12-21). It compares folded entries including `Reasoning.took_ms`, which
+  is derived from wall-clock time during the fold, so a slow runner gets
+  `Some(4)` where the full read got `Some(0)` (seen on PR #36's macOS run).
+  Compare with `took_ms` normalised, as another test in the same module already
+  does, or make the fold derive it from the records' timestamps.
+- **Two stranded doc comments in the delegation module** (2026-12-21, found
+  during the plan-31 move, present at HEAD before it): the doc for
+  `WORKSPACE_MAP_MAX` ("Hard cap on the injected workspace map…") sits merged
+  above `short_file_list` in `delegation/workspace_map.rs`, and the doc for
+  `spawn_background` sits merged above `BACKGROUND_REPORT_MAX_BYTES` in
+  `delegation/mod.rs`. Put each back on its own item.
+- **`list_provider_models` and `in_git_repo` live in `delegation/mod.rs`** but
+  are not delegation code; move each to the module that owns its concern.
+- **`header_lines`' doc is fused onto `splash_grid`** (pre-existing, found in
+  the plan-31 ui move): the three lines "The session banner: the animated logo
+  on the left…" describe `header_lines` but open `splash_grid`'s doc, and
+  `header_lines` has none. Move them to `header_lines` (a wording commit).
+- **Stale `INC_HL` comment in `hrdr-tui` `ui/mod.rs`**: it says rows are "cached
+  per entry by BLOCK_CACHE below", but `BLOCK_CACHE` now lives in
+  `ui/assembly.rs` (plan-31 move). Reword in a wording commit.
+- **`hrdr-tui` private rustdoc is broken** (pre-existing, found 2026-12-22):
+  `cargo doc -p hrdr-tui --document-private-items` with `-Dwarnings` fails on
+  unresolved intra-doc links in `app.rs`, `app/completion.rs`,
+  `app/messaging.rs`, `trust_prompt.rs`, `tui.rs` and `ui/mod.rs` (`SPINNER_MS`'
+  [`tui`]), plus an unclosed `<text>` tag in an `app.rs` doc. CI documents
+  public items only, so nothing catches it. Fix the links, then decide whether
+  CI should add `--document-private-items`.
 
 - **`two_live_tuis_message_each_other` fails intermittently on Windows CI.** The
   receiver is live on the same endpoint and never makes its wake request; not
@@ -1182,6 +1288,25 @@ backlog (owner, 2026-12-21: log each, discuss later).
   model did not follow it. Options: a longer default timeout for commands that
   start with `gatr`, the timeout error suggesting `background: true`, or leave
   it to the prompt.
+
+- **`hrdr run` in an untrusted directory silently runs jailed** (2026-12-21).
+  `hrdr run --sandbox write` in a directory the trust store has never seen (a
+  fresh git worktree) drops to jail mode — read-only tools, no shell — and says
+  so only on stderr ("not a trusted directory — running in jail mode … open hrdr
+  here interactively once to decide"). The `--json` stream carries no notice,
+  the requested `--sandbox write` is overridden, and the run exits 0 after the
+  model spends its steps on a task it cannot do (one coder run: 75 calls, then
+  an honest "blocked" report). Options: emit the jail fallback as a `--json`
+  `notice` and give it its own exit code when the task could not be attempted;
+  or refuse a headless run in an untrusted directory with a config-class error
+  (exit 6) naming how to trust it, since nobody is there to answer the prompt.
+  Needs the owner's call: refuse, or keep jailing but say so on the stream.
+- **`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under
+  `--sandbox write`** (2026-12-21). The sandbox makes the package caches
+  writable, but the advisory database directory is not among them, so both tools
+  fail on its lock; a coder worked around it with `--no-fetch` and a temp copy.
+  Add `~/.cargo/advisory-db` (and `$CARGO_HOME/advisory-db*`) to the writable
+  package-cache roots, with a test.
 
 ## Behaviour decisions waiting on the owner
 
