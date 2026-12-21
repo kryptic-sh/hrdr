@@ -247,7 +247,10 @@ pub use provider_usage::{
     record_usage_ledger_entry_at, usage_ledger_path,
 };
 pub use usage::AgentUsage;
-pub use usage_report::{fmt_cost, fmt_cost_maybe_partial, fmt_count, render_usage_page};
+pub use usage_report::{
+    CachedProviderUsage, ProviderUsageCache, fmt_cost, fmt_cost_maybe_partial, fmt_count,
+    render_provider_cards, render_usage_page,
+};
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -5861,6 +5864,9 @@ mod tests {
         // (available and ignored: 2 calls in 9,350).
         // Sorted, because `tools` sorts.
         let readers = [
+            // `agent_usage` reads the `/usage` cards a frontend cached; it
+            // fetches nothing and touches nothing on disk.
+            "agent_usage",
             "command",
             "cron",
             "fetch",

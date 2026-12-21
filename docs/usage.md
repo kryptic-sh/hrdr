@@ -2,8 +2,7 @@
 
 Where hrdr's usage, cost and quota figures come from, what each provider
 exposes, the decisions made about them, and the sources considered and declined.
-Open work is in [plan 29](plan/29-usage-subscriptions.md) and the
-[backlog](backlog.md).
+Open work is in the [backlog](backlog.md).
 
 ## How `/usage` is fed today
 
@@ -142,23 +141,49 @@ Verified against the tree on 2026-12-21.
   `codex` and `codex_other` limits, which both have `primary` and `secondary`,
   show as `primary`, `secondary`, `codex_other/primary` and
   `codex_other/secondary`; a report whose meter ids are distinct keeps bare ids.
-  hudr orders such buckets by key, not by pool. `render_usage_page` lists every
-  pool and meter, and gives every card a `remote usage:` row from its `source`
-  (`usage_source_line`): the source it reads; for source `none`, "not read yet;
-  local ledger only" for an `unread` route, "none documented; local ledger only"
-  for `none_documented`, else the neutral "none read by hrdr; local ledger
-  only", or for an ACP agent without quota "none; tier and ledger only (the
-  agent reports no quota)"; then the unread route (with its note) and the
-  `console:` link when the card has them, and OpenRouter's `today (UTC):` spend.
-  When a refresh lands, after the live ACP snapshots are applied,
-  `apply_refusal_quotas` puts the newest `too_many_requests` report each
-  provider's panes hold (by `received_at`) onto that provider's snapshot through
-  `apply_refusal_quota`: a `Metered` card becomes `Subscription` with the
-  report's unlapsed pools, source and time, and a card of any other kind is left
-  alone; a card an earlier refusal made takes the later one. A main-pane `Quota`
-  event does the same, so an open `/usage` page shows a refusal as it arrives.
-  That is how `go`'s card shows a spent limit; Zen's never does, as no Zen
-  client fills its slot.
+  hudr orders such buckets by key, not by pool. The page itself is the shared
+  report (below); `App::render_usage_page` hands it the panes, the cached cards
+  and the glyph mode. When a refresh lands, after the live ACP snapshots are
+  applied, `apply_refusal_quotas` puts the newest `too_many_requests` report
+  each provider's panes hold (by `received_at`) onto that provider's snapshot
+  through `apply_refusal_quota`: a `Metered` card becomes `Subscription` with
+  the report's unlapsed pools, source and time, and a card of any other kind is
+  left alone; a card an earlier refusal made takes the later one. A main-pane
+  `Quota` event does the same, so an open `/usage` page shows a refusal as it
+  arrives. That is how `go`'s card shows a spent limit; Zen's never does, as no
+  Zen client fills its slot.
+- **The report** is built in `hrdr-agent`
+  (`crates/hrdr-agent/src/usage_report.rs`), so the page and the agent's tool
+  render one text. `render_usage_page` is the session summary (the panes' own
+  figures) followed by `render_provider_cards`, the "Connected providers"
+  section. It lists every pool and meter, and gives every card a `remote usage:`
+  row from its `source` (`usage_source_line`): the source it reads; for source
+  `none`, "not read yet; local ledger only" for an `unread` route, "none
+  documented; local ledger only" for `none_documented`, else the neutral "none
+  read by hrdr; local ledger only", or for an ACP agent without quota "none;
+  tier and ledger only (the agent reports no quota)"; then, once the card's
+  remote figures have arrived (`fetched_at`), an `as of:` row with their age;
+  then the unread route (with its note) and the `console:` link when the card
+  has them, and OpenRouter's `today (UTC):` spend.
+- **The agent** reads the same cards with the read-only `agent_usage` tool,
+  registered on every hrdr agent beside `models`. Being read-only, it stays in a
+  read-only profile; jail's fixed tool set (`JAIL_TOOLS`) drops it, as does a
+  profile `tools:` list that leaves it out, and an ACP agent does not get it (it
+  is not in `BRIDGED_HRDR_TOOLS`, like `models`). It never fetches: refresh is
+  event-driven (the decisions below), and a turn makes no usage read of its own.
+  The TUI stores each refresh that lands in a `ProviderUsageCache` with the time
+  it was collected (`App::publish_provider_usage`); a refusal's limit put on a
+  card between refreshes replaces the cards without moving that time
+  (`on_refusal_quota`). The cache reaches the agent on
+  `AgentConfig::provider_usage_cache`, and sub-agents share it because their
+  config is cloned from the parent's. The tool answers with how long ago the
+  cards were collected, then `render_provider_cards` with ASCII bars (fewer
+  tokens than block glyphs, and the same text whatever the glyph mode): the
+  page's own section, row for row, each card's `as of:` row its figures' age and
+  an `error:` row a failed read. Before the first refresh, and always in a
+  headless `hrdr run`, which collects none, it says nothing has been collected
+  and to open `/usage`. The cards hold no key: the collection reads with it and
+  hands on only figures and redacted errors.
 
 ### Gaps in today's behaviour
 
@@ -469,9 +494,9 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   `agent session cost:` per currency, labelled "API-equivalent, not counted as
   spend" on a subscription and "counted as spend" (or "only USD is counted as
   spend") on metered billing (`format_acp_cost_lines` in
-  `crates/hrdr-tui/src/app/commands.rs`). An agent with no quota but a reported
-  cost says so on its `remote usage:` row ("the agent's reported cost; tier and
-  ledger otherwise"); with neither, "tier and ledger only".
+  `crates/hrdr-agent/src/usage_report.rs`). An agent with no quota but a
+  reported cost says so on its `remote usage:` row ("the agent's reported cost;
+  tier and ledger otherwise"); with neither, "tier and ledger only".
 
 ## Decisions (owner, 2026-12-21)
 
@@ -505,7 +530,7 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   "API-equivalent", shown separately and not counted.
 - **A per-provider config key, `billing = "subscription" | "metered"`, says how
   an ACP provider bills.** `claude-acp` and `grok-acp` (once its preset exists)
-  default to `subscription`. Plan 29 picked `agy` `subscription`,
+  default to `subscription`. Decided with them: `agy` `subscription`,
   `command-code-acp` and `opencode-acp` `metered`, and a non-USD cost shown and
   never summed with USD; the owner can override those. The defaults for
   `gemini-acp`, `codex-acp` and a custom provider without the key are open in

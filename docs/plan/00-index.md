@@ -147,5 +147,9 @@ phase file says what is intended, in what order, and what is still open; the
   one agent interface (commands in, events out) over an in-memory transport
   locally and the hub protocol remotely; the TUI and hub become two clients and
   the session host owns startup
-- [29 — `/usage` for subscriptions and ACP agents](29-usage-subscriptions.md) —
-  planned (between tiers 1 and 2) — the `agent_usage` tool on one shared report
+- 29 — `/usage` for subscriptions and ACP agents — shipped 2026-12-21 — one
+  pools/meters usage model for every provider (`QuotaPool` / `QuotaMeter`),
+  ChatGPT OAuth windows from the `x-codex-*` headers and `codex.rate_limits`,
+  OpenCode Go's 429 limit, ACP `quota/status` and reported cost charged by the
+  provider's `billing` key, a `remote usage:` row on every card, and the
+  read-only `agent_usage` tool on the report the `/usage` page renders

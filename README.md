@@ -365,7 +365,8 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   or `clear`)
 - **Reply** — `/copy [code|all|msg N]`, `/export [--json]`, `/cost` (alias
   `/usage`; session tokens + estimated USD, priced from the models.dev catalog,
-  sub-agents included)
+  sub-agents included; the agent reads the same provider cards, as the page last
+  collected them, through the read-only `agent_usage` tool)
 - **Appearance** — `/theme` (picker with live preview; 5 built-in palettes +
   `~/.config/hrdr/themes/*.toml`), `/timestamps [none|relative|exact]`,
   `/statusbar [none|truncate|wrap]`, `/todo-ttl [turns]` (config `todo_ttl`,

@@ -86,6 +86,9 @@ impl Agent {
             runtime: Arc::clone(&delegation_runtime),
             available: available_models(&config, Some(config.model.provider().as_str())),
         }));
+        tools.register(Arc::new(usage_report::AgentUsageTool {
+            cache: config.provider_usage_cache.clone(),
+        }));
         // Expose the `task` delegation tool unless disabled (or this *is* a
         // sub-agent). Registered before the system prompt is rendered so it's
         // listed for the model. The profile set (built-ins + discovered files +

@@ -955,6 +955,10 @@ pub(crate) struct App {
     /// Cached connected-provider usage, quota, and balance snapshots, populated
     /// asynchronously when `/usage` (or `/cost`) refreshes.
     pub(crate) provider_usage: Vec<hrdr_app::ProviderUsageSnapshot>,
+    /// The agents' copy of [`Self::provider_usage`], read by their
+    /// `agent_usage` tool: the handle the main agent's config carries, kept here
+    /// because a config reload replaces `cfg`.
+    pub(crate) provider_usage_cache: hrdr_agent::ProviderUsageCache,
     /// Whether a background connected-provider usage refresh is currently in flight.
     pub(crate) provider_usage_loading: bool,
     /// A launch message held while the refused-default picker is open. Sending it
@@ -1346,6 +1350,7 @@ impl App {
         // dir once an id is assigned (`refresh_subagent_dir`).
         let subagent_dir = Arc::new(std::sync::Mutex::new(None));
         config.child_transcript_dir = Some(subagent_dir.clone());
+        let provider_usage_cache = config.provider_usage_cache.clone();
         // The user's TODO-lifetime preference lives in the UI config, but the
         // ageing itself is the agent's — hand the preference over.
         config.todo_ttl = todo_ttl;
@@ -1546,6 +1551,7 @@ impl App {
             model_filter_provider: None,
             acp_model_cache: std::collections::HashMap::new(),
             provider_usage: Vec::new(),
+            provider_usage_cache,
             provider_usage_loading: false,
             held_startup_input: None,
             session_selector: None,
@@ -5097,6 +5103,7 @@ impl App {
             TurnMsg::ProviderUsageRefreshed(snapshots) => {
                 self.provider_usage = snapshots;
                 self.apply_refusal_quotas();
+                self.publish_provider_usage();
                 self.provider_usage_loading = false;
                 if self
                     .popup
@@ -6708,7 +6715,8 @@ mod tests {
     }
 
     /// When several panes on one provider were refused, its `/usage` card takes
-    /// the newest refusal, whichever pane met it — not the last pane walked.
+    /// the newest refusal, whichever pane met it — not the last pane walked; and
+    /// the agents' `agent_usage` cache follows the cards.
     #[test]
     fn a_providers_card_takes_its_newest_refusal_whichever_pane_met_it() {
         let refusal = |limit: &str, received_at: u64| {
@@ -6770,6 +6778,32 @@ mod tests {
                 "main at {main_at}, sub at {sub_at}"
             );
         }
+
+        // The agents' `agent_usage` cache follows the cards: a landed refresh
+        // stores them with when they were collected, and a refusal between
+        // refreshes replaces them without moving that time.
+        let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+        assert_eq!(app.provider_usage_cache.load(), None, "nothing collected");
+        app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![metered_go()]));
+        let stored = app
+            .provider_usage_cache
+            .load()
+            .expect("the refresh reached the cache");
+        assert_eq!(stored.cards, app.provider_usage);
+        let report = refusal("5_hour", stored.collected_at + 60);
+        app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+            entry.provider = Some("go".to_string());
+            entry.usage.quota = report.clone();
+        });
+        app.apply_event(AgentEvent::Quota(report));
+        assert_eq!(card_pools(&app), ["5_hour"]);
+        let updated = app.provider_usage_cache.load().expect("still cached");
+        assert_eq!(
+            updated.cards, app.provider_usage,
+            "the refusal reached the cache"
+        );
+        assert_ne!(updated.cards, stored.cards);
+        assert_eq!(updated.collected_at, stored.collected_at);
     }
 
     /// A pane whose endpoint reported no quota leaves `quota` out of the

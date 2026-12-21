@@ -1,8 +1,11 @@
 //! The `/usage` report: the session's own figures and one card per connected
-//! provider, as text. Every frontend renders this one report, so what the
-//! page shows cannot drift between them.
+//! provider, as text. The TUI's `/usage` page and the `agent_usage` tool render
+//! the provider cards with one builder ([`render_provider_cards`]), so what the
+//! agent reads cannot drift from what the page shows.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::acp::AcpBilling;
 use crate::{
@@ -45,11 +48,57 @@ pub fn fmt_cost_maybe_partial(usd: f64, partial: bool) -> String {
     }
 }
 
+/// The provider cards a frontend last collected for `/usage`, shared with
+/// every agent's `agent_usage` tool so the agent reads the figures the page
+/// shows without a network call of its own. Cloning shares the cache: the
+/// frontend keeps one handle, and [`crate::AgentConfig`] carries another into
+/// the main agent and every sub-agent built from its config.
+#[derive(Debug, Clone, Default)]
+pub struct ProviderUsageCache(Arc<Mutex<Option<CachedProviderUsage>>>);
+
+/// What [`ProviderUsageCache`] holds once a refresh has landed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CachedProviderUsage {
+    pub cards: Vec<ProviderUsageSnapshot>,
+    /// Unix seconds when the cards were collected: the last `/usage` refresh.
+    pub collected_at: u64,
+}
+
+impl ProviderUsageCache {
+    /// A refresh landed: `cards` were collected at `collected_at`.
+    pub fn store(&self, cards: Vec<ProviderUsageSnapshot>, collected_at: u64) {
+        *self.lock() = Some(CachedProviderUsage {
+            cards,
+            collected_at,
+        });
+    }
+
+    /// The cards changed between refreshes (a refused call put its limit on
+    /// one): replace them and keep when they were collected. Before the first
+    /// refresh there is nothing to update, and nothing is stored.
+    pub fn update_cards(&self, cards: Vec<ProviderUsageSnapshot>) {
+        if let Some(cached) = self.lock().as_mut() {
+            cached.cards = cards;
+        }
+    }
+
+    /// The cached cards, or `None` before the first refresh.
+    pub fn load(&self) -> Option<CachedProviderUsage> {
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<CachedProviderUsage>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// Render the unified `/usage` page text (first line `"Usage"` is the page
 /// heading read by `popup_title_and_body`): the session summary from `panes`,
-/// then `cards`, one per connected provider. `refreshing` says a refresh is in
-/// flight; `ascii` draws the bars in ASCII; `now` (Unix seconds) decides which
-/// pools have lapsed and how far off a reset is.
+/// then [`render_provider_cards`]. `refreshing` says a refresh is in flight;
+/// `ascii` draws the bars in ASCII; `now` (Unix seconds) decides which pools
+/// have lapsed, how far off a reset is and how old a card's figures are.
 pub fn render_usage_page(
     panes: &PaneSet,
     cards: &[ProviderUsageSnapshot],
@@ -59,6 +108,22 @@ pub fn render_usage_page(
 ) -> String {
     let mut lines = vec!["Usage".to_string()];
     push_session_summary(&mut lines, panes);
+    lines.push(String::new());
+    push_provider_cards(&mut lines, cards, refreshing, ascii, now);
+    lines.join("\n")
+}
+
+/// The `/usage` page's "Connected providers" section: one card per provider,
+/// each saying where its remote figures come from, how old they are (`as
+/// of`), what it reports and the error its last read met. The page and the
+/// `agent_usage` tool both render it.
+pub fn render_provider_cards(
+    cards: &[ProviderUsageSnapshot],
+    refreshing: bool,
+    ascii: bool,
+    now: u64,
+) -> String {
+    let mut lines = Vec::new();
     push_provider_cards(&mut lines, cards, refreshing, ascii, now);
     lines.join("\n")
 }
@@ -121,7 +186,6 @@ fn push_provider_cards(
     now: u64,
 ) {
     // ── Connected providers ──────────────────────────────────────────────
-    lines.push(String::new());
     if refreshing {
         lines.push("Connected providers  (refreshing provider usage…)".to_string());
     } else {
@@ -152,6 +216,9 @@ fn push_provider_cards(
             }
             lines.push(header);
             lines.push(format!("    {}", usage_source_line(snap)));
+            if let Some(at) = snap.fetched_at {
+                lines.push(format!("    as of: {}", format_age(at, now)));
+            }
             if let Some(UsageRoute::Unread { url, note }) = &snap.usage_route {
                 lines.push(format!("    usage route (not read yet): {url}"));
                 if let Some(note) = note {
@@ -398,10 +465,24 @@ fn format_progress_bar(used_pct: f64, ascii: bool) -> String {
 }
 
 fn format_reset_countdown(resets_at: u64, now: u64) -> String {
-    let rem = resets_at.saturating_sub(now);
-    if rem == 0 {
-        return "now".to_string();
+    match resets_at.saturating_sub(now) {
+        0 => "now".to_string(),
+        rem => format_span(rem),
     }
+}
+
+/// How long ago `at` was, for a card's `as of` row; a time not yet past (a
+/// clock that moved back) reads as "just now".
+fn format_age(at: u64, now: u64) -> String {
+    match now.saturating_sub(at) {
+        0 => "just now".to_string(),
+        age => format!("{} ago", format_span(age)),
+    }
+}
+
+/// A positive number of seconds in its two largest units: `2d 3h`, `4h 12m`,
+/// `5m`, `42s`.
+fn format_span(rem: u64) -> String {
     if rem >= 86_400 {
         let d = rem / 86_400;
         let h = (rem % 86_400) / 3600;
@@ -530,6 +611,78 @@ fn format_period_totals(label: &str, p: &PeriodTotals) -> String {
     out
 }
 
+/// What `agent_usage` answers before any refresh has landed.
+const AGENT_USAGE_NOTHING_COLLECTED: &str = "No provider usage has been collected this session. \
+agent_usage reads only what the `/usage` page last collected and makes no network call; \
+ask the user to open `/usage` to collect it.";
+
+/// The `agent_usage` tool's answer: the provider cards as [`render_provider_cards`]
+/// draws them on the `/usage` page, headed by how long ago they were collected.
+/// The bars are ASCII: fewer tokens than block glyphs, and the same text
+/// whatever the user's glyph mode.
+pub(crate) fn render_agent_usage(cached: Option<&CachedProviderUsage>, now: u64) -> String {
+    let Some(cached) = cached else {
+        return AGENT_USAGE_NOTHING_COLLECTED.to_string();
+    };
+    format!(
+        "Provider usage as the `/usage` page collected it {}. Cached, not live: this tool \
+         makes no network call. A card's `as of` row says how old its remote figures are, and \
+         a card without one holds no remote reading; an `error` row is its last read failing. \
+         For fresher figures, ask the user to open `/usage`.\n\n{}",
+        format_age(cached.collected_at, now),
+        render_provider_cards(&cached.cards, false, true, now)
+    )
+}
+
+/// `agent_usage`: the `/usage` page's provider cards, read from the
+/// [`ProviderUsageCache`] the frontend fills, never fetched inside a turn.
+pub(crate) struct AgentUsageTool {
+    pub(crate) cache: ProviderUsageCache,
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for AgentUsageTool {
+    fn name(&self) -> &'static str {
+        "agent_usage"
+    }
+
+    fn description(&self) -> &'static str {
+        "The provider usage the user's `/usage` page shows: one card per connected provider — \
+         subscription and quota windows (share used, time to reset), prepaid balances, an ACP \
+         agent's billing and the cost it reported, and hrdr's local 7d/30d spend and token \
+         totals. Cached, never live: it reads what `/usage` last collected and makes no network \
+         call, so the result says how long ago that was, and each card's `as of` row how old its \
+         remote figures are; an `error` row is a failed read. Call it before choosing a model or \
+         provider for costly work, or when the user asks how much quota is left. When nothing \
+         has been collected, or the figures are too old to go on, ask the user to open `/usage`. \
+         Takes no arguments; read-only, and it shows no API keys or auth tokens."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Ok(render_agent_usage(self.cache.load().as_ref(), now))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,5 +769,180 @@ mod tests {
         let mut lines = Vec::new();
         push_quota_pools(&mut lines, pools, true, 1_000);
         assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// Two cards as a refresh leaves them: a ChatGPT subscription whose window
+    /// arrived five minutes ago, and a prepaid card whose read failed.
+    fn fixture_cards() -> Vec<ProviderUsageSnapshot> {
+        vec![
+            ProviderUsageSnapshot {
+                provider: "openai".to_string(),
+                auth_kind: ProviderAuthKind::OAuth,
+                billing: ProviderBilling::Subscription {
+                    tier: Some("plus".to_string()),
+                    pools: vec![QuotaPool {
+                        id: "codex".to_string(),
+                        label: Some("GPT-5.5".to_string()),
+                        state: Some(QuotaPoolState::Available),
+                        meters: vec![QuotaMeter {
+                            id: "primary".to_string(),
+                            label: Some("5h".to_string()),
+                            used_pct: Some(30.0),
+                            resets_at: Some(NOW + 2 * 3600),
+                            ..Default::default()
+                        }],
+                        ..pool(None, QuotaMeter::default())
+                    }],
+                },
+                weekly: PeriodTotals::default(),
+                monthly: PeriodTotals::default(),
+                source: UsageSource::ResponseHeaders,
+                fetched_at: Some(NOW - 300),
+                error: None,
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
+            },
+            ProviderUsageSnapshot {
+                provider: "deepseek".to_string(),
+                auth_kind: ProviderAuthKind::ApiKey,
+                billing: ProviderBilling::Prepaid {
+                    balances: Vec::new(),
+                },
+                weekly: PeriodTotals::default(),
+                monthly: PeriodTotals::default(),
+                source: UsageSource::HttpFetch,
+                fetched_at: None,
+                error: Some("DeepSeek balance request failed with HTTP 500".to_string()),
+                today_cost_usd: None,
+                console_url: None,
+                usage_route: None,
+            },
+        ]
+    }
+
+    fn fixture_cache() -> CachedProviderUsage {
+        CachedProviderUsage {
+            cards: fixture_cards(),
+            collected_at: NOW - 120,
+        }
+    }
+
+    /// The tool answers with the cached cards, saying how long ago they were
+    /// collected and how old each card's remote figures are, and names a
+    /// failed read rather than leaving the card silently empty.
+    #[test]
+    fn agent_usage_reports_the_cached_cards_with_their_age_and_errors() {
+        let out = render_agent_usage(Some(&fixture_cache()), NOW);
+        assert!(
+            out.starts_with("Provider usage as the `/usage` page collected it 2m ago."),
+            "{out}"
+        );
+        assert!(out.contains("makes no network call"), "{out}");
+        let rows: Vec<&str> = out.lines().collect();
+        let at = |prefix: &str| {
+            rows.iter()
+                .position(|l| l.starts_with(prefix))
+                .unwrap_or_else(|| panic!("a `{prefix}` row:\n{out}"))
+        };
+        let openai = at("  openai (oauth) · plus");
+        assert_eq!(
+            rows[openai + 1],
+            "    remote usage: read off model responses"
+        );
+        assert_eq!(rows[openai + 2], "    as of: 5m ago");
+        assert!(
+            out.contains("      5h             [###.......]  30%  (resets in 2h)"),
+            "{out}"
+        );
+        let deepseek = at("  deepseek (api-key)");
+        assert_eq!(
+            rows[deepseek + 1],
+            "    remote usage: the provider's usage API"
+        );
+        assert!(
+            !rows[deepseek + 2].contains("as of"),
+            "no remote reading, so no age: {out}"
+        );
+        assert!(
+            out.contains("    error: DeepSeek balance request failed with HTTP 500"),
+            "{out}"
+        );
+    }
+
+    /// Before any refresh the tool says nothing was collected and how to get
+    /// it, rather than answering with an empty report.
+    #[test]
+    fn agent_usage_says_so_when_nothing_was_collected() {
+        assert_eq!(render_agent_usage(None, NOW), AGENT_USAGE_NOTHING_COLLECTED);
+    }
+
+    /// The `/usage` page and the tool render one report: the tool's cards are
+    /// the page's "Connected providers" section, row for row.
+    #[test]
+    fn the_usage_page_and_agent_usage_render_the_same_cards() {
+        let cached = fixture_cache();
+        let page = render_usage_page(&PaneSet::new(), &cached.cards, false, true, NOW);
+        let tool = render_agent_usage(Some(&cached), NOW);
+        let (_, cards) = tool.split_once("\n\n").expect("a heading, then the cards");
+        assert!(cards.starts_with("Connected providers\n"), "{tool}");
+        assert!(
+            page.ends_with(&format!("\n\n{cards}")),
+            "page:\n{page}\n\ntool:\n{tool}"
+        );
+    }
+
+    /// The tool is registered on every hrdr agent, read-only (so a read-only
+    /// profile keeps it; jail's fixed tool set and a profile's `tools:` list
+    /// without it drop it), reads the cache the config hands it as it
+    /// stands at call time, and refuses an argument it does not take.
+    #[tokio::test]
+    async fn an_agent_reads_agent_usage_from_the_cache_its_config_carries() {
+        let cache = ProviderUsageCache::default();
+        let agent = crate::Agent::new(crate::AgentConfig {
+            provider_usage_cache: cache.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(
+            agent
+                .tools
+                .read_only_names()
+                .contains(&"agent_usage".to_string()),
+            "agent_usage is read-only"
+        );
+        let call = |args: serde_json::Value| agent.tools.execute("agent_usage", args, &agent.ctx);
+        let before = call(serde_json::json!({})).await.unwrap();
+        assert_eq!(before, AGENT_USAGE_NOTHING_COLLECTED);
+
+        cache.store(fixture_cards(), NOW);
+        let after = call(serde_json::json!({})).await.unwrap();
+        assert!(after.contains("  openai (oauth) · plus"), "{after}");
+        assert!(after.contains("    error: DeepSeek balance"), "{after}");
+
+        let refused = call(serde_json::json!({"provider": "openai"}))
+            .await
+            .expect_err("agent_usage takes no arguments");
+        assert!(refused.to_string().contains("provider"), "{refused:#}");
+    }
+
+    /// A refusal between refreshes replaces the cards but not when they were
+    /// collected; before the first refresh it stores nothing.
+    #[test]
+    fn updating_the_cards_keeps_when_they_were_collected() {
+        let cache = ProviderUsageCache::default();
+        cache.update_cards(fixture_cards());
+        assert_eq!(cache.load(), None, "nothing collected, nothing to update");
+        cache.store(Vec::new(), NOW - 60);
+        cache.update_cards(fixture_cards());
+        assert_eq!(
+            cache.load(),
+            Some(CachedProviderUsage {
+                cards: fixture_cards(),
+                collected_at: NOW - 60,
+            })
+        );
     }
 }

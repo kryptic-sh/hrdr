@@ -285,3 +285,75 @@ async fn every_card_says_where_its_remote_usage_comes_from() {
         "nothing has been reported yet: {page}"
     );
 }
+
+/// The main agent's `agent_usage` call answers with the cards the `/usage`
+/// page shows, row for row: the page and the tool render one report.
+#[tokio::test]
+async fn agent_usage_answers_with_the_cards_the_usage_page_shows() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![
+        MockReply::ToolCall {
+            name: "agent_usage".to_string(),
+            args: "{}".to_string(),
+        },
+        MockReply::Text("Read the usage.".to_string()),
+    ])
+    .await;
+    // The tool draws its bars in ASCII; the page does too in this mode.
+    h.app.glyphs = hrdr_app::Glyphs::Ascii;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock past the epoch")
+        .as_secs();
+    let subscription = hrdr_app::ProviderUsageSnapshot {
+        billing: hrdr_app::ProviderBilling::Subscription {
+            tier: Some("plus".to_string()),
+            pools: vec![hrdr_app::QuotaPool {
+                id: "codex".to_string(),
+                label: None,
+                description: None,
+                url: None,
+                state: Some(hrdr_app::QuotaPoolState::Available),
+                meters: vec![hrdr_app::QuotaMeter {
+                    id: "primary".to_string(),
+                    label: Some("5h".to_string()),
+                    used_pct: Some(40.0),
+                    // Half a minute past the hour, so the page and the call a
+                    // moment later both read "2h".
+                    resets_at: Some(now + 2 * 3600 + 30),
+                    ..Default::default()
+                }],
+            }],
+        },
+        source: hrdr_app::UsageSource::ResponseHeaders,
+        fetched_at: Some(now - 600),
+        ..card("openai", hrdr_app::ProviderAuthKind::OAuth)
+    };
+    // A refresh lands the way the TUI's own does, so the cache the agent
+    // reads is filled by the app's handling of it.
+    h.app.on_turn_msg(TurnMsg::ProviderUsageRefreshed(vec![
+        subscription,
+        card("command-code", hrdr_app::ProviderAuthKind::ApiKey),
+    ]));
+    let page = h.app.render_usage_page();
+
+    h.submit("how much quota is left?").await;
+    let result = h
+        .app
+        .transcript()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntryKind::Tool { name, result, .. } if name == "agent_usage" => Some(result.clone()),
+            _ => None,
+        })
+        .expect("the agent called agent_usage");
+    let (heading, cards) = result
+        .split_once("\n\n")
+        .unwrap_or_else(|| panic!("a heading, then the cards:\n{result}"));
+    assert!(heading.contains("collected it"), "{result}");
+    assert!(cards.contains("[####......]  40%"), "{result}");
+    assert!(
+        page.ends_with(&format!("\n\n{cards}")),
+        "page:\n{page}\n\nagent_usage:\n{result}"
+    );
+}

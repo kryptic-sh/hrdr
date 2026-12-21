@@ -363,13 +363,6 @@ small.
    duplicate historical events after a hub restart or `Reset`. (The missing
    backfill on connect is fixed by the durable store in tier 2.)
 
-**Between tiers 1 and 2 — finish `/usage`** (owner, 2026-12-21):
-[plan 29](plan/29-usage-subscriptions.md) — subscription usage windows for every
-provider that exposes them, usage for agents run over ACP, honest labels where
-no source exists and the `agent_usage` tool, covering every backlog entry and
-plan item that touches the usage page (its coverage table). It builds on tier
-1's session-cost display slice. The release waits for it.
-
 **Tier 2 — refactors, in this order:**
 
 1. [Plan 26](plan/26-messaging-router.md) — the messaging seam is
@@ -557,10 +550,13 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
-- **Read OpenCode Go's usage route** (plan 29 decision 3 assumed none).
+- **Read OpenCode Go's usage route** (the 2026-12-21 Go decision assumed none).
   _Behaviour decisions waiting on the owner._
 - **Attachments on every message route** (plan 26). _Behaviour decisions waiting
   on the owner._
+- **`agent_usage` before the first `/usage` refresh**: leave it empty, collect
+  once at startup, or seed it from what panes already hold. _Behaviour decisions
+  waiting on the owner._
 - **ACP billing defaults** for `gemini-acp`/`codex-acp` and for a custom ACP
   provider without `billing`, and whether a metered ACP agent that reports no
   cost is refused under `max_cost`. _Behaviour decisions waiting on the owner._
@@ -948,9 +944,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     `switch_model_ref` + next-request message injection, and the spawn tool's
     response text; not implemented.
 
-- **`agent_usage` tool: expose `/usage` data to the orchestrator/main agent.**
-  Requested 2026-12-18. [Plan 29](plan/29-usage-subscriptions.md) S9.
-
 - **Stop a metered ACP turn at the cap mid-turn.** `max_cost` is checked once
   per ACP turn, before its prompt (`budget_cap_check` in `run_acp_turn`), so a
   turn that starts under the cap runs to its end whatever its agent spends
@@ -1109,11 +1102,11 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   touches the provider seam and every place a call id is stored; (c) adds a
   third piece of id-reuse machinery.
 
-- **Read OpenCode Go's usage route? — raised 2026-12-21.** Plan 29 decision 3
-  (capture the 429 `GoUsageLimitError`, otherwise label "no remote usage
-  source") assumed Go has no usage route. It has one:
-  `GET https://opencode.ai/zen/go/v1/usage` (also `/inference/go/v1/usage`),
-  Bearer API key, returning
+- **Read OpenCode Go's usage route? — raised 2026-12-21.** The Go decision in
+  [usage.md](usage.md#decisions-owner-2026-12-21) (capture the 429
+  `GoUsageLimitError`, otherwise label "no remote usage source") assumed Go has
+  no usage route. It has one: `GET https://opencode.ai/zen/go/v1/usage` (also
+  `/inference/go/v1/usage`), Bearer API key, returning
   `{usage:{rolling|weekly|monthly:{status, percent, resetsAt}}}`; OpenCode
   documents it (`console/go.mdx`, "Usage") and its own client reads it
   (`packages/core/src/usage-limits.ts` `readGo`, a 403 meaning no Go
@@ -1121,6 +1114,17 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   refresh, beside the 429 capture (recommended: all three windows with their
   resets, from a documented route, using the key hrdr already holds); (b) keep
   decision 3 as it stands, 429 capture plus a "usage route not read" label.
+- **`agent_usage` before the first `/usage` refresh — raised 2026-12-21.** The
+  tool reads only the cards the TUI cached at its last `/usage` refresh
+  (`ProviderUsageCache`, [usage.md](usage.md#how-usage-is-fed-today)), so until
+  the user opens `/usage` it answers that nothing has been collected, and a
+  headless `hrdr run` never has any. Options: (a) leave it (the decision that
+  refresh is event-driven, with no fetch inside a turn, holds as is); (b) run
+  one collection when the TUI starts, which makes the network reads `/usage`
+  makes (DeepSeek, OpenRouter) at every launch; (c) seed the cache from what the
+  panes already hold without a network call (a Codex response's quota, an ACP
+  agent's pushed snapshot, a 429's limit, the ledger totals), which fills only
+  part of the page.
 - **ACP billing defaults — raised 2026-12-21.**
   `billing = "subscription" | "metered"` decides where an ACP agent's reported
   cost goes ([usage.md](usage.md#acp-cost-and-billing)). A wrong `subscription`
@@ -1137,9 +1141,9 @@ README's vim section (under Keybindings) describes the behaviour as it is,
      as metered, do not count it, or refuse the provider's config without the
      key.
 
-  Also confirm or override plan 29's own picks, which shipped: `agy`
-  `subscription`, `command-code-acp` and `opencode-acp` `metered`, and a non-USD
-  cost shown and never summed with USD.
+  Also confirm or override the picks made with the billing decision, which
+  shipped: `agy` `subscription`, `command-code-acp` and `opencode-acp`
+  `metered`, and a non-USD cost shown and never summed with USD.
 
   And: a metered ACP agent that reports no cost (Gemini CLI never does) runs
   uncounted under `max_cost`; today hrdr only marks the session total a floor
@@ -1149,7 +1153,8 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 - **How `/usage` and `/status` report cost and tokens per agent — raised
   2026-12-21.** Two questions left by the per-agent cost change
-  (`AgentUsage::own_cost_usd`, `fmt_own_cost` in `app/commands.rs`):
+  (`AgentUsage::own_cost_usd`, `fmt_own_cost` in
+  `crates/hrdr-agent/src/usage_report.rs`):
   1. An agent none of whose calls was priced shows `cost unknown` on its
      `/usage` row. That covers ACP agents (the owner's 2026-12-21 decision) but
      also every unpriced model, a local server included, where nothing was shown

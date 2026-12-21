@@ -113,6 +113,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An `agent_usage` tool: the agent reads the `/usage` page's provider cards.**
+  The main agent and hrdr sub-agents can call it (it takes no arguments and is
+  read-only, so read-only profiles keep it; jail's fixed tool set and a profile
+  `tools:` list without it drop it, and ACP agents do not get it) to see the
+  subscription and quota windows, prepaid balances, ACP billing and reported
+  cost, and local 7d/30d totals the page shows, rendered by the same code. It
+  reads what `/usage` last collected and makes no network call: its answer says
+  how long ago that was, each card's remote figures carry their age, a failed
+  read shows as the card's `error` row, and before any refresh it says nothing
+  has been collected and to open `/usage`. It shows no API keys or auth tokens.
+  `/usage` cards gain the same `as of:` row, under `remote usage:`, whenever
+  remote figures have arrived. In `hrdr-agent`, the page is built by
+  `render_usage_page` and its provider section by `render_provider_cards`;
+  `AgentConfig` gains `provider_usage_cache` (`ProviderUsageCache`, which a
+  frontend fills); `fmt_count`, `fmt_cost` and `fmt_cost_maybe_partial` move
+  there from `hrdr-app`, which re-exports them (`crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
+
 - **OpenCode Go usage limits on `/usage` and the status line.** When OpenCode Go
   refuses a call with a 429 `GoUsageLimitError`, hrdr reads the limit it names
   (`5 hour`, `weekly` or `monthly`, from `metadata.limitName`) and its reset

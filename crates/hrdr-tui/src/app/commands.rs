@@ -256,11 +256,21 @@ impl super::App {
         }
     }
 
+    /// A refresh landed: hand its cards, collected now, to the agents'
+    /// `agent_usage` tool.
+    pub(super) fn publish_provider_usage(&self) {
+        self.provider_usage_cache
+            .store(self.provider_usage.clone(), now_unix_secs());
+    }
+
     /// A refused call just reported its limits (`AgentEvent::Quota`): put them
-    /// on the cached cards, and redraw an open `/usage` page so it shows the
-    /// refusal as it arrives rather than at the next refresh.
+    /// on the cached cards, the agents' copy included, and redraw an open
+    /// `/usage` page so it shows the refusal as it arrives rather than at the
+    /// next refresh.
     pub(super) fn on_refusal_quota(&mut self) {
         self.apply_refusal_quotas();
+        self.provider_usage_cache
+            .update_cards(self.provider_usage.clone());
         if self
             .popup
             .as_ref()

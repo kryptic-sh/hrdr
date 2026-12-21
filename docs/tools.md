@@ -11,7 +11,9 @@ decisions, and tool designs already declined.
   LSP-on-edit, spool nudges) keys on JSON-schema'd fields, so a tool the harness
   cannot introspect is a tool it cannot protect.
   - _Default_ — one noun-tool, flat args object: one capability, one required
-    primary arg, the rest optional flags (`read`, `edit`, `grep`).
+    primary arg, the rest optional flags (`read`, `edit`, `grep`). A tool with
+    nothing to choose takes an empty object (`agent_usage`, the `/usage` page's
+    provider cards; see [usage.md](usage.md#how-usage-is-fed-today)).
   - _`action` enum_ — several **mutating** verbs over one resource sharing one
     field vocabulary (`memory`: view/write/edit/delete/search over
     name/description/body/scope).

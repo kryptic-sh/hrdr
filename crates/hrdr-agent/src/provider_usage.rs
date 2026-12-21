@@ -2026,6 +2026,60 @@ mod tests {
         assert!(!err.contains(bad_key), "error must not leak api key: {err}");
     }
 
+    /// No key from the config reaches the usage report, on the page or through
+    /// `agent_usage`: the collection holds the key to read the provider with,
+    /// and what it hands on (the cards, their errors among them) carries none
+    /// of it.
+    #[tokio::test]
+    async fn the_usage_report_carries_no_key_from_the_config() {
+        let secret = "sk-hrdr-fixture-9f3e2c71-never-print";
+        // The provider refuses the key and echoes it back, so the card the
+        // collection builds carries an error row.
+        let origin = spawn_mock_http_server(1, |_path, auth| {
+            (401, format!(r#"{{"error":"bad key {auth}"}}"#))
+        })
+        .await;
+        let mut cfg = AgentConfig::default();
+        cfg.providers.insert(
+            "deepseek".into(),
+            crate::ProviderConfig {
+                base_url: format!("{origin}/v1"),
+                api_key: Some(secret.into()),
+                ..Default::default()
+            },
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now: u64 = 1_800_000_000;
+        let snapshots = collect_connected_provider_usage_with(
+            &cfg,
+            None,
+            &BTreeMap::new(),
+            &dir.path().join("usage-ledger.jsonl"),
+            now,
+            &test_http_client(),
+            false,
+        )
+        .await;
+        let deepseek = snapshots
+            .iter()
+            .find(|s| s.provider == "deepseek")
+            .expect("a deepseek card");
+        assert!(deepseek.error.is_some(), "the refused read is on the card");
+
+        let page = crate::render_usage_page(&crate::PaneSet::new(), &snapshots, false, true, now);
+        let tool = crate::usage_report::render_agent_usage(
+            Some(&crate::CachedProviderUsage {
+                cards: snapshots.clone(),
+                collected_at: now,
+            }),
+            now,
+        );
+        for (name, report) in [("page", &page), ("agent_usage", &tool)] {
+            assert!(report.contains("    error: "), "{name}: {report}");
+            assert!(!report.contains(secret), "{name} leaks the key: {report}");
+        }
+    }
+
     #[tokio::test]
     async fn collect_connected_provider_usage_combines_oauth_prepaid_acp_and_ledger() {
         let dir = tempfile::tempdir().expect("tempdir");

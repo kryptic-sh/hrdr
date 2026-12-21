@@ -880,6 +880,11 @@ pub struct AgentConfig {
     /// `None` = id not yet assigned (pre-first-save) so that spawn is not
     /// persisted. Cleared for sub-agent base configs (subs don't spawn subs).
     pub child_transcript_dir: Option<std::sync::Arc<std::sync::Mutex<Option<std::path::PathBuf>>>>,
+    /// The `/usage` page's provider cards as the frontend last collected them,
+    /// shared with the `agent_usage` tool. Empty until a frontend stores a
+    /// refresh (a headless run never does); sub-agents share the parent's,
+    /// since their configs are cloned from it.
+    pub provider_usage_cache: crate::ProviderUsageCache,
 }
 
 /// A named sub-agent profile (`[[subagent]]`): a model the `task` tool can
@@ -1854,6 +1859,7 @@ impl Default for AgentConfig {
             sandbox_writable_roots: Vec::new(),
             wrap_tool_results: false,
             child_transcript_dir: None,
+            provider_usage_cache: crate::ProviderUsageCache::default(),
             lsp: LspMode::Off,
             lsp_wait_secs: None,
             lsp_idle_secs: DEFAULT_LSP_IDLE_SECS,

@@ -206,7 +206,7 @@ What remains is hudr learning the flat keys; see the backlog.
    `Config::apply_value` merge it.
 5. Provider quota/rate-limit fields, per provider, behind "reported" checks —
    Anthropic shipped 2026-12-12 (see "Provider-reported extras"); Codex and ACP
-   quota are [plan 29](29-usage-subscriptions.md).
+   quota shipped since ([usage.md](../usage.md)).
 
 ## Traps
 

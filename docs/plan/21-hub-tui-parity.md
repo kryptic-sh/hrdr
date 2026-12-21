@@ -399,13 +399,13 @@ will extend v4 (or a later protocol version bump if decided).
   `cached_prompt_tokens`, `cache_creation_tokens`, `reasoning_tokens`,
   `cost_partial` (plus existing prompt/completion/cost fields) and the live
   state the PWA needs (run state, ask prompt, todo list, background/queued state
-  where exposed). `rate_limits: Option<RateLimits>` is carried in v4 live
-  usage/live-state snapshots as quota/status data; it is explicitly excluded
-  from transcript parity and not persisted as transcript entry content (a live
-  state snapshot may expose the latest reported limits). When
-  [plan 29](29-usage-subscriptions.md) has replaced `RateLimits` with its
-  pools/meters quota type, the wire carries that type instead, and remote
-  `/usage` (Slice 12) renders plan 29's shared usage report.
+  where exposed). The live wire's usage/live-state snapshots carry the
+  quota-pool snapshot ([usage.md](../usage.md)) as quota/status data, replacing
+  the `rate_limits: Option<RateLimits>` field; it is explicitly excluded from
+  transcript parity and not persisted as transcript entry content (a live state
+  snapshot may expose the latest reported pools). Remote `/usage` (Slice 12)
+  renders the shared usage report (`render_usage_page` and
+  `render_provider_cards` in `crates/hrdr-agent/src/usage_report.rs`).
 - Define caps and large-payload behaviour: current per-field limits
   (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`, `HUB_FRAME_MAX_BYTES`)
   truncate at 16 KiB/256 KiB/2 MiB, which splits tool args/results and long
@@ -445,8 +445,8 @@ displayed `EntryKind` as durable:
   metadata, and the full `Usage`/live-state fields. `History` stays mid-turn
   durability metadata and is not a transcript entry; `TodoUpdated` is live state
   (Slice 3/5), not a transcript entry; `TurnDone` is a boundary signal, not an
-  entry. `Usage.rate_limits` is explicitly live-state/quota data, not transcript
-  parity or an entry field.
+  entry. The quota-pool snapshot (replacing `Usage.rate_limits` on the wire) is
+  live-state/quota data, not transcript parity or an entry field.
 - **Frontend display chrome (not in the TUI JSONL):** entries created through
   `App::push_entry` — `Header`, `Stats`, `Diff`, frontend-originated
   `System`/`Notice` (welcome/config/refusal, cancel, turn errors, compaction,
