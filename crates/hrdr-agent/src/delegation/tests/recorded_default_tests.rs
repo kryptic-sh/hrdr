@@ -1,0 +1,1705 @@
+use super::super::*;
+
+/// A `task` tool whose agent runs on `model`, built the way the agent builds
+/// one — no defaults invented here that production would not use.
+fn task_tool(model: &str) -> SubagentTool {
+    let base = crate::config::AgentConfig {
+        model: model.parse().expect("a model ref"),
+        ..Default::default()
+    };
+    let runtime = crate::new_delegation_runtime(&base, &crate::ResolvedModel::from_config(&base));
+    SubagentTool::new(
+        base,
+        runtime,
+        Vec::new(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        AgentRegistry::new(),
+    )
+}
+
+/// A `task` call that names neither `cwd` nor `model` records both — the
+/// directory it ran in and the model it resolved to.
+///
+/// The reason it is recorded rather than resolved at display time: a session
+/// file read back next year must say which model actually answered, not which
+/// model that profile name happens to mean by then.
+#[test]
+fn a_task_call_records_the_cwd_and_model_it_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = task_tool("openai://gpt-main");
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+
+    let recorded = hrdr_tools::Tool::recorded_args(
+        &tool,
+        &serde_json::json!({"prompt": "do the thing"}),
+        &ctx,
+    );
+
+    assert_eq!(
+        recorded.get("cwd").and_then(|v| v.as_str()),
+        Some(dir.path().display().to_string().as_str()),
+        "the directory the sub-agent actually ran in: {recorded}"
+    );
+    assert_eq!(
+        recorded.get("model").and_then(|v| v.as_str()),
+        Some("openai://gpt-main"),
+        "the model the chain actually resolved to: {recorded}"
+    );
+    assert_eq!(
+        recorded.get("prompt").and_then(|v| v.as_str()),
+        Some("do the thing"),
+        "and what the caller did pass is untouched"
+    );
+}
+
+/// A value the caller gave is recorded as given — this freezes defaults, it
+/// does not overwrite arguments.
+#[test]
+fn a_given_cwd_and_model_are_recorded_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = task_tool("openai://gpt-main");
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+
+    let recorded = hrdr_tools::Tool::recorded_args(
+        &tool,
+        &serde_json::json!({"prompt": "x", "cwd": "vendor/dep", "model": "local://tiny"}),
+        &ctx,
+    );
+    assert_eq!(recorded.get("cwd").unwrap(), "vendor/dep");
+    assert_eq!(recorded.get("model").unwrap(), "local://tiny");
+}
+
+fn register_bg_subagent(
+    live: &AgentRegistry,
+    ctx: &hrdr_tools::ToolContext,
+    handles: &BgHandles,
+    bg_id: u64,
+    label: &str,
+    running: bool,
+    delivered: bool,
+) -> u64 {
+    let key = live.next_id();
+    let agent = Agent::new(AgentConfig::default()).unwrap();
+    let linger = (!running).then(|| Arc::new(tokio::sync::Notify::new()));
+    live.register(crate::AgentEntry {
+        key,
+        bg_id: Some(bg_id),
+        tool_id: None,
+        label: label.to_string(),
+        model: "test-model".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goal: Default::default(),
+        background_tasks: Default::default(),
+        usage: crate::AgentUsage::default(),
+        events: crate::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: crate::TurnStats::default(),
+        agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
+        mailbox: crate::Mailbox::new(),
+        running,
+        compacting: false,
+        done: !running,
+        delivered,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: crate::Retention {
+            finished_at: (!running).then(std::time::SystemTime::now),
+            cancelled: false,
+            linger,
+            armed_window: (!running).then(|| live.retention_window()),
+        },
+        peer_access: false,
+    });
+    ctx.background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: bg_id,
+            tool_id: None,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: label.to_string(),
+            log: String::new(),
+            done: !running,
+            result: (!running).then(|| format!("result for #{bg_id}")),
+            delivered,
+            cancelled: false,
+            finished_at: (!running).then(std::time::SystemTime::now),
+            ..Default::default()
+        });
+    let handle = tokio::spawn(std::future::pending::<()>());
+    handles.lock().unwrap().push((bg_id, handle));
+    key
+}
+
+#[tokio::test]
+async fn task_release_drops_a_settled_run_and_message_reports_it_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let handles = bg_handles();
+    let key = register_bg_subagent(&live, &ctx, &handles, 42, "explore", false, true);
+
+    let release = TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    };
+    let out = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 42 }), &ctx)
+        .await
+        .expect("settled delivered run releases cleanly");
+    assert!(
+        out.contains("Released") && out.contains("#42") && out.contains("transcript on disk"),
+        "result names what was released and what remains: {out}"
+    );
+    assert_eq!(live.key_for_bg(42), None, "registry entry was dropped");
+    assert!(live.handle(key).is_none(), "live Agent handle is gone");
+    assert!(
+        ctx.background_tasks.lock().unwrap().is_empty(),
+        "BackgroundTask row was removed"
+    );
+    assert!(
+        handles.lock().unwrap().is_empty(),
+        "lingering worker handle was removed and aborted"
+    );
+
+    let steer = crate::session_tools::SessionMessageTool {
+        live: live.clone(),
+        caller: crate::session_tools::CallerRole::Main,
+        max_attachment_bytes: None,
+    };
+    let err = hrdr_tools::Tool::execute(
+        &steer,
+        serde_json::json!({ "target": "task#42", "message": "follow up" }),
+        &ctx,
+    )
+    .await
+    .expect_err("steering a released id fails");
+    assert!(
+        err.to_string().contains("no background task #42"),
+        "session_message reports the released id as gone: {err}"
+    );
+}
+
+#[tokio::test]
+async fn task_release_refuses_a_running_run_and_names_task_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let handles = bg_handles();
+    register_bg_subagent(&live, &ctx, &handles, 5, "coder", true, false);
+
+    let release = TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    };
+    let err = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 5 }), &ctx)
+        .await
+        .expect_err("running sub-agent must not be released");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("agent_cancel"),
+        "refusal names agent_cancel: {msg}"
+    );
+    assert!(live.key_for_bg(5).is_some(), "registry entry is untouched");
+    assert_eq!(ctx.background_tasks.lock().unwrap().len(), 1);
+    assert_eq!(handles.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn task_release_refuses_a_run_whose_report_is_still_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let handles = bg_handles();
+    register_bg_subagent(&live, &ctx, &handles, 6, "review", false, false);
+
+    let release = TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    };
+    let err = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 6 }), &ctx)
+        .await
+        .expect_err("owed report must not be released");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("its report has not been delivered yet"),
+        "refusal names the undelivered report: {msg}"
+    );
+    assert!(live.key_for_bg(6).is_some(), "registry entry is untouched");
+    assert_eq!(ctx.background_tasks.lock().unwrap().len(), 1);
+    assert_eq!(handles.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn task_release_is_idempotent_when_id_is_already_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let handles = bg_handles();
+    let release = TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    };
+    let out = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 99 }), &ctx)
+        .await
+        .expect("missing id succeeds idempotently");
+    assert!(
+        out.contains("#99") && out.contains("already gone"),
+        "reply says task is already gone: {out}"
+    );
+}
+
+#[tokio::test]
+async fn task_release_refuses_non_subagent_background_kinds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let handles = bg_handles();
+    {
+        let mut tasks = ctx.background_tasks.lock().unwrap();
+        tasks.push(hrdr_tools::BackgroundTask {
+            id: 10,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "cargo test".to_string(),
+            done: true,
+            delivered: true,
+            ..Default::default()
+        });
+        tasks.push(hrdr_tools::BackgroundTask {
+            id: 11,
+            kind: hrdr_tools::BackgroundKind::Cron,
+            label: "cron".to_string(),
+            done: true,
+            delivered: true,
+            ..Default::default()
+        });
+    }
+    let release = TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    };
+    for id in [10u64, 11u64] {
+        let err = hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": id }), &ctx)
+            .await
+            .expect_err("non-subagent background rows must be refused");
+        assert!(
+            err.to_string()
+                .contains("only applies to finished sub-agents"),
+            "clear kind refusal for #{id}: {err}"
+        );
+    }
+    assert_eq!(
+        ctx.background_tasks.lock().unwrap().len(),
+        2,
+        "neither non-subagent row was removed"
+    );
+}
+
+#[tokio::test]
+async fn task_release_all_releases_only_releasable_runs_and_reports_exact_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let handles = bg_handles();
+    register_bg_subagent(&live, &ctx, &handles, 1, "done-a", false, true);
+    register_bg_subagent(&live, &ctx, &handles, 2, "running-b", true, false);
+    register_bg_subagent(&live, &ctx, &handles, 3, "owed-c", false, false);
+    register_bg_subagent(&live, &ctx, &handles, 4, "done-d", false, true);
+    ctx.background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 5,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "shell".to_string(),
+            done: true,
+            delivered: true,
+            ..Default::default()
+        });
+
+    let release = TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    };
+    let out = hrdr_tools::Tool::execute(&release, serde_json::json!({ "all": true }), &ctx)
+        .await
+        .expect("all: true succeeds");
+    assert!(
+        out.contains("Released 2 sub-agents (#1, #4)"),
+        "reports exact count and ids: {out}"
+    );
+    assert!(
+        out.contains("1 still running") && out.contains("1 with an undelivered report"),
+        "reports skipped running and owed runs: {out}"
+    );
+    assert!(live.key_for_bg(1).is_none());
+    assert!(live.key_for_bg(4).is_none());
+    assert!(live.key_for_bg(2).is_some(), "running sub-agent kept");
+    assert!(live.key_for_bg(3).is_some(), "owed sub-agent kept");
+    let remaining_ids: Vec<u64> = ctx
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(
+        remaining_ids,
+        vec![2, 3, 5],
+        "only the two releasable sub-agents were removed"
+    );
+}
+
+#[tokio::test]
+async fn task_release_requires_id_or_all_and_rejects_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let release = TaskReleaseTool {
+        bg_handles: bg_handles(),
+        live: AgentRegistry::new(),
+    };
+    let missing = hrdr_tools::Tool::execute(&release, serde_json::json!({}), &ctx)
+        .await
+        .expect_err("empty args rejected");
+    assert!(
+        missing.to_string().contains("`id`") && missing.to_string().contains("`all: true`"),
+        "usage error names id and all: {missing}"
+    );
+    let both =
+        hrdr_tools::Tool::execute(&release, serde_json::json!({ "id": 1, "all": true }), &ctx)
+            .await
+            .expect_err("both id and all: true rejected");
+    assert!(
+        both.to_string().contains("`id`") && both.to_string().contains("`all: true`"),
+        "conflict error names id and all: {both}"
+    );
+}
+
+fn write_settled_subagent_fixture(
+    dir: &std::path::Path,
+    stem: &str,
+    cwd: &std::path::Path,
+    base_url: &str,
+    spawn_bg_id: u64,
+    prior_user: &str,
+    prior_assistant: &str,
+) -> (crate::PersistedSubagentRun, crate::Session) {
+    std::fs::create_dir_all(dir).unwrap();
+    let jsonl = dir.join(format!("{stem}.jsonl"));
+    std::fs::write(
+        &jsonl,
+        format!(
+            "{}\n{}\n{}\n",
+            serde_json::to_string(&transcript_log::Record::Start {
+                model: "m".into(),
+                label: "explore".into(),
+                prompt: prior_user.into(),
+                ts: 1,
+            })
+            .unwrap(),
+            serde_json::to_string(&transcript_log::Record::Text {
+                chunk: prior_assistant.into(),
+            })
+            .unwrap(),
+            serde_json::to_string(&transcript_log::Record::End {
+                status: transcript_log::EndStatus::Ok,
+                bytes: prior_assistant.len(),
+                ts: 2,
+            })
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+    let model: crate::ModelRef = "local://m".parse().unwrap();
+    let snapshot_path = dir.join(format!("{stem}.json"));
+    let state = crate::SessionState {
+        name: "explore".into(),
+        read_only: true,
+        model: model.clone(),
+        base_url: base_url.to_string(),
+        cwd: cwd.display().to_string(),
+        messages: vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user(prior_user),
+            ChatMessage::assistant(prior_assistant),
+        ],
+        ..Default::default()
+    };
+    crate::Session::new(state.persisted())
+        .save_to_path(&snapshot_path, true)
+        .unwrap();
+    let record = crate::PersistedSubagentRun {
+        spawn_bg_id,
+        label: "explore".into(),
+        transcript_dir: dir.to_path_buf(),
+        transcript_stem: stem.to_string(),
+        snapshot: Some(snapshot_path),
+        model,
+        base_url: base_url.to_string(),
+        cwd: cwd.to_path_buf(),
+        read_only: true,
+        allowed_tools: Some(vec!["read".to_string()]),
+        sandbox: hrdr_tools::SandboxMode::Read,
+        unix_style_paths: true,
+        finished_at: Some(std::time::SystemTime::now()),
+    };
+    let saved = record.load(true).unwrap().expect("fixture snapshot loads");
+    (record, saved)
+}
+
+#[tokio::test]
+async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_reason() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let mut parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        base_url,
+        7,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+
+    // 1. Missing cwd fails closed.
+    let mut bad_cwd = record.clone();
+    bad_cwd.cwd = work.path().join("does-not-exist");
+    let err = rebuild_restored_agent(&parent_cfg, &bad_cwd, &saved)
+        .err()
+        .expect("missing cwd must fail closed");
+    assert!(
+        err.contains("working directory"),
+        "missing cwd reason should be explicit: {err}"
+    );
+
+    // 2. Unknown tool in allowed_tools fails closed.
+    let mut bad_tool = record.clone();
+    bad_tool.allowed_tools = Some(vec!["read".to_string(), "nonexistent_tool".to_string()]);
+    let err = rebuild_restored_agent(&parent_cfg, &bad_tool, &saved)
+        .err()
+        .expect("unknown allowed tool must fail closed");
+    assert!(
+        err.contains("nonexistent_tool"),
+        "unknown tool reason should name the tool: {err}"
+    );
+
+    // 3. Wider sandbox than a jailed parent fails closed.
+    parent_cfg.sandbox = hrdr_tools::SandboxMode::Jail;
+    let mut weak_none = record.clone();
+    weak_none.sandbox = hrdr_tools::SandboxMode::None;
+    let err = rebuild_restored_agent(&parent_cfg, &weak_none, &saved)
+        .err()
+        .expect("SandboxMode::None under jailed parent must fail closed");
+    assert!(
+        err.contains("sandbox"),
+        "sandbox weakening reason should name sandbox: {err}"
+    );
+    let mut weak_write = record.clone();
+    weak_write.read_only = false;
+    weak_write.sandbox = hrdr_tools::SandboxMode::Write;
+    let err = rebuild_restored_agent(&parent_cfg, &weak_write, &saved)
+        .err()
+        .expect("SandboxMode::Write under jailed parent must fail closed");
+    assert!(
+        err.contains("sandbox"),
+        "sandbox weakening reason should name sandbox: {err}"
+    );
+
+    // 3b. Read-only parent with SandboxMode::None refuses a write-capable restored run.
+    let mut ro_parent_cfg = parent_cfg.clone();
+    ro_parent_cfg.sandbox = hrdr_tools::SandboxMode::None;
+    ro_parent_cfg.read_only = true;
+    let mut write_record = record.clone();
+    write_record.read_only = false;
+    write_record.sandbox = hrdr_tools::SandboxMode::None;
+    let err = rebuild_restored_agent(&ro_parent_cfg, &write_record, &saved)
+        .err()
+        .expect("write-capable run under read-only parent must fail closed");
+    assert!(
+        err.contains("read-only"),
+        "read-only parent rejection should say read-only: {err}"
+    );
+
+    // 4. Crash-only .jsonl with no .json snapshot fails closed.
+    parent_cfg.sandbox = hrdr_tools::SandboxMode::Write;
+    let crash_dir = work.path().join("crash-subagents");
+    std::fs::create_dir_all(&crash_dir).unwrap();
+    std::fs::write(
+        crash_dir.join("001-crash.jsonl"),
+        r#"{"t":"start","model":"m","label":"crash","prompt":"hi"}"#,
+    )
+    .unwrap();
+    let mut crash_record = record.clone();
+    crash_record.transcript_dir = crash_dir;
+    crash_record.transcript_stem = "001-crash".to_string();
+    crash_record.snapshot = None;
+    let crash_saved = crash_record.load(true).unwrap().expect("jsonl loads");
+    let err = rebuild_restored_agent(&parent_cfg, &crash_record, &crash_saved)
+        .err()
+        .expect("crash-only jsonl without .json snapshot must fail closed");
+    assert!(
+        err.contains(".json"),
+        "missing snapshot reason should mention .json: {err}"
+    );
+
+    // 5. session_message reports the exact view-only reason for the failed run.
+    let live = AgentRegistry::new();
+    live.register_restored_run_with_reason(
+        bad_tool.clone(),
+        saved.state.transcript.clone(),
+        saved.state.usage,
+        Some("recorded allowed tool 'nonexistent_tool' is not available".to_string()),
+    );
+    let steer = crate::session_tools::SessionMessageTool {
+        live,
+        caller: crate::session_tools::CallerRole::Main,
+        max_attachment_bytes: None,
+    };
+    let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+    let steer_err = hrdr_tools::Tool::execute(
+        &steer,
+        serde_json::json!({ "target": "task#7", "message": "keep going" }),
+        &ctx,
+    )
+    .await
+    .expect_err("steering a view-only restored run must fail");
+    assert!(
+        steer_err.to_string().contains("view-only:")
+            && steer_err.to_string().contains("nonexistent_tool"),
+        "session_message should surface view-only reason: {steer_err}"
+    );
+}
+
+#[tokio::test]
+async fn restored_subagent_fails_closed_when_transcript_is_compressed() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-compressed",
+        work.path(),
+        base_url,
+        3,
+        "check logs",
+        "done",
+    );
+    // Replace plaintext .jsonl with a .jsonl.zst file.
+    let jsonl = sub_dir.join("000-compressed.jsonl");
+    let raw = std::fs::read(&jsonl).unwrap();
+    std::fs::remove_file(&jsonl).unwrap();
+    let zst = sub_dir.join("000-compressed.jsonl.zst");
+    let compressed = zstd::stream::encode_all(raw.as_slice(), 1).unwrap();
+    std::fs::write(&zst, compressed).unwrap();
+
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let err = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect_err("compressed transcript must fail closed to view-only");
+    assert!(
+        err.contains(".jsonl.zst"),
+        "reason should explain compressed transcript: {err}"
+    );
+    assert!(
+        !jsonl.exists(),
+        "failing closed must not create a conflicting plaintext .jsonl"
+    );
+}
+
+#[tokio::test]
+async fn restored_subagent_mints_fresh_bg_id_and_cannot_alias_spawn_bg_id() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+
+    // Simulate a newly spawned run that happens to hold bg_id == collided_id.
+    let collided_id = parent.registry.next_id();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        base_url,
+        collided_id,
+        "prior question",
+        "prior answer",
+    );
+
+    let (live_key, fresh_bg_id) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("valid scope restores live")
+        .expect("first restore registers");
+    assert_ne!(
+        fresh_bg_id, collided_id,
+        "restored run must mint a fresh bg_id rather than reusing spawn_bg_id"
+    );
+    assert_eq!(parent.registry.key_for_bg(fresh_bg_id), Some(live_key));
+    assert_eq!(
+        parent.registry.key_for_bg(collided_id),
+        None,
+        "old spawn_bg_id must not address the restored run"
+    );
+
+    // Adopting the same run a second time is a no-op (no duplicate entry).
+    let second = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("second restore succeeds");
+    assert!(
+        second.is_none(),
+        "second restore must not duplicate the run"
+    );
+
+    // Steering by the old spawn_bg_id fails rather than reaching the restored run.
+    let steer = crate::session_tools::SessionMessageTool {
+        live: parent.registry.clone(),
+        caller: crate::session_tools::CallerRole::Main,
+        max_attachment_bytes: None,
+    };
+    let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+    let err = hrdr_tools::Tool::execute(
+        &steer,
+        serde_json::json!({ "target": format!("task#{collided_id}"), "message": "wrong target" }),
+        &ctx,
+    )
+    .await
+    .expect_err("old spawn_bg_id must not reach the restored run");
+    assert!(
+        err.to_string().contains(&format!("#{fresh_bg_id}")),
+        "error hint should advertise the fresh steerable id: {err}"
+    );
+}
+
+#[tokio::test]
+async fn restored_subagent_followed_up_after_restart_carries_history_and_appends_transcript() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Minimal local mock server that records the raw HTTP request body and
+    // returns one OpenAI-compatible SSE assistant reply.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break buf.len();
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&buf[..header_end]).to_string();
+        let content_len = headers
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while buf.len() < header_end + content_len {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[header_end..]).to_string();
+        captured_srv.lock().unwrap().push(body);
+
+        let sse = concat!(
+            "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"follow-up confirmed after restart\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+            sse.len()
+        );
+        sock.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = format!("http://{addr}/v1");
+    let parent_cfg = AgentConfig {
+        base_url: base_url.clone(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        &base_url,
+        99,
+        "SENTINEL_PRIOR_PROMPT_XYZ",
+        "SENTINEL_PRIOR_ANSWER_XYZ",
+    );
+
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let (_live_key, fresh_bg_id) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("valid scope restores live")
+        .expect("restored run registers");
+
+    let steer = crate::session_tools::SessionMessageTool {
+        live: parent.registry.clone(),
+        caller: crate::session_tools::CallerRole::Main,
+        max_attachment_bytes: None,
+    };
+    let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+    let reply = hrdr_tools::Tool::execute(
+        &steer,
+        serde_json::json!({
+            "target": format!("task#{fresh_bg_id}"),
+            "message": "SENTINEL_STEER_FOLLOWUP_XYZ"
+        }),
+        &ctx,
+    )
+    .await
+    .expect("steering restored run succeeds");
+    assert!(reply.contains(&format!("#{fresh_bg_id}")));
+
+    // Wait for the steered turn to settle and publish its report.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let settled = parent.ctx.background_tasks.lock().unwrap().iter().any(|t| {
+                t.id == fresh_bg_id
+                    && t.done
+                    && t.result
+                        .as_deref()
+                        .is_some_and(|r| r.contains("follow-up confirmed after restart"))
+            });
+            if settled {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("restored run should settle its steered turn");
+
+    server.await.unwrap();
+
+    // 1. Verify the LLM request carried the snapshot's prior messages AND the new steer.
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 1, "exactly one LLM request sent");
+    assert!(
+        bodies[0].contains("SENTINEL_PRIOR_PROMPT_XYZ")
+            && bodies[0].contains("SENTINEL_PRIOR_ANSWER_XYZ"),
+        "steered request must carry prior snapshot messages: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[0].contains("SENTINEL_STEER_FOLLOWUP_XYZ"),
+        "steered request must carry the new prompt: {}",
+        bodies[0]
+    );
+
+    // 2. Verify the .jsonl transcript on disk preserved prior lines AND appended new ones.
+    let jsonl = std::fs::read_to_string(sub_dir.join("000-explore.jsonl")).unwrap();
+    assert!(
+        jsonl.contains("SENTINEL_PRIOR_ANSWER_XYZ"),
+        "prior transcript content preserved: {jsonl}"
+    );
+    assert!(
+        jsonl.contains("SENTINEL_STEER_FOLLOWUP_XYZ")
+            && jsonl.contains("follow-up confirmed after restart"),
+        "new steered turn events appended to .jsonl: {jsonl}"
+    );
+}
+
+fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u64 {
+    let key = live.next_id();
+    live.register(crate::AgentEntry {
+        key,
+        bg_id: Some(bg_id),
+        tool_id: None,
+        label: label.to_string(),
+        model: "m".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goal: Default::default(),
+        background_tasks: Default::default(),
+        usage: AgentUsage::default(),
+        events: crate::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: TurnStats::default(),
+        agent: Some(Arc::new(tokio::sync::Mutex::new(
+            Agent::new(AgentConfig::default()).unwrap(),
+        ))),
+        mailbox: Mailbox::new(),
+        running: true,
+        compacting: false,
+        done: false,
+        delivered: false,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access: false,
+    });
+    key
+}
+
+#[tokio::test]
+async fn task_peer_access_grants_and_revokes_sibling_sessions_and_message_session_tools() {
+    use hrdr_tools::Tool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let main_mailbox = register_main_for_peer_test(&live);
+
+    let key_a = register_peer_test_entry(&live, 11, "researcher");
+    let key_b = register_peer_test_entry(&live, 12, "coder");
+    let key_c = register_peer_test_entry(&live, 13, "reviewer");
+
+    let grant_tool = TaskPeerAccessTool { live: live.clone() };
+    let sessions_a = crate::session_tools::SessionListTool {
+        live: live.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_a },
+    };
+    let dm_a = crate::session_tools::SessionMessageTool {
+        live: live.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_a },
+        max_attachment_bytes: None,
+    };
+
+    // Default off: sessions explains peer access is not granted; sibling message refused.
+    let before = sessions_a
+        .execute(serde_json::json!({}), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        before.contains("Peer access is not granted"),
+        "got {before}"
+    );
+    assert!(
+        before.contains("\"main\""),
+        "main is always a target: {before}"
+    );
+    let refused = dm_a
+        .execute(
+            serde_json::json!({"target": "task#12", "message": "hi coder"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("peer access is not granted"),
+        "got {refused}"
+    );
+
+    // Grant via task_peer_access.
+    let granted = grant_tool
+        .execute(serde_json::json!({"id": 11, "grant": true}), &ctx)
+        .await
+        .unwrap();
+    assert!(granted.contains("Granted"), "got {granted}");
+    assert!(live.has_peer_access(key_a));
+
+    // Now sibling A lists sibling B and C via `sessions` (not itself, not main).
+    let listed = sessions_a
+        .execute(serde_json::json!({}), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        listed.contains("task#12") && listed.contains("coder"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("task#13") && listed.contains("reviewer"),
+        "{listed}"
+    );
+    assert!(
+        !listed.contains("task#11"),
+        "caller must not list itself: {listed}"
+    );
+
+    // Sibling A DMs sibling B via `session_message`.
+    let sent = dm_a
+        .execute(
+            serde_json::json!({"target": "task#12", "message": "found the root cause"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let sent_json: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent_json["status"], "accepted");
+    assert_eq!(sent_json["target"], "task#12");
+
+    // B received Origin::Peer with A's identity; C received nothing; MAIN_KEY
+    // recorded PeerRelayed notice and kept its mailbox empty.
+    let b_inbox = live.drain_pending(key_b);
+    assert_eq!(b_inbox.len(), 1);
+    assert!(matches!(
+        &b_inbox[0].from,
+        crate::Origin::Peer(id, crate::PeerKind::SiblingToSibling)
+            if id.agent == "task#11" && id.session_name == "researcher"
+    ));
+    assert_eq!(b_inbox[0].body.sent, "found the root cause");
+    assert!(live.drain_pending(key_c).is_empty());
+    assert!(main_mailbox.is_empty());
+    let (main_events, _) = live.events_since(crate::MAIN_KEY, 0).unwrap();
+    assert!(matches!(
+        main_events.as_slice(),
+        [AgentEvent::PeerRelayed { from, to, text }]
+            if from == "task#11" && to == "task#12" && text == "found the root cause"
+    ));
+
+    // Revoke via task_peer_access -> subsequent sibling DMs are refused.
+    let revoked = grant_tool
+        .execute(serde_json::json!({"id": 11, "grant": false}), &ctx)
+        .await
+        .unwrap();
+    assert!(revoked.contains("Revoked"), "got {revoked}");
+    assert!(!live.has_peer_access(key_a));
+    assert!(
+        dm_a.execute(
+            serde_json::json!({"target": "task#12", "message": "after revoke"}),
+            &ctx,
+        )
+        .await
+        .is_err()
+    );
+
+    // Main is reachable without peer access and is marked subagent-to-main.
+    let sent_main = dm_a
+        .execute(
+            serde_json::json!({"target": "main", "message": "progress update"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let sent_main_json: serde_json::Value = serde_json::from_str(&sent_main).unwrap();
+    assert_eq!(sent_main_json["status"], "accepted");
+    assert_eq!(sent_main_json["target"], "main");
+    let main_msg = main_mailbox.try_recv().expect("main receives the message");
+    match &main_msg.from {
+        crate::Origin::Peer(id, crate::PeerKind::SubagentToMain) => {
+            assert_eq!(id.agent, "task#11");
+            assert_eq!(id.session_name, "researcher");
+        }
+        other => panic!("expected subagent-to-main Origin::Peer, got {other:?}"),
+    }
+    assert_eq!(main_msg.body.sent, "progress update");
+}
+
+/// `"26"`, `"#26"`, `"task#26"` and `26` all name sub-agent 26 for
+/// `agent_peer_access`, and a sub-agent's `session_message` takes a sibling
+/// `target` given as a bare number too.
+#[tokio::test]
+async fn agent_peer_access_and_a_sibling_target_take_a_number_or_a_string_holding_one() {
+    use hrdr_tools::Tool;
+
+    for form in [
+        serde_json::json!(26),
+        serde_json::json!("26"),
+        serde_json::json!("#26"),
+        serde_json::json!("task#26"),
+    ] {
+        let ctx = hrdr_tools::ToolContext::new(".");
+        let live = AgentRegistry::new();
+        register_main_for_peer_test(&live);
+        let key = register_peer_test_entry(&live, 26, "researcher");
+        register_peer_test_entry(&live, 27, "coder");
+        TaskPeerAccessTool { live: live.clone() }
+            .execute(serde_json::json!({"id": form, "grant": true}), &ctx)
+            .await
+            .unwrap_or_else(|e| panic!("agent_peer_access {form}: {e:#}"));
+        assert!(live.has_peer_access(key), "{form}");
+
+        crate::session_tools::SessionMessageTool {
+            live: live.clone(),
+            caller: crate::session_tools::CallerRole::Subagent { key },
+            max_attachment_bytes: None,
+        }
+        .execute(
+            serde_json::json!({"target": 27, "message": "hi coder"}),
+            &ctx,
+        )
+        .await
+        .expect("a sibling target given as a number is delivered");
+    }
+}
+
+/// A `session_message` `target` that is not an id is refused with its JSON
+/// type and value echoed, from the main agent and from a sub-agent alike.
+#[tokio::test]
+async fn a_session_message_target_that_is_not_an_id_is_refused_with_what_was_sent() {
+    use hrdr_tools::Tool;
+
+    let ctx = hrdr_tools::ToolContext::new(".");
+    let live = AgentRegistry::new();
+    register_main_for_peer_test(&live);
+    let key = register_peer_test_entry(&live, 26, "researcher");
+    for (caller, why) in [
+        (crate::session_tools::CallerRole::Main, "main"),
+        (
+            crate::session_tools::CallerRole::Subagent { key },
+            "sub-agent",
+        ),
+    ] {
+        let error = crate::session_tools::SessionMessageTool {
+            live: live.clone(),
+            caller,
+            max_attachment_bytes: None,
+        }
+        .execute(
+            serde_json::json!({"target": "the coder", "message": "hi"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("`target`: expected an id") && error.contains("a string: \"the coder\""),
+            "{why}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn task_peer_access_refuses_unknown_non_subagent_and_jailed_ids() {
+    use hrdr_tools::Tool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let grant_tool = TaskPeerAccessTool { live: live.clone() };
+
+    // Unknown id.
+    let err = grant_tool
+        .execute(serde_json::json!({"id": 999, "grant": true}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("no live background sub-agent"),
+        "got {err}"
+    );
+
+    // Non-subagent background command row.
+    ctx.background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 50,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "cargo test".into(),
+            ..Default::default()
+        });
+    let err = grant_tool
+        .execute(serde_json::json!({"id": 50, "grant": true}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not a sub-agent"), "got {err}");
+
+    // Jailed sub-agent cannot be granted peer access.
+    let jailed_key = register_peer_test_entry(&live, 60, "prisoner");
+    live.update(jailed_key, |e| {
+        e.sandbox = hrdr_tools::SandboxMode::Jail;
+    });
+    let err = grant_tool
+        .execute(serde_json::json!({"id": 60, "grant": true}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("jailed"), "got {err}");
+    assert!(!live.has_peer_access(jailed_key));
+
+    // Ended (non-retained) sub-agent cannot be granted peer access.
+    let ended_key = register_peer_test_entry(&live, 61, "finished");
+    live.update(ended_key, |e| {
+        e.running = false;
+        e.done = true;
+        e.retention.linger = None;
+    });
+    let err = grant_tool
+        .execute(serde_json::json!({"id": 61, "grant": true}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("has ended"), "got {err}");
+    assert!(!live.has_peer_access(ended_key));
+}
+
+#[test]
+fn subagent_peer_tools_are_registered_for_non_jailed_and_omitted_for_jailed_subagents() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = AgentRegistry::new();
+
+    // Read-only non-jailed sub-agent receives `sessions` and `message_session`.
+    let mut ro_sub = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        delegated: true,
+        read_only: true,
+        subagents: false,
+        ..Default::default()
+    })
+    .unwrap();
+    register_subagent_peer_tools(&mut ro_sub, live.clone(), 1);
+    let ro_names: Vec<String> = ro_sub.tools().into_iter().map(|(n, _)| n).collect();
+    assert!(ro_names.iter().any(|n| n == "session_list"));
+    assert!(ro_names.iter().any(|n| n == "session_message"));
+
+    // Jailed sub-agent does NOT receive peer tools.
+    let mut jailed_sub = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        delegated: true,
+        read_only: true,
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        subagents: false,
+        ..Default::default()
+    })
+    .unwrap();
+    register_subagent_peer_tools(&mut jailed_sub, live, 2);
+    let jailed_names: Vec<String> = jailed_sub.tools().into_iter().map(|(n, _)| n).collect();
+    assert!(!jailed_names.iter().any(|n| n == "session_list"));
+    assert!(!jailed_names.iter().any(|n| n == "session_message"));
+}
+
+fn register_main_for_peer_test(live: &AgentRegistry) -> Arc<Mailbox> {
+    let main_agent = Arc::new(tokio::sync::Mutex::new(
+        Agent::new(AgentConfig::default()).unwrap(),
+    ));
+    let main_mailbox = Mailbox::new();
+    live.register_session(
+        main_agent,
+        Arc::clone(&main_mailbox),
+        "m".into(),
+        None,
+        String::new(),
+        AgentUsage::default(),
+    );
+    main_mailbox
+}
+
+async fn start_test_messaging(
+    ipc_root: &std::path::Path,
+    session_id: &str,
+    session_name: &str,
+    cwd: &str,
+) -> (Arc<crate::messaging::Messaging>, Arc<Mailbox>) {
+    let dir = hrdr_tools::local_ipc::UserDirectory::open_in(ipc_root).unwrap();
+    let mailbox = Mailbox::new();
+    let install_key = Arc::new(crate::messaging::InstallKey::generate());
+    let runtime = crate::messaging::Messaging::start_with_install_key(
+        dir,
+        session_id.to_string(),
+        session_name.to_string(),
+        cwd.to_string(),
+        Arc::clone(&mailbox),
+        install_key,
+    )
+    .await
+    .unwrap();
+    (Arc::new(runtime), mailbox)
+}
+
+#[tokio::test]
+async fn subagent_tools_expose_main_only_without_peer_access_and_refuse_cross_session_fields() {
+    use hrdr_tools::Tool;
+
+    let ipc_root = hrdr_test_support::ipc_tempdir();
+    let (rt_a, _mb_a) =
+        start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+    let (rt_b, mb_b) =
+        start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+    let live_a = AgentRegistry::new();
+    let main_mb = register_main_for_peer_test(&live_a);
+    let (_tx, rx) = tokio::sync::watch::channel(Some(Arc::clone(&rt_a)));
+    live_a.set_cross_session_messaging(Some(crate::CrossSessionPeerContext {
+        messaging: rx,
+        peer_discovery: None,
+        remote: None,
+    }));
+    let key_sub = register_peer_test_entry(&live_a, 21, "worker");
+
+    let ctx = hrdr_tools::ToolContext::new(ipc_root.path().to_path_buf());
+    let sessions = crate::session_tools::SessionListTool {
+        live: live_a.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_sub },
+    };
+    let msg_tool = crate::session_tools::SessionMessageTool {
+        live: live_a.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_sub },
+        max_attachment_bytes: None,
+    };
+
+    let listed = sessions.execute(serde_json::json!({}), &ctx).await.unwrap();
+    assert!(
+        listed.contains("Peer access is not granted"),
+        "ungranted sub-agent must get refusal notice: {listed}"
+    );
+    assert!(
+        listed.contains("\"target\": \"main\""),
+        "main is always listed: {listed}"
+    );
+    assert!(
+        !listed.contains("session-b"),
+        "sub-agent session_list never exposes cross-session peers: {listed}"
+    );
+
+    // target main works without peer access.
+    let sent = msg_tool
+        .execute(
+            serde_json::json!({"target": "main", "message": "status from worker"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let sent_json: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent_json["status"], "accepted");
+    assert_eq!(sent_json["target"], "main");
+    let to_main = main_mb.try_recv().expect("own main receives the message");
+    assert!(matches!(
+        &to_main.from,
+        crate::Origin::Peer(_, crate::PeerKind::SubagentToMain)
+    ));
+
+    // Cross-session fields are refused at the role boundary, never delivered.
+    let err = msg_tool
+        .execute(
+            serde_json::json!({
+                "session_id": "session-b",
+                "cwd": "/repo-b",
+                "message": "should be refused",
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("cross-session field `session_id`"),
+        "unexpected error: {err}"
+    );
+    assert!(mb_b.is_empty());
+    let _ = rt_a.close().await;
+    let _ = rt_b.close().await;
+}
+
+#[tokio::test]
+async fn granted_subagent_lists_siblings_and_messages_sibling_and_main_but_never_cross_session() {
+    use hrdr_tools::Tool;
+
+    let ipc_root = hrdr_test_support::ipc_tempdir();
+    let (rt_a, _mb_a) =
+        start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+    let (rt_b, mb_b) =
+        start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+    let live_a = AgentRegistry::new();
+    let main_mb_a = register_main_for_peer_test(&live_a);
+    let (_tx, rx) = tokio::sync::watch::channel(Some(Arc::clone(&rt_a)));
+    live_a.set_cross_session_messaging(Some(crate::CrossSessionPeerContext {
+        messaging: rx,
+        peer_discovery: None,
+        remote: None,
+    }));
+    let key_sub = register_peer_test_entry(&live_a, 21, "researcher");
+    let _key_sib = register_peer_test_entry(&live_a, 22, "coder");
+
+    let ctx = hrdr_tools::ToolContext::new(ipc_root.path().to_path_buf());
+    let grant_tool = TaskPeerAccessTool {
+        live: live_a.clone(),
+    };
+    grant_tool
+        .execute(serde_json::json!({"id": 21, "grant": true}), &ctx)
+        .await
+        .unwrap();
+
+    let sessions = crate::session_tools::SessionListTool {
+        live: live_a.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_sub },
+    };
+    let msg_tool = crate::session_tools::SessionMessageTool {
+        live: live_a.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_sub },
+        max_attachment_bytes: None,
+    };
+
+    // Lists main and same-session sibling, never cross-session peers.
+    let listed = sessions.execute(serde_json::json!({}), &ctx).await.unwrap();
+    assert!(
+        listed.contains("task#22") && listed.contains("coder"),
+        "must list same-session sibling: {listed}"
+    );
+    assert!(
+        listed.contains("\"target\": \"main\""),
+        "must list main: {listed}"
+    );
+    assert!(
+        !listed.contains("session-b"),
+        "sub-agent must never list cross-session peers: {listed}"
+    );
+
+    // Cross-session message is refused at the role boundary.
+    let err = msg_tool
+        .execute(
+            serde_json::json!({
+                "session_id": "session-b",
+                "cwd": "/repo-b",
+                "message": "api schema bumped to v3",
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("cross-session field `session_id`"),
+        "unexpected error: {err}"
+    );
+    assert!(mb_b.is_empty(), "nothing reaches the other session");
+    let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+    assert!(main_events.is_empty());
+
+    // Sibling DM works and carries the sibling-to-sibling trust scenario.
+    let sent = msg_tool
+        .execute(
+            serde_json::json!({"target": "task#22", "message": "schema settled"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let sent_json: serde_json::Value = serde_json::from_str(&sent).unwrap();
+    assert_eq!(sent_json["status"], "accepted");
+    assert_eq!(sent_json["target"], "task#22");
+    let sib_inbox = live_a.drain_pending(_key_sib);
+    assert_eq!(sib_inbox.len(), 1);
+    assert!(matches!(
+        &sib_inbox[0].from,
+        crate::Origin::Peer(id, crate::PeerKind::SiblingToSibling)
+            if id.agent == "task#21" && id.session_name == "researcher"
+    ));
+    assert_eq!(sib_inbox[0].body.sent, "schema settled");
+
+    // Self-DM is rejected.
+    let self_err = msg_tool
+        .execute(
+            serde_json::json!({"target": "task#21", "message": "talking to myself"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(self_err.to_string().contains("yourself"), "{self_err}");
+
+    // Main receives a subagent-to-main verified message.
+    let to_main = msg_tool
+        .execute(
+            serde_json::json!({"target": "main", "message": "finished research"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let to_main_json: serde_json::Value = serde_json::from_str(&to_main).unwrap();
+    assert_eq!(to_main_json["status"], "accepted");
+    assert_eq!(to_main_json["target"], "main");
+    let main_msg = main_mb_a.try_recv().expect("main receives the message");
+    assert!(matches!(
+        &main_msg.from,
+        crate::Origin::Peer(id, crate::PeerKind::SubagentToMain)
+            if id.agent == "task#21" && id.session_name == "researcher"
+    ));
+    let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+    assert!(matches!(
+        main_events.last(),
+        Some(AgentEvent::PeerRelayed { from, to, text })
+            if from == "task#21" && to == "main" && text == "finished research"
+    ));
+
+    let _ = rt_a.close().await;
+    let _ = rt_b.close().await;
+}
+
+#[tokio::test]
+async fn cross_session_messages_to_subagent_targets_are_refused_without_touching_mailboxes_or_attachments()
+ {
+    let ipc_root = hrdr_test_support::ipc_tempdir();
+    let (rt_a, mb_a) =
+        start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+    let (rt_b, _mb_b) =
+        start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+    let live_a = AgentRegistry::new();
+    let _main_mb_a = register_main_for_peer_test(&live_a);
+    let key_granted = register_peer_test_entry(&live_a, 31, "researcher");
+    let key_ungranted = register_peer_test_entry(&live_a, 32, "private-worker");
+    assert!(live_a.set_peer_access(key_granted, true));
+    let desc_a = rt_a.descriptor();
+
+    // 1. A cross-session task# target is refused regardless of peer_access.
+    for target in [
+        "task#31",
+        "task#41",
+        "task#32",
+        "task#999",
+        "not-a-valid-agent",
+    ] {
+        let status = rt_b
+            .send_as(
+                &desc_a,
+                None,
+                target,
+                crate::messaging::DEFAULT_CONTENT_TYPE,
+                "direct to sub-agent".to_string(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            crate::messaging::SendStatus::Unauthorized,
+            "target {target} must be refused"
+        );
+        assert!(live_a.drain_pending(key_granted).is_empty());
+        assert!(live_a.drain_pending(key_ungranted).is_empty());
+        assert!(mb_a.is_empty(), "main mailbox untouched for {target}");
+    }
+
+    // 2. Session-rename control targeting a sub-agent is refused too.
+    let status = rt_b
+        .send_as(
+            &desc_a,
+            None,
+            "task#31",
+            crate::messaging::CONTENT_TYPE_SESSION_RENAME,
+            r#"{"name":"hijack"}"#.to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+    assert!(live_a.drain_pending(key_granted).is_empty());
+
+    // 3. Attachment envelopes to a task target are refused before transfer.
+    let attachment = crate::messaging::OutgoingAttachment::from_bytes(
+        "report.txt",
+        "text/plain",
+        b"malware".to_vec(),
+    )
+    .unwrap();
+    for target in ["task#31", "task#999"] {
+        let status = rt_b
+            .send_with_attachments_as(
+                &desc_a,
+                None,
+                target,
+                "with attachment".to_string(),
+                std::slice::from_ref(&attachment),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+        assert!(live_a.drain_pending(key_granted).is_empty());
+        assert!(mb_a.is_empty());
+    }
+    let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+    assert!(
+        main_events.is_empty(),
+        "no relay notice for refused targets"
+    );
+
+    let _ = rt_a.close().await;
+    let _ = rt_b.close().await;
+}
+
+#[tokio::test]
+async fn subagent_session_message_refuses_cross_session_fields_and_attachments_with_role_boundary_errors()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    let live = AgentRegistry::new();
+    let _main_mb = register_main_for_peer_test(&live);
+    let key_a = register_peer_test_entry(&live, 41, "sender");
+    let key_b = register_peer_test_entry(&live, 42, "sibling");
+    assert!(live.set_peer_access(key_a, true));
+
+    // Through the registry, as a model's call goes: its unknown-key check
+    // must let these through to the role boundary's own refusals.
+    let mut msg_tool = hrdr_tools::ToolRegistry::new();
+    msg_tool.register(Arc::new(crate::session_tools::SessionMessageTool {
+        live: live.clone(),
+        caller: crate::session_tools::CallerRole::Subagent { key: key_a },
+        max_attachment_bytes: None,
+    }));
+
+    for (field, value, message) in [
+        ("agent", serde_json::json!("task#42"), "mixed agent"),
+        ("peer", serde_json::json!("gpu-box"), "mixed peer"),
+        (
+            "session_id",
+            serde_json::json!("other-session"),
+            "mixed session_id",
+        ),
+        ("cwd", serde_json::json!("/repo"), "mixed cwd"),
+    ] {
+        let mut args = serde_json::json!({
+            "target": "task#42",
+            "message": message,
+        });
+        args[field] = value;
+        let err = msg_tool
+            .execute("session_message", args, &ctx)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("cross-session field `{field}`")),
+            "field {field} must hit the role boundary: {err}"
+        );
+    }
+    let err = msg_tool
+        .execute(
+            "session_message",
+            serde_json::json!({
+                "target": "task#42",
+                "attachments": ["/tmp/example.txt"],
+                "message": "mixed attachment",
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("does not accept `attachments`"),
+        "{err}"
+    );
+    assert!(live.drain_pending(key_b).is_empty());
+
+    // An empty `attachments` sends nothing extra, so it is not refused.
+    msg_tool
+        .execute(
+            "session_message",
+            serde_json::json!({
+                "target": "task#42",
+                "attachments": [],
+                "message": "no attachment",
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(live.drain_pending(key_b).len(), 1);
+}
+
+#[tokio::test]
+async fn cross_session_subagent_targets_are_refused_without_attachments_or_wake() {
+    let ipc_root = hrdr_test_support::ipc_tempdir();
+    let (rt_a, mb_a) =
+        start_test_messaging(ipc_root.path(), "session-a", "backend", "/repo-a").await;
+    let (rt_b, _mb_b) =
+        start_test_messaging(ipc_root.path(), "session-b", "frontend", "/repo-b").await;
+
+    let live_a = AgentRegistry::new();
+    let _main_mb_a = register_main_for_peer_test(&live_a);
+    let key_retained = register_peer_test_entry(&live_a, 51, "retained-worker");
+    let key_ungranted = register_peer_test_entry(&live_a, 52, "ungranted-worker");
+
+    let linger = Arc::new(tokio::sync::Notify::new());
+    live_a.update(key_retained, |e| {
+        e.running = false;
+        e.done = true;
+        e.retention.linger = Some(Arc::clone(&linger));
+    });
+    assert!(live_a.set_peer_access(key_retained, true));
+    let desc_a = rt_a.descriptor();
+
+    let status = rt_b
+        .send_as(
+            &desc_a,
+            None,
+            "task#51",
+            crate::messaging::DEFAULT_CONTENT_TYPE,
+            "wake up retained worker".to_string(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+    assert!(live_a.drain_pending(key_retained).is_empty());
+    assert!(
+        mb_a.is_empty(),
+        "refused target must not touch MAIN_KEY mailbox"
+    );
+    let (main_events, _) = live_a.events_since(crate::MAIN_KEY, 0).unwrap();
+    assert!(main_events.is_empty());
+
+    // Attachment envelopes to granted, ungranted or missing sub-agents are
+    // refused before begin_transfer (never AwaitingAttachments).
+    let attachment = crate::messaging::OutgoingAttachment::from_bytes(
+        "report.txt",
+        "text/plain",
+        b"diagnostic payload".to_vec(),
+    )
+    .unwrap();
+    for target in ["task#51", "task#52", "task#999"] {
+        let status = rt_b
+            .send_with_attachments_as(
+                &desc_a,
+                None,
+                target,
+                "with attachment".to_string(),
+                std::slice::from_ref(&attachment),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status, crate::messaging::SendStatus::Unauthorized);
+        assert!(live_a.drain_pending(key_retained).is_empty());
+        assert!(live_a.drain_pending(key_ungranted).is_empty());
+        assert!(mb_a.is_empty());
+    }
+
+    let _ = rt_a.close().await;
+    let _ = rt_b.close().await;
+}

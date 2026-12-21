@@ -241,7 +241,7 @@ impl Record {
     /// it carries transcript content. The read side of the sub-agent transcript.
     ///
     /// `Start` opens the folded transcript with the task as a user turn
-    /// (`Steered`), matching the live path (`delegation.rs` records the prompt as
+    /// (`Steered`), matching the live path (`delegation/mod.rs` records the prompt as
     /// a `Steered` event before the run). `Error` surfaces as a `Notice`. `End`
     /// is pure framing and folds to nothing.
     pub fn as_event(&self) -> Option<crate::AgentEvent> {
@@ -392,7 +392,7 @@ impl TranscriptLog {
     ///
     /// **Exclusive.** A run owns its file outright: if `id` is already taken this
     /// returns [`std::io::ErrorKind::AlreadyExists`] so the caller can pick the
-    /// next id (see `mint_subagent_run` in `delegation.rs`). Opening in plain
+    /// next id (see `mint_subagent_run` in `delegation/mod.rs`). Opening in plain
     /// append mode would be wrong — the transcript dir is keyed by *session id*
     /// and so survives a resume, and it can hold a run the session file never
     /// recorded (a crash before the save), whose number the resumed counter may

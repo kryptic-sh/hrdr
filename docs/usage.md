@@ -602,9 +602,9 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   is shown as unknown, not zero, unless the agent is metered and reported it.
   The fact behind it: every agent in a session charges one shared counter, held
   on `AgentRegistry` (`AgentRegistry::session_spend`) and handed to each
-  sub-agent as its `cost_total` (`delegation.rs`), so `max_cost` already counts
-  sub-agent spend. The per-agent counter is `AgentUsage::own_cost_usd` and
-  `own_cost_partial`.
+  sub-agent as its `cost_total` (`delegation/mod.rs`), so `max_cost` already
+  counts sub-agent spend. The per-agent counter is `AgentUsage::own_cost_usd`
+  and `own_cost_partial`.
 
 ## Considered and declined
 

@@ -94,7 +94,7 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   their own session (their own counter and transcript).
 - **The main session's tail-first resume never skips anything.**
   `read_transcript_tail` counts `Record::Start` lines to find the newest turns,
-  but only `delegation.rs` writes one; the main session's jsonl has none, so
+  but only `delegation/mod.rs` writes one; the main session's jsonl has none, so
   `prefix_end_offset` is always 0 and `Session::load_path_tail_first` folds the
   whole file. Found by reading only. A fix needs a turn boundary the main jsonl
   does carry (its `Steered` lines, or a `Start` per main turn); once it skips,
@@ -834,15 +834,15 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   fixed cost instead of a literal.
 
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
-  visibility slice to land** (both touch `delegation.rs` / `usage_report.rs`):
-  `agent` becomes `agent_spawn`; `agent_usage` (today the provider cards) is
-  replaced by `usage {}`, given to every agent, reporting the calling agent's
-  own figures (tokens, own cost, context fill, model) plus the card for the
-  provider it runs on, and `agent_usage {id}` (id required, main agent only),
-  the same report for that sub-agent. Both collect on demand, like `/usage`, but
-  only that agent's own provider's card: a card refreshed within a short
-  freshness window is reused, a fetch uses the same per-request timeout, and a
-  failed fetch answers with the card's error (owner, 2026-12-21;
+  visibility slice to land** (both touch `delegation/mod.rs` /
+  `usage_report.rs`): `agent` becomes `agent_spawn`; `agent_usage` (today the
+  provider cards) is replaced by `usage {}`, given to every agent, reporting the
+  calling agent's own figures (tokens, own cost, context fill, model) plus the
+  card for the provider it runs on, and `agent_usage {id}` (id required, main
+  agent only), the same report for that sub-agent. Both collect on demand, like
+  `/usage`, but only that agent's own provider's card: a card refreshed within a
+  short freshness window is reused, a fetch uses the same per-request timeout,
+  and a failed fetch answers with the card's error (owner, 2026-12-21;
   [usage.md](usage.md#decisions-owner-2026-12-21)), so neither answers "nothing
   collected" before the first `/usage` refresh or in a headless `hrdr run`. No
   aliases; the CHANGELOG's Breaking entry names each rename, since custom agent
@@ -1098,22 +1098,22 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **Slash command to change sub-agent concurrency limits globally or per
   session.** Requested 2026-12-18: `max_readonly_subagents` and
   `max_write_subagents` in `AgentConfig` (`hrdr-agent/src/config.rs`) bound the
-  concurrent sub-agents a session may run (`SubagentSlots` / `DelegationRuntime`
-  in `delegation.rs`). Add a slash command (e.g. `/limit` with `/limits` alias;
-  pick final names per AGENTS.md and register in `SLASH_COMMANDS` +
-  `HELP_GROUPS`) taking a limit name, a value, and an optional scope
-  `session|global`, e.g. `/limit readonly 2 session`, `/limit write 4 global`
-  (accept the full config keys `max_readonly_subagents` / `max_write_subagents`
-  and short names in completion; bare `/limit`/`/limits` lists current effective
-  values and their source: session override / global config / default). Proposed
-  UX: scope is explicit in the display/help; default when omitted must be chosen
-  and stated (proposal: `session`, with `global` explicit, so a demo does not
-  silently persist). `global` persists the value to `config.toml` (so all/new
-  hrdr sessions pick it up); `session` overrides only the current session and
-  must be recorded in session metadata (`SessionState` in
-  `hrdr-agent/src/session.rs`) so resume restores it. `/new` clears the session
-  override and takes the global config value for the fresh session. Applying a
-  change while a session is running must update the live
+  concurrent sub-agents a session may run (`SubagentSlots` in
+  `delegation/slots.rs`, `DelegationRuntime` in `lib.rs`). Add a slash command
+  (e.g. `/limit` with `/limits` alias; pick final names per AGENTS.md and
+  register in `SLASH_COMMANDS` + `HELP_GROUPS`) taking a limit name, a value,
+  and an optional scope `session|global`, e.g. `/limit readonly 2 session`,
+  `/limit write 4 global` (accept the full config keys `max_readonly_subagents`
+  / `max_write_subagents` and short names in completion; bare `/limit`/`/limits`
+  lists current effective values and their source: session override / global
+  config / default). Proposed UX: scope is explicit in the display/help; default
+  when omitted must be chosen and stated (proposal: `session`, with `global`
+  explicit, so a demo does not silently persist). `global` persists the value to
+  `config.toml` (so all/new hrdr sessions pick it up); `session` overrides only
+  the current session and must be recorded in session metadata (`SessionState`
+  in `hrdr-agent/src/session.rs`) so resume restores it. `/new` clears the
+  session override and takes the global config value for the fresh session.
+  Applying a change while a session is running must update the live
   `SubagentSlots`/delegation runtime caps too (not only config), and should
   handle lowering below the currently running count gracefully (`SubagentSlots`
   tests). Tests: command parsing/completion, global persist and config reload,
