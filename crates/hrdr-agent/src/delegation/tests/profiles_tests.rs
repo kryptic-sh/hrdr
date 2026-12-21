@@ -12,36 +12,39 @@ fn builtin_agents_are_named_and_scoped() {
         vec!["explore", "review", "plan", "coder", "prisoner", "general"]
     );
     // explore/review/plan/prisoner are read-only; coder/general are full.
-    let by = |n: &str| ps.iter().find(|p| p.name == n).unwrap();
-    assert!(by("explore").is_read_only());
-    assert!(by("review").is_read_only());
-    assert!(by("plan").is_read_only());
-    assert!(by("prisoner").is_read_only());
-    assert!(!by("coder").is_read_only());
-    assert!(!by("general").is_read_only());
+    assert!(builtin_profile("explore").is_read_only());
+    assert!(builtin_profile("review").is_read_only());
+    assert!(builtin_profile("plan").is_read_only());
+    assert!(builtin_profile("prisoner").is_read_only());
+    assert!(!builtin_profile("coder").is_read_only());
+    assert!(!builtin_profile("general").is_read_only());
     // explore/review/coder are proactive; the rest are opt-in. `prisoner` is
     // never volunteered: isolating something is the user's call, and the narrow
     // `cwd` it needs is a decision somebody has to make.
-    assert!(by("explore").is_proactive() && by("review").is_proactive());
-    assert!(by("coder").is_proactive());
-    assert!(!by("plan").is_proactive() && !by("general").is_proactive());
-    assert!(!by("prisoner").is_proactive());
+    assert!(builtin_profile("explore").is_proactive() && builtin_profile("review").is_proactive());
+    assert!(builtin_profile("coder").is_proactive());
+    assert!(!builtin_profile("plan").is_proactive() && !builtin_profile("general").is_proactive());
+    assert!(!builtin_profile("prisoner").is_proactive());
     // **Exactly one built-in declares its own sandbox mode**, and it is the one
     // whose containment IS its identity. Every other agent derives from the
     // session, so `--yolo` still means yolo for them — see
     // `SubagentProfile::sandbox`.
     for name in ["explore", "review", "plan", "coder", "general"] {
-        assert_eq!(by(name).sandbox, None, "{name} must keep deriving");
+        assert_eq!(
+            builtin_profile(name).sandbox,
+            None,
+            "{name} must keep deriving"
+        );
     }
     assert_eq!(
-        by("prisoner").sandbox,
+        builtin_profile("prisoner").sandbox,
         Some(hrdr_tools::SandboxMode::Jail),
         "the prisoner is jailed whatever the session says"
     );
     // The persona frames the containment as being about the CODE, not the agent:
     // an agent that reads its limits as punishment goes passive or treats them as
     // obstacles, when what is wanted is an inspector that reports them as facts.
-    let jailed = by("prisoner").prompt.as_deref().unwrap_or("");
+    let jailed = builtin_prompt("prisoner");
     assert!(
         jailed.contains("because the CODE is untrusted, not because you are"),
         "{jailed}"
@@ -53,29 +56,28 @@ fn builtin_agents_are_named_and_scoped() {
     );
     assert!(jailed.contains("Report; change nothing"), "{jailed}");
     // `review` gets a stronger reasoning-effort default — a careful reviewer.
-    assert_eq!(by("review").effort.as_deref(), Some("high"));
+    assert_eq!(builtin_profile("review").effort.as_deref(), Some("high"));
 
     // The personas carry the enriched daily-driver guidance.
-    let prompt = |n: &str| by(n).prompt.as_deref().unwrap_or("");
     assert!(
-        prompt("explore").contains("Search from more than one angle"),
+        builtin_prompt("explore").contains("Search from more than one angle"),
         "explore searches broadly"
     );
     assert!(
-        prompt("review").contains("Verify every finding against the actual code")
-            && prompt("review").contains("one-line verdict"),
+        builtin_prompt("review").contains("Verify every finding against the actual code")
+            && builtin_prompt("review").contains("one-line verdict"),
         "review verifies findings and ends with a verdict"
     );
     assert!(
-        prompt("plan").contains("do NOT implement it"),
+        builtin_prompt("plan").contains("do NOT implement it"),
         "plan plans, doesn't build"
     );
     assert!(
-        prompt("coder").contains("exactly and narrowly"),
+        builtin_prompt("coder").contains("exactly and narrowly"),
         "coder implements the spec narrowly"
     );
     // general inherits the full system prompt — no persona of its own.
-    assert!(by("general").prompt.is_none());
+    assert!(builtin_profile("general").prompt.is_none());
 }
 
 #[test]
@@ -309,4 +311,100 @@ fn profiles_land_in_the_pool_their_capability_implies() {
 
     // A bare `task` with no profile inherits the base, which can write.
     assert!(!base.read_only, "an unprofiled sub-agent is write-capable");
+}
+
+fn builtin_profile(name: &str) -> SubagentProfile {
+    super::super::builtin_subagent_profiles()
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("no builtin profile {name}"))
+}
+
+fn builtin_prompt(name: &str) -> String {
+    builtin_profile(name)
+        .prompt
+        .unwrap_or_else(|| panic!("{name} has a prompt"))
+}
+
+/// The explore prompt tells the explorer to use its tools only to read.
+#[test]
+fn the_explore_prompt_tells_the_explorer_to_use_its_tools_only_to_read() {
+    let p = builtin_prompt("explore");
+    assert!(
+        crate::prompt::says(
+            &p,
+            "You are an EXPLORE sub-agent: a read-only code investigator. Use your tools only to read: do not modify files or run mutating commands."
+        ),
+        "{p}"
+    );
+}
+
+/// The reviewer is told to use its tools only to read.
+#[test]
+fn the_review_prompt_tells_the_reviewer_to_use_its_tools_only_to_read() {
+    let p = REVIEW_PROMPT;
+    assert!(
+        crate::prompt::says(
+            p,
+            "You are a REVIEW sub-agent: a read-only code reviewer. Use your tools only to read: do not modify files or run mutating commands."
+        ),
+        "{p}"
+    );
+}
+
+/// The reviewer traces every command, snippet and example the code or change
+/// tells someone to run or copy against real tool behaviour, and one that
+/// fails as written is a real finding.
+#[test]
+fn the_review_prompt_traces_prescribed_commands_against_real_tool_behaviour() {
+    let p = REVIEW_PROMPT;
+    assert!(
+        crate::prompt::says(
+            p,
+            "Trace every command, config snippet and example the code or change tells someone to run or copy against real tool behaviour (shell parsing, GitHub Actions' implied `success()`). Run it only when the command itself makes no network requests, writes no files and does not run the code under review; otherwise trace it by reading. One that fails as written or does not do what its surrounding text claims is a real finding."
+        ),
+        "{p}"
+    );
+}
+
+/// A check the code or change prescribes or adds must be able to fail on the
+/// problem it targets; a warning-only tool that exits 0 is a finding.
+#[test]
+fn the_review_prompt_requires_prescribed_checks_to_be_able_to_fail() {
+    let p = REVIEW_PROMPT;
+    assert!(
+        crate::prompt::says(
+            p,
+            "A check the code or change prescribes or adds must be able to fail on the problem it targets; a tool that only warns (`cargo doc --document-private-items` without `RUSTDOCFLAGS=-Dwarnings` exits 0 on a broken doc link) cannot catch it, and that is a finding."
+        ),
+        "{p}"
+    );
+}
+
+/// On a re-review the reviewer checks each fix against its original failure and
+/// reads every changed hunk, including unrequested edits, which are findings
+/// unless they were asked for or the change requires them.
+#[test]
+fn the_review_prompt_rechecks_fixes_against_their_original_failure() {
+    let p = REVIEW_PROMPT;
+    assert!(
+        crate::prompt::says(
+            p,
+            "On re-review, check each fix against its original failure, and read every changed hunk, including unrequested edits, which are findings unless they were asked for or the change requires them."
+        ),
+        "{p}"
+    );
+}
+
+/// The plan prompt forbids modifying files or running mutating commands.
+#[test]
+fn the_plan_prompt_forbids_modifying_files_or_running_mutating_commands() {
+    let p = builtin_prompt("plan");
+    assert!(
+        crate::prompt::says(
+            &p,
+            "You are a PLAN sub-agent: a read-only planner. Investigate the task with your read and search tools, then return a concrete implementation plan in your report. Do not modify files or run mutating commands."
+        ),
+        "{p}"
+    );
 }

@@ -1116,15 +1116,6 @@ mod tests {
     #[test]
     fn report_commands_put_only_open_work_in_the_backlog() {
         use crate::prompt::says;
-        let commands = builtin_commands();
-        let body = |name: &str| {
-            commands
-                .iter()
-                .find(|c| c.name == name)
-                .unwrap_or_else(|| panic!("no built-in :{name}"))
-                .body
-                .clone()
-        };
         for (name, record) in [
             (
                 "review",
@@ -1137,7 +1128,7 @@ mod tests {
             ("perf", Some("The Coverage section is a record, not work")),
             ("tidy", None),
         ] {
-            let b = body(name);
+            let b = builtin_body(name);
             assert!(
                 says(
                     &b,
@@ -1163,11 +1154,11 @@ mod tests {
                 );
             }
         }
-        let tickets = body("tickets");
+        let tickets = builtin_body("tickets");
         assert!(!says(&tickets, "the considered-and-declined notes"));
         assert!(says(&tickets, "skip anything that is not work"));
         assert!(says(
-            &body("sweep"),
+            &builtin_body("sweep"),
             "open findings to the backlog, the record to the topic doc"
         ));
     }
@@ -1539,6 +1530,59 @@ mod tests {
         assert!(
             commands.iter().any(|c| c.name == "atcap"),
             "a file at exactly the cap is within it"
+        );
+    }
+
+    fn builtin_body(name: &str) -> String {
+        builtin_commands()
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no built-in :{name}"))
+            .body
+            .clone()
+    }
+
+    /// `/review` traces every command, snippet and example a change tells
+    /// someone to run or copy against real tool behaviour, and ranks one that
+    /// fails as written by its severity rather than as a portability aside.
+    #[test]
+    fn the_review_command_traces_prescribed_commands_against_real_tool_behaviour() {
+        let body = builtin_body("review");
+        assert!(
+            crate::prompt::says(
+                &body,
+                "TRACE WHAT THE CODE OR CHANGE TELLS SOMEONE TO RUN OR COPY. Every command, config snippet and example must work against the tool's real behaviour: shell parsing (`RUSTDOCFLAGS=-D warnings cargo doc` runs the command `warnings` in a POSIX shell) and implicit defaults (a GitHub Actions `if:` with no status function implies `success()`). Run it only when the command itself makes no network requests, writes no files and does not run the code under review; otherwise trace it by reading. One that does not run as written, or does not do what its surrounding text claims, is a correctness finding, ranked by its severity — not a Hardening note or a portability aside."
+            ),
+            "{body}"
+        );
+    }
+
+    /// `/review` requires a prescribed or added check to be able to fail on the
+    /// problem it targets; a warning-only tool that exits 0 is a correctness
+    /// finding, ranked by its severity — not a Hardening note.
+    #[test]
+    fn the_review_command_requires_prescribed_checks_to_be_able_to_fail() {
+        let body = builtin_body("review");
+        assert!(
+            crate::prompt::says(
+                &body,
+                "A CHECK THE CODE OR CHANGE PRESCRIBES OR ADDS MUST BE ABLE TO FAIL on the problem it targets; a tool that only warns (`cargo doc --document-private-items` without `RUSTDOCFLAGS=-Dwarnings` exits 0 on a broken doc link) cannot catch it, and that is a correctness finding, ranked by its severity — not a Hardening note."
+            ),
+            "{body}"
+        );
+    }
+
+    /// `/review` re-checks each fix against its original failure and reads every
+    /// changed hunk, including unrequested edits.
+    #[test]
+    fn the_review_command_rechecks_fixes_against_their_original_failure() {
+        let body = builtin_body("review");
+        assert!(
+            crate::prompt::says(
+                &body,
+                "ON A RE-REVIEW, check each fix against the original failure it was written for, not only that the listed items were applied, and read every hunk that changed since the last round — including unrequested edits, which are findings unless they were asked for or the change requires them. A reworded or trimmed rule that no longer covers its original failure is a regression, not a cleanup."
+            ),
+            "{body}"
         );
     }
 }

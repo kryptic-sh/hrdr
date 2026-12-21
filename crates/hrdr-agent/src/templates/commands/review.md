@@ -26,10 +26,31 @@ in the user's voice.
      merge-base with the default branch.
    - If `git status` is **clean** (nothing pending), or you are not in a git
      repo, review the **entire codebase**.
+   - ON A RE-REVIEW, check each fix against the original failure it was written
+     for, not only that the listed items were applied, and read every hunk that
+     changed since the last round — including unrequested edits, which are
+     findings unless they were asked for or the change requires them. A reworded
+     or trimmed rule that no longer covers its original failure is a regression,
+     not a cleanup.
 2. Hunt for correctness problems only: logic errors, broken edge cases (empty,
    zero, unicode, concurrent), error paths that swallow or corrupt state,
    resource leaks, API misuse, behavior changes callers don't expect. Skip
    style, naming, and formatting — that's not this review.
+   - TRACE WHAT THE CODE OR CHANGE TELLS SOMEONE TO RUN OR COPY. Every command,
+     config snippet and example must work against the tool's real behaviour:
+     shell parsing (`RUSTDOCFLAGS=-D warnings cargo doc` runs the command
+     `warnings` in a POSIX shell) and implicit defaults (a GitHub Actions `if:`
+     with no status function implies `success()`). Run it only when the command
+     itself makes no network requests, writes no files and does not run the code
+     under review; otherwise trace it by reading. One that does not run as
+     written, or does not do what its surrounding text claims, is a correctness
+     finding, ranked by its severity — not a Hardening note or a portability
+     aside.
+   - A CHECK THE CODE OR CHANGE PRESCRIBES OR ADDS MUST BE ABLE TO FAIL on the
+     problem it targets; a tool that only warns
+     (`cargo doc --document-private-items` without `RUSTDOCFLAGS=-Dwarnings`
+     exits 0 on a broken doc link) cannot catch it, and that is a correctness
+     finding, ranked by its severity — not a Hardening note.
 3. Verify every candidate finding by EXECUTING it in your head against the real
    code, not by describing it. A failure scenario that was never traced is a
    story, and it will read exactly like a real one:

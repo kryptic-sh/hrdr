@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The review agent and `/review` now trace prescribed commands and examples,
+  require checks that can fail, and re-check fixes against their original
+  failure.** A command, config snippet or example is checked against the tool's
+  real behaviour (shell parsing, implicit defaults such as GitHub Actions'
+  implied `success()`) and run only when the command itself makes no network
+  requests, writes no files and does not run the code under review — otherwise
+  traced by reading; a prescribed or added check must be able to fail on the
+  problem it targets (a warning-only tool cannot catch it); and a re-review
+  verifies each fix against its original failure and reads every changed hunk,
+  including unrequested edits, which are findings unless they were asked for or
+  the change requires them.
+
 - **The system prompt now spells out how the agent checks moves, lint fixes, CI
   step conditions, stale prose, gate lists and its own report.** The agent
   checks moves in both directions (string literals byte for byte, module nesting
