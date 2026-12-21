@@ -6,50 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- **The review agent and `/review` now trace prescribed commands and examples,
-  require checks that can fail, and re-check fixes against their original
-  failure.** A command, config snippet or example is checked against the tool's
-  real behaviour (shell parsing, implicit defaults such as GitHub Actions'
-  implied `success()`) and run only when the command itself makes no network
-  requests, writes no files and does not run the code under review — otherwise
-  traced by reading; a prescribed or added check must be able to fail on the
-  problem it targets (a warning-only tool cannot catch it); and a re-review
-  verifies each fix against its original failure and reads every changed hunk,
-  including unrequested edits, which are findings unless they were asked for or
-  the change requires them.
-
-- **The system prompt now spells out how the agent checks moves, lint fixes, CI
-  step conditions, stale prose, gate lists and its own report.** The agent
-  checks moves in both directions (string literals byte for byte, module nesting
-  unchanged, new lines only moved or needed by the move and named in the
-  report), runs the API-docs build with warnings as errors, fixes the cause of a
-  lint warning instead of copying a suppression, guards independent steps in a
-  GitHub Actions workflow whose jobs were merged into one (an `if:` without a
-  status function implies `success()`), greps for the removed name and the plain
-  words prose uses for it when behaviour changes, enumerates every CI job and
-  names what it leaves out whether running the gates or writing them down, and
-  checks its own report against the diff: a constant reported as moved whose old
-  copy still sits in place is two copies that can drift, and anything it reports
-  as untouched must show no change in the diff.
-
-- **Package metadata now comes from `apps/hrdr/Cargo.toml`.** The description
-  `Fast, agentic coding harness for OpenAI-compatible models` publishes on
-  crates.io, the .deb, .rpm, Alpine, AUR, Homebrew and Scoop channels, replacing
-  the old `herder` descriptions (`Herder — …` on Homebrew; `hrdr — herder: …` on
-  crates.io, the .deb and the .rpm). The homepage
-  `https://www.kryptic.sh/projects/hrdr/` publishes on crates.io, the .deb,
-  .rpm, Alpine, AUR, Homebrew and Scoop (`cargo-generate-rpm` falls back from
-  `url` to `homepage`), replacing `https://github.com/kryptic-sh/hrdr` (or none
-  on crates.io). The AUR `hrdr-bin` PKGBUILD takes its maintainer,
-  `mxaddict <mxaddict@kryptic.sh>`, from Cargo's authors (was
-  `kryptic.sh <hello at kryptic dot sh>`), and appends ` (binary release)` to
-  the description. The AUR repository's `LICENSE` is now the 0BSD text the
-  action writes rather than the MIT file. The .deb copyright line is now the
-  authors list from Cargo, `mxaddict <mxaddict@kryptic.sh>` (was
-  `2026, mxaddict <mxaddict@kryptic.sh>`).
-
 ## [0.33.0] - 2026-12-22
 
 ### Breaking
@@ -652,9 +608,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a restart never names something new. (`crates/hrdr-tools`,
   `crates/hrdr-agent`, `crates/hrdr-tui`).
 
-- **The Alpine `.apk` now names a maintainer in its APKBUILD.** `alpine-apk`
-  writes a `# Maintainer:` header from its default when hrdr leaves `maintainer`
-  unset, so the package metadata names the maintainer from this release on.
+- **The review agent and `/review` now trace prescribed commands and examples,
+  require checks that can fail, and re-check fixes against their original
+  failure.** A command, config snippet or example is checked against the tool's
+  real behaviour (shell parsing, implicit defaults such as GitHub Actions'
+  implied `success()`) and run only when the command itself makes no network
+  requests, writes no files and does not run the code under review — otherwise
+  traced by reading; a prescribed or added check must be able to fail on the
+  problem it targets (a warning-only tool cannot catch it); and a re-review
+  verifies each fix against its original failure and reads every changed hunk,
+  including unrequested edits, which are findings unless they were asked for or
+  the change requires them.
+
+- **The system prompt now spells out how the agent checks moves, lint fixes, CI
+  step conditions, stale prose, gate lists and its own report.** The agent
+  checks moves in both directions (string literals byte for byte, module nesting
+  unchanged, new lines only moved or needed by the move and named in the
+  report), runs the API-docs build with warnings as errors, fixes the cause of a
+  lint warning instead of copying a suppression, guards independent steps in a
+  GitHub Actions workflow whose jobs were merged into one (an `if:` without a
+  status function implies `success()`), greps for the removed name and the plain
+  words prose uses for it when behaviour changes, enumerates every CI job and
+  names what it leaves out whether running the gates or writing them down, and
+  checks its own report against the diff: a constant reported as moved whose old
+  copy still sits in place is two copies that can drift, and anything it reports
+  as untouched must show no change in the diff.
+
+- **Package metadata now comes from `apps/hrdr/Cargo.toml`.** The packaging
+  actions pin `kryptic-sh/actions` v0.8.0 by commit SHA (was v0.6.3) and read
+  the crate's Cargo metadata instead of env copies. The description
+  `Fast, agentic coding harness for OpenAI-compatible models` publishes on
+  crates.io, the .deb, .rpm, Alpine, AUR, Homebrew and Scoop channels, replacing
+  the old `herder` descriptions (`Herder — …` on Homebrew; `hrdr — herder: …` on
+  crates.io, the .deb and the .rpm). The homepage
+  `https://www.kryptic.sh/projects/hrdr/` publishes on crates.io, the .deb,
+  .rpm, Alpine, AUR, Homebrew and Scoop (`cargo-generate-rpm` falls back from
+  `url` to `homepage`), replacing `https://github.com/kryptic-sh/hrdr` (or none
+  on crates.io). The AUR `hrdr-bin` PKGBUILD takes its maintainer,
+  `mxaddict <mxaddict@kryptic.sh>`, from Cargo's authors (was
+  `kryptic.sh <hello at kryptic dot sh>`), and appends ` (binary release)` to
+  the description; the Alpine `.apk`'s APKBUILD now names that same maintainer
+  in a `# Maintainer:` header, where before it had none. The AUR repository's
+  `LICENSE` is now the 0BSD text the action writes rather than the MIT file. The
+  .deb copyright line is now the authors list from Cargo,
+  `mxaddict <mxaddict@kryptic.sh>` (was `2026, mxaddict <mxaddict@kryptic.sh>`).
 
 ### Removed
 
