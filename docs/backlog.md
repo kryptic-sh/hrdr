@@ -768,11 +768,17 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `Edit`/`MultiEdit` → `edit`, `Write` → `write`, `WebFetch` → `fetch`,
   `TodoWrite` → the `todo_*` tools, `Task` → `agent_spawn`, and opencode's
   equivalents — check each against the harness's current tool list), applied to
-  every profile hrdr loads, `[[subagent]]` config included; then refuse a
-  profile naming anything still unknown, with an error naming the file, each
-  unknown name and the nearest hrdr tools (the registry's `nearest_name`), and
-  saying when a name has no hrdr equivalent. A restored run's allow-list already
-  fails closed (`rebuild_restored_agent`); keep the two consistent.
+  every profile hrdr loads, `[[subagent]]` config included. An alias maps a name
+  to a SET of hrdr tools, so mappings go both ways: one to many (`TodoWrite`
+  grants `todo_list`, `todo_create` and `todo_update`; a harness's single
+  `memory` or `cron` tool grants every `memory_*` or `cron_*` tool) and many to
+  one (`Edit` and `MultiEdit` both grant `edit`), duplicates collapsing. Aliases
+  decide only what is granted: the agent still calls hrdr's tools with hrdr's
+  arguments; then refuse a profile naming anything still unknown, with an error
+  naming the file, each unknown name and the nearest hrdr tools (the registry's
+  `nearest_name`), and saying when a name has no hrdr equivalent. A restored
+  run's allow-list already fails closed (`rebuild_restored_agent`); keep the two
+  consistent.
 
 - **The model-switch e2e window tracks the prompt's size by hand.**
   `switched_identity_reaches_autosave_after_agent_unlock`
