@@ -1,16 +1,22 @@
 [package]
 name = "hrdr"
-description = "hrdr — herder: a fast, agentic coding harness for OpenAI-compatible models."
+description = "Fast, agentic coding harness for OpenAI-compatible models"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 
+[package.metadata.kryptic]
+completions = true
+man = true
+
+[package.metadata.kryptic.scoop]
+notes = "Enable PowerShell completions: add 'hrdr --completions powershell | Out-String | Invoke-Expression' to your $PROFILE."
+
 [package.metadata.deb]
-maintainer = "mxaddict <mxaddict@kryptic.sh>"
-copyright = "2026, mxaddict <mxaddict@kryptic.sh>"
-extended-description = "herder: a fast, agentic coding harness for OpenAI-compatible models — a terminal coding agent with tools (read/write/edit/replace, a shell, todo lists, fetch/search), sessions, and provider presets."
+extended-description = "Fast, agentic coding harness for OpenAI-compatible models — a terminal coding agent with tools (read/write/edit/replace, a shell, todo lists, fetch/search), sessions, and provider presets."
 section = "utils"
 priority = "optional"
 assets = [

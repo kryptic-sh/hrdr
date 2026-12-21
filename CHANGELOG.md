@@ -34,6 +34,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   copy still sits in place is two copies that can drift, and anything it reports
   as untouched must show no change in the diff.
 
+- **Package metadata now comes from `apps/hrdr/Cargo.toml`.** The description
+  `Fast, agentic coding harness for OpenAI-compatible models` publishes on
+  crates.io, the .deb, .rpm, Alpine, AUR, Homebrew and Scoop channels, replacing
+  the old `herder` descriptions (`Herder — …` on Homebrew; `hrdr — herder: …` on
+  crates.io, the .deb and the .rpm). The homepage
+  `https://www.kryptic.sh/projects/hrdr/` publishes on crates.io, the .deb,
+  .rpm, Alpine, AUR, Homebrew and Scoop (`cargo-generate-rpm` falls back from
+  `url` to `homepage`), replacing `https://github.com/kryptic-sh/hrdr` (or none
+  on crates.io). The AUR `hrdr-bin` PKGBUILD takes its maintainer,
+  `mxaddict <mxaddict@kryptic.sh>`, from Cargo's authors (was
+  `kryptic.sh <hello at kryptic dot sh>`), and appends ` (binary release)` to
+  the description. The AUR repository's `LICENSE` is now the 0BSD text the
+  action writes rather than the MIT file. The .deb copyright line is now the
+  authors list from Cargo, `mxaddict <mxaddict@kryptic.sh>` (was
+  `2026, mxaddict <mxaddict@kryptic.sh>`).
+
 ## [0.33.0] - 2026-12-22
 
 ### Breaking

@@ -108,9 +108,12 @@ and v2.2.2 is still `step-security`'s newest.
   `scoop-bucket` dry runs** (2026-12-14): they read the `.sha256` files of the
   release of the current version, which does not exist until the tag, so the
   step that finds no release skips them with a notice. The first run of those
-  channels against a new version is the real one. The Homebrew formula's `desc`
-  is `BREW_DESCRIPTION`, the capitalized form of `APK_DESCRIPTION`, because
-  `brew style` refuses a description that starts in lower case.
+  channels against a new version is the real one. The package channels' metadata
+  (description, license, homepage, maintainer, completions, man and Scoop notes)
+  comes from hrdr's Cargo metadata: `apps/hrdr/Cargo.toml` (with its
+  `[package.metadata.kryptic]` table) and the license, homepage and authors it
+  inherits from `[workspace.package]` in the root `Cargo.toml`; the workflow
+  passes none of it.
 
 - **Nothing is pushed to `main` between a release's bump commit and its tag**
   (2026-12-21): a newer push to `main` cancels an older `main` run (the

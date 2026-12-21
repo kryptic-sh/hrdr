@@ -20,22 +20,6 @@ env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: '-D warnings'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  # The package channels' metadata, for the Alpine, AUR, Homebrew and Scoop
-  # jobs and their rehearsals; the URL is the Alpine job's alone. A plain
-  # single-line scalar: a folded `>` one would end in a newline, and `>-`
-  # strips it.
-  APK_DESCRIPTION:
-    herder — fast, agentic coding harness for OpenAI-compatible models
-  # The same, capitalized: `brew style` refuses a description that starts in
-  # lower case.
-  BREW_DESCRIPTION:
-    Herder — fast, agentic coding harness for OpenAI-compatible models
-  APK_URL: https://github.com/kryptic-sh/hrdr
-  APK_LICENSE: MIT
-  # The Scoop manifest's notes, one line.
-  SCOOP_NOTES: >-
-    Enable PowerShell completions: add 'hrdr --completions powershell |
-    Out-String | Invoke-Expression' to your $PROFILE.
 
 # A superseded run is cancelled only where that is safe. Pushes to main share
 # one group, so a newer push cancels the older queued or running one:
@@ -111,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           components: rustfmt
           cache: 'false'
@@ -128,7 +112,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           components: clippy
           build-warnings: ''
@@ -157,7 +141,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/machete@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/machete@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   # The transcript core is meant to run in the hub PWA as WebAssembly, so it
   # must keep building for the browser target: no I/O, no dependency that does
@@ -169,7 +153,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           targets: wasm32-unknown-unknown
           cache-key: wasm32
@@ -185,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/cargo-deny@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/cargo-deny@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   audit:
     name: cargo-audit
@@ -198,7 +182,7 @@ jobs:
       # are warnings (exit 0), matching deny.toml's policy for the
       # syntect-transitive `bincode`/`yaml-rust` crates. Do NOT make warnings
       # fatal or those would block the release too.
-      - uses: kryptic-sh/actions/cargo-audit@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/cargo-audit@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   test:
     name: test ${{ matrix.os }}
@@ -211,7 +195,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           build-warnings: ''
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -248,7 +232,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           build-warnings: ''
       # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
@@ -304,7 +288,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           build-warnings: ''
       # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
@@ -431,7 +415,7 @@ jobs:
       # One setup for the checks and the darwin target: clippy needs its
       # component, and every non-PR push compiles and packages it.
       - id: setup
-        uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           components: clippy
           targets: aarch64-apple-darwin
@@ -549,7 +533,7 @@ jobs:
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
 
@@ -633,7 +617,7 @@ jobs:
             rpm: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           targets: ${{ matrix.target }}
           cache-key: ${{ matrix.target }}
@@ -771,7 +755,7 @@ jobs:
           pattern: hrdr-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           files: dist/*
 
@@ -806,14 +790,14 @@ jobs:
           persist-credentials: false
       # crates-publish needs cargo 1.90 or later, which the stable that
       # rust-setup installs is. No cache: the verify build is a one-off.
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           # Empty, so the toolchain action does not add its own warnings
           # setting; the workflow-level `RUSTFLAGS` still applies, so
           # warnings still fail the publish build, as in the check jobs.
           build-warnings: ''
           cache: 'false'
-      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       # The action returns once the sparse index lists every version it
@@ -856,18 +840,16 @@ jobs:
     permissions:
       contents: read
     steps:
-      # For the LICENSE and .gitignore the AUR repository keeps.
+      # The action reads hrdr's Cargo.toml; ubuntu-latest has cargo. It writes
+      # the AUR repository's LICENSE itself; the checkout also provides
+      # pkg/aur/.gitignore.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
-          description: ${{ env.APK_DESCRIPTION }} (binary release)
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
-          files: pkg/aur/LICENSE pkg/aur/.gitignore
+          files: pkg/aur/.gitignore
 
   brew-tap:
     name: Publish Homebrew formula
@@ -883,13 +865,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # The action reads hrdr's Cargo.toml; ubuntu-latest has cargo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
-          description: ${{ env.BREW_DESCRIPTION }}
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
           targets: aarch64-apple-darwin
 
   scoop-bucket:
@@ -906,12 +888,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # The action reads hrdr's Cargo.toml; ubuntu-latest has cargo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
-          description: ${{ env.APK_DESCRIPTION }}
-          license: ${{ env.APK_LICENSE }}
-          notes: ${{ env.SCOOP_NOTES }}
 
   # The Alpine package, built by the shared alpine-apk action from the
   # release's musl tarball and uploaded to the same release. A package
@@ -927,13 +910,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: kryptic-sh/actions/alpine-apk@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      # The action reads hrdr's Cargo.toml; ubuntu-latest has cargo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          description: ${{ env.APK_DESCRIPTION }}
-          url: ${{ env.APK_URL }}
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
+          persist-credentials: false
+      - uses: kryptic-sh/actions/alpine-apk@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
 
   # Rehearses the release on every push to main. The changelog must hold
   # the section for the current version. crates-publish packages every
@@ -959,7 +940,7 @@ jobs:
           persist-credentials: false
       # Same setting as publish-crates, so the rehearsal builds with the same
       # flags.
-      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/rust-setup@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           build-warnings: ''
           cache: 'false'
@@ -969,11 +950,11 @@ jobs:
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="hrdr") | .version')
           echo "tag=v$crate" >> "$GITHUB_OUTPUT"
           echo "version=$crate" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/github-release@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: 'true'
-      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/crates-publish@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
       # A stand-in for the release's musl tarball: alpine-apk only installs
@@ -993,7 +974,7 @@ jobs:
           cp README.md LICENSE stub/
           tar -czf "hrdr-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/alpine-apk@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tarball:
@@ -1001,11 +982,6 @@ jobs:
             }}-x86_64-unknown-linux-musl.tar.gz
           tag: ${{ steps.version.outputs.tag }}
           version: ${{ steps.version.outputs.version }}
-          description: ${{ env.APK_DESCRIPTION }}
-          url: ${{ env.APK_URL }}
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
       # The package channels' dry runs read the .sha256 files of the release
       # of the current version, so they run once that release exists: the
       # bump commit's own run, before its tag, skips them. A prerelease has no
@@ -1035,33 +1011,22 @@ jobs:
               ;;
           esac
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/aur-bin@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
-          description: ${{ env.APK_DESCRIPTION }} (binary release)
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
-          files: pkg/aur/LICENSE pkg/aur/.gitignore
+          files: pkg/aur/.gitignore
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/brew-tap@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
-          description: ${{ env.BREW_DESCRIPTION }}
-          license: ${{ env.APK_LICENSE }}
-          completions: 'true'
-          man: 'true'
           targets: aarch64-apple-darwin
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+        uses: kryptic-sh/actions/scoop-bucket@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
-          description: ${{ env.APK_DESCRIPTION }}
-          license: ${{ env.APK_LICENSE }}
-          notes: ${{ env.SCOOP_NOTES }}
 
   # The release's own verdict: every check and release job must succeed on a
   # tag. The only jobs allowed to skip are alpine and the package-channel
@@ -1098,7 +1063,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: alpine aur-bin brew-tap scoop-bucket
@@ -1130,7 +1095,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
+      - uses: kryptic-sh/actions/ci-verdict@2444ef9723f0130f769495ee9ab1d23aaffb07e0 # v0.8.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: '*'

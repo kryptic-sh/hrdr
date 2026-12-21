@@ -517,15 +517,10 @@ where noted.
 
 ## CI and release pipeline
 
-- **`kryptic-sh/actions` follow-ups.** After moving the workflows onto
-  `kryptic-sh/actions@v0.7.0` (pinned by SHA): `alpine-apk` (v0.6.4+) writes a
-  `# Maintainer:` header, and hrdr leaves `maintainer` unset, so the `.apk` gets
-  the action's default maintainer (see `alpine-apk/action.yml`) from the next
-  release on. The owner should confirm that default or give hrdr its own value.
-  Still open: `scripts/ci-changes.sh` picks three job groups (`rust`, `deps`,
-  `pwa`) with no per-job list checked against `ci-result` (a job added with the
-  wrong group name would read as skipped; left as is until the groups need
-  splitting).
+- **`scripts/ci-changes.sh` job groups.** It picks three job groups (`rust`,
+  `deps`, `pwa`) with no per-job list checked against `ci-result` (a job added
+  with the wrong group name would read as skipped; left as is until the groups
+  need splitting).
 - **The release environment and its secrets.** The `release` environment exists,
   with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
   that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
@@ -549,17 +544,18 @@ where noted.
   `cron.yml`/`fuzz.yml`), `ci-verdict` (as the single required check, in place
   of `ci-result`), `alpine-apk`, and the publish actions (`github-release`,
   `crates-publish`, `aur-bin`, `brew-tap`, `scoop-bucket`). Pin each by SHA with
-  a version comment: v0.7.0 is `db415710c9b71ae6232411e1f7bdc665f568bb4c`
+  a version comment: v0.8.0 is `2444ef9723f0130f769495ee9ab1d23aaffb07e0`
   (re-check the latest tag when the work starts); hrdr's uses are pinned there.
-  When `kryptic-sh/actions` tags its `rust-checks` composite (the one-job-per-OS
-  check sequence — fmt, clippy, docs, audit, tests, each running after an
-  earlier failure, the job failing at the end — written by the dotfiles session
-  from infr's version), hrdr's per-OS jobs call it instead of keeping the
-  sequence inline. `ci-result` already calls `kryptic-sh/actions/ci-verdict`
-  with `toJSON(needs)` over every check job (publish jobs outside it), but with
-  `allow-skipped: '*'`. Owner (via infr, 2026-12-21): `allow-skipped` names only
-  the jobs skipped by design (the `changes`-gated Rust and PWA checks, and the
-  darwin/`build` legs), so an unexpected skip fails the verdict.
+  `kryptic-sh/actions` v0.8.0 ships the `rust-checks` composite (the
+  one-job-per-OS check sequence — fmt, clippy, docs, audit, tests, each running
+  after an earlier failure, the job failing at the end — written by the dotfiles
+  session from infr's version): hrdr's per-OS jobs should call it instead of
+  keeping the sequence inline. `ci-result` already calls
+  `kryptic-sh/actions/ci-verdict` with `toJSON(needs)` over every check job
+  (publish jobs outside it), but with `allow-skipped: '*'`. Owner (via infr,
+  2026-12-21): `allow-skipped` names only the jobs skipped by design (the
+  `changes`-gated Rust and PWA checks, and the darwin/`build` legs), so an
+  unexpected skip fails the verdict.
 - **Dormant pull-request paths in `ci.yml`** (since the `pull_request` trigger
   was dropped, 2026-12-22): the `changes` job's filtering,
   `scripts/ci-changes.sh`, every `github.event_name != 'pull_request'` guard and
@@ -568,10 +564,10 @@ where noted.
 - **Next release cut** (owner, 2026-12-22): the v0.33.0 bump on `b4dbfb0` was
   never tagged (its CI was cancelled when the plan-31 stack landed). Cut the
   release now that the CI changes have landed (the single macOS job, the dropped
-  `pull_request` trigger, the Intel macOS drop and the `kryptic-sh/actions`
-  v0.7.0 SHA pin are in), and include everything done or started by then: finish
-  in-flight slices first. The version and changelog heading need re-auditing on
-  the new tip.
+  `pull_request` trigger, the Intel macOS drop, the `kryptic-sh/actions` v0.8.0
+  SHA pin and the Cargo.toml package metadata are in), and include everything
+  done or started by then: finish in-flight slices first. The version and
+  changelog heading need re-auditing on the new tip.
 
 ## Questions for the owner — index, 2026-10-15
 
