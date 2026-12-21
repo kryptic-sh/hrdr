@@ -25,6 +25,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   any memory tool, and a recorded sub-agent run whose allow-list names it can no
   longer be revived — list the new names instead.
 
+- **Session folders and per-project memory are re-keyed, so sessions and project
+  memories from earlier releases are no longer found.** The per-directory folder
+  name (`hrdr_agent::cwd_slug`) now ends in a SHA-256 prefix of the working
+  directory instead of a `std` `DefaultHasher` hash, whose algorithm can change
+  with any Rust release, and on Windows the whole path is lowercased first, so
+  starting hrdr from `C:\Proj` and `c:\proj` reaches the same sessions and
+  memory. After upgrading, sessions saved before are gone from the session
+  picker and from auto-resume, and `/resume <id>` for one answers
+  `no session matching '<id>'`. Opening one by file path is refused too, with an
+  error naming its folder, as a backstop. The `memory` tool and the auto-loaded
+  memory index no longer see project memories saved before. Session files
+  written directly under `sessions/` by much older releases are no longer listed
+  either. Nothing is moved, and retention treats old sessions as it always has
+  (an idle one is compressed, an auto-named one past its age is purged): the old
+  folders stay under `<XDG data>/hrdr/sessions/` and
+  `<XDG data>/hrdr/memory/projects/` (or the configured `memory_dir`), each
+  named for the flattened path plus a 16-digit hex suffix. To keep one, start
+  hrdr once in that project so the new folder exists, then move everything in
+  the old folder (session files, `subagents/` and the attachment store among
+  them) into the new folder with the same readable prefix. Sub-agent runs
+  recorded before the move still point at the old folder (each records its
+  transcript folder as an absolute path), so their rows come back without their
+  history; attachments move with the folder.
+
 - **The hub's steer option is removed; `prompt` is its one message route.** A
   queued message already reaches the model at the earliest point one can, so
   steering added no behaviour. `POST /api/sessions/:hub_session_id/prompt` takes

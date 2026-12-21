@@ -277,12 +277,12 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   hand-written `Deserialize` folding v1 sessions plus `provider_unset` and its
   TUI handling (`adopt_state`); the embedded-transcript fallback in
   `SessionState.transcript` / `Session::load_path_tail_first`; the legacy flat
-  layout scanned by `list_sessions` and the sub-agent sweep (`session.rs`); the
-  bespoke "old split provider/model keys" error (`legacy_error`,
-  `agents_dir.rs`); the `session_message` `agent` argument ("Legacy
-  cross-session selector", `session_tools.rs`); legacy `cancelled` goals
-  (`goal.rs`); the raw-name fallback in `auth_store`. Fix: one deletion slice
-  per item, with its migration tests.
+  layout scanned by the retention and sub-agent sweeps (`sweep_sessions`,
+  `session.rs`); the bespoke "old split provider/model keys" error
+  (`legacy_error`, `agents_dir.rs`); the `session_message` `agent` argument
+  ("Legacy cross-session selector", `session_tools.rs`); legacy `cancelled`
+  goals (`goal.rs`); the raw-name fallback in `auth_store`. Fix: one deletion
+  slice per item, with its migration tests.
 - **`AgentEntry` still splits the model identity.** `AgentEntry.model: String`
   plus `provider: Option<String>` (`registry.rs`); production always fills
   `provider`, only tests pass `None`, and the TUI rebuilds the pair with
@@ -912,15 +912,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   [sessions.md](sessions.md#naming)). `Session::fork` renames the copy to
   `<name> (fork)` but copies `named_by_user`, so `rename_session` refuses to
   rename it; clear the pin on the fork.
-
-- **Re-key `cwd_slug` — land before the next release cut** (owner, 2026-12-21;
-  [sessions.md](sessions.md#on-disk-layout)). `paths::cwd_slug` in `hrdr-agent`
-  hashes the raw cwd with `DefaultHasher`; replace the suffix with
-  `hrdr_llm::sha256_hex` over a normalized cwd (the drive letter case-folded on
-  Windows), no fallback to the old slug. Existing session folders and
-  per-project memory are no longer found (accepted, no migration); the
-  CHANGELOG's Breaking entry says so. Needs a test pinning a known slug so a
-  later hash change fails loudly.
 
 - **`write` and `replace` keep a file's dominant line ending** (owner,
   2026-12-21; [tools.md](tools.md#line-endings)). A `\n` in a `replace` pattern

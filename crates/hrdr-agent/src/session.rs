@@ -1325,6 +1325,32 @@ fn session_dir(cwd: &str) -> PathBuf {
     sessions_dir().join(cwd_slug(cwd))
 }
 
+/// Whether the session file at `path`, which records `cwd`, sits in the folder
+/// this version keys `cwd` to. One that does not was written under another
+/// slug (an earlier hrdr's `cwd_slug`, or the flat layout directly under
+/// `sessions/`): it is not listed ([`list_sessions`]) and not opened
+/// ([`Session::open_path`]), since saving it would write to `session_dir(cwd)`
+/// and split the session across two folders.
+fn in_its_session_dir(path: &Path, cwd: &str) -> bool {
+    path.parent() == Some(session_dir(cwd).as_path())
+}
+
+/// `session`, loaded from `path`, unless [`in_its_session_dir`] rejects it: then
+/// an error naming the folder it is in and the one it belongs in.
+fn refuse_stale_folder(session: Session, path: &Path, unix_style_paths: bool) -> Result<Session> {
+    if in_its_session_dir(path, &session.state.cwd) {
+        return Ok(session);
+    }
+    let shown = |p: &Path| hrdr_tools::display_path(p, unix_style_paths);
+    let folder = path.parent().unwrap_or(path);
+    anyhow::bail!(
+        "{} is in {}, which this version of hrdr no longer reads; move its files into {} to resume it",
+        shown(path),
+        shown(folder),
+        shown(&session_dir(&session.state.cwd))
+    )
+}
+
 /// `sessions/<cwd-slug>/subagents/<session-id>/` — where a session's sub-agent
 /// transcripts live (one `.jsonl` per delegated `task`).
 pub fn child_transcript_dir(cwd: &str, id: &str) -> PathBuf {
@@ -1869,14 +1895,10 @@ impl Session {
         let id = session_id_from_path(path).unwrap_or_else(|| "session".to_string());
         let lock = acquire_existing_open_lock(dir, &id)
             .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
-        match Self::load_path(path, unix_style_paths) {
-            Ok(session) => {
-                let cwd = session.state.cwd.clone();
-                if path != session_file_path(&cwd, &id) {
-                    return Ok((session, lock));
-                }
-                Ok((session, lock))
-            }
+        match Self::load_path(path, unix_style_paths)
+            .and_then(|session| refuse_stale_folder(session, path, unix_style_paths))
+        {
+            Ok(session) => Ok((session, lock)),
             Err(e) => {
                 drop(lock); // release the lock we just took before surfacing the error
                 Err(OpenError::Load(e))
@@ -1895,7 +1917,14 @@ impl Session {
         let id = session_id_from_path(path).unwrap_or_else(|| "session".to_string());
         let lock = acquire_existing_open_lock(dir, &id)
             .map_err(|SessionBusy { pid, started }| OpenError::Busy { pid, started })?;
-        match Self::load_path_tail_first(path, unix_style_paths, target_turns) {
+        match Self::load_path_tail_first(path, unix_style_paths, target_turns).and_then(
+            |(session, backfill)| {
+                Ok((
+                    refuse_stale_folder(session, path, unix_style_paths)?,
+                    backfill,
+                ))
+            },
+        ) {
             Ok((session, backfill)) => Ok((session, lock, backfill)),
             Err(e) => {
                 drop(lock);
@@ -2180,14 +2209,13 @@ fn collect_sessions(dir: &Path, out: &mut Vec<SessionMeta>, unix_style_paths: bo
     }
 }
 
-/// List saved sessions across every working directory, newest first. Also
-/// picks up legacy flat-layout files written directly under `sessions/`.
+/// List saved sessions across every working directory, newest first. A session
+/// outside the folder its cwd keys to (`in_its_session_dir`) is left out; a
+/// file that could not be parsed has no cwd to check and is still listed, as an
+/// error row.
 pub fn list_sessions(unix_style_paths: bool) -> Vec<SessionMeta> {
     let base = sessions_dir();
     let mut out = Vec::new();
-    // Legacy flat layout.
-    collect_sessions(&base, &mut out, unix_style_paths);
-    // Per-cwd subdirectories.
     if let Ok(entries) = std::fs::read_dir(&base) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -2196,6 +2224,7 @@ pub fn list_sessions(unix_style_paths: bool) -> Vec<SessionMeta> {
             }
         }
     }
+    out.retain(|m| m.error.is_some() || in_its_session_dir(&m.path, &m.cwd));
     out.sort_by_key(|m| std::cmp::Reverse(m.updated));
     out
 }
@@ -5179,6 +5208,52 @@ mod tests {
     }
 
     // ── list_sessions ─────────────────────────────────────────────────────────
+
+    /// A session filed under a slug this version does not compute for its cwd
+    /// (here an old-style `DefaultHasher` suffix) is invisible: not listed, not
+    /// resolvable by id or name, and refused when opened by path — saving it
+    /// would land in `session_dir(cwd)` and split it across two folders. One in
+    /// its own folder still lists, resolves and opens.
+    #[test]
+    fn a_session_in_a_stale_slug_folder_is_not_listed_resolved_or_opened() {
+        with_test_env(|tmp| {
+            let cwd = tmp.path().join("proj").to_string_lossy().into_owned();
+            Session::new(state("Kept", &cwd))
+                .save("kept", true)
+                .unwrap();
+            let saved = Session::new(state("Stale", &cwd))
+                .save("stale", true)
+                .unwrap();
+            let stale_dir = sessions_dir().join("proj-0123456789abcdef");
+            std::fs::create_dir_all(&stale_dir).unwrap();
+            let stale = stale_dir.join("stale.json");
+            std::fs::rename(&saved, &stale).unwrap();
+
+            let ids: Vec<String> = list_sessions(true).into_iter().map(|m| m.id).collect();
+            assert_eq!(ids, ["kept"]);
+
+            assert!(resolve_session(&cwd, "stale", true).is_none());
+            assert!(resolve_session(&cwd, "Stale", true).is_none());
+            assert_eq!(resolve_session(&cwd, "Kept", true).unwrap().0, "kept");
+
+            let shown_dir = hrdr_tools::display_path(&stale_dir, true);
+            for _ in 0..2 {
+                // Twice: a refusal must release the lock it took, or the
+                // second open would report `Busy`.
+                let Err(OpenError::Load(err)) = Session::open_path(&stale, true) else {
+                    panic!("a stale-folder session must be refused");
+                };
+                assert!(format!("{err:#}").contains(&shown_dir), "{err:#}");
+                let Err(OpenError::Load(err)) = Session::open_path_tail_first(&stale, true, 1)
+                else {
+                    panic!("a stale-folder session must be refused tail-first too");
+                };
+                assert!(format!("{err:#}").contains(&shown_dir), "{err:#}");
+            }
+            let kept = session_file_path(&cwd, "kept");
+            assert!(Session::open_path(&kept, true).is_ok());
+        });
+    }
 
     /// `list_sessions` (via `collect_sessions`) caches parsed metadata per file
     /// path, keyed by mtime — it backs `arg_completions` for `/resume`, which

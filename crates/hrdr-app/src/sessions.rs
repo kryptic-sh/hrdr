@@ -170,6 +170,40 @@ mod tests {
         }
     }
 
+    /// A session from before `cwd_slug` was re-keyed sits in a folder named by
+    /// the old slug; startup auto-resume must not pick it up (resuming it would
+    /// save into the new folder and split it), while one in the cwd's own
+    /// folder still resumes, plain and tail-first.
+    #[test]
+    fn auto_resume_skips_a_session_in_a_stale_slug_folder() {
+        hrdr_test_support::with_test_env(|tmp| {
+            let cwd = tmp.path().join("p").to_string_lossy().into_owned();
+            let mut st = state("old", &cwd);
+            st.messages.push(Message::assistant("hello"));
+            let saved = Session::new(st.clone()).save("old", true).unwrap();
+            let stale_dir = crate::sessions_dir().join("p-0123456789abcdef");
+            std::fs::create_dir_all(&stale_dir).unwrap();
+            std::fs::rename(&saved, stale_dir.join("old.json")).unwrap();
+
+            assert!(open_latest_session_for_cwd(&cwd, true).unwrap().is_none());
+            assert!(
+                open_latest_session_for_cwd_tail_first(&cwd, true, 1)
+                    .unwrap()
+                    .is_none()
+            );
+
+            st.name = "new".to_string();
+            Session::new(st).save("new", true).unwrap();
+            let (id, _, lock) = open_latest_session_for_cwd(&cwd, true).unwrap().unwrap();
+            assert_eq!(id, "new");
+            drop(lock);
+            let (id, ..) = open_latest_session_for_cwd_tail_first(&cwd, true, 1)
+                .unwrap()
+                .unwrap();
+            assert_eq!(id, "new");
+        });
+    }
+
     /// `session_diagnostics` returns only the corrupt entries. Relocated here
     /// from `session.rs`'s test module (which moved to hrdr-agent) because it
     /// exercises `session_diagnostics`, which stays in hrdr-app.

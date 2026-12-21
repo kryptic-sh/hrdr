@@ -5,7 +5,7 @@
 //! (chrome, pickers) render paths with, so they never disagree about where a
 //! `~` goes.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::borrow::Cow;
 use std::path::Path;
 
 /// The shared flattening core behind every slug: trim, keep only alphanumerics
@@ -25,18 +25,47 @@ pub(crate) fn flatten_slug(s: &str) -> String {
 }
 
 /// Slug for a working directory — the per-cwd subdirectory name. The full path
-/// is flattened (e.g. `/home/me/Projects/foo` → `home-me-projects-foo`). A hash
-/// of the original path is appended to avoid collisions between distinct paths
-/// that map to the same slug (e.g. `foo-bar` vs `foo_bar`).
+/// is flattened (e.g. `/home/me/Projects/foo` → `home-me-projects-foo`), and
+/// the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of the SHA-256 of the
+/// normalized path (`normalize_cwd`) are appended, so distinct paths that
+/// flatten alike (`foo-bar` vs `foo_bar`) still get distinct folders. SHA-256
+/// rather than `std`'s `DefaultHasher`, whose algorithm is unspecified and may
+/// change between Rust releases: the slug names folders on disk, so it has to
+/// stay the same across toolchains.
 pub fn cwd_slug(cwd: &str) -> String {
+    slug_of_normalized(&normalize_cwd(cwd, cfg!(windows)))
+}
+
+/// Hex digits of the cwd's SHA-256 kept in [`cwd_slug`]'s suffix: as wide as
+/// the `u64` hash it replaced, so slugs keep their length, and plenty to keep
+/// apart the few paths on one machine that flatten to the same readable prefix.
+const CWD_SLUG_HASH_HEX_CHARS: usize = 16;
+
+/// [`cwd_slug`] over a cwd [`normalize_cwd`] has already normalized.
+fn slug_of_normalized(cwd: &str) -> String {
     let s = flatten_slug(cwd);
-    let mut hasher = DefaultHasher::new();
-    cwd.hash(&mut hasher);
-    let suffix = format!("-{:016x}", hasher.finish());
+    let digest = hrdr_llm::sha256_hex(cwd.as_bytes());
+    let suffix = &digest[..CWD_SLUG_HASH_HEX_CHARS];
     if s.is_empty() {
-        format!("root{suffix}")
+        format!("root-{suffix}")
     } else {
-        format!("{s}{suffix}")
+        format!("{s}-{suffix}")
+    }
+}
+
+/// The form of `cwd` that [`cwd_slug`] hashes. On Windows (`windows`) the whole
+/// path is lowercased: NTFS and FAT compare names case-insensitively by
+/// default, and the working directory keeps whatever case the shell was given
+/// (the drive letter at least, and every component in shells that don't
+/// correct it), so one directory would otherwise get a folder per spelling.
+/// Elsewhere the path is used as is, since a case-sensitive filesystem can hold
+/// two directories that differ only in case. A parameter rather than a
+/// `cfg!(windows)` inside, so both sides are tested on every platform.
+fn normalize_cwd(cwd: &str, windows: bool) -> Cow<'_, str> {
+    if windows {
+        Cow::Owned(cwd.to_lowercase())
+    } else {
+        Cow::Borrowed(cwd)
     }
 }
 
@@ -85,6 +114,45 @@ fn collapse_home(path: &str, home: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The pinned suffixes are the first `CWD_SLUG_HASH_HEX_CHARS` hex digits of
+    // `printf '%s' '<normalized cwd>' | sha256sum`, computed outside hrdr, so a
+    // change to the hash or the normalization fails here instead of silently
+    // moving every session folder and per-project memory.
+
+    #[test]
+    fn cwd_slug_is_the_flattened_path_plus_a_pinned_sha256_prefix() {
+        assert_eq!(
+            cwd_slug("/home/me/projects/foo"),
+            "home-me-projects-foo-8fd8c9c49ce10370"
+        );
+    }
+
+    #[test]
+    fn a_windows_cwd_is_case_folded_before_it_is_hashed() {
+        let normalized = normalize_cwd(r"C:\Users\Me\Proj", true);
+        assert_eq!(normalized, r"c:\users\me\proj");
+        assert_eq!(
+            slug_of_normalized(&normalized),
+            "c-users-me-proj-c798652c0c5c2beb"
+        );
+    }
+
+    #[test]
+    fn a_non_windows_cwd_is_hashed_as_is() {
+        assert_eq!(normalize_cwd("/Home/Me", false), "/Home/Me");
+    }
+
+    #[test]
+    fn one_windows_project_spelled_in_two_cases_gets_one_slug() {
+        let slug = |cwd| slug_of_normalized(&normalize_cwd(cwd, true));
+        assert_eq!(slug(r"C:\Users\Me\Proj"), slug(r"c:\users\me\proj"));
+        assert_eq!(slug(r"C:\Proj"), slug(r"c:\Proj"));
+        // Case-sensitive filesystems keep directories that differ only in case
+        // apart.
+        let unix = |cwd| slug_of_normalized(&normalize_cwd(cwd, false));
+        assert_ne!(unix("/work/Proj"), unix("/work/proj"));
+    }
 
     // Home-boundary cases exercise the pure core without process-wide env mutation.
 
