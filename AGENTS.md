@@ -55,6 +55,31 @@ and the citation dies with it.
 A move changes no wording and lands in its own commit, with the links and
 indexes that point at it updated in that same commit.
 
+## File size
+
+A Rust file holds one responsibility. Size is the signal to look for a second
+one; the seam, not the line count, decides the split (owner, 2026-12-21).
+
+- **Count production and test lines apart.** Inline `#[cfg(test)]` modules often
+  double a file; judge the production code on its own.
+- **Production code:** comfortable under about 500 lines; fine up to about 1,000
+  when it is one responsibility; past about 1,500, or as soon as you can name a
+  second responsibility in it, split it. A file past about 2,000 lines almost
+  always holds several modules.
+- **Tests:** a test module past about 3,000 lines is split by feature area into
+  a directory of modules (`e2e/goal.rs`, `e2e/queue.rs`, …) with the shared
+  harness in its own module. Inline tests that outgrow their file move to a
+  sibling `tests.rs` (`#[cfg(test)] mod tests;`).
+- **Functions matter as much as files:** a long function is split at its steps,
+  whatever the file's size.
+- **New code lands in the module it belongs to.** A change that would push a
+  file past these limits, or add a new responsibility to it, puts the new code
+  in its own module instead; the reviewer sends it back like any other nit.
+- **Splitting existing code is a move**, so it follows "Moves land apart from
+  wording edits" above: split along seams the code already has, keep the public
+  surface (re-export from the old path), and change no behaviour in the same
+  commit.
+
 ## Naming
 
 Name new things the way the code and config around them already are; these are
