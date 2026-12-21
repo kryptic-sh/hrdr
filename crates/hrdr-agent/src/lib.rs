@@ -143,6 +143,7 @@ pub use delegation::{
 };
 mod provider_usage;
 mod usage;
+mod usage_report;
 pub use config::{
     // Config types
     AgentConfig,
@@ -246,6 +247,7 @@ pub use provider_usage::{
     record_usage_ledger_entry_at, usage_ledger_path,
 };
 pub use usage::AgentUsage;
+pub use usage_report::{fmt_cost, fmt_cost_maybe_partial, fmt_count, render_usage_page};
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]

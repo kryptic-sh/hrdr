@@ -2,39 +2,7 @@
 //! counts and human-friendly relative times. Pure string builders — the caller
 //! decides where/how to paint them.
 
-/// Compact token count: `840`, `12.4k`, `1.8M`.
-pub fn fmt_count(n: usize) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
-}
-
-/// Estimated-cost display: sub-cent totals keep four decimals so they don't
-/// round to a lying "$0.00"; everything else shows cents ("$0.0042", "$1.24").
-pub fn fmt_cost(usd: f64) -> String {
-    if usd > 0.0 && usd < 0.01 {
-        format!("${usd:.4}")
-    } else {
-        format!("${usd:.2}")
-    }
-}
-
-/// [`fmt_cost`], flagged when the figure is only a floor because unpriced
-/// (local/uncatalogued) usage was left out of it. A truthful total never
-/// silently omits calls: `$1.24` when complete, `≥ $1.24 (excludes unpriced
-/// usage)` when some calls this session couldn't be priced (only possible under
-/// `allow_unpriced`).
-pub fn fmt_cost_maybe_partial(usd: f64, partial: bool) -> String {
-    if partial {
-        format!("≥ {} (excludes unpriced usage)", fmt_cost(usd))
-    } else {
-        fmt_cost(usd)
-    }
-}
+pub use hrdr_agent::{fmt_cost, fmt_cost_maybe_partial, fmt_count};
 
 /// Human-friendly elapsed time since `then`, with compound units for the larger
 /// ranges (`now`, `42s ago`, `5m ago`, `1h30m ago`, `2d3h ago`).
@@ -95,34 +63,6 @@ pub fn relative_time_bucket(then: jiff::Timestamp, now: jiff::Timestamp) -> u64 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fmt_count_ranges() {
-        assert_eq!(fmt_count(840), "840");
-        assert_eq!(fmt_count(12_400), "12.4k");
-        assert_eq!(fmt_count(1_800_000), "1.8M");
-        assert_eq!(fmt_count(0), "0");
-        assert_eq!(fmt_count(999), "999");
-    }
-
-    #[test]
-    fn fmt_cost_keeps_subcent_precision() {
-        assert_eq!(fmt_cost(0.0042), "$0.0042");
-        assert_eq!(fmt_cost(0.0), "$0.00");
-        assert_eq!(fmt_cost(1.237), "$1.24");
-    }
-
-    #[test]
-    fn fmt_cost_partial_marks_an_incomplete_total() {
-        // Complete total is shown bare.
-        assert_eq!(fmt_cost_maybe_partial(1.237, false), "$1.24");
-        // A total that excluded unpriced usage is a floor, and says so — never a
-        // bare figure that looks complete.
-        assert_eq!(
-            fmt_cost_maybe_partial(1.237, true),
-            "≥ $1.24 (excludes unpriced usage)"
-        );
-    }
 
     #[test]
     fn relative_time_ranges() {
