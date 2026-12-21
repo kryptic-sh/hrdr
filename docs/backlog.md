@@ -527,9 +527,6 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
-- **`/goal <text>` starts work on the goal.** Keep the goal nudge after the
-  rewording turn, or exempt that turn. _Behaviour decisions waiting on the
-  owner._
 - **Unknown tool names in a custom agent profile.** Silently dropped today;
   refuse, warn, or keep. _Behaviour decisions waiting on the owner._
 - **Queued `/compact` and the input queue (plan 27): cancel drops it, messages
@@ -1139,14 +1136,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Behaviour decisions waiting on the owner
 
-- **Does `/goal <text>` start work on the goal? — raised 2026-12-21.**
-  `/goal <text>` sets the goal and queues a visible request asking the model to
-  reword it with `goal_set`. The old hidden setup turn was exempt from the goal
-  nudge; the rewording turn is not, so when it ends with the goal pending the
-  end-of-turn nudge tells the model to keep working toward it, and in practice
-  `/goal X` starts work on X. Options: (a) keep it (current, chosen
-  provisionally); (b) exempt the rewording turn, so `/goal X` only records and
-  rewords, and work starts with the next message.
 - **Unknown tool names in a custom agent profile — raised 2026-12-21.** A
   profile's `tools:` list naming a tool that does not exist is silently dropped
   (`ToolRegistry::retain_only` via `allowed_tools` in `agent_impl.rs`), so after
