@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: kryptic-sh/actions/rust-setup@v0.6.3
@@ -211,7 +211,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: kryptic-sh/actions/rust-setup@v0.6.3
@@ -248,7 +248,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: kryptic-sh/actions/rust-setup@v0.6.3
@@ -304,7 +304,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: kryptic-sh/actions/rust-setup@v0.6.3
@@ -412,6 +412,143 @@ jobs:
           fi
           echo "Wayland ok on $sock"
 
+  # One macOS runner for every macOS check and both darwin builds: the org's
+  # macOS runners are scarce, and a separate matrix leg for each check paid its
+  # own runner start, checkout, toolchain install, cache restore and cold
+  # build. A pull request runs only the checks; every non-PR push also builds
+  # and packages both darwin targets as a dry run, so a packaging break
+  # surfaces before a tag, matching the Linux and Windows release legs. Only
+  # the tag-gated release jobs publish.
+  #
+  # In one job each step's implicit `success()` would skip everything after
+  # the first failure, so independent checks carry `!cancelled()` and each
+  # still reports its result; steps that need an earlier step's output are
+  # guarded on that step's outcome instead.
+  macos:
+    name: macos (checks; darwin builds on push)
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # One setup for the checks and both darwin targets: clippy needs its
+      # component, and every non-PR push compiles and packages both targets.
+      - id: setup
+        uses: kryptic-sh/actions/rust-setup@v0.6.3
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          build-warnings: ''
+      - name: clippy
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run:
+          cargo clippy --workspace --all-targets --all-features --locked -- -D
+          warnings
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        with:
+          tool: nextest
+      - name: test
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run:
+          cargo nextest run --workspace --all-features --locked --no-fail-fast
+      - name: doc tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo test --workspace --doc --all-features --locked
+      - name: leak-guard
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          HRDR_LEAK_GUARD: '1'
+        run:
+          cargo test --locked -p hrdr-test-support --test leak_guard --
+          --nocapture
+      - name: Smoke build
+        id: smoke-build
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo build --locked -p hrdr
+      - if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          steps.smoke-build.outcome == 'success' }}
+        run: cargo run --locked -p hrdr -- --version
+      - if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          steps.smoke-build.outcome == 'success' }}
+        run: cargo run --locked -p hrdr -- --help
+      - name: TUI starts in a real terminal
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo test --locked --release -p hrdr --test tui_pty
+      - name: Completions + man page generate cleanly
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          for s in bash zsh fish powershell elvish nushell; do
+            cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null
+          done
+          cargo run --locked -q -p hrdr -- --man > /dev/null
+      # The darwin builds, smoke checks, packages and uploads run on every
+      # non-PR push as a dry run, proving packaging works before a tag; only
+      # the tag-gated release jobs publish them.
+      - name: Build binary aarch64-apple-darwin (dry run; publishes on v* tags)
+        id: build-aarch64
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          github.event_name != 'pull_request' }}
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run:
+          cargo build --release --locked --target aarch64-apple-darwin -p hrdr
+          --bin hrdr
+      - name:
+          Smoke artifact aarch64-apple-darwin (dry run; publishes on v* tags)
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          github.event_name != 'pull_request' && steps.build-aarch64.outcome ==
+          'success' }}
+        run: ./target/aarch64-apple-darwin/release/hrdr --version
+      - name: Package aarch64-apple-darwin (dry run; publishes on v* tags)
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          github.event_name != 'pull_request' && steps.build-aarch64.outcome ==
+          'success' }}
+        shell: bash
+        run: bash scripts/package-tar-gz.sh aarch64-apple-darwin
+      - name: Build binary x86_64-apple-darwin (dry run; publishes on v* tags)
+        id: build-x86_64
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          github.event_name != 'pull_request' }}
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '10.15'
+        run:
+          cargo build --release --locked --target x86_64-apple-darwin -p hrdr
+          --bin hrdr
+      - name: Package x86_64-apple-darwin (dry run; publishes on v* tags)
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          github.event_name != 'pull_request' && steps.build-x86_64.outcome ==
+          'success' }}
+        shell: bash
+        run: bash scripts/package-tar-gz.sh x86_64-apple-darwin
+      # Names match the build job's artifacts, which github-release and the
+      # publish jobs download with `hrdr-*`. Uploaded as a dry run on every
+      # non-PR push; only the tag-gated release jobs publish them.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        name: Upload hrdr-aarch64-apple-darwin (dry run; publishes on v* tags)
+        if: github.event_name != 'pull_request'
+        with:
+          name: hrdr-aarch64-apple-darwin
+          path: |
+            hrdr-*-aarch64-apple-darwin.tar.gz
+            hrdr-*-aarch64-apple-darwin.tar.gz.sha256
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        name: Upload hrdr-x86_64-apple-darwin (dry run; publishes on v* tags)
+        if: github.event_name != 'pull_request'
+        with:
+          name: hrdr-x86_64-apple-darwin
+          path: |
+            hrdr-*-x86_64-apple-darwin.tar.gz
+            hrdr-*-x86_64-apple-darwin.tar.gz.sha256
+
   # A bad tag must fail before anything is public, and the github-release
   # job makes the release public. On a v* ref this checks the tag against
   # Cargo.toml and that the changelog has the tag's section; elsewhere it
@@ -444,15 +581,18 @@ jobs:
         with:
           dry-run: 'true'
 
-  # Builds the release binaries and packages on every push to main, so a
-  # packaging bug surfaces before a tag is cut; a pull request skips it. Each
-  # leg only uploads workflow artifacts: github-release attaches them all to
-  # the release in one step once every leg has passed, so every build leg's
-  # files go public together (the .apk follows from the alpine job). Every
-  # check job and the preflight gate it, because a red check must stop the
-  # release going public.
+  # Builds the Linux and Windows release binaries and packages on every push
+  # to main as a dry run, so a packaging bug surfaces before a tag is cut; a
+  # pull request skips it, and only the tag-gated release jobs publish. The
+  # darwin legs live in the `macos` job: the macOS checks and darwin builds
+  # gate the release through `github-release` and the publish jobs, not
+  # through `build`. Each leg only uploads workflow artifacts: github-release
+  # attaches them all to the release in one step once every leg has passed, so
+  # every build leg's files go public together (the .apk follows from the
+  # alpine job). The other check jobs and the preflight gate it, because a red
+  # check must stop the release going public.
   build:
-    name: Build ${{ matrix.target }}
+    name: Build ${{ matrix.target }} (dry run; publishes on v* tags)
     needs:
       [
         preflight,
@@ -519,24 +659,6 @@ jobs:
             archive: zip
             deb: 'false'
             rpm: 'false'
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            zigbuild_target: ''
-            zig: 'false'
-            macos_min: '11.0'
-            suffix: ''
-            archive: tar.gz
-            deb: 'false'
-            rpm: 'false'
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            zigbuild_target: ''
-            zig: 'false'
-            macos_min: '10.15'
-            suffix: ''
-            archive: tar.gz
-            deb: 'false'
-            rpm: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: kryptic-sh/actions/rust-setup@v0.6.3
@@ -567,27 +689,15 @@ jobs:
           cargo build --release --locked --target ${{ matrix.target }} -p hrdr
           --bin hrdr
       - name: Smoke artifact
-        if:
-          matrix.target == 'x86_64-unknown-linux-gnu' || matrix.target ==
-          'aarch64-apple-darwin'
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: ./target/${{ matrix.target }}/release/hrdr --version
-      - name: Package (Linux / macOS)
+      # Packaging runs on every main push as a dry run: it proves the packages
+      # build before a tag, and only the tag-gated release jobs publish them.
+      - name: Package ${{ matrix.target }} (dry run; publishes on v* tags)
         if: matrix.archive == 'tar.gz'
         shell: bash
-        run: |
-          # A branch named `wip/x` would put a `/` in the archive name.
-          TAG=${GITHUB_REF_NAME//\//-}
-          ARCHIVE="hrdr-${TAG}-${{ matrix.target }}.tar.gz"
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/hrdr dist/
-          cp README.md LICENSE dist/
-          tar -czf "$ARCHIVE" -C dist .
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
-          else
-            shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
-          fi
-      - name: Package (Windows)
+        run: bash scripts/package-tar-gz.sh "${{ matrix.target }}"
+      - name: Package ${{ matrix.target }} (dry run; publishes on v* tags)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
@@ -600,7 +710,7 @@ jobs:
           Compress-Archive -Path dist/* -DestinationPath $archive
           $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
           "$hash  $archive" | Out-File -Encoding ascii "$archive.sha256"
-      - name: Package completions + man page
+      - name: Package completions + man page (dry run; publishes on v* tags)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         run: |
@@ -629,7 +739,7 @@ jobs:
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deb
-      - name: Build .deb
+      - name: Build .deb (dry run; publishes on v* tags)
         if: matrix.deb == 'true'
         run: |
           cargo deb -p hrdr --target ${{ matrix.target }} --no-build --no-strip
@@ -641,7 +751,7 @@ jobs:
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-generate-rpm
-      - name: Build .rpm
+      - name: Build .rpm (dry run; publishes on v* tags)
         if: matrix.rpm == 'true'
         run: |
           cargo generate-rpm -p apps/hrdr --target ${{ matrix.target }} --payload-compress none
@@ -674,7 +784,7 @@ jobs:
   # workflow_dispatch publishes nothing.
   github-release:
     name: GitHub release
-    needs: [build]
+    needs: [build, macos]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -708,6 +818,7 @@ jobs:
         pwa,
         smoke,
         gui-guidance,
+        macos,
         build,
         github-release,
       ]
@@ -864,7 +975,7 @@ jobs:
   rehearse-release:
     name: Rehearse the release
     if: github.ref == 'refs/heads/main'
-    needs: [fmt, clippy, test, deny, pwa]
+    needs: [fmt, clippy, test, deny, pwa, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -998,6 +1109,7 @@ jobs:
         pwa,
         smoke,
         gui-guidance,
+        macos,
         build,
         github-release,
         publish-crates,
@@ -1037,6 +1149,7 @@ jobs:
         pwa,
         smoke,
         gui-guidance,
+        macos,
         build,
       ]
     if: always()
