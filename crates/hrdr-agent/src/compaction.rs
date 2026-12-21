@@ -1909,6 +1909,8 @@ impl Agent {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::mock_server::assistant_with_calls;
+    use crate::{DEFAULT_PRESERVE_RECENT_TOKENS, DEFAULT_TAIL_TURNS};
     use hrdr_llm::ChatMessage;
 
     fn policy(
@@ -2841,6 +2843,410 @@ pub(crate) mod tests {
         assert_eq!(
             agent.first_viable_compact_stage(&full, &mut elided, 0),
             ShrinkStage::Full
+        );
+    }
+
+    #[test]
+    fn token_estimate_scales_with_content() {
+        use super::{estimate_tokens, estimate_tokens_in_messages};
+        // ~4 chars/token.
+        assert_eq!(estimate_tokens(&"x".repeat(40)), 10);
+        assert_eq!(estimate_tokens(""), 0);
+        // Per-message overhead + content; more content ⇒ strictly more tokens.
+        let small = estimate_tokens_in_messages(&[ChatMessage::user("hi")], TokenTarget::Anthropic);
+        let big = estimate_tokens_in_messages(
+            &[ChatMessage::user("word ".repeat(100))],
+            TokenTarget::Anthropic,
+        );
+        assert!(big > small);
+        assert!(small >= 4, "per-message overhead applies");
+    }
+
+    // ---- compaction shrink helpers ----
+
+    #[test]
+    fn elide_tool_results_truncates_only_bulky_tool_bodies() {
+        let big = "x".repeat(ELIDE_TOOL_RESULT_BYTES + 100);
+        let msgs = vec![
+            ChatMessage::user(big.clone()),
+            ChatMessage::tool_result("a", big),
+            ChatMessage::tool_result("b", "small"),
+        ];
+        let out = elide_tool_results(&msgs);
+        // User content untouched, small tool result untouched, big one cut.
+        assert_eq!(out[0].content, msgs[0].content);
+        assert!(out[1].content.as_ref().unwrap().contains("elided"));
+        assert!(out[1].content.as_ref().unwrap().len() < msgs[1].content.as_ref().unwrap().len());
+        assert_eq!(out[2].content.as_deref(), Some("small"));
+    }
+
+    #[test]
+    fn tail_window_never_starts_on_a_tool_result() {
+        // Halving this history would start the window on a tool result,
+        // orphaning it from its assistant tool_calls message.
+        let msgs = vec![
+            ChatMessage::user("1"),
+            ChatMessage::user("2"),
+            assistant_with_calls(&["a"]),
+            ChatMessage::tool_result("a", "r"),
+            ChatMessage::assistant("done"),
+            ChatMessage::user("3"),
+        ];
+        let out = tail_window(&msgs, 2);
+        assert!(out[0].role != Role::Tool, "window starts on a tool result");
+        assert!(!out.is_empty() && out.len() < msgs.len());
+    }
+
+    #[test]
+    fn compaction_tail_start_keeps_turns_within_token_budget() {
+        let big = "x".repeat(20_000); // ~5000 tokens each (len/4)
+        let msgs = vec![
+            ChatMessage::system("sys"),          // 0
+            ChatMessage::user("u1"),             // 1
+            ChatMessage::assistant(big.clone()), // 2
+            ChatMessage::user("u2"),             // 3
+            ChatMessage::assistant(big.clone()), // 4
+            ChatMessage::user("u3"),             // 5
+            ChatMessage::assistant(big.clone()), // 6
+        ];
+        // Generous budget: keep the last 2 whole turns → tail starts at u2 (3).
+        assert_eq!(
+            compaction_tail_start(&msgs, 2, 1_000_000, TokenTarget::Anthropic),
+            3
+        );
+        // One turn only → starts at u3 (5).
+        assert_eq!(
+            compaction_tail_start(&msgs, 1, 1_000_000, TokenTarget::Anthropic),
+            5
+        );
+        // Budget caps it to the newest turn even when tail_turns allows more
+        // (each turn is ~5k tokens; two would bust an 8k budget).
+        assert_eq!(
+            compaction_tail_start(&msgs, 3, 8_000, TokenTarget::Anthropic),
+            5
+        );
+        // tail_turns = 0 keeps nothing verbatim (whole history summarized).
+        assert_eq!(
+            compaction_tail_start(&msgs, 0, 8_000, TokenTarget::Anthropic),
+            msgs.len()
+        );
+        // The tail always begins on a user message — never orphans a tool result.
+        let start = compaction_tail_start(&msgs, 2, 1_000_000, TokenTarget::Anthropic);
+        assert_eq!(msgs[start].role, Role::User);
+    }
+
+    #[test]
+    fn mega_turn_tail_start_splits_an_oversized_newest_turn() {
+        let big = "x".repeat(20_000); // ~5000 tokens each (len/4)
+        let msgs = vec![
+            ChatMessage::system("sys"),                 // 0
+            ChatMessage::user("u1"),                    // 1
+            ChatMessage::assistant("small"),            // 2
+            ChatMessage::user("u2"),                    // 3 — newest turn starts here
+            assistant_with_calls(&["a"]),               // 4
+            ChatMessage::tool_result("a", big.clone()), // 5
+            ChatMessage::assistant(big.clone()),        // 6
+            assistant_with_calls(&["b"]),               // 7
+            ChatMessage::tool_result("b", big.clone()), // 8
+            ChatMessage::assistant("final answer"),     // 9
+        ];
+        let turn_start = compaction_tail_start(&msgs, 2, 8_000, TokenTarget::Anthropic);
+        assert_eq!(turn_start, 3, "the whole newest turn is the initial tail");
+        assert!(
+            estimate_tokens_in_messages(&msgs[turn_start..], TokenTarget::Anthropic) > 8_000,
+            "precondition: newest turn exceeds the verbatim-tail budget"
+        );
+
+        let split = mega_turn_tail_start(&msgs, turn_start, 8_000, TokenTarget::Anthropic);
+        assert!(
+            split > turn_start,
+            "must split inside the newest turn, got {split}"
+        );
+        assert!(split < msgs.len(), "must still keep a suffix, got {split}");
+        assert_ne!(
+            msgs[split].role,
+            Role::Tool,
+            "tail must not start on a tool result"
+        );
+        assert!(
+            estimate_tokens_in_messages(&msgs[split..], TokenTarget::Anthropic) <= 8_000,
+            "split tail should fit the budget"
+        );
+    }
+
+    /// Only a real user turn is a turn boundary. A nudge, a background task's
+    /// report and a compaction summary are all `Role::User` messages the
+    /// HARNESS wrote, and counting them shortens the verbatim tail to almost
+    /// nothing on exactly the busiest sessions — the ones that compact.
+    #[test]
+    fn compaction_tail_start_ignores_synthetic_user_messages() {
+        let big = "x".repeat(20_000); // ~5000 tokens each (len/4)
+        let synthetic = |origin: crate::MessageOrigin, text: &str| ChatMessage {
+            origin,
+            ..ChatMessage::user(text)
+        };
+        let msgs = vec![
+            ChatMessage::system("sys"),                                      // 0
+            ChatMessage::user("u1"),                                         // 1
+            ChatMessage::assistant(big.clone()),                             // 2
+            ChatMessage::user("u2"),                                         // 3
+            ChatMessage::assistant(big.clone()),                             // 4
+            synthetic(crate::MessageOrigin::Tool, "background #1 finished"), // 5
+            ChatMessage::assistant(big.clone()),                             // 6
+            synthetic(crate::MessageOrigin::Nudge, "unfinished TODOs"),      // 7
+            ChatMessage::assistant(big.clone()),                             // 8
+        ];
+        // Two turns back from the newest REAL turn is u1 (1), not the nudge at
+        // 7 and the background result at 5 — which is what a role-only filter
+        // would have picked, leaving one real turn's worth of tail.
+        assert_eq!(
+            compaction_tail_start(&msgs, 2, 1_000_000, TokenTarget::Anthropic),
+            1
+        );
+        assert_eq!(
+            compaction_tail_start(&msgs, 1, 1_000_000, TokenTarget::Anthropic),
+            3
+        );
+        let start = compaction_tail_start(&msgs, 2, 1_000_000, TokenTarget::Anthropic);
+        assert_eq!(msgs[start].origin, crate::MessageOrigin::User);
+
+        // A summary does not open a turn either: the message right after a
+        // compaction is the summary, and treating it as a turn is what let the
+        // NEXT compaction summarize it again.
+        let after_compaction = vec![
+            ChatMessage::system("sys"),
+            synthetic(
+                crate::MessageOrigin::Summary(crate::CompactionReason::UserRequested),
+                "summary of the earlier session",
+            ),
+            ChatMessage::user("u1"),
+            ChatMessage::assistant(big.clone()),
+        ];
+        assert_eq!(
+            compaction_tail_start(&after_compaction, 2, 1_000_000, TokenTarget::Anthropic),
+            2
+        );
+    }
+
+    #[test]
+    fn mega_turn_tail_start_shrinks_a_single_oversized_turn() {
+        // Sub-agent-shaped history: exactly one `role:"user"` message overall
+        // (index 1), followed by many tool round-trips — `compaction_tail_start`
+        // can never find an earlier turn boundary here (there isn't one), so it
+        // always returns 1. Before the fix this meant `compact()` no-op'd no
+        // matter how huge the turn grew.
+        let big = "x".repeat(20_000); // ~5000 tokens each (len/4)
+        let msgs = vec![
+            ChatMessage::system("sys"),                 // 0
+            ChatMessage::user("do the big task"),       // 1 — the only user turn
+            assistant_with_calls(&["a"]),               // 2
+            ChatMessage::tool_result("a", big.clone()), // 3
+            ChatMessage::assistant(big.clone()),        // 4
+            assistant_with_calls(&["b"]),               // 5
+            ChatMessage::tool_result("b", big.clone()), // 6
+            ChatMessage::assistant("final answer"),     // 7
+        ];
+        assert_eq!(
+            compaction_tail_start(
+                &msgs,
+                DEFAULT_TAIL_TURNS,
+                DEFAULT_PRESERVE_RECENT_TOKENS,
+                TokenTarget::Anthropic
+            ),
+            1,
+            "only one user turn exists — compaction_tail_start can't split further"
+        );
+
+        // A tight budget forces a real split inside the turn.
+        let split = mega_turn_tail_start(&msgs, 1, 8_000, TokenTarget::Anthropic);
+        assert!(split > 1, "must find something to summarize, got {split}");
+        assert!(
+            split < msgs.len(),
+            "must keep something verbatim, got {split}"
+        );
+        // Never lands on a tool result — that would orphan it from its call.
+        assert_ne!(
+            msgs[split].role,
+            Role::Tool,
+            "must not start the tail on a tool result"
+        );
+
+        // A generous budget covering the whole turn is a genuine no-op (nothing
+        // to gain by summarizing).
+        assert_eq!(
+            mega_turn_tail_start(&msgs, 1, 1_000_000, TokenTarget::Anthropic),
+            1
+        );
+
+        // turn_start at/after the end of the slice: nothing to split.
+        assert_eq!(
+            mega_turn_tail_start(&msgs, msgs.len(), 8_000, TokenTarget::Anthropic),
+            msgs.len()
+        );
+    }
+
+    #[test]
+    fn mega_turn_tail_start_walks_past_a_trailing_tool_result() {
+        // The very last message is a lone tool result awaiting the next
+        // assistant turn (exactly the shape compact() sees when
+        // context-overflow strikes mid tool-round). A tight budget that would
+        // otherwise keep only that one message must instead walk forward past
+        // it — landing on `msgs.len()` (summarize the whole turn, keep nothing
+        // verbatim) rather than orphaning the result from its `tool_calls` call.
+        let msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("go"),
+            assistant_with_calls(&["a"]),
+            ChatMessage::tool_result("a", "x".repeat(80_000)), // ~20k tokens alone
+        ];
+        let split = mega_turn_tail_start(&msgs, 1, 1_000, TokenTarget::Anthropic);
+        assert_eq!(
+            split,
+            msgs.len(),
+            "must not start the tail on the trailing tool result"
+        );
+    }
+
+    #[test]
+    fn compaction_tail_never_orphans_tool_round() {
+        // Regression: `compaction_tail_start` must always return an index that
+        // lands on a `Role::User` message so that the verbatim tail contains only
+        // well-formed turn boundaries. A tail that begins mid-tool-round (on an
+        // assistant `tool_calls` message or a `role:"tool"` result) would force
+        // strict servers to reject the next request — the results would have no
+        // corresponding `tool_calls` message inside the summarized head.
+        //
+        // History (7 messages):
+        //   0 system, 1 user/u1, 2 assistant/text, 3 user/u2,
+        //   4 assistant/tool_calls(["c"]), 5 role:tool/result("c"), 6 assistant/done
+        let msgs = vec![
+            ChatMessage::system("sys"),
+            ChatMessage::user("u1"),
+            ChatMessage::assistant("think…"),
+            ChatMessage::user("u2"),
+            assistant_with_calls(&["c"]),
+            ChatMessage::tool_result("c", "file contents"),
+            ChatMessage::assistant("done"),
+        ];
+        // Keep the last 1 turn (tail_turns=1, generous token budget).
+        // Turn 2 starts at index 3 (u2), so the tail must begin there —
+        // NOT at index 4 (the tool-calling assistant) or 5 (the result).
+        let tail_start = compaction_tail_start(&msgs, 1, 1_000_000, TokenTarget::Anthropic);
+        assert_eq!(
+            msgs[tail_start].role,
+            Role::User,
+            "tail must begin on a User message, got {:?} at {tail_start}",
+            msgs[tail_start].role
+        );
+        // The extracted tail must contain the tool_calls and its result (full
+        // tool round), so no orphaned results exist in the head that's summarized.
+        let tail = &msgs[tail_start..];
+        let has_calls = tail
+            .iter()
+            .any(|m| m.role == Role::Assistant && m.tool_calls.is_some());
+        let has_result = tail
+            .iter()
+            .any(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("c"));
+        assert!(
+            has_calls,
+            "tail must include the tool-calling assistant turn"
+        );
+        assert!(has_result, "tail must include the matching tool result");
+        // Everything before the tail (the head to be summarized) must start with
+        // the system prompt at index 0 and end before the last user turn.
+        assert!(tail_start > 1, "something before the tail to summarize");
+    }
+
+    // ---- estimate_tokens ----
+
+    #[test]
+    fn estimate_tokens_in_messages_per_message_overhead() {
+        // Even a message with no content should contribute at least 4 tokens
+        // (the per-message overhead the implementation adds).
+        use hrdr_llm::Role;
+        let msg = ChatMessage {
+            role: Role::User,
+            content: None,
+            reasoning_content: None,
+            anthropic_thinking_blocks: vec![],
+            responses_reasoning_items: vec![],
+            attachments: vec![],
+            origin: MessageOrigin::User,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        };
+        let estimate = estimate_tokens_in_messages(&[msg], TokenTarget::Anthropic);
+        assert!(
+            estimate >= 4,
+            "per-message overhead must be at least 4, got {estimate}"
+        );
+    }
+
+    #[test]
+    fn estimate_tokens_monotonic_with_content_length() {
+        let short = estimate_tokens("hi");
+        let long = estimate_tokens(&"word ".repeat(1000));
+        assert!(long > short, "longer text must produce more tokens");
+    }
+
+    /// A schema with `fields` string properties, each described at `desc_len`
+    /// bytes — a stand-in for the real tools' parameter schemas.
+    fn tool_with_schema(name: &str, fields: usize, desc_len: usize) -> hrdr_llm::ToolDef {
+        let mut props = serde_json::Map::new();
+        for i in 0..fields {
+            props.insert(
+                format!("field_{i}"),
+                serde_json::json!({"type": "string", "description": "d".repeat(desc_len)}),
+            );
+        }
+        hrdr_llm::ToolDef::function(
+            name,
+            "does a thing",
+            serde_json::json!({"type": "object", "properties": props}),
+        )
+    }
+
+    #[test]
+    fn estimate_tokens_in_tools_empty_is_zero() {
+        // No tools advertised, nothing added to the prompt estimate — a
+        // no-tools round (the wrap-up round, the summarizer call) must not be
+        // charged for a tool surface it never sent.
+        assert_eq!(estimate_tokens_in_tools(&[]), 0);
+    }
+
+    #[test]
+    fn estimate_tokens_in_tools_counts_the_schema() {
+        // The whole point: a big parameter schema is thousands of prompt tokens,
+        // so it must dominate the estimate rather than being invisible.
+        let tiny = estimate_tokens_in_tools(&[tool_with_schema("t", 0, 0)]);
+        let big = estimate_tokens_in_tools(&[tool_with_schema("t", 40, 400)]);
+        assert!(
+            big > tiny + 1000,
+            "a large schema must materially raise the estimate: {big} vs {tiny}"
+        );
+    }
+
+    #[test]
+    fn estimate_tokens_in_tools_monotonic_in_schema_size() {
+        let sizes: Vec<u32> = [1usize, 4, 16, 64]
+            .iter()
+            .map(|&n| estimate_tokens_in_tools(&[tool_with_schema("t", n, 50)]))
+            .collect();
+        assert!(
+            sizes.windows(2).all(|w| w[1] > w[0]),
+            "estimate must grow with schema size, got {sizes:?}"
+        );
+        // And with the number of tools, at the same schema size.
+        let one = estimate_tokens_in_tools(&[tool_with_schema("t", 8, 50)]);
+        let three = estimate_tokens_in_tools(&[
+            tool_with_schema("a", 8, 50),
+            tool_with_schema("b", 8, 50),
+            tool_with_schema("c", 8, 50),
+        ]);
+        assert!(
+            three > one * 2,
+            "three tools cost more than one: {three} vs {one}"
         );
     }
 }

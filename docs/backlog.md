@@ -1223,8 +1223,9 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `HELP_GROUPS`, TUI `handle_slash`/`CommandHost`, local/TUI-instant not queued)
   that shows the memories saved for this agent/session: both the **global**
   memory scope and the **per-project** scope for the current cwd. Resolve roots
-  the same way the agent does (`memory_dirs(cwd, memory_dir)` / explicit
-  `memory_roots` in `crates/hrdr-agent/src/lib.rs`; global root under
+  the same way the agent does (`memory_dirs(cwd, memory_dir)` in
+  `crates/hrdr-agent/src/system_prompt.rs` / explicit `memory_roots` in
+  `crates/hrdr-agent/src/lib.rs`; global root under
   `$XDG_DATA_HOME/hrdr/memory/global`, project under `projects/<cwd-slug>`;
   `MEMORY.md` pointer index plus topic files). Display each scope with its path
   and memories (titles/descriptions and bodies or a readable list/detail, using

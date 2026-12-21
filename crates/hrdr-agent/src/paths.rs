@@ -305,4 +305,26 @@ mod tests {
             "/home/mxaddict/proj"
         );
     }
+
+    // ---- cwd_slug ----
+
+    #[test]
+    fn cwd_slug_sanitizes_path() {
+        assert!(cwd_slug("/home/me/projects/foo").starts_with("home-me-projects-foo-"));
+        assert!(cwd_slug("/").starts_with("root-"));
+        assert!(cwd_slug("  ").starts_with("root-"));
+        // Consecutive separators collapse to a single dash.
+        assert!(cwd_slug("a//b").starts_with("a-b-"));
+    }
+
+    #[test]
+    fn cwd_slug_distinguishes_colliding_paths() {
+        // Paths that would map to the same slug without the hash suffix
+        // must produce different slugs.
+        let a = cwd_slug("/work/foo-bar");
+        let b = cwd_slug("/work/foo_bar");
+        assert_ne!(a, b, "colliding paths must produce distinct slugs");
+        assert!(a.starts_with("work-foo-bar-"));
+        assert!(b.starts_with("work-foo-bar-"));
+    }
 }

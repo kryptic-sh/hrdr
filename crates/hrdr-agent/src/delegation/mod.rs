@@ -3484,11 +3484,19 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// What the model may hand a sub-agent: the `attachments` argument on `task`
     /// and `session_message`, and every way it can be refused.
     mod attachment_tests;
     mod background_publication_tests;
     mod background_work_tests;
+    mod child_transcript_tests;
+    mod in_git_repo_tests;
+    mod profiles_tests;
+    /// [`ModelSpec::ProviderOnly`] — a provider named with no model — and the TWO
+    /// policies that answer it. They must never be merged.
+    mod provider_only_policy_tests;
     mod recorded_default_tests;
     /// The cap must bound a steered continuation, not just a fresh spawn: the
     /// retained run hands its slot back at the settle, so the one it runs its next
@@ -3501,4 +3509,7 @@ mod tests {
     /// The `cwd` argument's containment rules — the boundary a `task` call is allowed
     /// to ask for, and the ones it is not.
     mod scoped_cwd_tests;
+    mod slots_tests;
+    mod task_config_tests;
+    mod workspace_map_tests;
 }

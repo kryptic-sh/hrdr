@@ -2803,6 +2803,7 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mock_server::assistant_with_calls;
     use hrdr_llm::{ChatChunk, ChunkChoice, Delta};
 
     /// A retry notice names a sub-second wait in milliseconds rather than
@@ -3305,5 +3306,295 @@ mod tests {
             entry.cancel_notify.is_none(),
             "nothing can cancel a wait-out"
         );
+    }
+
+    #[test]
+    fn repair_backfills_missing_tool_results_after_interrupt() {
+        // Interrupted after the first of two calls got its result.
+        let mut msgs = vec![
+            ChatMessage::user("go"),
+            assistant_with_calls(&["a", "b"]),
+            ChatMessage::tool_result("a", "done a"),
+        ];
+        repair_dangling_tool_calls(&mut msgs);
+        // A stub was appended for the unanswered "b" — history is now valid.
+        assert_eq!(msgs.len(), 4);
+        let last = msgs.last().unwrap();
+        assert_eq!(last.role, Role::Tool);
+        assert_eq!(last.tool_call_id.as_deref(), Some("b"));
+        assert_eq!(last.content.as_deref(), Some("[interrupted]"));
+    }
+
+    #[test]
+    fn repair_is_a_noop_when_all_calls_are_answered() {
+        let mut msgs = vec![
+            assistant_with_calls(&["a"]),
+            ChatMessage::tool_result("a", "done"),
+        ];
+        let before = msgs.len();
+        repair_dangling_tool_calls(&mut msgs);
+        assert_eq!(msgs.len(), before);
+    }
+
+    #[test]
+    fn repair_ignores_history_with_no_tool_calls() {
+        let mut msgs = vec![ChatMessage::user("hi"), ChatMessage::assistant("hello")];
+        repair_dangling_tool_calls(&mut msgs);
+        assert_eq!(msgs.len(), 2);
+    }
+
+    /// A tool's error reaches the model with its **whole** context chain, not
+    /// just the outermost frame. `anyhow`'s default `Display` prints only the
+    /// last `.context(...)`, so `serde_json::from_value(..).context("invalid
+    /// write args")` would tell the model "invalid write args" and hide the one
+    /// fact it needs — *which field* was missing.
+    #[test]
+    fn a_tool_error_carries_its_whole_context_chain() {
+        let root = anyhow::anyhow!("missing field `path` at line 1 column 12");
+        let err = root.context("invalid write args");
+
+        // What the model used to be told.
+        assert_eq!(format!("{err}"), "invalid write args");
+        // What it is told now: the cause is spelled out.
+        let shown = format!("{err:#}");
+        assert!(shown.contains("invalid write args"), "{shown}");
+        assert!(shown.contains("missing field `path`"), "{shown}");
+
+        // And that is exactly what `record_tool_result` formats.
+        assert_eq!(super::tool_error_text(&err), format!("Error: {shown}"));
+    }
+
+    #[test]
+    fn repeat_guard_blocks_verbatim_loops_only() {
+        // The failure path, asserted end to end: the success-repeat nudge added
+        // later shares `RepeatGuard`'s state, and none of this may shift.
+        let mut g = super::RepeatGuard::default();
+        // First failure: no nudge, no refusal.
+        assert!(g.record("edit", "{a}", false, false).is_none());
+        assert!(g.refusal("edit", "{a}").is_none());
+        // Second identical failure: nudge; third attempt: refused.
+        assert!(g.record("edit", "{a}", false, false).is_some());
+        assert!(g.refusal("edit", "{a}").is_some());
+        // A different call resets the streak — the same call may run again…
+        assert!(g.record("bash", "{fix}", true, false).is_none());
+        assert!(g.refusal("edit", "{a}").is_none());
+        // …so test → edit → test cycles are never blocked.
+        assert!(g.record("bash", "{test}", false, false).is_none());
+        assert!(g.record("edit", "{fix2}", true, false).is_none());
+        assert!(g.refusal("bash", "{test}").is_none());
+        // Success of the previously failing call clears it too.
+        assert!(g.record("edit", "{a}", false, false).is_none());
+        assert!(g.record("edit", "{a}", true, false).is_none());
+        assert!(g.refusal("edit", "{a}").is_none());
+        // …and the failure *after* that success starts a fresh streak: one
+        // failure is not a loop, so no nudge and no refusal yet.
+        assert!(g.record("edit", "{a}", false, false).is_none());
+        assert!(g.refusal("edit", "{a}").is_none());
+        // Different args = different call.
+        assert!(g.record("edit", "{x}", false, false).is_none());
+        assert!(g.record("edit", "{y}", false, false).is_none());
+        assert!(g.refusal("edit", "{y}").is_none());
+        // Escalation still counts up, and the nudge still names the count.
+        assert!(g.record("edit", "{y}", false, false).unwrap().contains('2'));
+        assert!(g.record("edit", "{y}", false, false).unwrap().contains('3'));
+    }
+
+    /// The call that *works* every time and gets nowhere: three identical
+    /// `read`s of the same file, or a `cargo test` re-run that keeps exiting 0.
+    /// `RepeatGuard` used to reset on success, so only the round *count* cap
+    /// noticed — by which point the whole cost cap could be spent too.
+    #[test]
+    fn repeat_guard_nudges_a_succeeding_call_that_goes_nowhere() {
+        let mut g = super::RepeatGuard::default();
+        // Two identical succeeding calls stay quiet: a re-read after an edit is
+        // a real check, not a loop.
+        assert!(g.record("read", "{p}", true, false).is_none());
+        assert!(g.record("read", "{p}", true, false).is_none());
+        // The third earns the nudge, and every one after it escalates.
+        let nudge = g.record("read", "{p}", true, false).unwrap();
+        assert!(nudge.contains("3 times in a row"), "{nudge}");
+        assert!(nudge.contains("read"), "{nudge}");
+        assert!(g.record("read", "{p}", true, false).unwrap().contains('4'));
+        // A succeeding repeat is never refused — only failures are.
+        assert!(g.refusal("read", "{p}").is_none());
+        // Any intervening different call resets the streak.
+        assert!(g.record("grep", "{q}", true, false).is_none());
+        assert!(g.record("read", "{p}", true, false).is_none());
+        assert!(g.record("read", "{p}", true, false).is_none());
+    }
+
+    // ---- repair_dangling_tool_calls (additional cases) ----
+
+    #[test]
+    fn repair_no_op_when_all_answered_then_user_turn() {
+        // A complete turn followed by a subsequent user message should not get
+        // stubs appended — the tool results are all present.
+        let mut msgs = vec![
+            ChatMessage::user("first"),
+            assistant_with_calls(&["a", "b"]),
+            ChatMessage::tool_result("a", "done_a"),
+            ChatMessage::tool_result("b", "done_b"),
+            ChatMessage::user("second"),
+        ];
+        let before = msgs.len();
+        repair_dangling_tool_calls(&mut msgs);
+        assert_eq!(
+            msgs.len(),
+            before,
+            "no stubs expected when all calls answered"
+        );
+    }
+
+    #[test]
+    fn repair_partially_answered_three_calls() {
+        // Three tool calls; only first two answered → stub for third only.
+        let mut msgs = vec![
+            ChatMessage::user("go"),
+            assistant_with_calls(&["x", "y", "z"]),
+            ChatMessage::tool_result("x", "rx"),
+            ChatMessage::tool_result("y", "ry"),
+        ];
+        repair_dangling_tool_calls(&mut msgs);
+        assert_eq!(msgs.len(), 5, "exactly one stub expected");
+        let stub = msgs.last().unwrap();
+        assert_eq!(stub.role, Role::Tool);
+        assert_eq!(stub.tool_call_id.as_deref(), Some("z"));
+        assert_eq!(stub.content.as_deref(), Some("[interrupted]"));
+    }
+
+    #[test]
+    fn repair_leaves_already_answered_turn_untouched_when_a_later_turn_dangles() {
+        // An already-complete earlier turn must not get a spurious extra stub
+        // just because a later turn also needs repairing.
+        let mut msgs = vec![
+            ChatMessage::user("first request"),
+            // First tool-calling turn: fully answered.
+            assistant_with_calls(&["a"]),
+            ChatMessage::tool_result("a", "result for a"),
+            // User continues; second tool-calling turn is left dangling.
+            ChatMessage::user("second request"),
+            assistant_with_calls(&["b"]),
+        ];
+        repair_dangling_tool_calls(&mut msgs);
+        // Exactly one stub for "b" appended; the already-answered "a" must be
+        // left strictly untouched (no second stub for it).
+        assert_eq!(msgs.len(), 6, "exactly one stub expected");
+        let stub = msgs.last().unwrap();
+        assert_eq!(stub.role, Role::Tool);
+        assert_eq!(stub.tool_call_id.as_deref(), Some("b"));
+        assert_eq!(stub.content.as_deref(), Some("[interrupted]"));
+        // Ensure "a" still has exactly its original result and no extra stub.
+        let a_results: Vec<_> = msgs
+            .iter()
+            .filter(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("a"))
+            .collect();
+        assert_eq!(
+            a_results.len(),
+            1,
+            "no duplicate stub for already-answered 'a'"
+        );
+    }
+
+    #[test]
+    fn repair_fixes_every_dangling_turn_not_just_the_latest() {
+        // A resumed/hand-edited session can carry more than one dangling
+        // tool-calling turn (e.g. two separate interruptions before a save).
+        // Before this fix, only the single most-recent dangling turn was
+        // repaired (via `rposition`), so an older dangling turn stayed
+        // permanently invalid even after the newest one was fixed.
+        let mut msgs = vec![
+            ChatMessage::user("first request"),
+            // First tool-calling turn: left dangling (no results at all).
+            assistant_with_calls(&["a", "b"]),
+            ChatMessage::user("second request"),
+            // Second tool-calling turn: partially answered.
+            assistant_with_calls(&["c", "d"]),
+            ChatMessage::tool_result("c", "done c"),
+        ];
+        repair_dangling_tool_calls(&mut msgs);
+
+        // Stub results for "a" and "b" must be inserted immediately after the
+        // first assistant turn — not appended at the very end of the history,
+        // which would put them after the unrelated second turn.
+        assert_eq!(msgs[2].role, Role::Tool);
+        assert_eq!(msgs[2].tool_call_id.as_deref(), Some("a"));
+        assert_eq!(msgs[2].content.as_deref(), Some("[interrupted]"));
+        assert_eq!(msgs[3].role, Role::Tool);
+        assert_eq!(msgs[3].tool_call_id.as_deref(), Some("b"));
+        assert_eq!(msgs[3].content.as_deref(), Some("[interrupted]"));
+
+        // The second turn's missing "d" gets its own stub, after "c"'s result.
+        let d_stub = msgs
+            .iter()
+            .find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some("d"))
+            .expect("second dangling turn must also be repaired");
+        assert_eq!(d_stub.content.as_deref(), Some("[interrupted]"));
+
+        // Every call id across both turns now has exactly one answer.
+        for id in ["a", "b", "c", "d"] {
+            let count = msgs
+                .iter()
+                .filter(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(id))
+                .count();
+            assert_eq!(count, 1, "call '{id}' must have exactly one result");
+        }
+    }
+
+    /// `format_duration` shows the two largest adjacent units (or just ms under
+    /// a second), matching the requested magnitude-relative shape.
+    #[test]
+    fn format_duration_is_magnitude_relative() {
+        use std::time::Duration;
+        assert_eq!(format_duration(Duration::from_millis(53)), "53ms");
+        assert_eq!(format_duration(Duration::from_millis(0)), "0ms");
+        assert_eq!(format_duration(Duration::from_millis(999)), "999ms");
+        assert_eq!(format_duration(Duration::from_millis(5_012)), "5s 12ms");
+        assert_eq!(format_duration(Duration::from_millis(91_000)), "1m 31s");
+        assert_eq!(format_duration(Duration::from_millis(5_460_000)), "1h 31m");
+        // Exactly on a boundary keeps both units (the finer one is zero).
+        assert_eq!(format_duration(Duration::from_secs(2)), "2s 0ms");
+        assert_eq!(format_duration(Duration::from_secs(7_200)), "2h 0m");
+    }
+
+    // ---- ensure_assistant_has_content ----
+
+    /// An assistant reply with neither text nor a tool call serializes as a bare
+    /// `{"role":"assistant"}` on the wire, which some strict OpenAI-compatible
+    /// servers reject on every later request. The guard must give it placeholder
+    /// text so the message round-trips.
+    #[test]
+    fn ensure_assistant_has_content_fills_a_genuinely_empty_reply() {
+        let mut empty = ChatMessage {
+            role: Role::Assistant,
+            content: None,
+            reasoning_content: None,
+            anthropic_thinking_blocks: vec![],
+            responses_reasoning_items: vec![],
+            attachments: vec![],
+            origin: MessageOrigin::User,
+            tool_calls: None,
+            tool_call_id: None,
+            name: None,
+        };
+        ensure_assistant_has_content(&mut empty);
+        assert_eq!(empty.content.as_deref(), Some("(no response)"));
+        assert!(empty.tool_calls.is_none());
+    }
+
+    /// A reply with actual text, or one that only called tools, is left
+    /// untouched — the guard only fires when there is truly nothing at all.
+    #[test]
+    fn ensure_assistant_has_content_leaves_text_or_tool_calls_alone() {
+        let mut with_text = ChatMessage::assistant("hi");
+        ensure_assistant_has_content(&mut with_text);
+        assert_eq!(with_text.content.as_deref(), Some("hi"));
+
+        let mut with_calls = assistant_with_calls(&["a"]);
+        ensure_assistant_has_content(&mut with_calls);
+        assert_eq!(
+            with_calls.content, None,
+            "a tool-calls-only reply is not the empty case this guards against"
+        );
+        assert!(with_calls.tool_calls.is_some());
     }
 }

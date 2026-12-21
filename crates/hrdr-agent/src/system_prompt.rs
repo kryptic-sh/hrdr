@@ -1,0 +1,628 @@
+use super::*;
+
+/// Append a sub-agent persona (its role / operating instructions) after the base
+/// system prompt. A no-op when `persona` is empty.
+pub(super) fn persona_section(persona: Option<&str>) -> String {
+    let Some(p) = persona.map(str::trim).filter(|p| !p.is_empty()) else {
+        return String::new();
+    };
+    format!(
+        "\n\n# Your role\n\nThis role is your specific assignment; where it \
+         conflicts with the general guidance above, the role wins.\n\n{p}"
+    )
+}
+
+/// The most of a memory index loaded into the prompt each session, in lines /
+/// bytes — the rest is left on disk for on-demand `read`/`grep` (matching Claude
+/// Code's ~200-line / 25 KB budget).
+const MEMORY_INDEX_MAX_LINES: usize = 200;
+const MEMORY_INDEX_MAX_BYTES: usize = 25_600;
+
+/// Recognized index filenames, in preference order: `MEMORY.md` (Claude Code
+/// style, and hrdr's default) then `index.md` (OKF style). Supporting both means
+/// memory copied from either ecosystem loads without renaming.
+const MEMORY_INDEX_NAMES: &[&str] = &["MEMORY.md", "index.md"];
+
+/// The existing index file in `root` (first recognized name that's a file).
+fn memory_index_file(root: &std::path::Path) -> Option<PathBuf> {
+    MEMORY_INDEX_NAMES
+        .iter()
+        .map(|n| root.join(n))
+        .find(|p| p.is_file())
+}
+
+/// Storage roots for agent memory: `(project, global)` — project scoped by cwd,
+/// global shared across projects, beneath `override_base` (from `memory_dir`
+/// config) or the default `<XDG data>/memory`. `None` when neither resolves.
+pub(super) fn memory_dirs(
+    cwd: &std::path::Path,
+    override_base: Option<&std::path::Path>,
+) -> Option<(PathBuf, PathBuf)> {
+    let base = match override_base {
+        Some(p) => p.to_path_buf(),
+        None => hjkl_xdg::data_dir("hrdr").ok()?.join("memory"),
+    };
+    let project = base.join("projects").join(cwd_slug(&cwd.to_string_lossy()));
+    let global = base.join("global");
+    Some((project, global))
+}
+
+/// Read a scope's memory index (`MEMORY.md` or `index.md`), bounded to the
+/// prompt budget. Returns the resolved file path + bounded text; `None` when
+/// there's no index or it's empty.
+fn read_memory_index(root: &std::path::Path, unix_style_paths: bool) -> Option<(PathBuf, String)> {
+    let file = memory_index_file(root)?;
+    let text = std::fs::read_to_string(&file).ok()?;
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.len() <= MEMORY_INDEX_MAX_BYTES && text.lines().count() <= MEMORY_INDEX_MAX_LINES {
+        return Some((file, text.to_string()));
+    }
+    let mut out = String::new();
+    for line in text.lines().take(MEMORY_INDEX_MAX_LINES) {
+        if out.len() + line.len() + 1 > MEMORY_INDEX_MAX_BYTES {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "… (truncated — read the full index at {})",
+        hrdr_tools::display_path(&file, unix_style_paths)
+    ));
+    Some((file, out))
+}
+
+/// Assemble the memory block for the system prompt from the two scopes' indexes
+/// (global first, then project). `None` when both are empty.
+/// The saved-memory index split by scope, so each can be its own prompt section.
+///
+/// Same reason as [`prompt::AgentDocs`]: the global index is identical in every
+/// project, so a section of its own keeps it inside the reusable prefix when the
+/// project index differs.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MemoryIndex {
+    pub(crate) global: Option<String>,
+    pub(crate) project: Option<String>,
+}
+
+impl MemoryIndex {
+    /// Whether either scope found an index. Test-only: production code passes the
+    /// struct straight to the section builders, which no-op per scope.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.global.is_none() && self.project.is_none()
+    }
+}
+
+pub(super) fn gather_memory(
+    project: &std::path::Path,
+    global: &std::path::Path,
+    unix_style_paths: bool,
+) -> MemoryIndex {
+    MemoryIndex {
+        global: read_memory_index(global, unix_style_paths).map(|(path, content)| {
+            format!(
+                "## {}\n\n{}",
+                hrdr_tools::display_path(&path, unix_style_paths),
+                content
+            )
+        }),
+        project: read_memory_index(project, unix_style_paths).map(|(path, content)| {
+            format!(
+                "## {}\n\n{}",
+                hrdr_tools::display_path(&path, unix_style_paths),
+                content
+            )
+        }),
+    }
+}
+
+/// Append the saved-memory block after the base system prompt. A no-op when
+/// there's no memory.
+pub(super) fn global_memory_section(memory: Option<&str>) -> String {
+    let Some(m) = memory.map(str::trim).filter(|m| !m.is_empty()) else {
+        return String::new();
+    };
+    format!("\n\n# Memory — global\n\n{MEMORY_PREAMBLE}\n\n{m}")
+}
+
+/// The project-scoped memory index as its own section.
+///
+/// Carries the shared preamble only when there is no global section above it to
+/// have carried it already — the explanation is the same either way, and paying
+/// for it twice is pure waste.
+pub(super) fn project_memory_section(memory: Option<&str>, global_present: bool) -> String {
+    let Some(m) = memory.map(str::trim).filter(|m| !m.is_empty()) else {
+        return String::new();
+    };
+    if global_present {
+        format!("\n\n# Memory — project\n\n{m}")
+    } else {
+        format!("\n\n# Memory — project\n\n{MEMORY_PREAMBLE}\n\n{m}")
+    }
+}
+
+/// What the memory block means, stated once. Whichever memory section comes
+/// first carries it.
+const MEMORY_PREAMBLE: &str = "Durable notes you saved in earlier sessions (via the memory \
+     tools). Trust them but verify against the code before acting; update or prune entries as \
+     things change. Detail lives in topic files you can `read`/`grep`.";
+
+/// Build the system prompt as ordered, named sections.
+///
+/// Least-volatile first, so the longest possible prefix is byte-identical across
+/// runs and a provider prefix cache covers it. The order is the cache strategy
+/// and is documented in full on [`prompt::render_system`]; the short version:
+///
+///   1. base        — changes only when hrdr itself changes
+///   2. agents_md   — changes when the project's docs change on disk
+///   3. memory      — changes when the agent saves a note
+///   4. persona     — differs per agent profile
+///   5. environment — cwd and date: the start of the volatile tail
+///   6. sandbox     — the confinement mode and its roots (which name the cwd),
+///      as volatile as the environment block, so it goes dead last
+///
+/// Open a new session in a project whose docs and memory are untouched and
+/// everything up to (4) is a cache hit.
+///
+/// Persona sits at (4) rather than earlier on purpose. The common case is
+/// several *different* profiles working the *same* project — an `explore`, a
+/// `review` and a `coder` sub-agent — and they share the project's docs and
+/// memory while differing in persona. Putting persona last-but-one lets all of
+/// them share everything above it. The reverse case (one profile across
+/// different projects) shares less, but switching projects is far rarer than
+/// switching profiles within one.
+// One parameter per prompt input, deliberately: the argument list is the list of
+// things the prompt is built from, and a bag struct would let a caller forget to
+// fill one without the compiler saying so.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_system_prompt_sections(
+    tools: &ToolRegistry,
+    cwd: &std::path::Path,
+    docs: &prompt::AgentDocs,
+    memory: &MemoryIndex,
+    commands: &[Command],
+    skills: &[Skill],
+    persona: Option<&str>,
+    delegated: bool,
+    sandbox: &hrdr_tools::SandboxPolicy,
+    limits: prompt::SubagentLimits,
+    gate: &hrdr_tools::Gate,
+    unix_style_paths: bool,
+) -> Result<prompt::SystemPrompt> {
+    use prompt::{
+        SECTION_BASE, SECTION_COMMANDS, SECTION_ENVIRONMENT, SECTION_GATE,
+        SECTION_GLOBAL_AGENTS_MD, SECTION_GLOBAL_MEMORY, SECTION_MEMORY, SECTION_PERSONA,
+        SECTION_PROJECT_AGENTS_MD, SECTION_PROJECT_MEMORY, SECTION_SANDBOX, SECTION_SKILLS,
+    };
+    let mut p = prompt::SystemPrompt::default();
+    // 1. identical for every agent hrdr runs
+    p.push(SECTION_BASE, prompt::base_section());
+    // 2-3. global scope: identical in every project, so it stays cached across them
+    p.push(
+        SECTION_GLOBAL_AGENTS_MD,
+        prompt::global_agent_docs_section(docs.global.as_deref()),
+    );
+    p.push(
+        SECTION_GLOBAL_MEMORY,
+        global_memory_section(memory.global.as_deref()),
+    );
+    // 4-5. project scope: identical across every agent working this project
+    // NOTE: these bytes come off disk from the working tree, which a write
+    // sub-agent can edit — so a sub-agent can author instructions the parent
+    // reads back as project conventions on its next prompt rebuild (`/clear`,
+    // `set_cwd`, a new agent). Left open deliberately: AGENTS.md is also how a
+    // project legitimately carries instructions and prompt-processing detail, and
+    // narrowing it would cost that. Revisit if the injection path ever matters
+    // more than the feature.
+    p.push(
+        SECTION_PROJECT_AGENTS_MD,
+        prompt::project_agent_docs_section(docs.project.as_deref()),
+    );
+    p.push(
+        SECTION_PROJECT_MEMORY,
+        project_memory_section(memory.project.as_deref(), memory.global.is_some()),
+    );
+    // 6. the capability-gated group, each fragment its own named section so which
+    // ones an agent got is inspectable. After the project content on purpose: a
+    // read-only `explore` and a write `coder` in the same project then share every
+    // byte above this line and diverge only here.
+    for (name, body) in prompt::capability_sections(tools, delegated) {
+        p.push(name, prompt::section_text(body));
+    }
+    // 7. how to SAVE a durable fact — gated on `memory_write` being registered,
+    // which a read-only agent's is not. Reading memory is separate: the index sits
+    // in sections 3 and 5 and every agent gets it.
+    p.push(SECTION_MEMORY, prompt::memory_section(tools));
+    // 8. what the `command` tool can load — names and one-liners, no bodies. Gated
+    // on that tool being registered (see `prompt::commands_section`), and above the
+    // persona because every profile working this project sees the same commands.
+    p.push(SECTION_COMMANDS, prompt::commands_section(tools, commands));
+    // …and the skill bundles, immediately after and on the same terms: gated on the
+    // `skill` tool, names and one-liners only, shared by every profile in this
+    // project.
+    p.push(SECTION_SKILLS, prompt::skills_section(tools, skills));
+    // 8-10. per-agent, then the volatile tail. The sandbox roots name this agent's
+    // cwd, so they sit below the environment block — the cache split is taken
+    // before `SECTION_ENVIRONMENT`, so appending here costs the prefix nothing.
+    p.push(SECTION_PERSONA, persona_section(persona));
+    p.push(
+        SECTION_ENVIRONMENT,
+        prompt::environment_section(unix_style_paths, cwd, tools, limits),
+    );
+    p.push(SECTION_GATE, prompt::gate_section(gate, tools));
+    p.push(
+        SECTION_SANDBOX,
+        prompt::sandbox_section(unix_style_paths, sandbox),
+    );
+    Ok(p)
+}
+
+/// The assembled system prompt. See [`build_system_prompt_sections`] for the
+/// order and why it is that order.
+/// The assembled prompt, plus the byte offset where its cache-stable prefix ends
+/// — everything before the environment block, which is the volatile tail (`cwd`,
+/// date). The native Anthropic path turns the offset into a second
+/// `cache_control` breakpoint so sibling write sub-agents, which share a persona
+/// but differ below it, stop re-sending the shared part.
+#[allow(clippy::too_many_arguments)] // mirrors `build_system_prompt_sections`
+pub(super) fn build_system_prompt(
+    tools: &ToolRegistry,
+    cwd: &std::path::Path,
+    docs: &prompt::AgentDocs,
+    memory: &MemoryIndex,
+    commands: &[Command],
+    skills: &[Skill],
+    persona: Option<&str>,
+    delegated: bool,
+    sandbox: &hrdr_tools::SandboxPolicy,
+    limits: prompt::SubagentLimits,
+    gate: &hrdr_tools::Gate,
+    unix_style_paths: bool,
+) -> Result<(String, Option<usize>)> {
+    let p = build_system_prompt_sections(
+        tools,
+        cwd,
+        docs,
+        memory,
+        commands,
+        skills,
+        persona,
+        delegated,
+        sandbox,
+        limits,
+        gate,
+        unix_style_paths,
+    )?;
+    let split = p.prefix_len_before(prompt::SECTION_ENVIRONMENT);
+    Ok((p.render(), split))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The assembly order IS the cache strategy: least-volatile first, so a new
+    /// session in an unchanged project reuses every byte up to the environment
+    /// block. Pinned positionally because a well-meaning reorder is exactly how
+    /// this regresses, and nothing else would fail.
+    ///
+    /// The sandbox section is the one thing below environment: its roots name the
+    /// agent's cwd, which a sub-agent's `task` can narrow, and the cache split is
+    /// taken *before* environment, so appending it there costs the shared prefix
+    /// nothing.
+    #[test]
+    fn system_prompt_is_ordered_least_volatile_first() {
+        use super::prompt::{
+            SECTION_BASE, SECTION_COMMANDS, SECTION_ENVIRONMENT, SECTION_GATE,
+            SECTION_GLOBAL_AGENTS_MD, SECTION_GLOBAL_MEMORY, SECTION_PERSONA,
+            SECTION_PROJECT_AGENTS_MD, SECTION_PROJECT_MEMORY, SECTION_SANDBOX, SECTION_SKILLS,
+        };
+        let mut tools = hrdr_tools::ToolRegistry::with_defaults();
+        // The `command` and `skill` tools are registered by `Agent::new`, not by the
+        // defaults, and each listing section is gated on its tool — so the order
+        // assertion below only sees `SECTION_COMMANDS` / `SECTION_SKILLS` with them
+        // present.
+        tools.register(std::sync::Arc::new(super::commands::CommandTool {
+            commands: std::sync::Arc::new(std::sync::Mutex::new(super::builtin_commands())),
+        }));
+        tools.register(std::sync::Arc::new(super::skills::SkillTool {
+            skills: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        }));
+        let messaging_live = super::AgentRegistry::new();
+        tools.register(std::sync::Arc::new(super::session_tools::SessionListTool {
+            live: messaging_live.clone(),
+            caller: super::session_tools::CallerRole::Main,
+        }));
+        tools.register(std::sync::Arc::new(
+            super::session_tools::SessionMessageTool {
+                live: messaging_live,
+                caller: super::session_tools::CallerRole::Main,
+                max_attachment_bytes: None,
+            },
+        ));
+        let skills = vec![super::Skill {
+            name: "pdf-fill".to_string(),
+            description: "fill in a PDF form".to_string(),
+            body: "Body.".to_string(),
+            source: "test".to_string(),
+            source_path: None,
+            base_dir: std::path::PathBuf::from("/tmp/skills/pdf-fill"),
+            license: None,
+            compatibility: None,
+            metadata: Default::default(),
+        }];
+        // A non-empty gate, so its section is present and its POSITION is what
+        // this test pins. An empty one would let the section move anywhere.
+        let gate = hrdr_tools::Gate {
+            checks: vec![hrdr_tools::GateCheck {
+                kind: hrdr_tools::CheckKind::Test,
+                command: "cargo test --workspace".to_string(),
+                oses: Vec::new(),
+            }],
+            source: Some(hrdr_tools::GateSource::Ci),
+            origins: vec![".github/workflows/ci.yml".to_string()],
+        };
+        let sections = |sandbox: &hrdr_tools::SandboxPolicy| {
+            super::build_system_prompt_sections(
+                &tools,
+                std::path::Path::new("/tmp/proj"),
+                &super::prompt::AgentDocs {
+                    global: Some("global docs".to_string()),
+                    project: Some("project docs".to_string()),
+                    ..Default::default()
+                },
+                &super::MemoryIndex {
+                    global: Some("global memory".to_string()),
+                    project: Some("project memory".to_string()),
+                },
+                &super::builtin_commands(),
+                &skills,
+                Some("the persona"),
+                false,
+                sandbox,
+                super::prompt::SubagentLimits {
+                    read_only: DEFAULT_MAX_READONLY_SUBAGENTS,
+                    write: DEFAULT_MAX_WRITE_SUBAGENTS,
+                },
+                &gate,
+                true,
+            )
+            .unwrap()
+        };
+        let confined = hrdr_tools::SandboxPolicy::for_agent(
+            hrdr_tools::SandboxMode::Write,
+            std::path::Path::new("/tmp/proj"),
+            &[],
+        );
+        let p = sections(&confined);
+
+        // The capability group is shell-dependent: a POSIX `sh` host gets the
+        // avoid-bashisms caveat as its own section. Built rather than hardcoded, so
+        // this test asserts the ORDER (which is the cache strategy) on every host
+        // instead of only on one with bash — it failed on the Windows runner for
+        // exactly that reason.
+        let mut expected: Vec<&str> = vec![
+            SECTION_BASE,
+            SECTION_GLOBAL_AGENTS_MD,
+            SECTION_GLOBAL_MEMORY,
+            SECTION_PROJECT_AGENTS_MD,
+            SECTION_PROJECT_MEMORY,
+            // the capability group: differs by tool set / main-vs-sub
+            "write",
+            "shell",
+        ];
+        if tools.shells().iter().any(|s| s.needs_posix_caveat()) {
+            expected.push("shell_posix");
+        }
+        if tools.shells().iter().any(|s| s.is_powershell()) {
+            expected.push("shell_powershell");
+        }
+        expected.extend([
+            "committing",
+            // git mechanics + the release workflow, main-only: a sub-agent is
+            // told not to commit, branch or touch history, so it carried ~9 KB
+            // describing how to do exactly those
+            "write_main",
+            "committing_main",
+            // the message seam: trust tiers, role targets and proactive coordination
+            "messaging",
+            // names + one-liners of what `command` can load: project-scoped, so
+            // above the persona and out of the volatile tail
+            SECTION_COMMANDS,
+            // the same, for what `skill` can load
+            SECTION_SKILLS,
+            SECTION_PERSONA,
+            SECTION_ENVIRONMENT,
+            // what "done" means here, in commands — a requirement, so it gets
+            // its own section rather than another environment bullet
+            SECTION_GATE,
+            SECTION_SANDBOX,
+        ]);
+        assert_eq!(
+            p.names(),
+            expected.as_slice(),
+            "assembly order is the cache strategy: least-volatile first, so a new session \
+             in an unchanged project reuses every byte up to the environment block"
+        );
+        // Unconfined: the section body is empty, so `push` drops it and the
+        // environment block is the tail again.
+        let unconfined = sections(&hrdr_tools::SandboxPolicy::unconfined());
+        assert!(!unconfined.names().contains(&SECTION_SANDBOX));
+        assert_eq!(unconfined.names().last(), Some(&SECTION_GATE));
+    }
+
+    /// An agent with no persona and no memory simply has fewer sections — the
+    /// prompt must not carry an empty `# Memory` header, and the order of what
+    /// remains is unchanged.
+    #[test]
+    fn absent_sections_are_dropped_not_left_empty() {
+        use super::prompt::{SECTION_BASE, SECTION_ENVIRONMENT};
+        let tools = hrdr_tools::ToolRegistry::with_defaults();
+        let p = super::build_system_prompt_sections(
+            &tools,
+            std::path::Path::new("/tmp/proj"),
+            &super::prompt::AgentDocs::default(),
+            &super::MemoryIndex::default(),
+            &[],
+            &[],
+            None,
+            false,
+            &hrdr_tools::SandboxPolicy::unconfined(),
+            super::prompt::SubagentLimits {
+                read_only: DEFAULT_MAX_READONLY_SUBAGENTS,
+                write: DEFAULT_MAX_WRITE_SUBAGENTS,
+            },
+            &hrdr_tools::Gate::default(),
+            true,
+        )
+        .unwrap();
+
+        // No persona and no memory -> those sections are simply absent; the
+        // capability group still applies (this is a write agent).
+        assert!(!p.names().contains(&"memory"));
+        assert!(!p.names().contains(&"persona"));
+        assert!(!p.names().contains(&"agents_md"));
+        assert_eq!(p.names().first(), Some(&SECTION_BASE));
+        assert_eq!(p.names().last(), Some(&SECTION_ENVIRONMENT));
+        assert!(!p.render().contains("# Memory"));
+        assert!(!p.render().contains("# Your role"));
+    }
+
+    /// The cache boundary is a fold over section lengths, not a substring search:
+    /// everything before the environment block is the stable prefix.
+    #[test]
+    fn stable_prefix_ends_where_the_environment_begins() {
+        use super::prompt::SECTION_ENVIRONMENT;
+        let tools = hrdr_tools::ToolRegistry::with_defaults();
+        let p = super::build_system_prompt_sections(
+            &tools,
+            std::path::Path::new("/tmp/proj"),
+            &super::prompt::AgentDocs::default(),
+            &super::MemoryIndex::default(),
+            &[],
+            &[],
+            None,
+            false,
+            &hrdr_tools::SandboxPolicy::unconfined(),
+            super::prompt::SubagentLimits {
+                read_only: DEFAULT_MAX_READONLY_SUBAGENTS,
+                write: DEFAULT_MAX_WRITE_SUBAGENTS,
+            },
+            &hrdr_tools::Gate::default(),
+            true,
+        )
+        .unwrap();
+
+        let rendered = p.render();
+        let len = p
+            .prefix_len_before(SECTION_ENVIRONMENT)
+            .expect("the environment section is always present");
+        assert!(
+            !rendered[..len].contains("/tmp/proj"),
+            "the stable prefix must not contain the working directory"
+        );
+        assert!(
+            rendered[len..].contains("/tmp/proj"),
+            "…which lives in the volatile tail"
+        );
+    }
+
+    #[test]
+    fn generated_prompt_memory_paths_preserve_index_bodies() {
+        use super::{MEMORY_INDEX_MAX_LINES, gather_memory, read_memory_index};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(if cfg!(windows) {
+            "mixed"
+        } else {
+            r"literal\name"
+        });
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("MEMORY.md");
+        let body = r"Keep C:\raw/mixed\body unchanged.";
+        for text in [
+            body.to_string(),
+            format!("{body}\n").repeat(MEMORY_INDEX_MAX_LINES + 1),
+        ] {
+            std::fs::write(&file, &text).unwrap();
+            for style in [false, true] {
+                let label = hrdr_tools::display_path(&file, style);
+                let (raw_path, content) = read_memory_index(&root, style).unwrap();
+                assert_eq!(raw_path, file);
+                let expected = if text.lines().count() > MEMORY_INDEX_MAX_LINES {
+                    format!(
+                        "{}… (truncated — read the full index at {label})",
+                        format!("{body}\n").repeat(MEMORY_INDEX_MAX_LINES)
+                    )
+                } else {
+                    text.clone()
+                };
+                assert_eq!(content, expected);
+                let memory = gather_memory(&root, &root, style);
+                assert_eq!(
+                    memory.project.as_deref(),
+                    Some(format!("## {label}\n\n{expected}").as_str())
+                );
+                assert_eq!(memory.global, memory.project);
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn gather_memory_reads_bounded_index_per_scope() {
+        use super::{gather_memory, read_memory_index};
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("project");
+        let glob = dir.path().join("global");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&glob).unwrap();
+        // Both empty → nothing injected.
+        assert!(gather_memory(&proj, &glob, false).is_empty());
+        std::fs::write(proj.join("MEMORY.md"), "- project fact").unwrap();
+        std::fs::write(glob.join("MEMORY.md"), "- global fact").unwrap();
+        let mem = gather_memory(&proj, &glob, false);
+        // Each scope is its own field now, so it can be its own prompt section —
+        // global stays cached when the project index differs.
+        assert!(mem.global.as_deref().unwrap().contains("global fact"));
+        assert!(mem.project.as_deref().unwrap().contains("project fact"));
+        // A huge index is bounded, with a pointer to read the rest.
+        std::fs::write(proj.join("MEMORY.md"), "line\n".repeat(10_000)).unwrap();
+        assert!(
+            read_memory_index(&proj, false)
+                .unwrap()
+                .1
+                .contains("truncated")
+        );
+        // A base override relocates both scopes under it (still scope subdirs).
+        let over = dir.path().join("elsewhere");
+        let (p2, g2) =
+            super::memory_dirs(std::path::Path::new("/home/x/proj"), Some(&over)).unwrap();
+        let expected_parent = over.join("projects");
+        assert_eq!(
+            p2.parent(),
+            Some(expected_parent.as_path()),
+            "parent should be projects/"
+        );
+        assert!(
+            p2.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .starts_with("home-x-proj-"),
+            "project dir should start with 'home-x-proj-', got {:?}",
+            p2
+        );
+        assert_eq!(g2, over.join("global"));
+        // OKF-style `index.md` is recognized too (copy from either ecosystem).
+        std::fs::remove_file(proj.join("MEMORY.md")).unwrap();
+        std::fs::remove_file(glob.join("MEMORY.md")).unwrap();
+        std::fs::write(glob.join("index.md"), "- okf global fact").unwrap();
+        std::fs::write(proj.join("index.md"), "- okf project fact").unwrap();
+        let mem = gather_memory(&proj, &glob, false);
+        assert!(mem.global.as_deref().unwrap().contains("okf global fact"));
+        assert!(mem.project.as_deref().unwrap().contains("okf project fact"));
+    }
+}

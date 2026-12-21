@@ -1,0 +1,468 @@
+use super::*;
+
+/// A new conversation starts from the `AGENTS.md` that is on disk *now*, and
+/// says so when that differs from what was in the prompt.
+///
+/// A running conversation is not re-seeded with it. The agent that edited the
+/// file has the change in its context already — telling it again would state the
+/// project's rules twice in one context, from two different versions of the file.
+/// Compaction and a `/cwd` switch are the exceptions — both rebuild like a fresh
+/// session, so a change on disk takes effect at the next summary or directory
+/// switch. Another session that wants the change starts a new conversation.
+#[test]
+fn a_new_conversation_picks_up_a_changed_agents_md() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = dir.path().join("AGENTS.md");
+    std::fs::write(&docs, "always use ripgrep").unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        agent.project_docs().unwrap().contains("ripgrep"),
+        "the launch prompt carries the file as it was"
+    );
+    assert!(
+        !agent.project_docs_changed(),
+        "nothing has changed at launch"
+    );
+
+    // The file changes on disk (an /init turn wrote it, or another process did).
+    // The *running* conversation is untouched — nothing re-reads it.
+    std::fs::write(&docs, "always use ripgrep\nand never touch vendor/").unwrap();
+    assert!(
+        !agent.project_docs().unwrap().contains("vendor"),
+        "a running conversation is not re-seeded underneath itself"
+    );
+
+    // A new conversation reads what the project says now, and reports it.
+    agent.clear();
+    assert!(agent.project_docs().unwrap().contains("vendor"));
+    assert!(
+        agent.project_docs_changed(),
+        "and the change is worth telling the user about"
+    );
+
+    // Clearing again with nothing changed says nothing.
+    agent.clear();
+    assert!(
+        !agent.project_docs_changed(),
+        "an unchanged file is not announced as reloaded"
+    );
+}
+
+/// Resuming a session installs the saved conversation but **rebuilds** the
+/// system prompt: the saved `messages[0]` is stale by construction (old date,
+/// frozen memory index / `AGENTS.md`) and its bytes do not match the cache
+/// split the client computed for the prompt this process built — the
+/// Anthropic `cache_control` breakpoint would land mid-prefix and the stable
+/// prefix would stop being reused.
+#[test]
+fn resuming_rebuilds_the_system_prompt_and_keeps_the_cache_split_in_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // A session file written by an older binary, in a different cwd, on a
+    // different day: a system prompt whose length has nothing to do with the
+    // split this process computed.
+    let mut thinking = ChatMessage::assistant("done".to_string());
+    thinking.anthropic_thinking_blocks = vec![serde_json::json!({
+        "type": "thinking",
+        "thinking": "…",
+        "signature": "sig-abc",
+    })];
+    let saved = vec![
+        ChatMessage::system("SAVED PROMPT from a previous run".to_string()),
+        ChatMessage::user("hello".to_string()),
+        thinking,
+    ];
+    agent.set_messages(saved);
+    let cwd = hrdr_tools::display_path(&agent.cwd(), agent.unix_style_paths());
+
+    let system = agent.messages[0].content.clone().unwrap_or_default();
+    assert_eq!(agent.messages[0].role, Role::System);
+    assert_ne!(
+        system, "SAVED PROMPT from a previous run",
+        "a resume must not reinstall the saved prompt"
+    );
+    assert!(
+        system.contains(&cwd),
+        "the rebuilt prompt describes *this* process's environment: {system}"
+    );
+
+    // Everything after message 0 is the conversation, installed verbatim —
+    // signed thinking blocks included (a pending tool_use resend needs them).
+    assert_eq!(agent.messages.len(), 3);
+    assert_eq!(agent.messages[1].role, Role::User);
+    assert_eq!(agent.messages[1].content.as_deref(), Some("hello"));
+    assert_eq!(agent.messages[2].role, Role::Assistant);
+    assert_eq!(agent.messages[2].content.as_deref(), Some("done"));
+    assert_eq!(
+        agent.messages[2].anthropic_thinking_blocks[0]["signature"],
+        "sig-abc"
+    );
+
+    // And the client's cache boundary describes the text that was installed:
+    // the stable prefix stops right before the volatile environment block.
+    let split = agent
+        .client
+        .system_cache_split()
+        .expect("a rebuilt prompt always has an environment section");
+    assert!(
+        !system[..split].contains(&cwd),
+        "the cached prefix must not carry the working directory"
+    );
+    assert!(
+        system[split..].contains(&cwd),
+        "…which belongs to the volatile tail"
+    );
+
+    // A resume is not `/new`: it never raises the "AGENTS.md reloaded" notice.
+    assert!(!agent.project_docs_changed());
+}
+
+/// Relevance recall injects a matching memory's **body** into the
+/// model-facing history on the OPENING turn only, while the transcript
+/// (`Steered`) still shows just what the user typed. A mid-turn steer never
+/// recalls.
+#[tokio::test]
+async fn opening_turn_recalls_matching_memory_body_into_model_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mem_dir = dir.path().join("mem-project");
+    std::fs::create_dir_all(&mem_dir).unwrap();
+    std::fs::write(
+        mem_dir.join("deploy.md"),
+        "---\nname: deploy\ndescription: how to deploy the widget service\ntype: project\n---\n\
+             DEPLOY_MARKER: run ./deploy.sh --prod after tagging.\n",
+    )
+    .unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    agent.ctx.memory_project = Some(mem_dir);
+
+    // Opening turn whose text matches the memory.
+    let typed = "how do I deploy the widget service?";
+    let mut events = Vec::new();
+    agent
+        .deliver_user_message(
+            crate::Envelope::user(crate::Steer::plain(typed)),
+            /*opening*/ true,
+            &mut |e| events.push(e),
+        )
+        .await
+        .unwrap();
+
+    // The model-facing history carries the recalled body.
+    let content = agent.messages().last().unwrap().content.clone().unwrap();
+    assert!(
+        content.contains("DEPLOY_MARKER: run ./deploy.sh --prod after tagging."),
+        "opening turn must inject the recalled body: {content}"
+    );
+    assert!(content.contains("[relevant memory]"), "{content}");
+
+    // The transcript/display shows only what the user typed.
+    let steered: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Steered(s) => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steered, vec![typed]);
+    assert!(!steered.iter().any(|s| s.contains("DEPLOY_MARKER")));
+
+    // A mid-turn steer with the SAME matching text does not recall.
+    agent
+        .deliver_user_message(
+            crate::Envelope::user(crate::Steer::plain(typed)),
+            /*opening*/ false,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    let steer_content = agent.messages().last().unwrap().content.clone().unwrap();
+    assert!(
+        !steer_content.contains("[relevant memory]"),
+        "a mid-turn steer must not recall: {steer_content}"
+    );
+    assert!(!steer_content.contains("DEPLOY_MARKER"), "{steer_content}");
+}
+
+/// The delegation guidance reaches an agent that can actually delegate.
+///
+/// `task` and `models` are registered by `Agent::new`, so this is the only
+/// place the `can_delegate` gate can be checked as the user sees it. The
+/// negative — a sub-agent, with neither tool, getting none of it — is
+/// `prompt::tests::an_agent_without_task_is_not_told_how_to_delegate`.
+#[test]
+fn the_delegation_guidance_reaches_an_agent_that_can_delegate() {
+    let agent = Agent::new(AgentConfig::default()).unwrap();
+    let system = agent
+        .messages()
+        .first()
+        .map(|m| m.content.clone().unwrap_or_default())
+        .unwrap_or_default();
+    assert!(
+        system.contains("Delegating to a model the user named:"),
+        "an agent with `task` + `models` is told how to honour a named model"
+    );
+    assert!(
+        system.contains("`models` drill-down"),
+        "resolve through the tool, don't guess"
+    );
+    assert!(system.contains("never guess an id"));
+    assert!(
+        system.contains("end your turn"),
+        "delegated work must end the parent's turn"
+    );
+    assert!(
+        system.contains("current: true"),
+        "and stay on the provider the rows flag as ours"
+    );
+    // The COUPLED id is what gets handed to `task` — one string, one identity.
+    assert!(
+        system.contains("`provider://model`"),
+        "the row's id is the whole identity: {system}"
+    );
+    assert!(
+        crate::prompt::says(&system, "`agent`'s single `model` argument"),
+        "one model argument, not a provider/model pair: {system}"
+    );
+}
+
+/// The `task` schema has NO `provider` property — only `description`, `prompt`,
+/// `model`, `background`, `agent`. A prompt that tells the model to pass one
+/// therefore teaches it to emit an IGNORED argument beside a BARE model id,
+/// which resolves as `ModelSpec::ModelOnly` on the parent's provider: the
+/// cross-provider delegation silently runs on the wrong endpoint. The two must
+/// be pinned together, or the prompt drifts back.
+#[test]
+fn the_prompt_never_tells_the_model_to_pass_a_provider_to_task() {
+    let agent = Agent::new(AgentConfig::default()).unwrap();
+    let system = agent
+        .messages()
+        .first()
+        .map(|m| m.content.clone().unwrap_or_default())
+        .unwrap_or_default();
+    assert!(
+        system.contains("Delegating to a model the user named:"),
+        "the guidance is present at all"
+    );
+    for forbidden in [
+        "pass both `provider` and `model`",
+        "and `provider`",
+        "`provider` and `model` to `agent`",
+    ] {
+        assert!(
+            !system.contains(forbidden),
+            "the prompt still names a `provider` argument to `agent`: {forbidden}"
+        );
+    }
+    // …and the schema really has none, so there is nothing for it to name.
+    let defs = agent.tools.defs();
+    let task = defs
+        .iter()
+        .find(|d| d.function.name == "agent")
+        .expect("the `agent` tool is registered");
+    let props = task.function.parameters["properties"]
+        .as_object()
+        .expect("properties");
+    assert!(
+        !props.contains_key("provider"),
+        "`agent` has no `provider` argument: {:?}",
+        props.keys().collect::<Vec<_>>()
+    );
+    assert!(props.contains_key("model"));
+}
+
+/// An `AGENTS.md` too large to load reaches the *user*, not just the record.
+///
+/// `gather_agent_docs` decides; `Agent::new` is where that decision has to
+/// become visible, and it uses the channel already built for exactly this kind
+/// of thing (the model pre-flight): queued, not printed, because stderr is
+/// invisible under the TUI. Without this wiring the file is on disk, hrdr saw
+/// it, and the agent answers as though the project had no instructions.
+#[test]
+fn an_oversized_agents_md_queues_a_notice_at_construction() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = dir.path().join("AGENTS.md");
+    std::fs::write(&big, format!("Use tabs.\n{}", "x".repeat(140 * 1024))).unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    let notices = agent.take_pending_notices();
+    assert!(
+        notices.iter().any(|n| n
+            .contains(&hrdr_tools::display_path(&big, agent.unix_style_paths()))
+            && n.contains("per-file cap")),
+        "the skipped AGENTS.md must be named on the notice channel: {notices:?}"
+    );
+    // And it is not in the prompt — the notice is the only way to learn that.
+    assert!(
+        !agent.messages[0]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Use tabs."),
+        "the over-cap file must not have been loaded"
+    );
+}
+
+/// Explicit `memory_roots` override the cwd-derived scope — a delegated
+/// sub-agent inherits the parent's roots, so it shares the repo's project
+/// memory instead of keying the project scope by its own cwd.
+#[test]
+fn explicit_memory_roots_override_cwd_derivation() {
+    let proj = std::path::PathBuf::from("/parent/repo/.mem/project");
+    let glob = std::path::PathBuf::from("/parent/repo/.mem/global");
+    let cfg = AgentConfig {
+        memory: true,
+        memory_roots: Some((proj.clone(), glob.clone())),
+        cwd: std::path::PathBuf::from("/parent/repo/crates/foo"),
+        ..Default::default()
+    };
+    let agent = Agent::new(cfg).unwrap();
+    // The project scope is the inherited root, NOT projects/<cwd-slug>.
+    assert_eq!(agent.ctx.memory_project.as_deref(), Some(proj.as_path()));
+    assert_eq!(agent.ctx.memory_global.as_deref(), Some(glob.as_path()));
+}
+
+/// Compaction rebuilds the system prompt so a note saved *this* session is in
+/// the index afterwards. Without this the note is on disk, absent from the
+/// index, and gone from the history compaction just summarized away — saved
+/// and then invisible.
+#[test]
+fn compaction_refreshes_the_memory_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj = dir.path().join("project");
+    let glob = dir.path().join("global");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&glob).unwrap();
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    agent.memory_enabled = true;
+    agent.ctx.memory_project = Some(proj.clone());
+    agent.ctx.memory_global = Some(glob.clone());
+    agent.messages = Arc::new(vec![ChatMessage::system("stale prompt".to_string())]);
+
+    // A note saved mid-session, the way `memory_write` writes one.
+    std::fs::write(
+        proj.join("MEMORY.md"),
+        "- [Pin](pin.md) — this project pins hjkl 0.33.6\n",
+    )
+    .unwrap();
+
+    agent.refresh_system_prompt_in_place();
+    assert!(
+        agent.messages[0]
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("hjkl 0.33.6"),
+        "the refreshed prompt must carry the note saved this session: {}",
+        agent.messages[0].content.as_deref().unwrap_or_default()
+    );
+}
+
+#[test]
+fn generated_prompt_paths_follow_live_style_without_rewriting_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r"Keep C:\raw/mixed\body unchanged.";
+    for memory in [false, true] {
+        std::fs::write(dir.path().join("AGENTS.md"), body).unwrap();
+        let memory_base = dir.path().join("memory");
+        let (project, global) = super::memory_dirs(dir.path(), Some(&memory_base)).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&global).unwrap();
+        for root in [&project, &global] {
+            std::fs::write(root.join("MEMORY.md"), body).unwrap();
+        }
+        let mut agent = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            memory,
+            memory_dir: Some(memory_base),
+            unix_style_paths: false,
+            sandbox: hrdr_tools::SandboxMode::Write,
+            ..Default::default()
+        })
+        .unwrap();
+        let raw_cwd = agent.ctx.cwd.clone();
+        let raw_roots = agent.ctx.sandbox.writable_roots.clone();
+        let history = ChatMessage::user(body.to_string());
+        Arc::make_mut(&mut agent.messages).push(history.clone());
+        std::fs::write(dir.path().join("AGENTS.md"), "NOT RELOADED BY STYLE SETTER").unwrap();
+        for style in [false, true, false] {
+            agent.set_unix_style_paths(style);
+            let prompt = agent.messages[0].content.as_deref().unwrap();
+            assert!(prompt.contains(&format!(
+                "- Working directory: {}",
+                hrdr_tools::display_path(&raw_cwd, style)
+            )));
+            assert!(prompt.contains(body));
+            assert!(!prompt.contains("NOT RELOADED BY STYLE SETTER"));
+            assert!(!agent.ctx.sandbox.project_writable_roots().is_empty());
+            for root in agent.ctx.sandbox.project_writable_roots() {
+                assert!(
+                    prompt
+                        .lines()
+                        .any(|line| line == format!("- {}", hrdr_tools::display_path(root, style)))
+                );
+            }
+            for root in [&project, &global] {
+                let heading = format!(
+                    "## {}\n\n{body}",
+                    hrdr_tools::display_path(&root.join("MEMORY.md"), style)
+                );
+                assert_eq!(prompt.contains(&heading), memory);
+            }
+            assert_eq!(agent.messages[1].content, history.content);
+            assert_eq!(agent.messages[1].role, history.role);
+            assert_eq!(agent.ctx.cwd, raw_cwd);
+            assert_eq!(agent.ctx.sandbox.writable_roots, raw_roots);
+        }
+    }
+}
+
+#[test]
+fn clear_rereads_agents_md() {
+    let dir = tempfile::tempdir().unwrap();
+    let agents_md = dir.path().join("AGENTS.md");
+    std::fs::write(&agents_md, "ORIGINAL_MARKER").unwrap();
+
+    let cfg = AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(system_prompt(&agent).contains("ORIGINAL_MARKER"));
+
+    // An updated AGENTS.md must be reflected after /clear (the bug: the old
+    // system prompt was kept, so stale instructions lingered forever).
+    std::fs::write(&agents_md, "UPDATED_MARKER").unwrap();
+    agent.clear();
+    let sys = system_prompt(&agent);
+    assert!(sys.contains("UPDATED_MARKER"));
+    assert!(!sys.contains("ORIGINAL_MARKER"));
+
+    // Removing AGENTS.md drops it entirely on the next /clear.
+    std::fs::remove_file(&agents_md).unwrap();
+    agent.clear();
+    assert!(!system_prompt(&agent).contains("UPDATED_MARKER"));
+}

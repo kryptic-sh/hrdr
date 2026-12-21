@@ -46,6 +46,21 @@ fn preflight_unnamed_model(resolved: &ResolvedModel) -> Result<()> {
     );
 }
 
+/// The registered shell tool's name, if this build has one at all.
+///
+/// Presence-gated at registration (`bash`, then POSIX `sh`; on Windows only WSL
+/// or Git Bash), so a machine with no usable shell registers none and a
+/// read-only agent simply keeps the read tools. Asked of the registry rather
+/// than hardcoded, so the two cannot disagree about what the tool is called.
+fn shell_tool_names(tools: &ToolRegistry) -> Vec<String> {
+    tools
+        .defs()
+        .into_iter()
+        .map(|d| d.function.name)
+        .filter(|n| tools.is_shell(n))
+        .collect()
+}
+
 impl Agent {
     /// Construct an agent, seeding the system prompt for the default tool set.
     pub fn new(config: AgentConfig) -> Result<Self> {

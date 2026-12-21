@@ -1033,6 +1033,8 @@ pub(crate) fn fuzz_zst_bytes(bytes: &[u8], max_bytes: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AgentEvent;
+    use std::sync::Arc;
 
     #[test]
     fn record_serializes_with_t_tag_and_snake_case() {
@@ -2579,5 +2581,39 @@ mod tests {
             assert_eq!(&parsed, record);
             assert_eq!(&serde_json::to_string(&parsed).unwrap(), line);
         }
+    }
+
+    #[test]
+    fn record_from_event_keeps_tool_args_and_drops_bookkeeping() {
+        use super::Record;
+        assert_eq!(
+            Record::from_event(&AgentEvent::Text("hi".into())),
+            Some(Record::Text { chunk: "hi".into() })
+        );
+        // The complete projection keeps the tool call's id AND args, so the
+        // on-disk record shows which paths the tool touched.
+        assert_eq!(
+            Record::from_event(&AgentEvent::ToolStart {
+                id: "x".into(),
+                name: "bash".into(),
+                args: r#"{"command":"ls /tmp"}"#.into(),
+            }),
+            Some(Record::ToolStart {
+                id: "x".into(),
+                name: "bash".into(),
+                args: r#"{"command":"ls /tmp"}"#.into(),
+            })
+        );
+        // Reasoning is now recorded too (it's transcript content).
+        assert_eq!(
+            Record::from_event(&AgentEvent::Reasoning("hmm".into())),
+            Some(Record::Reasoning { text: "hmm".into() })
+        );
+        // Bulky bookkeeping is dropped.
+        assert_eq!(Record::from_event(&AgentEvent::TurnDone), None);
+        assert_eq!(
+            Record::from_event(&AgentEvent::History(Arc::new(Vec::new()))),
+            None
+        );
     }
 }

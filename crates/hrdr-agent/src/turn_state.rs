@@ -307,3 +307,51 @@ pub(crate) fn settled_past(window: std::time::Duration) -> std::time::SystemTime
         .checked_sub(age)
         .expect("the system clock is after 1970")
 }
+
+#[cfg(test)]
+mod tests {
+    /// Retention is a window over `finished_at`, not a reprieve for every entry:
+    /// a finish time inside it is live, one past it (and the boundary itself) is
+    /// expired, a missing timestamp has no window to sit in, a clock that stepped
+    /// back keeps the entry its full window instead of dropping it, and the
+    /// never-purge sentinel never expires anything.
+    #[test]
+    fn retention_is_a_window_over_the_finish_time() {
+        let now = std::time::SystemTime::now();
+        let window = std::time::Duration::from_secs(60);
+        assert!(!crate::turn_state::retention_expired(
+            now.checked_sub(std::time::Duration::from_secs(59)),
+            now,
+            window
+        ));
+        assert!(crate::turn_state::retention_expired(
+            now.checked_sub(std::time::Duration::from_secs(61)),
+            now,
+            window
+        ));
+        assert!(
+            crate::turn_state::retention_expired(now.checked_sub(window), now, window),
+            "the window's edge is expired"
+        );
+        assert!(
+            crate::turn_state::retention_expired(None, now, window),
+            "a finished entry with no finish time is pruned as before"
+        );
+        assert!(
+            !crate::turn_state::retention_expired(
+                now.checked_add(std::time::Duration::from_secs(60)),
+                now,
+                window
+            ),
+            "a future finish time is not expired"
+        );
+        assert!(
+            !crate::turn_state::retention_expired(
+                now.checked_sub(std::time::Duration::from_secs(10 * 365 * 24 * 60 * 60)),
+                now,
+                std::time::Duration::MAX
+            ),
+            "the never-purge sentinel expires nothing"
+        );
+    }
+}

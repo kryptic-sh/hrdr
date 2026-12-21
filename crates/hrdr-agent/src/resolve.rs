@@ -751,4 +751,24 @@ mod tests {
         assert_eq!(shadow.kind(), ResolvedProviderKind::Custom);
         assert_eq!(oauth_derived_with(shadow.clone(), true), shadow);
     }
+
+    #[test]
+    fn chatgpt_codex_base_url_owns_the_endpoint_literal() {
+        assert_eq!(
+            CHATGPT_CODEX_BASE_URL,
+            "https://chatgpt.com/backend-api/codex"
+        );
+        // The Codex endpoint is no longer a static preset — it is the auth-derived
+        // form of the built-in `openai`. Drive the switch (store treated as ready)
+        // to confirm the constant is what it lands on.
+        let cfg = AgentConfig::default();
+        let base = resolve(&r("openai://gpt-5.5"), &cfg, None).unwrap();
+        assert_eq!(base.base_url(), "https://api.openai.com/v1");
+        let switched = oauth_derived_with(base.clone(), true);
+        assert_eq!(switched.base_url(), CHATGPT_CODEX_BASE_URL);
+        assert_eq!(switched.kind(), ResolvedProviderKind::ChatGptOAuth);
+        // And the real store-reading wrapper is a no-op with no credential present.
+        let unswitched = oauth_derived(base);
+        assert_eq!(unswitched.base_url(), "https://api.openai.com/v1");
+    }
 }

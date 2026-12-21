@@ -86,15 +86,15 @@ mod frag {
 ///    capability-gated guidance. Changes only when hrdr itself changes.
 /// 2. **Global AGENTS.md** ([`global_agent_docs_section`]) — the user-level file,
 ///    identical in every project.
-/// 3. **Global memory** ([`crate::global_memory_section`]) — likewise.
+/// 3. **Global memory** ([`crate::system_prompt::global_memory_section`]) — likewise.
 /// 4. **Project AGENTS.md** ([`project_agent_docs_section`]) — the working
 ///    directory's own file.
-/// 5. **Project memory** ([`crate::project_memory_section`]) — changes when the
+/// 5. **Project memory** ([`crate::system_prompt::project_memory_section`]) — changes when the
 ///    agent saves a note.
 /// 6. **Capability group** ([`capability_sections`]) — write/shell/delegate/
 ///    sub-agent guidance. Differs by tool set, so it sits below everything that
 ///    every agent in this project shares.
-/// 7. **Persona** ([`crate::persona_section`]) — differs per agent profile.
+/// 7. **Persona** ([`crate::system_prompt::persona_section`]) — differs per agent profile.
 /// 8. **Environment** ([`environment_section`]) — tool list, OS, date, and the
 ///    working directory. The start of the volatile tail.
 /// 9. **Verification gate** ([`gate_section`]) — the commands this project
@@ -240,7 +240,7 @@ pub fn capability_sections(
 /// hrdr-authored part of the prompt, with nothing project- or session-specific.
 ///
 /// Kept as one function because most callers (and every test that asserts on
-/// prompt *content*) want the whole thing; `crate::build_system_prompt_sections`
+/// prompt *content*) want the whole thing; `crate::system_prompt::build_system_prompt_sections`
 /// instead pushes the pieces separately so the volatile content can be
 /// interleaved between them.
 pub fn render_system(tools: &ToolRegistry, delegated: bool) -> Result<String> {
