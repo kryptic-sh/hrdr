@@ -67,7 +67,7 @@ on the tree before changing code.
 8. **TUI registration state goes stale.** Local cancel paths
    (`cancel_turn`/`abort_in_flight_turn`) do not notify hub; registration is
    emitted before `autosave` mints/assigns the real `state.id` (`app.rs:4739` vs
-   `4763`; `session.rs:654-668`), leaving provisional `new-<pid>` entries.
+   `4763`; `session/mod.rs`), leaving provisional `new-<pid>` entries.
    `/rename`, model/provider/cwd changes and ask changes do not push updates;
    `StatusUpdate` is defined but never emitted. `ask_prompt` does not update PWA
    state locally.

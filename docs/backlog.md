@@ -272,7 +272,7 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   TUI handling (`adopt_state`); the embedded-transcript fallback in
   `SessionState.transcript` / `Session::load_path_tail_first`; the legacy flat
   layout scanned by the retention and sub-agent sweeps (`sweep_sessions`,
-  `session.rs`); the bespoke "old split provider/model keys" error
+  `session/retention.rs`); the bespoke "old split provider/model keys" error
   (`legacy_error`, `agents_dir.rs`); the `session_message` `agent` argument
   ("Legacy cross-session selector", `session_tools.rs`); the raw-name fallback
   in `auth_store`. Fix: one deletion slice per item, with its migration tests.
@@ -1111,7 +1111,7 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   explicit, so a demo does not silently persist). `global` persists the value to
   `config.toml` (so all/new hrdr sessions pick it up); `session` overrides only
   the current session and must be recorded in session metadata (`SessionState`
-  in `hrdr-agent/src/session.rs`) so resume restores it. `/new` clears the
+  in `hrdr-agent/src/session/state.rs`) so resume restores it. `/new` clears the
   session override and takes the global config value for the fresh session.
   Applying a change while a session is running must update the live
   `SubagentSlots`/delegation runtime caps too (not only config), and should

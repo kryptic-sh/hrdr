@@ -16,7 +16,7 @@
 //!
 //! This module closes that gap with an advisory cross-process lock built on the
 //! same zero-dependency `O_EXCL` reservation scheme the session store uses (see
-//! `hrdr-app`'s `session.rs`). A writer takes the lock, *then* does the whole
+//! `hrdr-agent`'s `session/lock.rs`). A writer takes the lock, *then* does the whole
 //! read-modify-write, then drops the lock — so a concurrent writer waits for the
 //! rename to land and re-reads the merged store instead of an older snapshot.
 //!

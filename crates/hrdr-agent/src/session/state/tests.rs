@@ -1,0 +1,1765 @@
+use super::super::tests::{state, with_test_env};
+use super::super::*;
+use super::*;
+use crate::Entry;
+use crate::EntryKind;
+
+/// A run recorded at spawn is still there after the session file is written
+/// and read back — the pointer, not just a label, so a resume can find its
+/// transcript.
+#[test]
+fn a_recorded_subagent_run_survives_a_save_and_load() {
+    with_test_env(|_tmp| {
+        let mut st = state("runs", "/home/me/proj");
+        st.subagent_runs = vec![PersistedSubagentRun {
+            spawn_bg_id: 2,
+            label: "sub-task".into(),
+            transcript_dir: PathBuf::from("/home/me/proj/subagents/abc"),
+            transcript_stem: "003-sub-task".into(),
+            cwd: PathBuf::from("/home/me/proj"),
+            ..Default::default()
+        }];
+        Session::new(st.clone()).save("runs", true).unwrap();
+        let loaded = Session::load_path(&session_dir("/home/me/proj").join("runs.json"), true)
+            .expect("the session file loads");
+        assert_eq!(
+            loaded.state.subagent_runs, st.subagent_runs,
+            "the run's pointer is in the file, not just in memory"
+        );
+    });
+}
+
+/// A run's transcript is resolved from its **dir + stem**, so a `.json` and the
+/// `.json.zst` retention may have compressed it to both resolve, and a purged
+/// one resolves to nothing rather than to a path that is not there.
+#[test]
+fn a_runs_transcript_resolves_plain_compressed_or_not_at_all() {
+    with_test_env(|tmp| {
+        let dir = tmp.path().join("subagents/session-id");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = PersistedSubagentRun {
+            transcript_dir: dir.clone(),
+            transcript_stem: "000-explore".into(),
+            // A hint that names nothing on disk: resolution must not use it.
+            snapshot: Some(dir.join("somewhere-else.json")),
+            ..Default::default()
+        };
+        assert_eq!(run.resolve_transcript(), None, "nothing written yet");
+
+        let json = dir.join("000-explore.json");
+        std::fs::write(&json, b"{}").unwrap();
+        assert_eq!(run.resolve_transcript(), Some(json.clone()));
+
+        // Retention compressed it: the plain file is gone, the `.zst` is it.
+        let zst = dir.join("000-explore.json.zst");
+        std::fs::write(&zst, b"not really zstd").unwrap();
+        std::fs::remove_file(&json).unwrap();
+        assert_eq!(
+            run.resolve_transcript(),
+            Some(zst),
+            "a compressed transcript is still the run's transcript"
+        );
+
+        // Both gone: purged, and the row must say so rather than point at air.
+        std::fs::remove_file(dir.join("000-explore.json.zst")).unwrap();
+        assert_eq!(run.resolve_transcript(), None);
+        assert!(
+            matches!(run.load(true), Ok(None)),
+            "a purged run loads as gone, not as an error"
+        );
+    });
+}
+
+/// A run that crashed mid-run never wrote its `.json` — the snapshot is
+/// saved only when a run settles — but its `.jsonl` is appended as it goes.
+/// The restore folds that and shows what the run had emitted; "gone" is kept
+/// for a run with neither file, and for a snapshot whose jsonl is missing and
+/// whose folded transcript is empty.
+#[test]
+fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
+    with_test_env(|tmp| {
+        let dir = tmp.path().join("subagents/session-id");
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = PersistedSubagentRun {
+            transcript_dir: dir.clone(),
+            transcript_stem: "000-explore".into(),
+            ..Default::default()
+        };
+        assert!(
+            matches!(run.load(true), Ok(None)),
+            "no file at all is gone, not an error"
+        );
+
+        // The crash trail: a start frame and one text record, and no snapshot.
+        let jsonl = dir.join("000-explore.jsonl");
+        let mut body = String::new();
+        for record in [
+            crate::transcript_log::Record::Start {
+                model: "local://model".into(),
+                label: "explore".into(),
+                prompt: "audit the auth module".into(),
+                ts: 0,
+            },
+            crate::transcript_log::Record::Text {
+                chunk: "the token leak is in auth.rs:42".into(),
+            },
+        ] {
+            body.push_str(&serde_json::to_string(&record).unwrap());
+            body.push('\n');
+        }
+        std::fs::write(&jsonl, body).unwrap();
+
+        let restored = run
+            .load(true)
+            .expect("the jsonl reads")
+            .expect("a crashed run keeps the history it emitted");
+        assert!(
+            restored.state.transcript.iter().any(|e| matches!(
+                &e.kind,
+                crate::EntryKind::Assistant(t) if t.contains("auth.rs:42")
+            )),
+            "the run's own output is shown: {:?}",
+            restored.state.transcript
+        );
+
+        // A snapshot whose jsonl is gone and whose transcript is empty shows
+        // nothing: that is gone, not an empty pane claiming a history.
+        std::fs::remove_file(&jsonl).unwrap();
+        Session::new(SessionState {
+            name: "explore".into(),
+            ..Default::default()
+        })
+        .save_to_path(&dir.join("000-explore.json"), true)
+        .unwrap();
+        assert!(
+            matches!(run.load(true), Ok(None)),
+            "a history-less snapshot is gone"
+        );
+    });
+}
+
+/// Async endpoint/catalog warnings are `Notice` entries, which `persisted()`
+/// strips — so they never persist and cannot accrete a fresh copy across
+/// save/resume cycles (the Task 6 diagnostics invariant).
+#[test]
+fn async_warning_notices_do_not_persist_or_accrete() {
+    let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
+    let mut s = state("Chat", "/tmp/p");
+    s.transcript = vec![
+        Entry::at(EntryKind::User("hi".into()), t),
+        Entry::at(
+            EntryKind::Notice("Showing built-in ChatGPT models.".into()),
+            t,
+        ),
+    ];
+    // Save strips the async-warning Notice; the User entry is kept.
+    let saved = s.persisted();
+    let notices = |st: &SessionState| {
+        st.transcript
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::Notice(_)))
+            .count()
+    };
+    assert_eq!(notices(&saved), 0, "async warnings are not persisted");
+    assert_eq!(
+        saved
+            .transcript
+            .iter()
+            .filter(|e| matches!(e.kind, EntryKind::User(_)))
+            .count(),
+        1
+    );
+    // Resume restores `saved`; a fresh warning is added at runtime and it is
+    // re-saved — still no accreted warnings.
+    let mut resumed = saved.clone();
+    resumed.transcript.push(Entry::at(
+        EntryKind::Notice("Showing built-in ChatGPT models.".into()),
+        t,
+    ));
+    assert_eq!(
+        notices(&resumed.persisted()),
+        0,
+        "warnings do not accrete across resume cycles"
+    );
+}
+
+/// A restored entry gets its render hash rebuilt. It is derived state, so it is
+/// not persisted — and a zeroed one makes the renderer's cache key
+/// `(index, content_hash, …)` degenerate: the content half becomes a constant
+/// across the whole restored transcript, leaving only the index to tell two
+/// entries apart. Any future path that shifts an index without clearing the cache
+/// would then render one restored message as another.
+#[test]
+fn restoring_rebuilds_the_render_hashes() {
+    let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
+    // As they arrive from serde: content present, hash zeroed.
+    let mut first = Entry::at(EntryKind::User("first".into()), t);
+    first.content_hash = 0;
+    let mut second = Entry::at(EntryKind::User("second".into()), t);
+    second.content_hash = 0;
+    let raw = SessionState {
+        transcript: vec![first, second],
+        ..Default::default()
+    };
+    let st = raw.restored();
+    assert!(
+        st.transcript.iter().all(|e| e.content_hash != 0),
+        "every restored entry carries its own hash again"
+    );
+    assert_ne!(
+        st.transcript[0].content_hash, st.transcript[1].content_hash,
+        "and different content still hashes differently — which is the whole \
+         point of the cache key"
+    );
+    assert_eq!(
+        st.transcript[0].content_hash,
+        Entry::at(EntryKind::User("first".into()), t).content_hash,
+        "a restored entry hashes exactly like a freshly built one"
+    );
+}
+
+/// A tool call left running at save time is settled on restore — nothing can
+/// finish it now, and a running block would spin its spinner forever.
+#[test]
+fn restoring_settles_an_unfinished_tool_call() {
+    let running = Entry::tool_running("c1", "bash", "{}");
+    let st = SessionState {
+        transcript: vec![running],
+        ..Default::default()
+    }
+    .restored();
+    let EntryKind::Tool { ok, done, .. } = &st.transcript[0].kind else {
+        panic!("not a tool");
+    };
+    assert!(*done && !*ok, "settled as finished-and-failed");
+}
+
+/// Only conversations with a user message are worth saving.
+#[test]
+fn is_saveable_requires_a_user_message() {
+    assert!(!SessionState::default().is_saveable());
+    let assistant_only = SessionState {
+        messages: vec![Message::assistant("hi")],
+        ..Default::default()
+    };
+    assert!(!assistant_only.is_saveable());
+    assert!(state("x", "/tmp/x").is_saveable());
+}
+
+/// `sync_from` pulls in the agent-owned mirrors and derives a name when the
+/// session hasn't got one yet, following the configured naming policy.
+#[test]
+fn sync_from_refreshes_the_agent_owned_mirrors() {
+    // `Cwd` names after the working directory even when a user message exists.
+    let mut st = SessionState::default();
+    st.sync_from(
+        vec![Message::user("first line")],
+        vec![],
+        None,
+        vec![],
+        "/tmp/p".into(),
+        SessionNaming::Cwd,
+        Some(PersistedAcpSession {
+            provider: "agy".into(),
+            session_id: "sess-1".into(),
+            reported_cost: Default::default(),
+        }),
+    );
+    assert_eq!(st.cwd, "/tmp/p");
+    assert_eq!(st.messages.len(), 1);
+    assert_eq!(st.name, "p", "Cwd names after the working directory");
+    assert_eq!(
+        st.acp_session,
+        Some(PersistedAcpSession {
+            provider: "agy".into(),
+            session_id: "sess-1".into(),
+            reported_cost: Default::default(),
+        })
+    );
+
+    // `Msg` names from the first user turn.
+    let mut st = SessionState::default();
+    st.sync_from(
+        vec![Message::user("first line")],
+        vec![],
+        None,
+        vec![],
+        "/tmp/p".into(),
+        SessionNaming::Msg,
+        None,
+    );
+    assert_eq!(
+        st.name, "first line",
+        "Msg names derived from the first user message"
+    );
+
+    // An existing name is never overwritten (a `/rename` must stick).
+    st.name = "Kept".into();
+    st.sync_from(
+        vec![Message::user("other")],
+        vec![],
+        None,
+        vec![],
+        "/tmp/p".into(),
+        SessionNaming::Msg,
+        None,
+    );
+    assert_eq!(st.name, "Kept");
+
+    // No conversation-derived name → the default is the cwd's basename.
+    st.name = String::new();
+    st.sync_from(
+        vec![],
+        vec![],
+        None,
+        vec![],
+        "/tmp/my-proj".into(),
+        SessionNaming::Msg,
+        None,
+    );
+    assert_eq!(st.name, "my-proj", "default name is the cwd basename");
+
+    // Both policies fall back to `untitled` for a bare root cwd.
+    let mut st = SessionState::default();
+    st.sync_from(
+        vec![Message::user("first line")],
+        vec![],
+        None,
+        vec![],
+        "/".into(),
+        SessionNaming::Cwd,
+        None,
+    );
+    assert_eq!(st.name, "untitled", "Cwd with no basename");
+    let mut st = SessionState::default();
+    st.sync_from(
+        vec![],
+        vec![],
+        None,
+        vec![],
+        "/".into(),
+        SessionNaming::Msg,
+        None,
+    );
+    assert_eq!(st.name, "untitled", "Msg with no message and no basename");
+}
+
+#[test]
+fn acp_session_binding_round_trips_and_is_omitted_when_none() {
+    let without = SessionState::default();
+    let json_without = serde_json::to_string(&Session::new(without)).unwrap();
+    assert!(
+        !json_without.contains("acp_session"),
+        "acp_session must be omitted when None: {json_without}"
+    );
+    let parsed_without = serde_json::from_str::<Session>(&json_without).unwrap();
+    assert_eq!(parsed_without.state.acp_session, None);
+
+    let binding = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "acp-sess-42".to_string(),
+        reported_cost: Default::default(),
+    };
+    let with = SessionState {
+        acp_session: Some(binding.clone()),
+        ..Default::default()
+    };
+    let json_with = serde_json::to_string(&Session::new(with)).unwrap();
+    assert!(
+        json_with.contains("acp_session"),
+        "acp_session must be serialized when Some: {json_with}"
+    );
+    let parsed_with = serde_json::from_str::<Session>(&json_with).unwrap();
+    assert_eq!(parsed_with.state.acp_session, Some(binding));
+}
+
+#[cfg(test)]
+mod roundtrip_audit {
+    use super::*;
+
+    /// The audit: a `SessionState` with every field populated, encoded to the
+    /// session file's JSON and decoded back, must come out identical — except for
+    /// the transcript, which is no longer embedded in the `.json` (it lives in the
+    /// sibling `<id>.jsonl`; see `transcript_rebuilds_from_the_sibling_jsonl`).
+    ///
+    /// This is the load-bearing property of the design ("save is a serialize,
+    /// load is an assignment"), so it gets an explicit test rather than trust.
+    #[test]
+    fn state_to_json_to_state_is_lossless_except_for_the_transcript() {
+        let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
+        let mut assistant = Message::assistant("hello");
+        assistant.reasoning_content = Some("secret thoughts".into());
+
+        let state = SessionState {
+            name: "Chat".into(),
+            named_by_user: true, // round-trips through the file like any other field
+            read_only: true,     // ditto — a revive reads the run's scope back off it
+            id: Some("chat".into()), // NOT persisted: it is the file name
+            model: "go://m".parse().unwrap(),
+            provider_unset: false,
+            base_url: "http://x/v1".into(),
+            cwd: "/tmp/p".into(),
+            messages: vec![Message::user("hi"), assistant],
+            todos: vec![hrdr_tools::TodoItem {
+                content: "task".into(),
+                id: 0,
+                status: "completed".into(),
+                evidence: None,
+                waits_on: None,
+            }],
+            goal: Some(hrdr_tools::Goal {
+                content: "a goal".into(),
+                status: hrdr_tools::GoalStatus::Paused,
+            }),
+            crons: vec![hrdr_tools::CronItem {
+                id: 1,
+                schedule: "*/30 * * * *".into(),
+                content: "check the CI".into(),
+            }],
+            transcript: vec![
+                Entry::at(EntryKind::Header, t),
+                Entry::at(EntryKind::User("hi".into()), t),
+                Entry::at(
+                    EntryKind::Reasoning {
+                        text: "thinking".into(),
+                        took_ms: Some(900),
+                    },
+                    t,
+                ),
+                Entry::at(EntryKind::Assistant("hello".into()), t),
+                Entry::at(
+                    EntryKind::Tool {
+                        id: "c1".into(),
+                        name: "bash".into(),
+                        args: "{}".into(),
+                        result: "out".into(),
+                        ok: true,
+                        done: true, // NOT persisted: view state
+                    },
+                    t,
+                ),
+                Entry::at(EntryKind::System("note".into()), t),
+                Entry::at(EntryKind::Stats("✓ 1 tok".into()), t),
+                Entry::at(EntryKind::Diff("+added".into()), t),
+            ],
+            usage: SessionUsage {
+                tokens_in: 10,
+                tokens_out: 5,
+                cost_usd: 0.25,
+                cost_partial: false,
+                last_prompt_tokens: Some(10),
+                last_completion_tokens: Some(5),
+                context_window: Some(1000),
+                ..Default::default()
+            },
+            turn_in_progress: true,
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 3,
+                kind: "command".into(),
+                label: "ci".into(),
+                command_type: Some("watch".into()),
+                last_log: Some("make: *** [test] Error 1".into()),
+            }],
+            clean_shutdown: true,
+            // The durable pointer of a finished run: what a resume finds its
+            // transcript and snapshot by.
+            subagent_runs: vec![PersistedSubagentRun {
+                spawn_bg_id: 4,
+                label: "review the diff".into(),
+                transcript_dir: PathBuf::from("/tmp/p/sessions/subagents/abc"),
+                transcript_stem: "007-review-the-diff".into(),
+                snapshot: Some(PathBuf::from("/tmp/p/sessions/subagents/007.json")),
+                model: "go://m".parse().unwrap(),
+                base_url: "http://x/v1".into(),
+                cwd: PathBuf::from("/tmp/p"),
+                read_only: true,
+                allowed_tools: Some(vec!["read".into(), "grep".into()]),
+                sandbox: hrdr_tools::SandboxMode::Read,
+                unix_style_paths: false,
+                finished_at: Some(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                ),
+            }],
+            // The id counter's high-water mark: a resume seeds above it.
+            last_id: 41,
+            acp_session: Some(PersistedAcpSession {
+                provider: "agy".into(),
+                session_id: "sess-remote-1".into(),
+                reported_cost: Default::default(),
+            }),
+            // Both are per-load scratch, not conversation state: a save describes
+            // the attachments on the messages, and a load fills these in.
+            attachment_refs: Vec::new(),
+            attachment_losses: Vec::new(),
+        };
+
+        let json = serde_json::to_string(&Session::new(state.clone())).unwrap();
+        let back = serde_json::from_str::<Session>(&json).unwrap().state;
+
+        // Everything the file carries comes back byte-identical.
+        assert_eq!(back.name, state.name);
+        assert_eq!(back.model, state.model);
+        assert_eq!(back.base_url, state.base_url);
+        assert_eq!(back.cwd, state.cwd);
+        assert_eq!(back.usage, state.usage);
+        assert_eq!(back.turn_in_progress, state.turn_in_progress);
+        assert_eq!(back.clean_shutdown, state.clean_shutdown);
+        assert_eq!(back.active_background_tasks, state.active_background_tasks);
+        assert_eq!(
+            back.subagent_runs, state.subagent_runs,
+            "a finished run's pointer round-trips whole: stem, snapshot, scope and end time"
+        );
+        assert_eq!(back.last_id, state.last_id);
+        assert_eq!(back.acp_session, state.acp_session);
+        assert_eq!(back.todos.len(), 1);
+        assert_eq!(back.todos[0].content, "task");
+        assert_eq!(
+            back.goal, state.goal,
+            "the one goal round-trips, status and all"
+        );
+        assert_eq!(back.crons.len(), 1);
+        assert_eq!(back.crons[0].schedule, "*/30 * * * *");
+        assert_eq!(back.crons[0].content, "check the CI");
+        assert_eq!(back.messages.len(), 2);
+        // The transcript is deliberately NOT in the `.json` any more — it is
+        // written to the sibling jsonl and rebuilt on load. A bare `from_str`
+        // (no sibling file) therefore yields an empty one.
+        assert!(
+            back.transcript.is_empty(),
+            "transcript is not embedded in the .json"
+        );
+    }
+
+    /// A file written before a session held one goal carries a `goals` list.
+    /// It is not read: the file still loads, with no goal set.
+    #[test]
+    fn a_file_with_the_old_goals_list_loads_with_no_goal() {
+        let json = r#"{"version":2,"created":0,"updated":0,"name":"old",
+            "goals":[{"content":"ship","id":4,"status":"cancelled"}]}"#;
+        let back = serde_json::from_str::<Session>(json).unwrap().state;
+        assert_eq!(back.name, "old", "the rest of the file is read");
+        assert_eq!(back.goal, None);
+    }
+
+    /// A resume seeds the session's id counter from this, so it must see the
+    /// highest id of every kind the file carries — whichever kind holds it.
+    #[test]
+    fn the_highest_persisted_id_covers_every_kind_the_file_carries() {
+        let todo = |id| hrdr_tools::TodoItem {
+            content: "t".into(),
+            id,
+            status: "pending".into(),
+            evidence: None,
+            waits_on: None,
+        };
+        let base = || SessionState {
+            last_id: 2,
+            todos: vec![todo(3)],
+            crons: vec![hrdr_tools::CronItem {
+                id: 5,
+                schedule: "*/30 * * * *".into(),
+                content: "c".into(),
+            }],
+            subagent_runs: vec![PersistedSubagentRun {
+                spawn_bg_id: 6,
+                ..Default::default()
+            }],
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 7,
+                kind: "command".into(),
+                label: "ci".into(),
+                command_type: None,
+                last_log: None,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(base().highest_persisted_id(), 7, "a running task's id");
+        let mut s = base();
+        s.last_id = 90;
+        assert_eq!(s.highest_persisted_id(), 90, "the saved counter");
+        let mut s = base();
+        s.todos.push(todo(91));
+        assert_eq!(s.highest_persisted_id(), 91, "a todo's id");
+        let mut s = base();
+        s.crons[0].id = 93;
+        assert_eq!(s.highest_persisted_id(), 93, "a cron's id");
+        let mut s = base();
+        s.subagent_runs[0].spawn_bg_id = 94;
+        assert_eq!(s.highest_persisted_id(), 94, "a sub-agent run's id");
+        assert_eq!(
+            SessionState::default().highest_persisted_id(),
+            0,
+            "a file with no ids seeds nothing"
+        );
+    }
+
+    /// The fields that deliberately do not survive a bare JSON round-trip, and
+    /// why: the `id` (it is the file name) and the whole transcript (it lives in
+    /// the sibling jsonl now).
+    #[test]
+    fn the_only_lossy_fields_are_the_intended_ones() {
+        let t = crate::time_from_unix(1_700_000_000, jiff::Timestamp::now());
+        let state = SessionState {
+            id: Some("chat".into()),
+            transcript: vec![Entry::at(
+                EntryKind::Tool {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    args: "{}".into(),
+                    result: String::new(),
+                    ok: true,
+                    done: true,
+                },
+                t,
+            )],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state)).unwrap();
+        let back = serde_json::from_str::<Session>(&json).unwrap().state;
+
+        // `id` is the file's *name*, so it isn't stored inside it. `Session::load_path`
+        // fills it from the path; a bare `from_str` leaves it None.
+        assert_eq!(back.id, None, "id comes from the file name");
+        let top: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            top.get("id").is_none(),
+            "no session id key at the top level: {json}"
+        );
+
+        // The transcript key is absent from the serialized file entirely — it is
+        // written incrementally to `<id>.jsonl`, not re-serialized here on every
+        // save (the O(n²) this design removes).
+        assert!(
+            top.get("transcript").is_none(),
+            "no transcript key in the .json: {json}"
+        );
+        assert!(back.transcript.is_empty(), "and none comes back from it");
+    }
+
+    /// The other half of the audit: the transcript round-trips through the sibling
+    /// `<id>.jsonl`, folded back through the SAME reducer the live path uses, with
+    /// tool args and results intact. This is what a resume actually rebuilds from.
+    #[test]
+    fn transcript_rebuilds_from_the_sibling_jsonl() {
+        use crate::transcript_log::{Record, TranscriptLog};
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            // Save the snapshot (messages + metadata, no transcript).
+            let st = state("Jsonl Rebuild", &cwd);
+            Session::new(st).save("jsonl-rebuild", true).unwrap();
+
+            // Write the sibling transcript as the live path would: a user turn, a
+            // reply, and a tool call with args + result.
+            let path = session_transcript_path(&cwd, "jsonl-rebuild");
+            let mut w = TranscriptLog::append(&path).unwrap();
+            w.write(&Record::Steered {
+                text: "audit the config".into(),
+            });
+            w.write(&Record::Text {
+                chunk: "on it".into(),
+            });
+            w.write(&Record::ToolStart {
+                id: "c1".into(),
+                name: "read".into(),
+                args: r#"{"path":"config.toml"}"#.into(),
+            });
+            w.write(&Record::ToolEnd {
+                id: "c1".into(),
+                name: "read".into(),
+                result: "port = 8080".into(),
+                ok: true,
+            });
+            drop(w);
+
+            // Load rebuilds the transcript from that jsonl.
+            let back = Session::load(&cwd, "jsonl-rebuild", true).unwrap().state;
+            let kinds: Vec<&EntryKind> = back.transcript.iter().map(|e| &e.kind).collect();
+            assert!(
+                matches!(
+                    kinds.as_slice(),
+                    [EntryKind::User(u), EntryKind::Assistant(_), EntryKind::Tool { .. }]
+                        if u == "audit the config"
+                ),
+                "folded from the jsonl in order: {kinds:?}"
+            );
+            let tool = back
+                .transcript
+                .iter()
+                .find_map(|e| match &e.kind {
+                    EntryKind::Tool { args, result, .. } => Some((args.clone(), result.clone())),
+                    _ => None,
+                })
+                .expect("a folded tool entry");
+            assert!(tool.0.contains("config.toml"), "tool args survive");
+            assert!(tool.1.contains("8080"), "tool result survives");
+        });
+    }
+
+    /// A session file must preserve the model's thinking, even though
+    /// `Message`'s own `Serialize` (the OpenAI wire format) drops it.
+    ///
+    /// Regression: the session file reused that wire impl, so `reasoning_content`
+    /// and `anthropic_thinking_blocks` were silently discarded. Losing the latter
+    /// breaks a resumed Anthropic conversation whose last assistant turn has a
+    /// pending `tool_use`: the API requires the signed thinking block on the
+    /// follow-up turn, and it was gone.
+    #[test]
+    fn message_thinking_survives_the_file() {
+        let block = serde_json::json!({
+            "type": "thinking",
+            "thinking": "step by step",
+            "signature": "sig-abc",
+        });
+        let mut assistant = Message::assistant("hello");
+        assistant.reasoning_content = Some("secret thoughts".into());
+        assistant.anthropic_thinking_blocks = vec![block.clone()];
+
+        let state = SessionState {
+            messages: vec![Message::user("hi"), assistant],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state)).unwrap();
+        let back = serde_json::from_str::<Session>(&json).unwrap().state;
+
+        assert_eq!(
+            back.messages[1].reasoning_content.as_deref(),
+            Some("secret thoughts"),
+            "reasoning survives: {json}"
+        );
+        assert_eq!(
+            back.messages[1].anthropic_thinking_blocks,
+            vec![block],
+            "the signed thinking block survives verbatim: {json}"
+        );
+        // Messages with no thinking don't grow empty keys.
+        assert_eq!(back.messages[0].reasoning_content, None);
+        assert!(back.messages[0].anthropic_thinking_blocks.is_empty());
+        assert!(
+            !json.contains("\"anthropic_thinking_blocks\":[]"),
+            "no empty thinking arrays written: {json}"
+        );
+    }
+
+    /// A resumed Codex/Responses conversation must keep its reasoning chain.
+    ///
+    /// The items are `skip_serializing` on the wire form (they are Responses-API
+    /// objects, meaningless to every other endpoint), so the session file has to
+    /// re-insert them exactly as it does the Anthropic thinking blocks. Without
+    /// this the resume silently loses the chain: the model re-derives its whole
+    /// plan, and pays output tokens to do it, on every tool round afterwards.
+    #[test]
+    fn responses_reasoning_items_survive_the_file() {
+        let item = serde_json::json!({
+            "type": "reasoning",
+            "id": "rs_1",
+            "summary": [{"type": "summary_text", "text": "plan"}],
+            "encrypted_content": "ENC_ABC",
+        });
+        let mut assistant = Message::assistant("hello");
+        assistant.responses_reasoning_items = vec![item.clone()];
+
+        let state = SessionState {
+            messages: vec![Message::user("hi"), assistant],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state)).unwrap();
+        let back = serde_json::from_str::<Session>(&json).unwrap().state;
+
+        assert_eq!(
+            back.messages[1].responses_reasoning_items,
+            vec![item],
+            "the encrypted reasoning item survives verbatim: {json}"
+        );
+        // Messages with no items don't grow empty keys.
+        assert!(back.messages[0].responses_reasoning_items.is_empty());
+        assert!(
+            !json.contains("\"responses_reasoning_items\":[]"),
+            "no empty reasoning-item arrays written: {json}"
+        );
+    }
+
+    /// The same, through an actual file: save, load, and the encrypted reasoning
+    /// item is still there to replay in the next Responses request.
+    #[test]
+    fn responses_reasoning_items_survive_a_real_save_and_load() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let item = serde_json::json!({
+                "type": "reasoning", "id": "rs_1", "encrypted_content": "ENC_ABC",
+            });
+            let mut assistant = Message::assistant("hi");
+            assistant.responses_reasoning_items = vec![item.clone()];
+
+            let mut st = state("Reasoning", &cwd);
+            st.messages.push(assistant);
+            Session::new(st).save("reasoning", true).unwrap();
+
+            let back = Session::load(&cwd, "reasoning", true).unwrap().state;
+            assert_eq!(
+                back.messages.last().unwrap().responses_reasoning_items,
+                vec![item]
+            );
+        });
+    }
+
+    /// The same, through an actual file: save, load, and the signed thinking
+    /// block is still there for the follow-up Anthropic turn.
+    #[test]
+    fn thinking_survives_a_real_save_and_load() {
+        with_test_env(|_tmp| {
+            let cwd = std::env::current_dir()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let block = serde_json::json!({"type": "thinking", "signature": "sig-1"});
+            let mut assistant = Message::assistant("hi");
+            assistant.anthropic_thinking_blocks = vec![block.clone()];
+
+            let mut st = state("Thinking", &cwd);
+            st.messages.push(assistant);
+            Session::new(st).save("thinking", true).unwrap();
+
+            let back = Session::load(&cwd, "thinking", true).unwrap().state;
+            assert_eq!(
+                back.messages.last().unwrap().anthropic_thinking_blocks,
+                vec![block]
+            );
+        });
+    }
+
+    /// The wire invariant is untouched: `Message`'s own `Serialize` — what
+    /// `ChatRequest` puts on the OpenAI wire — still drops every one of the
+    /// reasoning fields. Only the session file's encoding adds them back.
+    #[test]
+    fn the_openai_wire_form_still_drops_thinking() {
+        let mut assistant = Message::assistant("hello");
+        assistant.reasoning_content = Some("secret thoughts".into());
+        assistant.anthropic_thinking_blocks = vec![serde_json::json!({"type": "thinking"})];
+        assistant.responses_reasoning_items =
+            vec![serde_json::json!({"type": "reasoning", "encrypted_content": "ENC_ABC"})];
+
+        let wire = serde_json::to_string(&assistant).unwrap();
+        assert!(!wire.contains("secret thoughts"), "{wire}");
+        assert!(!wire.contains("anthropic_thinking_blocks"), "{wire}");
+        assert!(!wire.contains("reasoning_content"), "{wire}");
+        assert!(!wire.contains("responses_reasoning_items"), "{wire}");
+        assert!(!wire.contains("ENC_ABC"), "{wire}");
+    }
+
+    /// Origin markers survive a session-file round-trip, so real user turns stay
+    /// distinguishable from injected context after a resume. The wire form
+    /// (OpenAI request) must never carry the origin field.
+    #[test]
+    fn synthetic_origin_survives_session_file_and_is_absent_from_wire() {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        let nudge = Message {
+            origin: crate::MessageOrigin::Nudge,
+            ..Message::user("nudge")
+        };
+        let tool = Message {
+            origin: crate::MessageOrigin::Tool,
+            ..Message::user("bg result")
+        };
+        // A resumed session must still know its summary is a summary, or the
+        // next compaction summarizes it again and the tail loses a real turn.
+        let summary = Message {
+            origin: crate::MessageOrigin::Summary(crate::CompactionReason::ContextOverflow),
+            ..Message::user("summary of earlier conversation")
+        };
+
+        let st = SessionState {
+            cwd: cwd.clone(),
+            messages: vec![
+                Message::user("real"),
+                nudge.clone(),
+                tool.clone(),
+                summary.clone(),
+            ],
+            ..Default::default()
+        };
+
+        // — Wire form (Message's own Serialize) drops origin —
+        for m in [&nudge, &tool, &summary] {
+            let wire = serde_json::to_string(m).unwrap();
+            assert!(
+                !wire.contains("origin"),
+                "origin must not appear on the wire: {wire}"
+            );
+        }
+
+        // — Session file round-trip preserves origin —
+        let json = serde_json::to_string(&Session::new(st)).unwrap();
+        let back = serde_json::from_str::<Session>(&json).unwrap().state;
+
+        assert_eq!(back.messages.len(), 4);
+        assert_eq!(
+            back.messages[0].origin,
+            crate::MessageOrigin::User,
+            "default-origin messages retain User"
+        );
+        assert_eq!(
+            back.messages[1].origin,
+            crate::MessageOrigin::Nudge,
+            "Nudge origin survives session file"
+        );
+        assert_eq!(
+            back.messages[2].origin,
+            crate::MessageOrigin::Tool,
+            "Tool origin survives session file"
+        );
+        assert_eq!(
+            back.messages[3].origin,
+            crate::MessageOrigin::Summary(crate::CompactionReason::ContextOverflow),
+            "the Summary tag AND the reason it carries survive a session file"
+        );
+
+        // — Old session files (no origin field) default to User on read —
+        let old = r#"{"version":2,"created":0,"updated":0,"cwd":"/tmp","messages":[{"role":"user","content":"legacy"}]}"#;
+        let parsed: Session = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            parsed.state.messages[0].origin,
+            crate::MessageOrigin::User,
+            "a message without an origin field defaults to User"
+        );
+    }
+}
+
+/// The on-disk migration: an old session file is DATA, and opens without a word.
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    /// A v1 file carrying BOTH halves is folded into one identity on read.
+    #[test]
+    fn a_legacy_session_with_both_halves_migrates_silently() {
+        let v1 = serde_json::json!({
+            "version": 1,
+            "created": 1_700_000_000u64,
+            "updated": 1_700_000_000u64,
+            "name": "old chat",
+            "model": "deepseek/deepseek-chat",
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "cwd": "/tmp/p",
+        });
+        let back: Session = serde_json::from_value(v1).expect("an old session still loads");
+        assert_eq!(
+            back.state.model,
+            "openrouter://deepseek/deepseek-chat".parse().unwrap(),
+            "the two halves are paired up at the read"
+        );
+        assert!(
+            !back.state.provider_unset,
+            "the file named a provider, so nothing needs supplying"
+        );
+        assert_eq!(back.state.name, "old chat", "and the rest is untouched");
+
+        // What is written back is the new, coupled form — one key, one string.
+        let json = serde_json::to_value(Session::new(back.state)).unwrap();
+        assert_eq!(json["model"], "openrouter://deepseek/deepseek-chat");
+        assert!(
+            json.get("provider").is_none(),
+            "the split key is gone: {json}"
+        );
+        assert_eq!(json["version"], 2);
+    }
+
+    /// A v1 file with a model but NO provider means "this model, on the provider
+    /// currently in effect" — which the file cannot know, so it is flagged and the
+    /// resume supplies it. It is never silently rehomed onto `local`.
+    #[test]
+    fn a_legacy_model_only_session_defers_to_the_provider_in_effect() {
+        let v1 = serde_json::json!({
+            "version": 1,
+            "created": 0u64,
+            "updated": 0u64,
+            "model": "kimi-k2",
+        });
+        let back: Session = serde_json::from_value(v1).expect("loads");
+        assert!(
+            back.state.provider_unset,
+            "the provider half is a placeholder, to be supplied by the resume"
+        );
+        assert_eq!(
+            back.state.model.model(),
+            "kimi-k2",
+            "the model is the file's"
+        );
+
+        // What the resume then does with it (the TUI's `adopt_state`): the model,
+        // on the identity in force.
+        let in_force: ModelRef = "zen://grok-code".parse().unwrap();
+        assert_eq!(
+            ModelSpec::ModelOnly(back.state.model.model().to_string())
+                .apply(&in_force)
+                .unwrap(),
+            "zen://kimi-k2".parse().unwrap()
+        );
+    }
+
+    /// A session file written before sub-agent runs were persisted has no such
+    /// key; it loads with none rather than failing, which is what keeps an old
+    /// conversation openable.
+    #[test]
+    fn a_session_from_before_subagent_runs_existed_loads_with_none() {
+        let old = serde_json::json!({
+            "version": 2,
+            "created": 1_700_000_000u64,
+            "updated": 1_700_000_000u64,
+            "name": "old chat",
+            "model": "zen://kimi-k2",
+            "cwd": "/tmp/p",
+            "messages": [{"role": "user", "content": "hi"}],
+        });
+        let back: Session = serde_json::from_value(old).expect("an old session still loads");
+        assert!(
+            back.state.subagent_runs.is_empty(),
+            "no runs were recorded, so none are invented"
+        );
+    }
+
+    /// A v2 file is just read: one key, one string, no migration at all.
+    #[test]
+    fn a_v2_session_round_trips_as_one_key() {
+        let st = SessionState {
+            model: "zen://kimi-k2".parse().unwrap(),
+            messages: vec![Message::user("hi")],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(st)).unwrap();
+        assert!(json.contains("\"model\":\"zen://kimi-k2\""), "{json}");
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.state.model, "zen://kimi-k2".parse().unwrap());
+        assert!(!back.state.provider_unset);
+        assert_eq!(back.version, SESSION_VERSION);
+    }
+
+    /// A present but malformed `model` field (e.g. `"://"` with an empty
+    /// provider) is a load error — the file must be fixable by hand.
+    /// Absent or empty model fields still get the legacy fallback.
+    #[test]
+    fn malformed_present_model_identity_is_a_load_error() {
+        let json = r#"{"version":2,"created":0,"updated":0,"model":"://","name":"bad"}"#;
+        let err = serde_json::from_str::<Session>(json).unwrap_err();
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("expected") || msg.contains("Empty") || msg.contains("provider"),
+            "error message about malformed model: {msg}"
+        );
+    }
+
+    /// An absent model field in a v2 file still gets the default identity,
+    /// not an error — preserving the legacy fallback.
+    #[test]
+    fn absent_model_field_gets_default_identity() {
+        let json = r#"{"version":2,"created":0,"updated":0,"name":"no-model"}"#;
+        let back: Session = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            back.state.model.to_string(),
+            crate::DEFAULT_MODEL_REF,
+            "missing model gets the default"
+        );
+        assert!(
+            back.state.provider_unset,
+            "a file with no model is flagged as provider_unset"
+        );
+    }
+
+    fn assistant_with_tool_call(id: &str, name: &str) -> Message {
+        let mut msg = Message::assistant("");
+        msg.content = None;
+        msg.tool_calls = Some(vec![hrdr_llm::ToolCall {
+            id: id.to_string(),
+            kind: "function".to_string(),
+            function: hrdr_llm::FunctionCall {
+                name: name.to_string(),
+                arguments: "{}".to_string(),
+                parsed_arguments: None,
+            },
+        }]);
+        msg
+    }
+
+    #[test]
+    fn restored_with_turn_in_progress_repairs_dangling_tool_call_with_restart_reason() {
+        let state = SessionState {
+            messages: vec![
+                Message::user("run the build"),
+                assistant_with_tool_call("call-1", "shell"),
+            ],
+            transcript: vec![
+                Entry::user("run the build"),
+                Entry::tool_running("call-1", "shell", r#"{"command":"cargo build"}"#),
+            ],
+            turn_in_progress: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress, "flag cleared after restore");
+
+        // Model sees RESTART_TOOL_RESULT on the repaired tool result (not bare `[interrupted]`).
+        let tool_msg = restored
+            .messages
+            .iter()
+            .find(|m| m.role == crate::MessageRole::Tool)
+            .expect("dangling tool call repaired");
+        assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call-1"));
+        assert_eq!(tool_msg.content.as_deref(), Some(RESTART_TOOL_RESULT));
+
+        // Transcript tool entry is settled with RESTART_TOOL_RESULT.
+        let tool_entry = restored
+            .transcript
+            .iter()
+            .find(|e| matches!(e.kind, crate::EntryKind::Tool { .. }))
+            .expect("tool entry present");
+        match &tool_entry.kind {
+            crate::EntryKind::Tool {
+                result, ok, done, ..
+            } => {
+                assert!(*done);
+                assert!(!*ok);
+                assert_eq!(result, RESTART_TOOL_RESULT);
+            }
+            other => panic!("expected Tool entry, got {other:?}"),
+        }
+
+        // No redundant extra notice since the tool call itself carries the restart cause.
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+            "repaired tool call already surfaces the restart cause"
+        );
+    }
+
+    #[test]
+    fn restored_without_turn_in_progress_does_not_claim_harness_restart() {
+        let state = SessionState {
+            messages: vec![
+                Message::user("run the build"),
+                assistant_with_tool_call("call-1", "shell"),
+            ],
+            transcript: vec![
+                Entry::user("run the build"),
+                Entry::tool_running("call-1", "shell", r#"{"command":"cargo build"}"#),
+            ],
+            turn_in_progress: false,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress);
+
+        // No restart tool result injected into messages when turn_in_progress was false.
+        assert!(
+            !restored
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some(RESTART_TOOL_RESULT)),
+            "must not claim harness restart when turn_in_progress was false"
+        );
+
+        // Transcript tool entry settles without claiming a harness restart.
+        let tool_entry = restored
+            .transcript
+            .iter()
+            .find(|e| matches!(e.kind, crate::EntryKind::Tool { .. }))
+            .expect("tool entry present");
+        match &tool_entry.kind {
+            crate::EntryKind::Tool {
+                result, ok, done, ..
+            } => {
+                assert!(*done);
+                assert!(!*ok);
+                assert!(result.is_empty());
+            }
+            other => panic!("expected Tool entry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn restored_with_active_background_tasks_surfaces_summary_notice() {
+        let state = SessionState {
+            messages: vec![Message::user("watch ci and review")],
+            transcript: vec![Entry::user("watch ci and review")],
+            active_background_tasks: vec![
+                PersistedBackgroundTask {
+                    id: 1,
+                    kind: "watch".to_string(),
+                    label: "ci run".to_string(),
+                    command_type: None,
+                    last_log: None,
+                },
+                PersistedBackgroundTask {
+                    id: 2,
+                    kind: "task".to_string(),
+                    label: "code review".to_string(),
+                    command_type: None,
+                    last_log: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(
+            restored.active_background_tasks.is_empty(),
+            "dead background tasks cleared after restore"
+        );
+
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "one concise summary notice");
+        assert!(notices[0].contains("#1 (watch): ci run"), "{}", notices[0]);
+        assert!(
+            notices[0].contains("#2 (task): code review"),
+            "{}",
+            notices[0]
+        );
+        assert!(
+            notices[0].contains("Re-run a task whose result you still need, or drop it."),
+            "{}",
+            notices[0]
+        );
+        assert!(
+            !notices[0].contains("waits_on"),
+            "no TODO waited on these, so there is no wait to clear: {}",
+            notices[0]
+        );
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.role, crate::MessageRole::User);
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.contains("#1 (watch): ci run"), "{body}");
+        assert!(body.contains("#2 (task): code review"), "{body}");
+    }
+
+    #[test]
+    fn restored_after_clean_shutdown_emits_no_notice_and_keeps_no_dead_tasks() {
+        let state = SessionState {
+            messages: vec![Message::user("watch ci")],
+            transcript: vec![Entry::user("watch ci")],
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 5,
+                kind: "command".to_string(),
+                label: "ci build".to_string(),
+                command_type: Some("watch".to_string()),
+                last_log: Some("make: *** [all] Error 1".to_string()),
+            }],
+            clean_shutdown: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(
+            restored.active_background_tasks.is_empty(),
+            "a clean shutdown drops its (deliberately stopped) tasks"
+        );
+        assert!(
+            !restored.clean_shutdown,
+            "the marker is consumed at load; the session is live again"
+        );
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+            "nothing died, so there is nothing to report: {:?}",
+            restored.transcript
+        );
+        assert!(
+            restored
+                .messages
+                .iter()
+                .all(|m| m.origin != crate::MessageOrigin::Nudge),
+            "the model is not told about a restart that did not happen"
+        );
+        assert_eq!(restored.messages.len(), 1);
+    }
+
+    /// The mid-turn "previous turn was interrupted" branch is gated by the same
+    /// marker: a clean shutdown with the turn flag still set must not tell the
+    /// model anything was interrupted.
+    #[test]
+    fn restored_after_clean_shutdown_skips_the_mid_turn_notice() {
+        let state = SessionState {
+            messages: vec![Message::user("run the build")],
+            transcript: vec![Entry::user("run the build")],
+            turn_in_progress: true,
+            clean_shutdown: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
+            "a deliberate exit did not interrupt a turn: {:?}",
+            restored.transcript
+        );
+        assert!(
+            restored
+                .messages
+                .iter()
+                .all(|m| m.origin != crate::MessageOrigin::Nudge),
+            "the model is not nudged about a restart that did not happen"
+        );
+    }
+
+    #[test]
+    fn restored_after_crash_names_command_type_log_tail_and_waiting_todo() {
+        let state = SessionState {
+            messages: vec![Message::user("watch ci and wire the marker")],
+            transcript: vec![Entry::user("watch ci and wire the marker")],
+            todos: vec![TodoItem {
+                content: "wire the marker".to_string(),
+                id: 3,
+                status: "pending".to_string(),
+                evidence: None,
+                waits_on: Some(11),
+            }],
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 11,
+                kind: "command".to_string(),
+                label: "ci build".to_string(),
+                command_type: Some("watch".to_string()),
+                last_log: Some("make: *** [all] Error 1".to_string()),
+            }],
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        let notice = notices[0];
+        assert!(
+            notice.contains("#11 (command, watch): ci build"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("last log: make: *** [all] Error 1"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("TODO #3 \"wire the marker\" waited on task #11"),
+            "{notice}"
+        );
+        assert!(
+            notice.contains("Re-run"),
+            "says what the agent can do: {notice}"
+        );
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.starts_with("[Notice: "), "{body}");
+        assert!(body.contains("waited on task #11"), "{body}");
+    }
+
+    #[test]
+    fn persisted_background_task_records_command_type_and_log_tail() {
+        let command = hrdr_tools::BackgroundTask {
+            id: 4,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Verify,
+            label: "fmt".to_string(),
+            log: "first line\n\n  last line  \n".to_string(),
+            ..Default::default()
+        };
+        let snapped = PersistedBackgroundTask::from_task(&command);
+        assert_eq!(snapped.kind, "command");
+        assert_eq!(snapped.command_type.as_deref(), Some("verify"));
+        assert_eq!(
+            snapped.last_log.as_deref(),
+            Some("last line"),
+            "the last non-empty line, trimmed"
+        );
+
+        let long = hrdr_tools::BackgroundTask {
+            id: 5,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "noisy".to_string(),
+            log: "x".repeat(LAST_LOG_MAX_CHARS + 10),
+            ..Default::default()
+        };
+        let snapped_long = PersistedBackgroundTask::from_task(&long);
+        assert_eq!(
+            snapped_long.last_log.expect("a line").chars().count(),
+            LAST_LOG_MAX_CHARS + 1,
+            "capped, with the ellipsis the truncator adds"
+        );
+
+        let sub = hrdr_tools::BackgroundTask {
+            id: 6,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: "review".to_string(),
+            ..Default::default()
+        };
+        let snapped_sub = PersistedBackgroundTask::from_task(&sub);
+        assert_eq!(snapped_sub.command_type, None);
+        assert_eq!(snapped_sub.last_log, None);
+
+        let detached = hrdr_tools::BackgroundTask {
+            id: 7,
+            kind: hrdr_tools::BackgroundKind::Tool,
+            label: "shell: cargo test".to_string(),
+            ..Default::default()
+        };
+        let snapped_tool = PersistedBackgroundTask::from_task(&detached);
+        assert_eq!(snapped_tool.kind, "tool");
+        assert_eq!(snapped_tool.command_type, None);
+    }
+
+    #[test]
+    fn restored_with_turn_in_progress_mid_stream_surfaces_restart_notice() {
+        let state = SessionState {
+            messages: vec![Message::user("explain this")],
+            transcript: vec![Entry::user("explain this")],
+            turn_in_progress: true,
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress);
+
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "one mid-stream restart notice");
+        assert!(notices[0].contains("restarted"), "{}", notices[0]);
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.role, crate::MessageRole::User);
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.contains("restarted"), "{body}");
+    }
+
+    #[test]
+    fn restored_idle_session_adds_no_notices_or_messages() {
+        let state = SessionState {
+            messages: vec![Message::user("hi"), Message::assistant("hello")],
+            transcript: vec![Entry::user("hi"), Entry::assistant("hello")],
+            turn_in_progress: false,
+            active_background_tasks: Vec::new(),
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert_eq!(restored.messages.len(), 2);
+        assert_eq!(restored.transcript.len(), 2);
+        assert!(
+            !restored
+                .transcript
+                .iter()
+                .any(|e| matches!(e.kind, crate::EntryKind::Notice(_)))
+        );
+    }
+
+    #[test]
+    fn legacy_session_json_without_restart_fields_deserializes_with_defaults() {
+        let legacy =
+            r#"{"version":2,"created":0,"updated":0,"model":"zen://kimi-k2","name":"old"}"#;
+        let back: Session = serde_json::from_str(legacy).unwrap();
+        assert!(!back.state.turn_in_progress);
+        assert!(!back.state.clean_shutdown);
+        assert!(back.state.active_background_tasks.is_empty());
+
+        // Idle state omits both fields on serialization.
+        let idle_json = serde_json::to_string(&Session::new(SessionState {
+            model: "zen://kimi-k2".parse().unwrap(),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(!idle_json.contains("turn_in_progress"), "{idle_json}");
+        assert!(!idle_json.contains("clean_shutdown"), "{idle_json}");
+        assert!(
+            !idle_json.contains("active_background_tasks"),
+            "{idle_json}"
+        );
+
+        // Busy state round-trips both fields.
+        let busy_state = SessionState {
+            model: "zen://kimi-k2".parse().unwrap(),
+            turn_in_progress: true,
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 7,
+                kind: "watch".to_string(),
+                label: "deploy".to_string(),
+                command_type: None,
+                last_log: None,
+            }],
+            ..Default::default()
+        };
+        let busy_json = serde_json::to_string(&Session::new(busy_state.clone())).unwrap();
+        let busy_back: Session = serde_json::from_str(&busy_json).unwrap();
+        assert!(busy_back.state.turn_in_progress);
+        assert_eq!(
+            busy_back.state.active_background_tasks,
+            busy_state.active_background_tasks
+        );
+
+        // A file written before the marker existed reads as a crash, so its
+        // dead background work is still reported.
+        let legacy_busy = r#"{"version":2,"created":0,"updated":0,"model":"zen://kimi-k2","messages":[{"role":"user","content":"watch ci"}],"active_background_tasks":[{"id":2,"kind":"command","label":"ci build"}]}"#;
+        let legacy_back: Session = serde_json::from_str(legacy_busy).unwrap();
+        assert!(!legacy_back.state.clean_shutdown);
+        let restored = legacy_back.state.restored();
+        assert!(
+            restored.transcript.iter().any(|e| matches!(
+                &e.kind,
+                crate::EntryKind::Notice(text) if text.contains("#2 (command): ci build")
+            )),
+            "{:?}",
+            restored.transcript
+        );
+    }
+
+    #[test]
+    fn restored_with_turn_in_progress_mid_stream_and_dead_tasks_mentions_both() {
+        let state = SessionState {
+            messages: vec![Message::user("check deploy")],
+            transcript: vec![Entry::user("check deploy")],
+            turn_in_progress: true,
+            active_background_tasks: vec![PersistedBackgroundTask {
+                id: 4,
+                kind: "watch".to_string(),
+                label: "deploy pipeline".to_string(),
+                command_type: None,
+                last_log: None,
+            }],
+            ..Default::default()
+        };
+
+        let restored = state.restored();
+        assert!(!restored.turn_in_progress);
+        assert!(restored.active_background_tasks.is_empty());
+
+        let notices: Vec<&str> = restored
+            .transcript
+            .iter()
+            .filter_map(|e| match &e.kind {
+                crate::EntryKind::Notice(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1, "one combined summary notice");
+        assert!(
+            notices[0].contains("previous turn was interrupted"),
+            "{}",
+            notices[0]
+        );
+        assert!(
+            notices[0].contains("#4 (watch): deploy pipeline"),
+            "{}",
+            notices[0]
+        );
+
+        let last_msg = restored.messages.last().expect("model notice appended");
+        assert_eq!(last_msg.role, crate::MessageRole::User);
+        assert_eq!(last_msg.origin, crate::MessageOrigin::Nudge);
+        let body = last_msg.content.as_deref().unwrap_or_default();
+        assert!(body.contains("previous turn was interrupted"), "{body}");
+        assert!(body.contains("#4 (watch): deploy pipeline"), "{body}");
+    }
+
+    // ── deterministic property / fuzz-style stress tests ──────────────────────
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+
+        fn next_byte(&mut self) -> u8 {
+            (self.next_u64() >> 56) as u8
+        }
+    }
+
+    fn mutate_session_json(seed: &str, rng: &mut Rng) -> String {
+        const PATCHES: &[&str] = &[
+            "null",
+            "true",
+            "false",
+            "0",
+            "-1",
+            "18446744073709551615",
+            "\"\"",
+            "\"://\"",
+            "\"zen://\"",
+            "\"opencode/x\"",
+            "\"openrouter://deepseek/deepseek-chat\"",
+            "[]",
+            "{}",
+            "\"🦀\\u0000\"",
+            ",",
+            ":",
+            "\"",
+        ];
+        let mut chars: Vec<char> = seed.chars().collect();
+        let ops = 1 + rng.gen_range(5);
+        for _ in 0..ops {
+            match rng.gen_range(4) {
+                0 if !chars.is_empty() => {
+                    let idx = rng.gen_range(chars.len());
+                    chars.remove(idx);
+                }
+                1 => {
+                    let pos = rng.gen_range(chars.len() + 1);
+                    let p = PATCHES[rng.gen_range(PATCHES.len())];
+                    chars.splice(pos..pos, p.chars());
+                }
+                2 if !chars.is_empty() => {
+                    let cut = rng.gen_range(chars.len() + 1);
+                    chars.truncate(cut);
+                }
+                _ if !chars.is_empty() => {
+                    let idx = rng.gen_range(chars.len());
+                    chars[idx] =
+                        ['{', '}', '[', ']', '"', ':', ',', '0', '9', '\n'][rng.gen_range(10)];
+                }
+                _ => {}
+            }
+        }
+        chars.into_iter().collect()
+    }
+
+    #[test]
+    fn prop_session_json_and_replay_fuzz() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rng = Rng(0x5E55_1040_0000_000D);
+
+        let valid_v2 = Session {
+            version: SESSION_VERSION,
+            created: 1_700_000_000,
+            updated: 1_700_000_100,
+            state: SessionState {
+                name: "demo".into(),
+                named_by_user: true,
+                model: "openrouter://deepseek/deepseek-chat".parse().unwrap(),
+                cwd: "/tmp/proj".into(),
+                messages: vec![Message::user("hi"), Message::assistant("hello")],
+                turn_in_progress: true,
+                active_background_tasks: vec![PersistedBackgroundTask {
+                    id: 1,
+                    kind: "task".into(),
+                    label: "sub".into(),
+                    command_type: None,
+                    last_log: None,
+                }],
+                ..Default::default()
+            },
+        };
+        let v2_json = serde_json::to_string(&valid_v2).unwrap();
+        let v1_json = r#"{"version":1,"created":100,"updated":200,"name":"legacy","model":"kimi-k2","provider":"opencode","messages":[{"role":"user","content":"hi"}]}"#;
+        let v1_no_provider = r#"{"version":1,"created":100,"model":"kimi-k2","messages":[]}"#;
+        let seeds = [v2_json.as_str(), v1_json, v1_no_provider, "{}"];
+
+        // Valid seeds deserialize and restore cleanly.
+        let parsed_v2: Session = serde_json::from_str(&v2_json).unwrap();
+        assert_eq!(
+            parsed_v2.state.model.to_string(),
+            "openrouter://deepseek/deepseek-chat"
+        );
+        let parsed_v1: Session = serde_json::from_str(v1_json).unwrap();
+        assert_eq!(parsed_v1.state.model.to_string(), "zen://kimi-k2");
+        assert!(!parsed_v1.state.provider_unset);
+        let parsed_v1_unset: Session = serde_json::from_str(v1_no_provider).unwrap();
+        assert!(parsed_v1_unset.state.provider_unset);
+
+        // 250 mutated Session / SessionState JSON payloads never panic.
+        for _ in 0..250 {
+            let base = seeds[rng.gen_range(seeds.len())];
+            let payload = mutate_session_json(base, &mut rng);
+            if let Ok(session) = serde_json::from_str::<Session>(&payload) {
+                let _ = session.state.restored();
+            }
+            if let Ok(state) = serde_json::from_str::<SessionState>(&payload) {
+                let _ = state.restored();
+            }
+        }
+
+        // `Session::load_path` on corrupted `.json`, `.json.zst`, and valid `.json`
+        // paired with mutated sibling `.jsonl` and `.rounds` files never panics.
+        let json_path = dir.path().join("fuzz-session.json");
+        let jsonl_path = dir.path().join("fuzz-session.jsonl");
+        let rounds_path = dir.path().join("fuzz-session.rounds");
+        let zst_path = dir.path().join("fuzz-session.json.zst");
+
+        for case in 0..40 {
+            match case % 3 {
+                0 => {
+                    let bad_json = mutate_session_json(&v2_json, &mut rng);
+                    std::fs::write(&json_path, bad_json.as_bytes()).unwrap();
+                    let _ = Session::load_path(&json_path, true);
+                }
+                1 => {
+                    std::fs::write(&json_path, v2_json.as_bytes()).unwrap();
+                    let mut raw_jsonl = Vec::new();
+                    let len = rng.gen_range(200);
+                    for _ in 0..len {
+                        raw_jsonl.push(rng.next_byte());
+                    }
+                    std::fs::write(&jsonl_path, &raw_jsonl).unwrap();
+                    let bad_rounds = mutate_session_json(
+                        r#"{"base":2,"anchor":"abc"}
+{"messages":[{"role":"user","content":"extra"}]}"#,
+                        &mut rng,
+                    );
+                    std::fs::write(&rounds_path, bad_rounds.as_bytes()).unwrap();
+                    let loaded = Session::load_path(&json_path, true)
+                        .expect("valid session json with corrupt sidecars must still load");
+                    let _ = loaded.state.restored();
+                }
+                _ => {
+                    let len = rng.gen_range(200);
+                    let raw: Vec<u8> = (0..len).map(|_| rng.next_byte()).collect();
+                    std::fs::write(&zst_path, &raw).unwrap();
+                    let _ = Session::load_path(&zst_path, true);
+                }
+            }
+        }
+    }
+}

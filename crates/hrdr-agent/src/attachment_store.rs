@@ -182,7 +182,7 @@ pub fn blob_dir_in(session_dir: &Path) -> PathBuf {
 ///
 /// **The two sides deliberately differ on failure, and neither is a bug:**
 ///
-/// * The collector (`session::collect_blob_garbage`) **skips entirely**.
+/// * The collector (`session::retention::collect_blob_garbage`) **skips entirely**.
 ///   Its mark set is only trustworthy while nothing else writes here, and
 ///   nothing is lost by waiting — the retention worker runs hourly, so the
 ///   garbage goes on the next pass.

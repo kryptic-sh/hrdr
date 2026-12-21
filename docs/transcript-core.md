@@ -72,10 +72,11 @@ stays with each renderer. "Hub-only" is network-stack state.
   see that order today; the hub forwarding gets the raw order. The delegation
   rule in `apply_replayed` (`pane.rs`): a `task` call's streamed output is not
   shown in the parent and its result reads `↳ delegated to <label>`.
-- **Storage:** `session.rs` (snapshot schema, `persisted_messages`, locks,
-  `load_path_tail_first`, `fork`, `list_sessions`, retention and the sub-agent
-  sweep) and `attachment_store.rs`. The schema types hold `hrdr-llm` messages,
-  so they cannot join a browser build; the browser never needs them.
+- **Storage:** `session/` (`state.rs` snapshot schema and `persisted_messages`,
+  `lock.rs` locks, `mod.rs` `load_path_tail_first`, `fork`, `list_sessions`,
+  `retention.rs` retention and the sub-agent sweep) and `attachment_store.rs`.
+  The schema types hold `hrdr-llm` messages, so they cannot join a browser
+  build; the browser never needs them.
 - **Bespoke (TUI view window):** `Pane::prune_transcript`, `prepend_transcript`,
   `replace_transcript`.
 
@@ -300,7 +301,7 @@ Owner, 2026-12-21:
   locations are stored relative to the session directory**:
   `PersistedSubagentRun`'s `transcript_dir` and `cwd` stop being absolute paths
   on the writing machine. A format change with no migration before 1.0. Accepted
-  cost: a root parameter through `session.rs`, so files stay byte-compatible
+  cost: a root parameter through `session/`, so files stay byte-compatible
   between the TUI and the hub.
 - **Every transcript record persists a per-agent sequence and a unix-millisecond
   time** ([stable identity and time](#stable-identity-and-time)). This reverses

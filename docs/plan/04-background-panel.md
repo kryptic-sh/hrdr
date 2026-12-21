@@ -67,21 +67,22 @@ available on demand.
   finished `BackgroundKind::Command` is the exception — it is kept for the
   configured `retention_command_purge_after` window instead, see
   [Slice 2](#slice-2--finished-commands-shipped).)_ A resume from
-  `PersistedBackgroundTask` (`crates/hrdr-agent/src/session.rs`, keeping only
-  `id`, `kind`, `label`) renders a "stopped and will not report back" notice in
-  `restored()` without re-adding rows. Before slice 1 `App::spinner_live` did
-  not read the registry, and the run loop selects on input, messages and the
-  ticker (`wait_for_event_until` in `crates/hrdr-tui/src/tui.rs`), so a
-  completion was neither shown nor auto-delivered until the next wake. Every
-  wake then runs `App::maybe_deliver_background` (`crates/hrdr-tui/src/app.rs`),
-  which launches an empty turn whenever any entry is
-  `done && !delivered && !cancelled`, with no kind filter; a finished command is
-  therefore delivered as soon as the loop wakes (since slice 2 it is retained
-  for the window rather than pruned by that delivery). `spinner_live` now also
-  reads the registry (slice 1): it stays live while a command runs and while any
-  entry is `done && !delivered && !cancelled`. That is what provides the wake:
-  the ticker keeps firing while one runs, and the first loop pass after it
-  finishes reaches `maybe_deliver_background`.
+  `PersistedBackgroundTask` (`crates/hrdr-agent/src/session/state.rs`, keeping
+  only `id`, `kind`, `label`) renders a "stopped and will not report back"
+  notice in `restored()` without re-adding rows. Before slice 1
+  `App::spinner_live` did not read the registry, and the run loop selects on
+  input, messages and the ticker (`wait_for_event_until` in
+  `crates/hrdr-tui/src/tui.rs`), so a completion was neither shown nor
+  auto-delivered until the next wake. Every wake then runs
+  `App::maybe_deliver_background` (`crates/hrdr-tui/src/app.rs`), which launches
+  an empty turn whenever any entry is `done && !delivered && !cancelled`, with
+  no kind filter; a finished command is therefore delivered as soon as the loop
+  wakes (since slice 2 it is retained for the window rather than pruned by that
+  delivery). `spinner_live` now also reads the registry (slice 1): it stays live
+  while a command runs and while any entry is
+  `done && !delivered && !cancelled`. That is what provides the wake: the ticker
+  keeps firing while one runs, and the first loop pass after it finishes reaches
+  `maybe_deliver_background`.
 
 `hrdr_app::subagents::panel_items` is the intended merge of blocking agents and
 background rows but has **test-only callers** and no kind filter (it includes

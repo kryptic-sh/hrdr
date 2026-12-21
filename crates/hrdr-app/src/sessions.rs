@@ -205,8 +205,8 @@ mod tests {
     }
 
     /// `session_diagnostics` returns only the corrupt entries. Relocated here
-    /// from `session.rs`'s test module (which moved to hrdr-agent) because it
-    /// exercises `session_diagnostics`, which stays in hrdr-app.
+    /// from the session test module (`hrdr-agent/src/session/tests.rs`) because
+    /// it exercises `session_diagnostics`, which stays in hrdr-app.
     #[test]
     fn session_diagnostics_returns_only_corrupt_files() {
         hrdr_test_support::with_test_env(|tmp| {
