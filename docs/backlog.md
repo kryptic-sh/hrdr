@@ -772,6 +772,17 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **Dedicated exit codes for `hrdr run`** (owner, 2026-12-21). Today a
+  step-limited run exits 0 like a finished one, and provider errors, the cost
+  cap and config errors all exit 1 (`run_headless` and `main` in
+  `apps/hrdr/src/main.rs`). Give each class its own code: success, tool-round
+  limit reached, cost cap reached, provider/model error, and config or usage
+  error before the run (clap's own usage error keeps 2). Name them as constants
+  in one place, list them in `hrdr run --help`, and put the same class on the
+  `--json` stream (`done` gets `reason`; `error` gets `kind`). Tests pin each
+  code through a mock provider. Evidence: the four deliberate runs recorded
+  under "Headless coder runs".
+
 - **Scope every CLI flag to the commands that use it** (owner, 2026-12-21).
   Every flag is shared between the TUI and `hrdr run` (and offered beside
   `models` and `hub`), so `hrdr run --help` lists flags that do nothing
@@ -1212,10 +1223,6 @@ refusals of the first run are under Owed right now.
   `--json` stream with `{"type":"error","message":…}` (`run_headless` in
   `apps/hrdr/src/main.rs`); at the step limit the model wraps up honestly and
   says what it did not do. Open, each needing a call:
-  - **A step-limited run exits 0 like a finished one.** The only sign is a
-    `notice` ("tool-round limit reached"), so a script cannot tell a partial run
-    from a complete one. Options: a distinct exit code, a `reason` on the `done`
-    event (`completed` / `step_limit`), or both.
   - **A failure before the run starts emits nothing on `--json`.** An unknown
     provider exits 1 with the error on stderr only and an empty stdout, unlike a
     failure inside the run. Option: emit the same `error` event for every
@@ -1225,9 +1232,6 @@ refusals of the first run are under Owed right now.
     reads "est. $0.00 ≥ cap $0.00", and `--json` carries it twice (a `notice`,
     then the `error`). Options: format like the status line's cost
     (`fmt_cost_maybe_partial`, which lives in `hrdr-app`), and send it once.
-  - **Every failure exits 1.** Provider error, cost cap and config error are
-    indistinguishable by status. Option: distinct codes per class, or leave it
-    to the `error` event's text.
 
 - **Queued `/compact` and the input queue — raised 2026-12-21
   ([plan 27](plan/27-input-queue.md), [messaging.md](messaging.md) "Owner
