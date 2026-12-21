@@ -2560,8 +2560,7 @@ impl App {
 
     /// The message `input` becomes on the wire, carrying both what its own
     /// `@mentions` attached and, when `take_pending_attachments` is set, whatever
-    /// the composer was holding, alongside the paths whose whole content was
-    /// inlined by `@file` expansion. Remote hub input leaves the composer alone.
+    /// the composer was holding. Remote hub input leaves the composer alone.
     ///
     /// Taking the pending attachments is what hands them over: they belong to the
     /// message from here on, so a second Enter does not send the same image
@@ -2569,16 +2568,14 @@ impl App {
     /// the mid-turn steer and the fresh turn alike — so neither can quietly drop
     /// what the other carries.
     ///
-    /// Nothing is noted in the transcript and no file is marked read here: both
-    /// belong to delivery ([`Self::queue_main_ex`]), so a message the mailbox
-    /// refuses can go back whole instead of leaving a row claiming an image the
-    /// model never received or disarming the read-before-edit guard for a file
-    /// the model never saw.
+    /// Nothing is noted in the transcript here: that belongs to delivery
+    /// ([`Self::queue_main_ex`]), so a message the mailbox refuses can go back
+    /// whole instead of leaving a row claiming an image the model never received.
     fn prepare_main_steer(
         &mut self,
         input: &str,
         take_pending_attachments: bool,
-    ) -> (hrdr_agent::Steer, Vec<std::path::PathBuf>) {
+    ) -> hrdr_agent::Steer {
         let mut out = hrdr_app::prepare_outgoing_via(
             &self.agent,
             input,
@@ -2588,8 +2585,7 @@ impl App {
         if take_pending_attachments {
             out.attach(std::mem::take(&mut self.pending_attachments));
         }
-        let inlined = out.inlined().to_vec();
-        (out.into_steer(input.to_string()), inlined)
+        out.into_steer(input.to_string())
     }
 
     /// Put a line in the transcript naming what a message is carrying beside its
@@ -4601,13 +4597,13 @@ impl App {
         self.cancel_pending_auto_resume();
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
-        let (steer, inlined) = self.prepare_main_steer(input, take_pending_attachments);
+        let steer = self.prepare_main_steer(input, take_pending_attachments);
         // Queue the message first. The mailbox is bounded, and a refusal must
         // leave nothing behind: reserving the id first would mint a session, mark
         // a turn in progress and seed its mirror with a message the agent never
         // gets.
         let sent = steer.sent.clone();
-        let admitted = self.queue_main_ex(steer, &inlined, take_pending_attachments);
+        let admitted = self.queue_main_ex(steer, take_pending_attachments);
         let start = admitted == Ok(hrdr_agent::Admitted::StartTurn);
         if start {
             // Reserve the session id from what the user actually sent (seeds the
@@ -4633,15 +4629,14 @@ impl App {
     /// to show: a message dropped in silence reads back as one that was sent. The
     /// attachments ride back with the text when it is refused — an
     /// [`hrdr_tools::Attachment`]'s bytes live behind an `Arc`, so holding a copy
-    /// costs a pointer — and are only noted in the transcript (and inlined
-    /// `@file` paths only marked read) once the agent has taken the message.
+    /// costs a pointer — and are only noted in the transcript once the agent has
+    /// taken the message.
     ///
     /// Remote hub commands pass `restore_on_refusal = false`: a failure must not
     /// overwrite the local composer or its pending attachments.
     fn queue_main_ex(
         &mut self,
         steer: hrdr_agent::Steer,
-        inlined: &[std::path::PathBuf],
         restore_on_refusal: bool,
     ) -> Result<hrdr_agent::Admitted, String> {
         let display = steer.display.clone();
@@ -4653,7 +4648,6 @@ impl App {
         {
             Ok(admitted) => {
                 self.note_attachments(&attachments);
-                hrdr_app::mark_inlined_files_read(&self.agent, inlined);
                 return Ok(admitted);
             }
             Err(refused) => refused,

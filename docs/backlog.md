@@ -212,12 +212,6 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
 - **Transcript-mining findings, 2026-12-20** (a read-only pass over all of
   `session-36.jsonl` and its 64 sub-agent transcripts; each cause read in the
   source):
-- **A foreground `shell` command is credited with a background command's write**
-  (2026-12-21). The foreground path in `ShellTool` snapshots `tracked_sigs()`
-  before and after its own run, so a file a concurrent background command wrote
-  in that window is reported "modified by" the foreground command. Fix: record
-  `ChangeCulprit::RanDuring` instead of `Ran` when any background command ran
-  during the foreground window.
 - **Minor:** the goal was re-`add`ed 17 times just to bump a "slice N/10"
   counter in its text (about 900 characters each) — a goal edit op or a cadence
   counter would avoid it.
@@ -846,20 +840,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `shell` only — every other tool already renders a clear label from its args.
   The schema text asks for it on non-obvious commands; it is not required, so a
   model that omits it loses nothing.
-
-- **Read guard: drop it for `edit`, count plain shell reads for `write`**
-  (owner, 2026-12-21). Models often read with `sed`/`cat`, which the read guard
-  does not count, so `edit` refuses with "you haven't read … yet" (three wasted
-  edits in the first headless `hrdr run`, 2026-12-21). `edit`: drop the
-  `ReadState::Unread` refusal and treat an unread file like a stale one — the
-  edit applies only on a unique exact match of `old_string` against the live
-  file. `write`: keep the guard on an existing file, but count a plain
-  `cat FILE` whose output reached the model uncut (not capped or spooled) as a
-  full read, and `sed -n 'A,Bp' FILE` / `head` / `tail -n N FILE` / `nl FILE` as
-  partial; anything else (pipes, `cd … &&`, globs, several files) is not
-  counted, and the refusal says shell output counts only for a plain whole-file
-  `cat`. Recognition rides on the shell observation the staleness culprit naming
-  already uses.
 
 - **Agent profile tool names: alias other harnesses', refuse the rest** (owner,
   2026-12-21). A profile's `tools:` list is matched exactly against hrdr's names

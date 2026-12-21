@@ -7,9 +7,9 @@ decisions, and tool designs already declined.
 
 - **A new tool picks its interface shape by rule, not by taste** (taxonomy from
   the 2026-07-27 survey of every tool). The shape is load-bearing: the
-  cross-cutting layer (read-guard, staleness culprit naming, secret guard,
-  LSP-on-edit, spool nudges) keys on JSON-schema'd fields, so a tool the harness
-  cannot introspect is a tool it cannot protect.
+  cross-cutting layer (secret guard, LSP-on-edit, spool nudges) keys on
+  JSON-schema'd fields, so a tool the harness cannot introspect is a tool it
+  cannot protect.
   - _Default_ — one noun-tool, flat args object: one capability, one required
     primary arg, the rest optional flags (`read`, `edit`, `grep`). A tool with
     nothing to choose takes an empty object (`agent_usage`, the `/usage` page's
@@ -55,6 +55,30 @@ decisions, and tool designs already declined.
   state".** Anything holding state only in the agent's own `ToolContext` belongs
   in the read-only set — and if its calls are order-sensitive, it opts out of
   `concurrent()` separately, which defaults to `read_only()`.
+
+## Edit and write
+
+- **`edit` matches the live file, not a read record** (owner, 2026-12-21).
+  `edit` checks no read state: `old_string` must match the live on-disk content
+  exactly once, unless `replace_all` is set. Zero or multiple matches are
+  refused; when nothing matches exactly, the fuzzy retry (trailing whitespace
+  and typographic characters) applies only on a unique match, even with
+  `replace_all`: multiple approximate matches are refused rather than replaced.
+  The edit still refuses secret files and files over `read`'s size cap. A failed
+  match says the text was not found and to re-read the file — there is no
+  stale-file hint or command-culprit attribution, and read state is not tracked
+  at all.
+- **`write` creates new files only** (owner, 2026-12-21). It refuses any path
+  that already exists — a file, directory or symlink — atomically: the bytes go
+  to a sibling temp file and a hard link publishes them at the destination, so a
+  path created in between cannot be replaced or written through. On a filesystem
+  without hard links (`Unsupported`/`PermissionDenied`, and Windows
+  `ERROR_NOT_SUPPORTED`/`ERROR_INVALID_FUNCTION`) it falls back to an exclusive
+  create at the destination and writes the content into it: the existing-path
+  refusal stays atomic, the content write itself is not. The error points at
+  `edit` (or `replace` for a project-wide substitution). Parent directories are
+  created as needed, and a new file is written exactly as given (no line-ending
+  inference).
 
 ## Argument tolerance
 
@@ -263,10 +287,10 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   the marginal cost of a second edit call is its own args plus the trimmed
   result, so the batch's real saving is round-trip latency — not worth the
   validation/overlap/error-reporting machinery, which is its own bug surface.
-  The failure-retry cost that motivated it was fixed at the root instead
-  (formatter-aware staleness + apply-anyway, `da714e1`). Two constraints on any
-  revival: tool args must be object-rooted, so a bare array can never be the
-  schema; and pi's version is worth reading first (matching against the
+  The failure-retry cost that motivated it is handled at the root instead by the
+  unique-match rule against the live file and the fuzzy retry. Two constraints
+  on any revival: tool args must be object-rooted, so a bare array can never be
+  the schema; and pi's version is worth reading first (matching against the
   **original** content, overlaps rejected naming both indices, applied in
   reverse) because hrdr would feel it more — every mutating call is a
   serialization barrier, and hrdr serializes **all** mutation globally where pi
@@ -276,10 +300,9 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   should be an args-array like `git`. No: model CLI fluency is with _existing_
   CLIs (available through `shell`), an invented CLI grammar is less familiar
   than JSON function-calling, args-arrays give zero field-level schema guidance,
-  and the whole cross-cutting layer (read-guard, staleness culprit, secret
-  guard, LSP-on-edit, spool nudges) keys on knowing which field is the path.
-  `git`'s shape is right **because it wraps a known CLI behind an allowlist**,
-  not because args-arrays are good.
+  and the whole cross-cutting layer (secret guard, LSP-on-edit, spool nudges)
+  keys on knowing which field is the path. `git`'s shape is right **because it
+  wraps a known CLI behind an allowlist**, not because args-arrays are good.
 
 - **Merging the three LSP tools into one `lsp` tool with an operation enum.**
   Opencode collapsed nine operations into one tool and had to make

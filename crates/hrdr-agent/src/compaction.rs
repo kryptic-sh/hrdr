@@ -1425,9 +1425,6 @@ impl Agent {
         });
         messages.extend(tail);
         self.messages = Arc::new(messages);
-        // Most file contents the model had read live only in the summary now;
-        // require fresh reads before further edits.
-        self.reset_read_files();
         // A summarization call just succeeded — whatever previously made
         // `maybe_self_compact` latch itself off no longer holds, so let
         // proactive compaction try again instead of staying silently disabled

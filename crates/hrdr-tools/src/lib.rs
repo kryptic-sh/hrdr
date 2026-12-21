@@ -717,24 +717,6 @@ pub struct ToolContext {
     /// Shell-command guardrails ([`default_guardrails`] plus any user rules);
     /// the shell tools reject a matching command with the rule's message.
     pub guardrails: Arc<Vec<Guardrail>>,
-    /// Files whose content the model has seen this session (read, or written by
-    /// it), each with whether the read was **complete** and the file's
-    /// change-signature at the time. `edit`/`write` consult this via
-    /// [`read_state`](Self::read_state): a blind mutation against guessed content
-    /// is the top source of corrupt patches, a `write` after a partial read
-    /// drops the unseen tail, and a `write` over a file that changed on disk
-    /// silently clobbers the change.
-    pub read_files: Arc<Mutex<std::collections::HashMap<PathBuf, ReadRecord>>>,
-    /// Why a tracked file is stale, when we know: the last shell command observed
-    /// to have changed it, or the background command it changed during (see
-    /// [`note_modifying_command`](Self::note_modifying_command) and
-    /// [`note_background_command`](Self::note_background_command)).
-    /// `edit` splices this into its staleness error so "changed on disk" names the
-    /// culprit — a `cargo fmt`/`prettier` run, almost always — instead of leaving
-    /// the model to suspect its own bookkeeping and fall back to rewriting the
-    /// whole file. Bounded by [`read_files`](Self::read_files): only tracked
-    /// paths are recorded, one command each, cleared when the file is re-read.
-    pub file_modifiers: Arc<Mutex<std::collections::HashMap<PathBuf, ChangeCulprit>>>,
     /// Shell commands whose output was large enough to spill to a file, newest
     /// first: `(base command, spool path)`, where the *base* is the command
     /// minus its final pipeline stage (`cargo nextest run` for
@@ -831,8 +813,6 @@ impl ToolContext {
             stream: None,
             call_id: None,
             guardrails: Arc::new(default_guardrails()),
-            read_files: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            file_modifiers: Arc::new(Mutex::new(std::collections::HashMap::new())),
             spooled_commands: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             memory_project: None,
             memory_global: None,
@@ -896,210 +876,6 @@ impl ToolContext {
         Ok(shown)
     }
 
-    /// Record that the model has seen `path`'s **whole** current content (a full
-    /// read, or a write/edit it authored). Canonicalized so relative/absolute
-    /// spellings of the same file agree; the file's current signature is captured
-    /// so a later change on disk is detectable.
-    pub fn mark_read(&self, path: &std::path::Path) {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let sig = file_sig(&canon);
-        let _modifiers = self.clear_modifier(&canon);
-        let mut map = self.read_files.lock().unwrap_or_else(|e| e.into_inner());
-        // Fully known: seen to the end, no unseen clipped line.
-        map.insert(
-            canon,
-            ReadRecord {
-                covered_through: usize::MAX,
-                total: 0,
-                clipped: false,
-                sig,
-            },
-        );
-    }
-
-    /// Record that lines `[first, last]` (1-based, inclusive) of a `total`-line
-    /// file were just read, extending the contiguous-from-line-1 coverage when
-    /// this read is adjacent to or overlaps what was already seen. `clipped` marks
-    /// that a line over `MAX_LINE` was truncated in this read (so the file needs a
-    /// `full` read to become fully seen). This is what lets a big file paged
-    /// start-to-finish end up fully read — safe for `write`/`delete`.
-    ///
-    /// A signature change since the last record voids the old coverage: the file
-    /// changed on disk, so what was seen no longer describes it.
-    pub fn record_read(
-        &self,
-        path: &std::path::Path,
-        first: usize,
-        last: usize,
-        total: usize,
-        clipped: bool,
-    ) {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let sig = file_sig(&canon);
-        let _modifiers = self.clear_modifier(&canon);
-        // Poison-tolerant, like the readers below.
-        let mut map = self.read_files.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = map.entry(canon).or_insert(ReadRecord {
-            covered_through: 0,
-            total,
-            clipped: false,
-            sig,
-        });
-        if entry.sig != sig {
-            *entry = ReadRecord {
-                covered_through: 0,
-                total,
-                clipped: false,
-                sig,
-            };
-        }
-        entry.total = total;
-        entry.clipped |= clipped;
-        // Extend the contiguous prefix only when this read reaches it (adjacent or
-        // overlapping); a read that starts past a gap leaves the gap unseen.
-        if entry.covered_through != usize::MAX && first <= entry.covered_through + 1 {
-            entry.covered_through = entry.covered_through.max(last);
-        }
-    }
-
-    /// Whether the model has read `path` at all this session (any read, partial
-    /// or complete). The coarse gate for `delete`/`move` — "did you look at what
-    /// you're about to destroy?"; the mutating tools use the finer-grained
-    /// [`read_state`](Self::read_state) instead.
-    pub fn was_read(&self, path: &std::path::Path) -> bool {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        // Recover a poisoned lock and answer from the real map. Failing open
-        // (`unwrap_or(true)`) would report *every* file as read for the rest of
-        // the session, silently disabling the read-before-mutate guardrail; the
-        // map itself isn't corrupted by an unrelated panic, so honor it.
-        self.read_files
-            .lock()
-            .map(|m| m.contains_key(&canon))
-            .unwrap_or_else(|e| e.into_inner().contains_key(&canon))
-    }
-
-    /// The read-before-mutate verdict for `path`: has the model seen its current,
-    /// whole content? Compares the recorded read against the file's live
-    /// signature, so a change on disk since the read — the user saving in their
-    /// editor, a formatter rewriting it — is caught before a `write` overwrites
-    /// it. See [`ReadState`].
-    pub fn read_state(&self, path: &std::path::Path) -> ReadState {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let rec = self
-            .read_files
-            .lock()
-            .map(|m| m.get(&canon).copied())
-            .unwrap_or_else(|e| e.into_inner().get(&canon).copied());
-        let Some(rec) = rec else {
-            return ReadState::Unread;
-        };
-        // Stale beats partial: both are fixed by re-reading, but a change on disk
-        // is the more urgent (a stale full read still looks "complete"). A file
-        // we can't stat now (deleted/renamed) isn't stale in a way re-reading
-        // fixes — fall through to the completeness check.
-        if let Some(now) = file_sig(&canon)
-            && let Some(then) = rec.sig
-            && now != then
-        {
-            return ReadState::Stale;
-        }
-        // Fully read when no clipped line remains unseen AND the contiguous
-        // coverage reaches the end — either authored/`full` (`usize::MAX`) or
-        // paged all the way through (`covered_through >= total`).
-        let complete =
-            !rec.clipped && (rec.covered_through == usize::MAX || rec.covered_through >= rec.total);
-        if complete {
-            ReadState::Fresh
-        } else {
-            ReadState::Partial
-        }
-    }
-
-    /// The on-disk signatures of every **tracked** file right now, to be handed
-    /// back to [`note_modifying_command`](Self::note_modifying_command) after a
-    /// shell command runs. Taken before the command so only the files *it*
-    /// changed are attributed to it — a file already stale from the user's
-    /// editor keeps whatever (or no) attribution it had.
-    ///
-    /// Bounded by the tracked-file map: two stats per file the model has read,
-    /// which is what a `read` already costs.
-    pub fn tracked_sigs(&self) -> TrackedSigs {
-        let paths: Vec<PathBuf> = self
-            .read_files
-            .lock()
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_else(|e| e.into_inner().keys().cloned().collect());
-        TrackedSigs(paths.into_iter().map(|p| (file_sig(&p), p)).collect())
-    }
-
-    /// Record `command` as the reason every tracked file whose signature moved
-    /// since `before` is now stale.
-    ///
-    /// This is deliberately *not* a baseline refresh: the model never saw what
-    /// the command did to those files, so the read-before-mutate guard must
-    /// still fire. It only makes the refusal say why — an unexplained "changed
-    /// on disk" reads as a bug in our bookkeeping, and the observed reaction is
-    /// to abandon `edit` for whole-file rewrites.
-    pub fn note_modifying_command(&self, before: &TrackedSigs, command: &str) {
-        let changed = before.changed_paths();
-        if changed.is_empty() {
-            return;
-        }
-        let mut map = self
-            .file_modifiers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for path in changed {
-            let label = shorten_command_naming(command, &path);
-            map.insert(path, ChangeCulprit::Ran(label));
-        }
-    }
-
-    /// The background counterpart of
-    /// [`note_modifying_command`](Self::note_modifying_command), for a command
-    /// whose `before` snapshot was taken when it *started*.
-    ///
-    /// A background command runs alongside everything else the session does, so
-    /// a file that moved during its lifetime may have been written by a
-    /// foreground formatter, an `edit`, or the user's editor — the snapshot
-    /// cannot tell them apart. So it never claims authorship
-    /// ([`ChangeCulprit::RanDuring`]), never overwrites an attribution already on
-    /// record (a foreground command that ran meanwhile saw its own change
-    /// directly), and only notes a file that is still stale: one re-read or
-    /// rewritten since is no longer unexplained, and a note left on it would be
-    /// pinned on the next, unrelated change.
-    pub fn note_background_command(&self, before: &TrackedSigs, command: &str) {
-        let changed = before.changed_paths();
-        if changed.is_empty() {
-            return;
-        }
-        // Held across the staleness check and the insert, so a re-read landing
-        // now cannot clear the note between them (see `clear_modifier`, which
-        // holds it the same way; `read_state` takes `read_files` inside it).
-        let mut map = self
-            .file_modifiers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for path in changed {
-            if self.read_state(&path) != ReadState::Stale {
-                continue;
-            }
-            let label = shorten_command_naming(command, &path);
-            map.entry(path).or_insert(ChangeCulprit::RanDuring(label));
-        }
-    }
-
-    /// What is known about why `path` changed — the "why" behind a
-    /// [`ReadState::Stale`] verdict. `None` when no shell command was seen
-    /// around the change (the user's editor, another process).
-    pub fn change_culprit(&self, path: &std::path::Path) -> Option<ChangeCulprit> {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        self.file_modifiers
-            .lock()
-            .map(|m| m.get(&canon).cloned())
-            .unwrap_or_else(|e| e.into_inner().get(&canon).cloned())
-    }
-
     /// Record that `command` spilled its full output to `path`, keyed by the
     /// command's *base* (everything before its last top-level `|`) so a later
     /// re-run that differs only in its trailing filter still finds it.
@@ -1140,58 +916,6 @@ impl ToolContext {
             .map(|(_, path)| path.clone())
             .filter(|path| path.exists())
     }
-
-    /// Forget why `canon` was stale — it has just been re-read (or authored), so
-    /// the old attribution no longer describes anything, and keeping it would
-    /// misattribute a *later* change to a command that predates it.
-    ///
-    /// Returns the still-held `file_modifiers` guard: the caller keeps it while
-    /// it records the new read, so
-    /// [`note_background_command`](Self::note_background_command), which checks
-    /// staleness under the same guard, sees the read either wholly before or
-    /// wholly after — never a cleared note with the old read record still in
-    /// place. Lock order, everywhere both are held: `file_modifiers`, then
-    /// `read_files`.
-    fn clear_modifier(
-        &self,
-        canon: &std::path::Path,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<PathBuf, ChangeCulprit>> {
-        let mut map = self
-            .file_modifiers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        map.remove(canon);
-        map
-    }
-}
-
-/// A snapshot of the tracked files' on-disk signatures (see
-/// [`ToolContext::tracked_sigs`]), opaque so the signature representation stays
-/// an implementation detail.
-pub struct TrackedSigs(Vec<(FileSig, PathBuf)>);
-
-impl TrackedSigs {
-    /// The snapshotted paths whose on-disk signature differs from the snapshot.
-    fn changed_paths(&self) -> Vec<PathBuf> {
-        self.0
-            .iter()
-            .filter(|(then, path)| file_sig(path) != *then)
-            .map(|(_, path)| path.clone())
-            .collect()
-    }
-}
-
-/// Why a tracked file went stale, as far as a shell command explains it (see
-/// [`ToolContext::change_culprit`]). Each variant holds the command shortened
-/// for an error message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChangeCulprit {
-    /// The file changed while a foreground command ran. The session was waiting
-    /// on that command, so it is almost always what wrote the file.
-    Ran(String),
-    /// The file changed while a background command was running; something else
-    /// may have written it in that window, so this is a lead, not a verdict.
-    RanDuring(String),
 }
 
 /// Collapse every run of whitespace to a single space and trim the ends — the
@@ -1218,116 +942,6 @@ fn shorten_command(command: &str) -> String {
     // One character of the cap goes to the `…`.
     let head: String = flat.chars().take(COMMAND_LABEL_MAX_CHARS - 1).collect();
     format!("{head}…")
-}
-
-/// [`shorten_command`] for a message about the file `changed`. In a long
-/// compound command the stage that wrote the file is often the last one
-/// (`cargo build … && prettier --write README.md`), which a plain cut drops; so
-/// when the cut would hide a stage naming `changed`, every stage naming it is
-/// kept after a shorter head instead.
-fn shorten_command_naming(command: &str, changed: &std::path::Path) -> String {
-    let flat = collapse_whitespace(command);
-    if flat.chars().count() <= COMMAND_LABEL_MAX_CHARS {
-        return flat;
-    }
-    let naming: Vec<String> = changed
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| {
-            verification::segments(&flat)
-                .filter(|stage| stage_names_file(stage, name))
-                .collect()
-        })
-        .unwrap_or_default();
-    // A stage the plain cut shows whole, before its `…`.
-    let shown_by_cut = |stage: &String| {
-        flat.find(stage.as_str()).is_some_and(|at| {
-            flat[..at].chars().count() + stage.chars().count() < COMMAND_LABEL_MAX_CHARS
-        })
-    };
-    if naming.iter().all(shown_by_cut) {
-        return shorten_command(&flat);
-    }
-    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
-    let tail = naming.join(" … ");
-    let tail_len = tail.chars().count();
-    // `… ` goes before the kept stages.
-    let Some(head_len) = COMMAND_LABEL_MAX_CHARS.checked_sub(tail_len + 2) else {
-        // The kept stages alone overflow: `… ` before them and `…` after.
-        return format!("… {}…", cut(&tail, COMMAND_LABEL_MAX_CHARS - 3));
-    };
-    format!("{}… {tail}", cut(&flat, head_len))
-}
-
-/// Whether one shell stage names a file called `name` as a word of its own —
-/// `README.md`, `docs/README.md`, `--write=README.md`, `'README.md'` — rather
-/// than merely containing it (`README.md.bak`).
-fn stage_names_file(stage: &str, name: &str) -> bool {
-    stage.split_whitespace().any(|word| {
-        // A redirection glued to its target: `>README.md`, `2>>README.md`.
-        let unredirected = word.trim_start_matches(|c: char| c.is_ascii_digit());
-        let word = if unredirected.starts_with(['>', '<']) {
-            unredirected.trim_start_matches(['>', '<'])
-        } else {
-            word
-        };
-        let word = word.trim_matches(|c| c == '\'' || c == '"');
-        word.rsplit(['/', '\\', '=']).next() == Some(name)
-    })
-}
-
-/// A file's cheap change-signature — `(byte length, modified time)` — captured
-/// when the model reads a file and re-checked before it overwrites one, so an
-/// edit made in the meantime isn't silently clobbered. `mtime` is `None` when
-/// the platform/filesystem doesn't report one (length still guards); the whole
-/// value is `None` when the path can't be stat'd. Not a hash: `(len, mtime)` is
-/// free at stat time and catches every real editor/formatter save; a same-length
-/// change within one mtime tick is the only gap, and not worth hashing every
-/// read for.
-type FileSig = Option<(u64, Option<std::time::SystemTime>)>;
-
-/// Current on-disk signature of `path` (blocking stat — cheap, matches the
-/// existing blocking `canonicalize` in [`ToolContext::mark_read`]).
-fn file_sig(path: &std::path::Path) -> FileSig {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.len(), m.modified().ok()))
-}
-
-/// What the model has seen of a file, recorded per read/write on a
-/// [`ToolContext`].
-#[derive(Clone, Copy, Debug)]
-pub struct ReadRecord {
-    /// Contiguous lines seen from line 1 (1-based, inclusive high-water mark).
-    /// `usize::MAX` means "fully known" — the model authored the file (write/edit)
-    /// or read it with `full: true` — so the whole content is seen regardless of
-    /// length. Paging accumulates this: reading lines 1–500 then 501–1000 reaches
-    /// 1000, so a file paged start-to-finish becomes fully read (safe to `write`).
-    covered_through: usize,
-    /// The file's line count when last recorded — the target `covered_through`
-    /// must reach for the file to count as fully read. Ignored when
-    /// `covered_through == usize::MAX`.
-    total: usize,
-    /// A read clipped a line over `MAX_LINE`, so that line was never seen whole:
-    /// the file can't be marked fully read by paging alone — only a `full` read
-    /// (or authoring the file) clears this.
-    clipped: bool,
-    /// The file's signature at read time; a mismatch now means it changed on
-    /// disk since.
-    sig: FileSig,
-}
-
-/// The read-before-mutate verdict for a path (see [`ToolContext::read_state`]).
-#[derive(Debug, PartialEq, Eq)]
-pub enum ReadState {
-    /// Never read this session.
-    Unread,
-    /// Read, but only part of it (paged or truncated) — unsafe to overwrite the
-    /// whole file, though fine for `edit` (which re-reads live content).
-    Partial,
-    /// Read, but the file changed on disk since — the model's view is stale.
-    Stale,
-    /// Read in full and unchanged on disk since.
-    Fresh,
 }
 
 /// Resolve `path` against `base`: absolute paths pass through unchanged, a
@@ -4644,82 +4258,6 @@ mod tests {
         assert!(!r.is_read_only("write")); // gone → unknown → not read-only
     }
 
-    #[test]
-    fn was_read_recovers_poisoned_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let seen = dir.path().join("seen.txt");
-        std::fs::write(&seen, "x").unwrap();
-        let unseen = dir.path().join("unseen.txt");
-        std::fs::write(&unseen, "y").unwrap();
-
-        let ctx = ToolContext::new(dir.path());
-        ctx.mark_read(&seen);
-
-        // Poison the read_files lock.
-        let rf = ctx.read_files.clone();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = rf.lock().unwrap();
-            panic!("poison the read_files lock");
-        }));
-        assert!(
-            ctx.read_files.is_poisoned(),
-            "precondition: lock is poisoned"
-        );
-
-        // The recovered guard answers from the real set: the read file is still
-        // reported read, and — crucially, unlike the old fail-open — a file that
-        // was never read is still reported unread.
-        assert!(ctx.was_read(&seen), "a genuinely-read file stays read");
-        assert!(
-            !ctx.was_read(&unseen),
-            "poison must not make every file look read (that disables the guardrail)"
-        );
-    }
-
-    #[test]
-    fn record_read_recovers_poisoned_lock() {
-        // `record_read` used to fail open (`if let Ok(..) = lock()`), silently
-        // dropping the insert on a poisoned lock — asymmetric with the readers
-        // (`was_read`/`read_state`), which both recover. After any unrelated
-        // panic-while-locked, that meant no new read was ever recorded again,
-        // so every later edit/write on a freshly-read file would still fail
-        // "read it before…".
-        let dir = tempfile::tempdir().unwrap();
-        let before = dir.path().join("before.txt");
-        std::fs::write(&before, "x").unwrap();
-        let after = dir.path().join("after.txt");
-        std::fs::write(&after, "y").unwrap();
-
-        let ctx = ToolContext::new(dir.path());
-
-        // Poison the read_files lock.
-        let rf = ctx.read_files.clone();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = rf.lock().unwrap();
-            panic!("poison the read_files lock");
-        }));
-        assert!(
-            ctx.read_files.is_poisoned(),
-            "precondition: lock is poisoned"
-        );
-
-        // A read recorded *after* the poison must still land: `record_read`
-        // has to recover the lock, not skip the insert.
-        ctx.mark_read(&after);
-        assert!(
-            ctx.was_read(&after),
-            "record_read must recover a poisoned lock instead of silently \
-             dropping the insert"
-        );
-        assert_eq!(
-            ctx.read_state(&after),
-            ReadState::Fresh,
-            "the recovered insert must carry through to read_state too"
-        );
-        // Unrelated file, never read: still correctly unread.
-        assert!(!ctx.was_read(&before));
-    }
-
     // ---- ToolContext::emit / stream backpressure ----
 
     #[test]
@@ -6037,127 +5575,25 @@ b:2:y"
         );
     }
 
-    /// A tracked file in a fresh temp dir, read in full, for the attribution
-    /// tests below.
-    fn tracked_file(name: &str) -> (tempfile::TempDir, ToolContext, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(name), "original\n").unwrap();
-        let path = dir.path().join(name).canonicalize().unwrap();
-        let ctx = ToolContext::new(dir.path());
-        ctx.mark_read(&path);
-        (dir, ctx, path)
-    }
-
-    #[test]
-    fn a_background_command_keeps_the_foreground_attribution_made_while_it_ran() {
-        let (_dir, ctx, path) = tracked_file("README.md");
-        let background_start = ctx.tracked_sigs();
-        let foreground_start = ctx.tracked_sigs();
-        std::fs::write(&path, "formatted by prettier\n").unwrap();
-        ctx.note_modifying_command(&foreground_start, "prettier --write README.md");
-        ctx.note_background_command(&background_start, "gh run watch 123 --exit-status");
-        assert_eq!(
-            ctx.change_culprit(&path),
-            Some(ChangeCulprit::Ran("prettier --write README.md".into())),
-            "the background command must not take credit for prettier's write"
-        );
-    }
-
-    #[test]
-    fn a_background_command_reports_a_change_only_as_made_while_it_ran() {
-        let (_dir, ctx, path) = tracked_file("out.txt");
-        let background_start = ctx.tracked_sigs();
-        std::fs::write(&path, "written by someone during the run\n").unwrap();
-        ctx.note_background_command(&background_start, "gh run watch 123");
-        assert_eq!(
-            ctx.change_culprit(&path),
-            Some(ChangeCulprit::RanDuring("gh run watch 123".into()))
-        );
-    }
-
-    #[test]
-    fn a_background_command_leaves_no_note_on_a_file_re_read_since_it_changed() {
-        let (_dir, ctx, path) = tracked_file("out.txt");
-        let background_start = ctx.tracked_sigs();
-        std::fs::write(&path, "changed and then re-read\n").unwrap();
-        ctx.mark_read(&path);
-        ctx.note_background_command(&background_start, "gh run watch 123");
-        assert_eq!(
-            ctx.change_culprit(&path),
-            None,
-            "a note on a fresh file would be pinned on its next, unrelated change"
-        );
-    }
-
-    #[test]
-    fn a_shortened_compound_command_keeps_the_stage_that_names_the_changed_file() {
-        let command = "cargo clippy --workspace --all-targets -- -D warnings && \
-                       cargo nextest run --workspace --no-fail-fast && \
-                       prettier --write README.md";
-        let label = shorten_command_naming(command, std::path::Path::new("/repo/README.md"));
-        assert!(
-            label.ends_with("… prettier --write README.md"),
-            "the stage that wrote the file was cut: {label}"
-        );
-        assert!(label.starts_with("cargo clippy"), "{label}");
-        assert!(label.chars().count() <= COMMAND_LABEL_MAX_CHARS, "{label}");
-        assert_eq!(
-            shorten_command_naming(command, std::path::Path::new("/repo/other.rs")),
-            shorten_command(command),
-            "a file no stage names gets the plain cut"
-        );
-    }
-
-    #[test]
-    fn a_stage_names_a_file_only_as_a_word_of_its_own() {
-        for stage in [
-            "prettier --write README.md",
-            "prettier --write docs/README.md",
-            "tool --out=README.md",
-            "cat 'README.md'",
-            "echo x >README.md",
-            "echo x >>README.md",
-            "cmd 2>README.md",
-            "cmd 2>>'README.md'",
-        ] {
-            assert!(stage_names_file(stage, "README.md"), "{stage}");
-        }
-        assert!(!stage_names_file("cp README.md.bak x", "README.md"));
-        assert!(!stage_names_file("echo x >README.md.bak", "README.md"));
-    }
-
     #[test]
     fn every_shortened_command_fits_the_label_cap() {
-        let changed = std::path::Path::new("/repo/README.md");
-        let long_stage = format!("prettier --write {} README.md", "--flag ".repeat(20));
         let cases = [
-            // Plain cut: no stage names the file.
+            // Plain cut.
             format!("cargo build {}", "--verbose ".repeat(20)),
-            // Kept stage after a shorter head.
+            // Long compound command.
             format!(
                 "cargo build {} && prettier --write README.md",
                 "-v ".repeat(30)
             ),
-            // The kept stages alone overflow the cap.
-            format!("cargo build {} && {long_stage}", "-v ".repeat(30)),
         ];
         for command in &cases {
-            for label in [
-                shorten_command(command),
-                shorten_command_naming(command, changed),
-            ] {
-                assert!(
-                    label.chars().count() <= COMMAND_LABEL_MAX_CHARS,
-                    "{} chars: {label}",
-                    label.chars().count()
-                );
-            }
+            let label = shorten_command(command);
+            assert!(
+                label.chars().count() <= COMMAND_LABEL_MAX_CHARS,
+                "{} chars: {label}",
+                label.chars().count()
+            );
+            assert!(label.ends_with('…'), "{label}");
         }
-        let overflowing = shorten_command_naming(&cases[2], changed);
-        assert!(
-            overflowing.starts_with("… prettier --write"),
-            "{overflowing}"
-        );
-        assert!(overflowing.ends_with('…'), "{overflowing}");
     }
 }

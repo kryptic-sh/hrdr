@@ -8,6 +8,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **`write` creates new files only; overwriting an existing path is refused.** A
+  `write` to a path that already exists — a file, directory or symlink — now
+  fails atomically (the create refuses to replace or write through what is
+  already there) with an error pointing at `edit` (or `replace` for a
+  project-wide substitution). `write` has no overwrite mode and needs no prior
+  read. (`crates/hrdr-tools`).
+
+- **`edit` no longer requires a prior `read`, and the stale-file hint is gone.**
+  An edit checks no read state: `old_string` must match the live file exactly
+  once, unless `replace_all` is set, and zero or multiple matches are refused.
+  When nothing matches exactly, the fuzzy retry (trailing whitespace and
+  typographic characters) applies only on a unique match, even with
+  `replace_all`; multiple approximate matches are refused rather than replaced.
+  A failed match says the text was not found and to re-read the file; the
+  "changed on disk" refusal and its shell-command culprit attribution are
+  removed, along with the read-state tracking behind them
+  (`Agent::mark_files_read`, the inlined-path report from `@file` expansion, and
+  `ToolContext`'s read/stale records). Edits still refuse secret files and files
+  over `read`'s size cap. (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`).
+
 - **The `memory` tool is split into `memory_view`, `memory_write`,
   `memory_edit`, `memory_delete` and `memory_search`.** Each takes only the
   fields its old `action` used and declares the ones it needs as required:

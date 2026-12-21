@@ -711,20 +711,6 @@ impl Agent {
         &self.agent_names
     }
 
-    /// Record that this agent's context already carries each path's **whole**
-    /// current content, satisfying the read-before-edit guard for it.
-    ///
-    /// The frontend's `@file` expansion inlines referenced files into the
-    /// outgoing message, so the model has genuinely seen them — without this the
-    /// guard would make it re-read a file whose full text is already sitting in
-    /// its context. Full inlines only: a truncated attachment must not license a
-    /// blind overwrite, so callers filter those out before calling.
-    pub fn mark_files_read(&self, paths: &[std::path::PathBuf]) {
-        for path in paths {
-            self.ctx.mark_read(path);
-        }
-    }
-
     /// Connect to the configured `[[mcp]]` servers, registering each server's
     /// tools (namespaced `<name>_<tool>`) into the tool set and re-rendering the
     /// system prompt so they're listed. Resilient: a server that fails to start
@@ -859,7 +845,6 @@ impl Agent {
     pub fn clear(&mut self) {
         self.abort_background_tasks();
         Arc::make_mut(&mut self.messages).clear();
-        self.reset_read_files();
         self.reset_session_cost();
         self.refresh_system(true);
         // A fresh conversation deserves a fresh chance at proactive compaction —
@@ -874,15 +859,6 @@ impl Agent {
         self.client.set_session_id(Some(self.session_id.clone()));
         self.acp_session = None;
         self.pending_acp_resume = None;
-    }
-
-    /// Forget which files the model has "seen": once the transcript no longer
-    /// contains their content (clear/resume/compaction), edits must re-read
-    /// first — the read-before-edit gate tracks the model's context, not disk.
-    pub(crate) fn reset_read_files(&mut self) {
-        if let Ok(mut set) = self.ctx.read_files.lock() {
-            set.clear();
-        }
     }
 
     /// Rebuild `messages[0]` with a freshly-read memory index, leaving project
@@ -1074,8 +1050,7 @@ impl Agent {
         self.todos().lock().map(|t| t.clone()).unwrap_or_default()
     }
 
-    /// Replace the message history (for resuming a session). Resets the
-    /// read-before-edit gate: this conversation didn't read those files.
+    /// Replace the message history (for resuming a session).
     ///
     /// **The saved `messages[0]` is not restored — the system prompt is rebuilt.**
     /// A resume is a new session in a new process, and the whole prompt is
@@ -1094,7 +1069,6 @@ impl Agent {
     pub fn set_messages(&mut self, messages: Vec<ChatMessage>) {
         self.acp_session = None;
         self.messages = Arc::new(messages);
-        self.reset_read_files();
         // `refresh_system` re-gathers `AGENTS.md` and so recomputes
         // `project_docs_changed`. That flag means "a *new* conversation (`/new`)
         // picked up an edited file, tell the user" — a resume is not that event
@@ -1254,16 +1228,10 @@ impl Agent {
             if before >= trigger {
                 // Preparing an interactive switch is transactional conversation state.
                 // Compaction may repair dangling tool calls before its request and, on
-                // success, replaces history and clears read/prompt state. Keep the Arc
+                // success, replaces history and clears prompt state. Keep the Arc
                 // itself: every mutation goes through COW, so this snapshot remains
                 // byte-for-byte the outgoing conversation without cloning its payload.
                 let messages_before = Arc::clone(&self.messages);
-                let read_files_before = self
-                    .ctx
-                    .read_files
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
                 let last_prompt_tokens_before = self.last_prompt_tokens;
                 let self_compact_failed_at_before = self.self_compact_failed_at;
                 let system_cache_split_before = self.client.system_cache_split();
@@ -1274,12 +1242,6 @@ impl Agent {
                     Ok(compacted) => compacted,
                     Err(error) => {
                         self.messages = Arc::clone(&messages_before);
-                        *self
-                            .ctx
-                            .read_files
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            read_files_before.clone();
                         self.last_prompt_tokens = last_prompt_tokens_before;
                         self.self_compact_failed_at = self_compact_failed_at_before;
                         self.client
@@ -1290,11 +1252,6 @@ impl Agent {
                 let after = self.estimated_context_for(target);
                 if after >= trigger {
                     self.messages = messages_before;
-                    *self
-                        .ctx
-                        .read_files
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = read_files_before;
                     self.last_prompt_tokens = last_prompt_tokens_before;
                     self.self_compact_failed_at = self_compact_failed_at_before;
                     self.client

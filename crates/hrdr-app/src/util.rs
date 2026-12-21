@@ -104,9 +104,8 @@ pub fn expand_mentions(input: &str, cwd: &Path, unix_style_paths: bool) -> Strin
     expand_mentions_tracked(input, cwd, unix_style_paths).into_text()
 }
 
-/// A prepared outgoing message: the text the model reads, the image/PDF
-/// [`hrdr_tools::Attachment`]s that ride **beside** that text, and the paths whose
-/// whole content the text inlined.
+/// A prepared outgoing message: the text the model reads and the image/PDF
+/// [`hrdr_tools::Attachment`]s that ride **beside** that text.
 ///
 /// The fields are private on purpose, because the two halves are only correct
 /// together. [`Self::into_steer`] hands over the attachments *and* the label line
@@ -125,7 +124,6 @@ pub struct Outgoing {
     /// [`Self::into_steer`], and only when the attachments travel with it.
     text: String,
     attachments: Vec<hrdr_tools::Attachment>,
-    inlined: Vec<PathBuf>,
 }
 
 impl Outgoing {
@@ -138,20 +136,6 @@ impl Outgoing {
     /// The image/PDF attachments this message carries, in mention order.
     pub fn attachments(&self) -> &[hrdr_tools::Attachment] {
         &self.attachments
-    }
-
-    /// The paths whose **whole** content the text inlined.
-    ///
-    /// This is what lets the read-before-edit guard learn what the model has
-    /// already seen: an `@doc.md` mention puts the entire file in the model's
-    /// context, so forcing a re-read of it before an edit is pure waste
-    /// (transcripts show a 38 KiB doc re-read for exactly this reason). Only
-    /// complete inlines are listed — a truncated attachment is a partial view, a
-    /// directory listing is not content at all, and an attached image is not
-    /// something anything can be edited from, so none of the three may license a
-    /// blind overwrite.
-    pub fn inlined(&self) -> &[PathBuf] {
-        &self.inlined
     }
 
     /// Attach `more` alongside whatever the text's own `@mentions` produced.
@@ -186,13 +170,11 @@ impl Outgoing {
     }
 }
 
-/// [`expand_mentions`], plus what the text cannot carry: the attachments and the
-/// fully-inlined paths (see [`Outgoing`]).
+/// [`expand_mentions`], plus the attachments the text cannot carry (see
+/// [`Outgoing`]).
 pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) -> Outgoing {
-    // (label, body, whole-file-inlined). Only a file's complete content counts as
-    // inlined — a truncated file is a partial view, and a directory listing is not
-    // content at all, so neither may license a blind overwrite.
-    let mut attached: Vec<(String, String, bool)> = Vec::new();
+    // (label, body). A directory listing is a pointer at files, not their content.
+    let mut attached: Vec<(String, String)> = Vec::new();
     let mut attachments: Vec<hrdr_tools::Attachment> = Vec::new();
     // Every mention that resolved to something, so a path mentioned twice is
     // carried once whichever half of the message it landed in.
@@ -217,7 +199,7 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
         if resolve_under(cwd, rel).is_dir() {
             if let Ok(listing) = hrdr_tools::read_attach_dir(rel, cwd, unix_style_paths) {
                 seen.push(rel.to_string());
-                attached.push((format!("{rel}/"), listing, false));
+                attached.push((format!("{rel}/"), listing));
             }
             continue;
         }
@@ -241,29 +223,24 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
         else {
             continue;
         };
-        let (text, full) = if text.len() > MAX_ATTACH_BYTES {
+        let text = if text.len() > MAX_ATTACH_BYTES {
             let end = floor_char_boundary(&text, MAX_ATTACH_BYTES);
-            (format!("{}\n…[truncated]", &text[..end]), false)
+            format!("{}\n…[truncated]", &text[..end])
         } else {
-            (text, true)
+            text
         };
         seen.push(rel.to_string());
-        attached.push((rel.to_string(), text, full));
+        attached.push((rel.to_string(), text));
     }
     if attached.is_empty() {
         return Outgoing {
             text: input.to_string(),
             attachments,
-            inlined: Vec::new(),
         };
     }
-    let mut inlined = Vec::new();
     let mut out = String::from(input);
     out.push_str("\n\n--- Referenced paths (via @) ---\n");
-    for (rel, text, full) in attached {
-        if full {
-            inlined.push(resolve_under(cwd, &rel));
-        }
+    for (rel, text) in attached {
         // A directory's block says what it is, so a listing is never mistaken for
         // the file content the same syntax attaches.
         let what = if rel.ends_with('/') {
@@ -277,7 +254,6 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
     Outgoing {
         text: out,
         attachments,
-        inlined,
     }
 }
 
@@ -301,12 +277,10 @@ pub fn prepare_outgoing(
     prepare_outgoing_tracked(input, names, cwd, project, &[], unix_style_paths).into_text()
 }
 
-/// [`prepare_outgoing`], as the [`Outgoing`] it really is: the text, the
-/// attachments an `@image.png` / `@doc.pdf` mention produced, and the paths whose
-/// whole content the sent message now carries — the last for the caller to hand to
-/// [`hrdr_agent::Agent::mark_files_read`] so the read-before-edit guard knows the
-/// model has already seen them. `todos` is the agent's TODO list, used to expand
-/// `todo#N` / `task#N` references (see [`expand_todo_refs`]).
+/// [`prepare_outgoing`], as the [`Outgoing`] it really is: the text and the
+/// attachments an `@image.png` / `@doc.pdf` mention produced. `todos` is the
+/// agent's TODO list, used to expand `todo#N` / `task#N` references (see
+/// [`expand_todo_refs`]).
 ///
 /// `project` decides whether a `:name` may resolve to a **project** command or
 /// skill (`.hrdr/commands`, `.claude/skills`, …). It is the receiving agent's
@@ -827,14 +801,6 @@ mod tests {
             );
         }
 
-        // A directory is a pointer, not content, so it never disarms the
-        // read-before-edit guard for the files inside it.
-        let inlined = expand_mentions_tracked("@src", root, true);
-        assert!(
-            inlined.inlined().is_empty(),
-            "a listing licenses no blind overwrite: {inlined:?}"
-        );
-
         // Both spellings in one message describe the same directory — attach once.
         let out = expand_mentions("@src and @src/ again", root, true);
         assert_eq!(out.matches("=== src/").count(), 1, "{out}");
@@ -912,58 +878,10 @@ mod tests {
             ];
             let mentions = files.map(|(p, _)| format!("@{p} @{p}")).join(" ");
             let out = expand_mentions_tracked(&mentions, root, style);
-            assert_eq!(out.inlined(), files.map(|(p, _)| root.join(p)));
             for (_, body) in files {
                 assert_eq!(out.text().matches(body).count(), 1, "{}", out.text());
             }
         }
-    }
-
-    /// The paths reported alongside the expansion are the ones whose *whole*
-    /// content the message now carries — that list is what disarms the
-    /// read-before-edit guard, so it must contain nothing the model can't see in
-    /// full. Resolved against `cwd`, so the caller can hand them straight to
-    /// `Agent::mark_files_read` regardless of how the mention was spelled.
-    #[test]
-    fn expand_mentions_reports_only_fully_inlined_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join("a.txt"), "hello from a").unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub/b.txt"), "hello from b").unwrap();
-
-        // Nothing inlined → nothing to mark.
-        assert!(
-            expand_mentions_tracked("just text", root, true)
-                .inlined()
-                .is_empty()
-        );
-        assert!(
-            expand_mentions_tracked("@nope.txt", root, true)
-                .inlined()
-                .is_empty()
-        );
-
-        // Two distinct mentions, one repeated: each reported once, resolved.
-        let out =
-            expand_mentions_tracked("see @a.txt and @sub/b.txt, plus @a.txt again", root, true);
-        assert!(out.text().contains("hello from b"));
-        assert_eq!(
-            out.inlined(),
-            [root.join("a.txt"), root.join("sub/b.txt")],
-            "resolved, deduplicated, in mention order"
-        );
-
-        // Over the attach cap the content never lands in the message at all, so
-        // there is nothing to mark — a partial view must not license an edit.
-        let big = root.join("big.log");
-        std::fs::write(&big, "x".repeat(MAX_ATTACH_BYTES + 1)).unwrap();
-        let out = expand_mentions_tracked("look at @big.log", root, true);
-        assert_eq!(out.text(), "look at @big.log");
-        assert!(
-            out.inlined().is_empty(),
-            "an unattached file is not a read file"
-        );
     }
 
     #[test]
@@ -1017,7 +935,6 @@ mod tests {
                         expanded.clone()
                     }
                 );
-                assert_eq!(out.inlined(), [resolve_under(root, &rel)]);
                 assert_eq!(
                     out.attachments(),
                     [hrdr_tools::Attachment::new(
@@ -1032,7 +949,6 @@ mod tests {
             let media_input = format!(r"prose\with/slashes @{image} @{image}");
             let out = prepare_outgoing_tracked(&media_input, &names, root, LOAD, &[], style);
             assert_eq!(out.text(), media_input);
-            assert!(out.inlined().is_empty());
             assert_eq!(out.attachments().len(), 1);
             assert_eq!(
                 expand_mentions(&format!("@{rel}"), root, style),
@@ -1041,10 +957,10 @@ mod tests {
         }
     }
 
-    /// `prepare_outgoing_tracked` carries the inlined-path list out through both
-    /// of its shapes — a plain message and one routed at an `@agent`.
+    /// `prepare_outgoing_tracked` expands `@file` mentions through both of its
+    /// shapes — a plain message and one routed at an `@agent`.
     #[test]
-    fn prepare_outgoing_tracked_reports_inlined_paths_through_agent_routing() {
+    fn prepare_outgoing_tracked_expands_file_mentions_through_agent_routing() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("note.txt"), "the note").unwrap();
@@ -1052,13 +968,10 @@ mod tests {
 
         let out = prepare_outgoing_tracked("read @note.txt", &names, root, LOAD, &[], true);
         assert!(out.text().contains("the note"));
-        assert_eq!(out.inlined(), [root.join("note.txt")]);
 
-        // Routed at a sub-agent: same expansion, same report.
         let out =
             prepare_outgoing_tracked("@explore read @note.txt", &names, root, LOAD, &[], true);
         assert!(out.text().contains("`explore`") && out.text().contains("the note"));
-        assert_eq!(out.inlined(), [root.join("note.txt")]);
     }
 
     #[test]
@@ -1585,7 +1498,6 @@ mod tests {
              # notes\nbody\n\n"
         );
         assert!(out.attachments().is_empty());
-        assert_eq!(out.inlined(), [root.join("notes.md")]);
         // And with attachments empty, delivery adds no label block.
         assert_eq!(
             expand_mentions_tracked("look at @notes.md", root, true)
@@ -1596,7 +1508,7 @@ mod tests {
 
         let plain = expand_mentions_tracked("just some text", root, true);
         assert_eq!(plain.text(), "just some text");
-        assert!(plain.attachments().is_empty() && plain.inlined().is_empty());
+        assert!(plain.attachments().is_empty());
     }
 
     /// The **bytes** decide. A `.png` extension over text is read as text — the
@@ -1619,7 +1531,6 @@ mod tests {
             "it takes the text path instead: {:?}",
             out.text()
         );
-        assert_eq!(out.inlined(), [root.join("liar.png")]);
 
         let out = expand_mentions_tracked("see @screenshot", root, true);
         assert_eq!(out.attachments().len(), 1, "the bytes are a PNG");
@@ -1663,30 +1574,7 @@ mod tests {
 
         let out = expand_mentions_tracked("what is @missing.png", root, true);
         assert_eq!(out.text(), "what is @missing.png");
-        assert!(out.attachments().is_empty() && out.inlined().is_empty());
-    }
-
-    /// An attached file is **not** reported as read.
-    ///
-    /// That list disarms the read-before-edit guard, and it may only name files
-    /// whose full text the model is looking at. Seeing a rendered image is not
-    /// seeing a file's bytes, and a blind `edit` from that view would overwrite
-    /// content nobody saw.
-    #[test]
-    fn an_attachment_never_counts_as_a_file_the_model_has_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join("shot.png"), png_bytes(64)).unwrap();
-        std::fs::write(root.join("report.pdf"), PDF_BYTES).unwrap();
-        std::fs::write(root.join("notes.md"), "# notes\n").unwrap();
-
-        let out = expand_mentions_tracked("@shot.png @report.pdf @notes.md", root, true);
-        assert_eq!(out.attachments().len(), 2);
-        assert_eq!(
-            out.inlined(),
-            [root.join("notes.md")],
-            "only the text file's content is in the message"
-        );
+        assert!(out.attachments().is_empty());
     }
 
     /// A directory of screenshots is a listing, not fifty images: `@dir` points

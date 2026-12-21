@@ -208,10 +208,11 @@ away. Not work; guardrails on work.
   briefly replaced it went too (2026-07-30) — it refused the file tools a write
   `shell` walked round. What a sub-agent's scope is now: its `cwd`, which `task`
   can narrow, enforced by the kernel.**
-- **Read-before-write that refuses.** hrdr blocks every non-`Fresh` `ReadState`.
-  Hermes detects staleness and its own docstring says _"Does not block — the
-  write still proceeds"_; pi's `write` overwrites unconditionally. A lead over
-  two peers independently — do not soften it into a warning.
+- **Mutations that cannot silently clobber.** `edit` applies only on a unique
+  exact match of `old_string` against the live file, and `write` creates new
+  files only, refusing an existing path atomically. Hermes detects staleness and
+  its own docstring says _"Does not block — the write still proceeds"_; pi's
+  `write` overwrites unconditionally. Do not soften either rule into a warning.
 - **Guardrails with no off switch.** hermes has `HERMES_YOLO_MODE`, a default
   `"smart"` mode where an auxiliary LLM auto-approves, and a headless path that
   auto-approves **without running the scanners** (plus a CVE for a contextvar
@@ -243,9 +244,9 @@ away. Not work; guardrails on work.
   which spills the rest to a file). Codex truncates only shell output, so `cat`
   of a 5 MB file costs a round trip to discover.
 - **What every peer got wrong and hrdr should not copy:** dead prompt files that
-  look live (codex 5-of-6, opencode 1-of-9 plus two more); read-before-write
-  that warns instead of blocking (hermes, pi); sub-agent self-reports treated as
-  facts (hermes pops `files_written` before the model sees it and answers with a
+  look live (codex 5-of-6, opencode 1-of-9 plus two more); writes that proceed
+  without a matching check (hermes, pi); sub-agent self-reports treated as facts
+  (hermes pops `files_written` before the model sees it and answers with a
   prompt saying summaries _"are SELF-REPORTS, not verified facts"_ — hrdr's
   answer is that a sub-agent's edits are already in the tree, so `git diff` is
   the mechanical check); and skill loading that fails **open** (opencode logs

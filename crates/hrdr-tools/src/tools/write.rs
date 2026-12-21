@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -7,8 +5,7 @@ use serde_json::json;
 
 use crate::{Tool, ToolContext};
 
-use super::MAX_LINE;
-use super::edit::{is_crlf_dominant, lf_to_crlf};
+use super::mutation::{CreateFailure, create_file_change};
 
 // ---- write ----
 
@@ -41,11 +38,10 @@ impl Tool for WriteTool {
         "write"
     }
     fn description(&self) -> &'static str {
-        "Create a new file or fully rewrite an existing one with `content`. Parent \
-         directories are created as needed. Overwriting an existing file requires a \
-         complete, fresh read first — a partial read (paged, or clipped by a long line) or \
-         a stale one (the file changed on disk since) is refused; re-read after any \
-         external change. Prefer `edit` for changing part of an existing file."
+        "Create a new file with `content`. Parent directories are created as needed. Refuses \
+         any path that already exists — a file, directory or symlink — atomically, because \
+         `write` never overwrites; use `edit` (or `replace` for a project-wide substitution) \
+         to change an existing file."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
@@ -67,67 +63,23 @@ impl Tool for WriteTool {
                 crate::display_path(&path, ctx.unix_style_paths)
             );
         }
-        let existed = super::path_exists(&path).await;
-        if existed {
-            // A `write` replaces the whole file, so the model must have seen the
-            // whole current content: not unread, not a partial page, and not a
-            // version that has since changed on disk.
-            match ctx.read_state(&path) {
-                crate::ReadState::Unread => bail!(
-                    "{} exists but you haven't read it — call read first so the rewrite \
-                     starts from its real content (or use edit for a partial change)",
-                    crate::display_path(&path, ctx.unix_style_paths)
-                ),
-                crate::ReadState::Partial => bail!(
-                    "you've only read part of {} — a write replaces the whole file, so read \
-                     it in full first (no offset/limit, or page to the end) or the unread \
-                     lines will be lost; use edit for a partial change. If this file has a \
-                     line over {MAX_LINE} bytes, a normal read clips that line every time and \
-                     can never mark it fully read — read it once with `full: true` (whole \
-                     file, no clipping) to unblock the rewrite, or use `edit`/`shell`",
-                    crate::display_path(&path, ctx.unix_style_paths)
-                ),
-                crate::ReadState::Stale => bail!(
-                    "{} changed on disk since you read it — re-read it before overwriting, \
-                     or the edit made in the meantime (an editor save, a formatter) is lost",
-                    crate::display_path(&path, ctx.unix_style_paths)
-                ),
-                crate::ReadState::Fresh => {}
-            }
-        }
-        let old = if existed {
-            tokio::fs::read_to_string(&path).await.unwrap_or_default()
-        } else {
-            String::new()
-        };
         super::ensure_parent_dir(&path, ctx.unix_style_paths).await?;
-        // `read` strips `\r`, so content copied from it carries bare `\n`s.
-        // Write an existing CRLF-dominant file in its dominant ending; a new
-        // file is written exactly as given.
-        let content: Cow<str> = if existed && is_crlf_dominant(&old) {
-            Cow::Owned(lf_to_crlf(&a.content))
-        } else {
-            Cow::Borrowed(&a.content)
-        };
-        let bytes = content.len();
-        let fc = super::mutation::apply_file_change(ctx, &path, "write", content.as_ref()).await?;
-        ctx.mark_read(&path); // the model authored (or just saw) this content
-        let warn = fc.formatted_notes();
         let label = crate::display_path(&path, ctx.unix_style_paths);
-        if existed {
-            let diff = unified_diff(&label, &old, &fc.content_after);
-            let body = if diff.is_empty() {
-                "(no changes)".to_string()
-            } else {
-                diff
-            };
-            Ok(format!("Wrote {bytes} bytes to {label}{warn}\n{body}"))
-        } else {
-            Ok(format!(
-                "Created {label} ({} lines){warn}",
-                fc.content_after.lines().count()
-            ))
-        }
+        // A new file is written exactly as given — no line ending is inferred or
+        // normalised — and the create refuses anything already at the path.
+        let fc = match create_file_change(ctx, &path, "write", &a.content).await {
+            Ok(fc) => fc,
+            Err(CreateFailure::AlreadyExists) => bail!(
+                "{label} already exists — write creates new files only; use edit (or replace) \
+                 to change an existing file"
+            ),
+            Err(CreateFailure::Failed(e)) => return Err(e),
+        };
+        let warn = fc.formatted_notes();
+        Ok(format!(
+            "Created {label} ({} lines){warn}",
+            fc.content_after.lines().count()
+        ))
     }
 }
 
@@ -228,7 +180,6 @@ mod tests {
             run: "exit 7".to_string(),
             timeout_secs: crate::DEFAULT_HOOK_TIMEOUT_SECS,
         }]);
-        c.mark_read(&path);
 
         let out = crate::EditTool
             .execute(
@@ -259,29 +210,24 @@ mod tests {
         assert!(!out.contains("a//"), "no doubled slash: {out}");
     }
 
-    /// A file with a line over `MAX_LINE` bytes is `Partial` after a normal read
-    /// (which clips that line every time), so `write` refuses — but the refusal
-    /// now points at `read` with `full: true`, and reading it that way marks the
-    /// file fully read and unblocks the rewrite. Previously this was a dead end
-    /// that only `edit`/`shell` (or the delete-then-recreate hole) could work
-    /// around.
+    /// An existing file with a line over `MAX_LINE` bytes is refused by `write`
+    /// and its bytes stay untouched — even `read` with `full: true` does not
+    /// change that: `write` creates new files only.
     #[tokio::test]
-    async fn an_over_long_line_file_is_rewritable_after_a_full_read() {
+    async fn an_existing_over_long_line_file_is_refused_by_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("big_line.txt");
-        // One line over MAX_LINE *and* the whole file over the default output
-        // budget (5120), so a normal read is defeated on both counts.
-        let long_line = "x".repeat(MAX_LINE + 5000);
-        std::fs::write(&path, format!("{long_line}\n")).unwrap();
+        let original = format!("{}\n", "x".repeat(crate::tools::MAX_LINE + 5000));
+        std::fs::write(&path, &original).unwrap();
         let ctx = ToolContext::new(dir.path());
 
-        // A normal read clips the over-long line → Partial → write refuses,
-        // pointing at the `full: true` escape hatch (and edit/shell).
         crate::ReadTool
-            .execute(serde_json::json!({"path": "big_line.txt"}), &ctx)
+            .execute(
+                serde_json::json!({"path": "big_line.txt", "full": true}),
+                &ctx,
+            )
             .await
             .unwrap();
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Partial);
         let err = WriteTool
             .execute(
                 serde_json::json!({"path": "big_line.txt", "content": "replacement\n"}),
@@ -290,28 +236,8 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(
-            err.contains("full: true"),
-            "the refusal points at the escape hatch: {err}"
-        );
-
-        // Reading it in full (no clipping) marks it fully read...
-        crate::ReadTool
-            .execute(
-                serde_json::json!({"path": "big_line.txt", "full": true}),
-                &ctx,
-            )
-            .await
-            .unwrap();
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Fresh);
-        // ...so the rewrite now goes through instead of dead-ending.
-        WriteTool
-            .execute(
-                serde_json::json!({"path": "big_line.txt", "content": "replacement\n"}),
-                &ctx,
-            )
-            .await
-            .expect("write succeeds after a full read");
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     /// The software path-guard: a write outside the policy's writable roots is
@@ -401,18 +327,16 @@ mod tests {
         assert!(target.exists());
     }
 
-    /// `read` strips `\r` (via `str::lines()`), so a model rewriting a CRLF file
-    /// copies its content with bare `\n`s. `write` must restore the existing
-    /// file's dominant ending instead of turning every line into a diff.
+    /// `write` refuses an existing CRLF file and leaves its bytes untouched.
     #[tokio::test]
-    async fn write_of_lf_content_over_an_existing_crlf_file_keeps_crlf() {
+    async fn write_refuses_an_existing_crlf_file_without_touching_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("crlf.txt");
-        std::fs::write(&path, "line1\r\nline2\r\nline3\r\n").unwrap();
+        let original = "line1\r\nline2\r\nline3\r\n";
+        std::fs::write(&path, original).unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
-        WriteTool
+        let err = WriteTool
             .execute(
                 json!({
                     "path": path.to_str().unwrap(),
@@ -421,13 +345,10 @@ mod tests {
                 &c,
             )
             .await
-            .unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "line1\r\nreplaced2\r\nline3\r\n",
-            "an existing CRLF file keeps CRLF endings"
-        );
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
     /// A file that does not exist yet is written exactly as given — no ending
@@ -454,52 +375,86 @@ mod tests {
         }
     }
 
-    /// An LF file stays LF through `write` — no CRLF is ever introduced.
     #[tokio::test]
-    async fn write_leaves_an_lf_file_lf() {
+    async fn write_refuses_an_existing_file_and_leaves_it_unchanged() {
         let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("existing.txt");
+        let original = "original content\n";
+        std::fs::write(&path, original).unwrap();
         let ctx = ToolContext::new(dir.path());
-        let path = dir.path().join("a.txt");
-        std::fs::write(&path, "one\ntwo\n").unwrap();
-        ctx.mark_read(&path);
 
-        WriteTool
+        let err = WriteTool
             .execute(
-                json!({"path": path.to_str().unwrap(), "content": "again\nagain\n"}),
+                json!({"path": path.to_str().unwrap(), "content": "replacement\n"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert!(err.contains("edit"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn write_refuses_an_existing_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("subdir");
+        std::fs::create_dir(&path).unwrap();
+        let ctx = ToolContext::new(dir.path());
+
+        let err = WriteTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "content": "replacement\n"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert!(path.is_dir(), "the directory must be untouched");
+    }
+
+    #[tokio::test]
+    async fn write_refuses_an_existing_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "target content\n").unwrap();
+        let link = dir.path().join("link.txt");
+        if !hrdr_test_support::symlink_or_skip(&target, &link) {
+            return;
+        }
+        let ctx = ToolContext::new(dir.path());
+
+        let err = WriteTool
+            .execute(
+                json!({"path": link.to_str().unwrap(), "content": "replacement\n"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "target content\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_creates_a_new_file_and_its_missing_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a").join("b").join("new.txt");
+        let ctx = ToolContext::new(dir.path());
+
+        let out = WriteTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "content": "fresh\n"}),
                 &ctx,
             )
             .await
             .unwrap();
-        let on_disk = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(on_disk, "again\nagain\n", "LF stays LF through write");
-        assert!(!on_disk.contains('\r'), "no CR byte: {on_disk:?}");
-    }
-
-    /// A `write` whose content already carries CRLF over an existing CRLF file
-    /// keeps those endings byte for byte — no `\r\r\n` is ever produced.
-    #[tokio::test]
-    async fn write_of_crlf_content_over_a_crlf_file_does_not_double_cr() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("crlf.txt");
-        std::fs::write(&path, "line1\r\nline2\r\n").unwrap();
-        let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
-
-        WriteTool
-            .execute(
-                json!({
-                    "path": path.to_str().unwrap(),
-                    "content": "line1\r\nline2\r\n",
-                }),
-                &c,
-            )
-            .await
-            .unwrap();
-        let on_disk = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            on_disk, "line1\r\nline2\r\n",
-            "CRLF content stays as written"
-        );
-        assert!(!on_disk.contains("\r\r\n"), "no doubled CR: {on_disk:?}");
+        assert!(out.contains("Created"), "{out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh\n");
     }
 }

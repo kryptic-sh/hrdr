@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{ChangeCulprit, Tool, ToolContext};
+use crate::{Tool, ToolContext};
 
 use super::MAX_READ_BYTES;
 use super::mutation::apply_file_change;
@@ -56,33 +56,6 @@ pub(crate) fn lf_to_crlf(s: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-/// " — modified by `cargo fmt --all`" when a foreground shell command changed
-/// the file, " — changed while background command `…` was running" when it only
-/// changed during one, empty when no command explains it (the user's editor).
-fn culprit_clause(ctx: &ToolContext, path: &std::path::Path) -> String {
-    match ctx.change_culprit(path) {
-        Some(ChangeCulprit::Ran(cmd)) => format!(" — modified by `{cmd}`"),
-        Some(ChangeCulprit::RanDuring(cmd)) => {
-            format!(" — changed while background command `{cmd}` was running")
-        }
-        None => String::new(),
-    }
-}
-
-/// The refusal for an edit whose file changed on disk since the read *and* whose
-/// anchor no longer pins one spot in it. Names the command that changed the file
-/// when known: an unexplained "changed on disk" reads like a bug in our
-/// bookkeeping, and the observed reaction is to stop using `edit` at all,
-/// whereas a named formatter points straight at "re-read and retry".
-fn stale_error(ctx: &ToolContext, path: &std::path::Path) -> anyhow::Error {
-    anyhow::anyhow!(
-        "{} changed on disk since you read it{} — re-read it and copy old_string \
-         from the current content",
-        crate::display_path(path, ctx.unix_style_paths),
-        culprit_clause(ctx, path)
-    )
 }
 
 /// Per-line normalization for the fuzzy retry: trailing whitespace trimmed and
@@ -287,9 +260,13 @@ impl Tool for EditTool {
     fn description(&self) -> &'static str {
         "Replace an exact substring in a file (the preferred, token-cheap way to change \
          it). Copy `old_string` exactly from read output — same whitespace, line-number \
-         prefixes stripped — and include enough surrounding lines to be unique. Requires \
-         having read the file first. For a project-wide substitution, use `replace`; \
-         prefer `edit` for a single small change."
+         prefixes stripped — and include enough surrounding lines to make it unique. \
+         `old_string` must match the live file exactly once, unless `replace_all` is \
+         set; if nothing matches exactly, a fuzzy retry applies on a unique match that \
+         differs only in trailing whitespace or typographic characters — with or \
+         without `replace_all`, more than one approximate match is refused. For a \
+         project-wide substitution, use `replace`; prefer `edit` for a single small \
+         change."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
@@ -319,24 +296,11 @@ impl Tool for EditTool {
                 crate::display_path(&path, ctx.unix_style_paths)
             );
         }
-        // `edit` matches `old_string` against the file's live on-disk content, so
-        // a partial read is fine — but the model must have read it at all.
+        // `edit` matches `old_string` against the file's live on-disk content and
+        // checks no read state: a unique exact match is proof the anchor came
+        // from this file, and a miss or ambiguity is refused rather than guessed.
+        // The same rule holds for every file, read or not.
         //
-        // A change on disk since the read does *not* sink the edit by itself: the
-        // dominant cause is a formatter (`cargo fmt`, `prettier`) reflowing lines
-        // the edit doesn't touch, and refusing there taught models to distrust
-        // `edit` and rewrite whole files instead. The verdict is carried down to
-        // the match instead — a unique match against the *current* content means
-        // the anchor is live and the edit is safe (see `stale` below).
-        let stale = match ctx.read_state(&path) {
-            crate::ReadState::Unread => bail!(
-                "you haven't read {} yet — call read first, then copy old_string \
-                 exactly from its output",
-                crate::display_path(&path, ctx.unix_style_paths)
-            ),
-            crate::ReadState::Stale => true,
-            crate::ReadState::Partial | crate::ReadState::Fresh => false,
-        };
         // Stat before reading: `read_to_string` buffers the whole file, so a
         // multi-gigabyte target would OOM before a single match is found. Reuse
         // `read`'s cap — an edit to a file larger than `read` can even show is a
@@ -380,14 +344,6 @@ impl Tool for EditTool {
                 count = translated_count;
             }
         }
-        // The stale-read verdict, resolved against the live content: exactly one
-        // match means the model's anchor is current-file text, so apply the edit
-        // (and say so in the result). Anything else — the anchor is gone, or has
-        // become ambiguous — is the old refusal: the model cannot know what the
-        // change did, so it must re-read rather than guess.
-        if stale && count != 1 {
-            return Err(stale_error(ctx, &path));
-        }
         if count == 0 {
             // The fuzzy retry: `read` shows lines as-is, and the failure modes
             // for a model copying them are exactly the things read output makes
@@ -396,8 +352,20 @@ impl Tool for EditTool {
             // spaces). Retry the match with those normalizations instead of
             // failing forever; a unique match is applied and the result says
             // the match was fuzzy, so the model sees what actually changed.
+            // More than one approximate match is always refused — `replace_all`
+            // does not relax this, because normalizing whitespace or typography
+            // can make an otherwise-unrelated line match.
             fuzzy_spans = fuzzy_match_spans(&text, &a.old_string);
             if !fuzzy_spans.is_empty() {
+                if fuzzy_spans.len() > 1 {
+                    bail!(
+                        "old_string matched only approximately in {} places in {} — copy the \
+                         exact text from read output (whitespace included); approximate matches \
+                         are applied only when there is exactly one",
+                        fuzzy_spans.len(),
+                        crate::display_path(&path, ctx.unix_style_paths)
+                    );
+                }
                 count = fuzzy_spans.len();
                 if is_crlf_dominant(&text) {
                     new_string = Cow::Owned(lf_to_crlf(&a.new_string));
@@ -417,9 +385,8 @@ impl Tool for EditTool {
                     );
                 }
                 bail!(
-                    "old_string not found in {} — the file may have changed since you read it; \
-                     re-read it and copy the exact current text (whitespace included, no \
-                     line-number prefixes)",
+                    "old_string not found in {} — re-read the file and copy the exact \
+                     current text (whitespace included, no line-number prefixes)",
                     crate::display_path(&path, ctx.unix_style_paths)
                 );
             }
@@ -431,19 +398,6 @@ impl Tool for EditTool {
                 crate::display_path(&path, ctx.unix_style_paths)
             );
         }
-        // Read the attribution before the write: `mark_read` below clears it (the
-        // file is no longer stale afterwards), so this is the last moment the
-        // reason is still on record.
-        let stale_note = if stale {
-            format!(
-                "\nnote: the file had changed on disk since your last read{}; your anchor \
-                 still matched uniquely, so the edit was applied — the diff below reflects \
-                 the current file",
-                culprit_clause(ctx, &path)
-            )
-        } else {
-            String::new()
-        };
         // A fuzzy match is a report, not a silent success: the model must see
         // that its old_string differed from the file (trailing whitespace or
         // typographic characters) and what the diff actually changed, or it
@@ -494,16 +448,13 @@ impl Tool for EditTool {
             text.replacen(old_string.as_ref(), new_string.as_ref(), 1)
         };
         let fc = apply_file_change(ctx, &path, "edit", &updated).await?;
-        // Re-record with the post-edit (post-hook) signature, so a follow-up
-        // edit/write this turn sees Fresh rather than a false Stale.
-        ctx.mark_read(&path);
         let warn = fc.formatted_notes();
         let label = crate::display_path(&path, ctx.unix_style_paths);
         let diff = unified_diff(&label, &text, &fc.content_after);
         // The full diff rides back uncapped — it is what the transcript shows
         // the user; the agent abbreviates the model's copy.
         Ok(format!(
-            "Replaced {count} occurrence(s) in {label}{warn}{fuzzy_note}{stale_note}\n{diff}"
+            "Replaced {count} occurrence(s) in {label}{warn}{fuzzy_note}\n{diff}"
         ))
     }
 }
@@ -532,66 +483,27 @@ mod tests {
             if cfg!(unix) {
                 assert!(label.contains("literal\\file.txt"));
             }
-            let edit = json!({"path": path, "old_string": original, "new_string": "replacement"});
             let write = json!({"path": path, "content": "replacement"});
-            for err in [
-                EditTool.execute(edit.clone(), &c).await.unwrap_err(),
-                super::super::write::WriteTool
-                    .execute(write.clone(), &c)
-                    .await
-                    .unwrap_err(),
-            ] {
-                assert!(err.to_string().contains(&label), "{err}");
-            }
+            let err = EditTool
+                .execute(
+                    json!({"path": path, "old_string": "no such text", "new_string": "x"}),
+                    &c,
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&label), "{err}");
+            assert!(err.contains("not found"), "{err}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-            c.mark_read(&path);
-            let before = c.tracked_sigs();
-            let changed = "externally changed\\content/untouched";
-            std::fs::write(&path, changed).unwrap();
-            let culprit = r"formatter C:\raw\input /unchanged";
-            c.note_modifying_command(&before, culprit);
-            let err = EditTool.execute(edit, &c).await.unwrap_err().to_string();
-            assert!(
-                err.starts_with(&format!("{label} changed on disk")),
-                "{err}"
-            );
-            assert!(err.contains(culprit), "{err}");
             let err = super::super::write::WriteTool
                 .execute(write, &c)
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(
-                err.starts_with(&format!("{label} changed on disk")),
-                "{err}"
-            );
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+            assert!(err.contains(&label), "{err}");
+            assert!(err.contains("already exists"), "{err}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         }
-    }
-
-    #[tokio::test]
-    async fn a_change_during_a_background_command_is_not_reported_as_made_by_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.md");
-        std::fs::write(&path, "original\n").unwrap();
-        let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
-        let before = c.tracked_sigs();
-        std::fs::write(&path, "changed by something else\n").unwrap();
-        c.note_background_command(&before, "gh run watch 123");
-        let err = EditTool
-            .execute(
-                json!({"path": path, "old_string": "original", "new_string": "x"}),
-                &c,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("changed while background command `gh run watch 123` was running"),
-            "{err}"
-        );
-        assert!(!err.contains("modified by"), "{err}");
     }
 
     /// The `read` path-name synonyms work here too — a call spelled `file` (or
@@ -617,7 +529,6 @@ mod tests {
         f.set_len(MAX_READ_BYTES + 1).unwrap();
         drop(f);
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let err = EditTool
             .execute(
@@ -645,7 +556,6 @@ mod tests {
         // well over the 64 MiB cap, but the file and replacement are tiny.
         std::fs::write(&path, "e".repeat(2000)).unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let big = "x".repeat(50_000);
         let err = EditTool
@@ -678,7 +588,6 @@ mod tests {
         let path = dir.path().join("crlf.txt");
         std::fs::write(&path, "line1\r\nline2\r\nline3\r\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -710,7 +619,6 @@ mod tests {
         let path = dir.path().join("lf.txt");
         std::fs::write(&path, "line1\nline2\nline3\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         EditTool
             .execute(
@@ -740,7 +648,6 @@ mod tests {
         let path = dir.path().join("crlf_all.txt");
         std::fs::write(&path, "foo: 1\r\nbar\r\nfoo: 2\r\nbar\r\nfoo: 3\r\nbar\r\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -772,7 +679,6 @@ mod tests {
         let path = dir.path().join("crlf_single.txt");
         std::fs::write(&path, "line1\r\nline2\r\nline3\r\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -801,7 +707,6 @@ mod tests {
         let original = "alpha\r\nbeta\r\ngamma\r\n";
         std::fs::write(&path, original).unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let err = EditTool
             .execute(
@@ -821,9 +726,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
 
-    /// `edit` mutates, so its path goes through the write guard — and the
-    /// guard runs *before* the read-state and staleness machinery, so the
-    /// model gets the boundary error rather than a confusing "read it first".
+    /// `edit` mutates, so its path goes through the write guard: the model gets
+    /// the boundary error rather than a confusing "not found".
     #[tokio::test]
     async fn edit_outside_roots_is_refused() {
         let cwd = tempfile::tempdir().unwrap();
@@ -859,7 +763,6 @@ mod tests {
         let path = dir.path().join("f.rs");
         std::fs::write(&path, "fn old() {  \n    let x = 1;\n}\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -894,7 +797,6 @@ mod tests {
         let path = dir.path().join("f.md");
         std::fs::write(&path, "let s = \u{201C}hello\u{201D}; // a \u{2014} b\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -918,7 +820,6 @@ mod tests {
         let path = dir.path().join("g.md");
         std::fs::write(&path, "// a \u{2014} b\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
         let out = EditTool
             .execute(
                 json!({
@@ -948,7 +849,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "café \u{201C}bon\u{201D}!\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -977,7 +877,6 @@ mod tests {
         let path = dir.path().join("crlf_fuzzy.txt");
         std::fs::write(&path, "alpha \r\nbeta\r\ngamma\r\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let out = EditTool
             .execute(
@@ -999,17 +898,16 @@ mod tests {
         );
     }
 
-    /// A fuzzy match that is not unique refuses exactly like the exact path:
-    /// same "not unique" message, same untouched file. (`old` ends in a
-    /// newline so it does not match the lines exactly — the trailing spaces
-    /// are what the fuzzy path bridges.)
+    /// A fuzzy match that is not unique refuses with the approximate-match
+    /// message, even without `replace_all`, and leaves the file untouched.
+    /// (`old` ends in a newline so it does not match the lines exactly — the
+    /// trailing spaces are what the fuzzy path bridges.)
     #[tokio::test]
     async fn edit_fuzzy_requires_a_unique_match() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "foo \nfoo  \n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let err = EditTool
             .execute(
@@ -1019,21 +917,25 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("not unique"), "{err}");
-        assert!(err.contains("2 matches"), "{err}");
+        assert!(
+            err.contains("matched only approximately in 2 places"),
+            "{err}"
+        );
+        assert!(err.contains("copy the exact text"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "foo \nfoo  \n");
     }
 
-    /// `replace_all` applies every fuzzy match, exactly like the exact path.
+    /// The fuzzy retry applies only on a unique match, even with `replace_all`:
+    /// several approximate matches are refused rather than all replaced, and the
+    /// file stays untouched.
     #[tokio::test]
-    async fn edit_fuzzy_replace_all_replaces_every_fuzzy_occurrence() {
+    async fn edit_fuzzy_retry_refuses_multiple_approximate_matches_even_with_replace_all() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "foo \nfoo  \n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
-        let out = EditTool
+        let err = EditTool
             .execute(
                 json!({
                     "path": path.to_str().unwrap(),
@@ -1044,12 +946,17 @@ mod tests {
                 &c,
             )
             .await
-            .unwrap();
-        assert!(out.contains("Replaced 2 occurrence"), "{out}");
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("matched only approximately in 2 places"),
+            "{err}"
+        );
+        assert!(err.contains("copy the exact text"), "{err}");
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "bar\nbar\n",
-            "both fuzzy occurrences, trailing whitespace and newline consumed"
+            "foo \nfoo  \n",
+            "no approximate match may be applied when more than one exists"
         );
     }
 
@@ -1061,7 +968,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "alpha\nbeta\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let err = EditTool
             .execute(
@@ -1084,7 +990,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "alpha\n\nbeta\n").unwrap();
         let c = ToolContext::new(dir.path());
-        c.mark_read(&path);
 
         let err = EditTool
             .execute(
@@ -1100,5 +1005,111 @@ mod tests {
             .to_string();
         assert!(err.contains("not found"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha\n\nbeta\n");
+    }
+
+    #[tokio::test]
+    async fn edit_matches_a_never_read_file_when_old_string_matches_uniquely() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "alpha beta gamma\n").unwrap();
+        let c = ToolContext::new(dir.path());
+
+        let out = EditTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "old_string": "beta", "new_string": "BETA"}),
+                &c,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "alpha BETA gamma\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn edit_replace_all_applies_over_several_matches_in_a_never_read_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "alpha alpha alpha\n").unwrap();
+        let c = ToolContext::new(dir.path());
+
+        let out = EditTool
+            .execute(
+                json!({
+                    "path": path.to_str().unwrap(),
+                    "old_string": "alpha",
+                    "new_string": "x",
+                    "replace_all": true
+                }),
+                &c,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 3 occurrence"), "{out}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x x x\n");
+    }
+
+    #[tokio::test]
+    async fn edit_refuses_when_old_string_matches_no_times_in_a_never_read_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "alpha beta\n").unwrap();
+        let c = ToolContext::new(dir.path());
+
+        let err = EditTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "old_string": "missing", "new_string": "x"}),
+                &c,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not found"), "{err}");
+        assert!(err.contains("re-read"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha beta\n");
+    }
+
+    #[tokio::test]
+    async fn edit_refuses_when_old_string_matches_more_than_once_in_a_never_read_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "alpha alpha\n").unwrap();
+        let c = ToolContext::new(dir.path());
+
+        let err = EditTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "old_string": "alpha", "new_string": "x"}),
+                &c,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not unique"), "{err}");
+        assert!(err.contains("2 matches"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha alpha\n");
+    }
+
+    #[tokio::test]
+    async fn edit_fuzzy_retry_applies_on_a_unique_fuzzy_match_of_a_never_read_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "foo \nbar\n").unwrap();
+        let c = ToolContext::new(dir.path());
+
+        let out = EditTool
+            .execute(
+                json!({"path": path.to_str().unwrap(), "old_string": "foo\n", "new_string": "baz\n"}),
+                &c,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert!(
+            out.contains("normalizing line-end whitespace"),
+            "a fuzzy match must be reported: {out}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "baz\nbar\n");
     }
 }

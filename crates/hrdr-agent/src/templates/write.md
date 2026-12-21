@@ -111,12 +111,11 @@ Style:
 - Scope still applies: split what your task is already touching. If the monolith
   is somewhere else, say it is a problem and let the user decide — do not turn a
   bug fix into an unrequested reorganisation of a file you only came to read.
-- Follow the existing file's conventions exactly. You read a file before editing
-  it, so you already know its indentation (tabs vs spaces, and width), its quote
-  style, its brace and import style — match them, do not impose your own. When
-  you are creating a brand-new project with no code to follow, use the accepted
-  industry standard for that language (e.g. `rustfmt`/`gofmt` defaults, PEP 8
-  for Python, Prettier defaults for JS/TS).
+- Follow the existing file's conventions exactly. Match its indentation (tabs vs
+  spaces, and width), its quote style, its brace and import style — do not
+  impose your own. When you are creating a brand-new project with no code to
+  follow, use the accepted industry standard for that language (e.g.
+  `rustfmt`/`gofmt` defaults, PEP 8 for Python, Prettier defaults for JS/TS).
 - RUN PRETTIER ON EVERY MARKDOWN FILE YOU TOUCH — `prettier --write <file>` —
   and treat it as the standard for markdown the way `rustfmt` is for Rust. It
   reflows prose to a column limit and normalizes syntax (`*emphasis*` becomes
@@ -266,9 +265,14 @@ Soundness and security:
 
 Editing:
 
-- Read a file before editing it. Use edit for a single hunk (repeat it for
-  several hunks in the same file); replace for one substitution applied across
-  one or more files; write only for new files or full rewrites.
+- Use edit for a single hunk (repeat it for several hunks in the same file);
+  replace for one substitution applied across one or more files; write creates
+  new files only and refuses a path that already exists. An edit matches
+  `old_string` against the live file and applies only on a unique exact match
+  (unless `replace_all` is set); a failed match says the text was not found and
+  to re-read the file.
+- To replace most of an existing file, use `edit` with a large `old_string` (or
+  `replace`) — never shell redirection or `rm` + `write`.
 - Copy old_string exactly from read output — same whitespace, with the
   line-number prefix stripped — and include enough surrounding lines to be
   unique in the file.

@@ -835,13 +835,6 @@ impl Tool for ShellTool {
                  `agent_cancel {id}`."
             ));
         }
-        // A command is the usual reason a file the model read goes stale — a
-        // formatter, a codegen step, `git checkout`. Note which tracked files
-        // this one changed (before/after signatures) so a later `edit` refusal
-        // can name it. The baseline is deliberately *not* refreshed: the model
-        // hasn't seen what the command wrote, which is exactly what the
-        // read-before-mutate guard is for.
-        let before = ctx.tracked_sigs();
         // `shell` reports the output and lets the model judge the exit code, so
         // the run's `passed` flag is only used below for the ledger and notes
         // (see [`CommandRun`]).
@@ -857,9 +850,6 @@ impl Tool for ShellTool {
                 run.output
             }
         });
-        // Also on failure: a command that exited non-zero (or timed out) may
-        // still have rewritten files before it died.
-        ctx.note_modifying_command(&before, &a.command);
         // Name the sandbox when it is what actually failed. An `EROFS` raised
         // deep inside a tool, about a path the model never named, otherwise
         // reads as that tool being broken or absent — see `sandbox_denial`,
@@ -1080,7 +1070,6 @@ async fn run_background_command(job: BackgroundCommandJob) {
     // puts the spool pointer.
     bg_ctx.max_output = bg_ctx.max_output.min(COMMAND_REPORT_MAX_BYTES);
 
-    let before = bg_ctx.tracked_sigs();
     let outcome = tokio::select! {
         biased;
         _ = &mut notified => None,
@@ -1092,9 +1081,6 @@ async fn run_background_command(job: BackgroundCommandJob) {
         return;
     };
 
-    // Not `note_modifying_command`: the snapshot spans the command's whole
-    // lifetime, so it cannot tell its own writes from everyone else's.
-    bg_ctx.note_background_command(&before, &command);
     let mut result = match run {
         Ok(run) => {
             let mut text = if bg_ctx.sandbox.wrap_tool_results {
@@ -3361,29 +3347,6 @@ mod tests {
         let result = task.result.as_deref().unwrap_or("");
         assert!(result.contains("bg-hello"), "{result}");
         assert!(result.contains("[exit status: 0]"), "{result}");
-    }
-
-    #[tokio::test]
-    async fn a_background_shell_notes_its_changes_only_as_made_while_it_ran() {
-        let Some(shell) = Shell::detect() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.txt");
-        std::fs::write(&path, "original\n").unwrap();
-        let mut ctx = ToolContext::new(dir.path());
-        ctx.enforce_timeout_floor = false;
-        ctx.mark_read(&path);
-        let command = "echo bg-wrote-this > notes.txt";
-        let ack = ShellTool::new(shell)
-            .execute(json!({"command": command, "background": true}), &ctx)
-            .await
-            .unwrap();
-        wait_bg_done(&ctx, parse_bg_id(&ack), Duration::from_secs(10)).await;
-        assert_eq!(
-            ctx.change_culprit(&path),
-            Some(crate::ChangeCulprit::RanDuring(command.into()))
-        );
     }
 
     #[tokio::test]

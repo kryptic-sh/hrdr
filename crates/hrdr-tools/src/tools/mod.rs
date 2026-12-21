@@ -93,12 +93,6 @@ pub(crate) async fn ensure_parent_dir(
     Ok(())
 }
 
-/// Whether `path` exists, reading any error (a permission-denied ancestor, a
-/// broken symlink) as "no" — the callers all want a plain yes/no.
-pub(crate) async fn path_exists(path: &std::path::Path) -> bool {
-    tokio::fs::try_exists(path).await.unwrap_or(false)
-}
-
 /// Build the ignore-aware `ignore::Walk` shared by the search tools (`grep`'s
 /// two built-in walker variants and `find`), honoring `hidden` (dotfiles) and
 /// `no_ignore` (`.gitignore`, `.ignore`, git global/local excludes). Both flags
@@ -187,326 +181,6 @@ mod tests {
                 "for ($i = 1; $i -le 50; $i++) { \"line $($i): some padding text here\" }"
             }
         }
-    }
-
-    // ---- read → write contract: partial-read (#8) + stale-file (#4) guards ----
-
-    /// A full read of a file lets a `write` overwrite it; a paged (`limit`) read
-    /// of the same file does not — the unread tail would be silently dropped.
-    #[tokio::test]
-    async fn write_requires_a_complete_read_not_a_partial_page() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("notes.txt");
-        let body = (1..=50)
-            .map(|n| format!("line {n}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        std::fs::write(&path, &body).unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        // Partial read (first line only) → write refused, file untouched.
-        ReadTool
-            .execute(json!({"path": p, "limit": 1}), &c)
-            .await
-            .unwrap();
-        let err = WriteTool
-            .execute(json!({"path": p, "content": "rewritten\n"}), &c)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("only read part of"), "{err}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
-
-        // A full read lifts the gate.
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        WriteTool
-            .execute(json!({"path": p, "content": "rewritten\n"}), &c)
-            .await
-            .unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "rewritten\n");
-    }
-
-    /// A `write` is refused when the file changed on disk since the model read it
-    /// — the change (a user's editor save, a formatter) must not be clobbered.
-    #[tokio::test]
-    async fn write_refused_when_file_changed_on_disk_since_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shared.txt");
-        std::fs::write(&path, "v1\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        // Someone else edits it (different length → detected regardless of mtime).
-        std::fs::write(&path, "v2 with the user's own change\n").unwrap();
-
-        let err = WriteTool
-            .execute(json!({"path": p, "content": "model rewrite\n"}), &c)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed on disk"), "{err}");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "v2 with the user's own change\n"
-        );
-    }
-
-    /// `edit` matches against the file's live content, so a partial read is
-    /// enough — but a stale read (file changed on disk since) whose `old_string`
-    /// no longer exists in the new content is still refused. A stale read whose
-    /// anchor *does* still match is applied — see
-    /// `edit_over_a_stale_read_applies_when_the_anchor_still_matches`.
-    #[tokio::test]
-    async fn edit_accepts_a_partial_read_but_refuses_a_stale_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("code.rs");
-        std::fs::write(&path, "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        // Partial read → edit still allowed (it re-reads the file to match).
-        ReadTool
-            .execute(json!({"path": p, "limit": 1}), &c)
-            .await
-            .unwrap();
-        EditTool
-            .execute(
-                json!({"path": p, "old_string": "fn b() {}", "new_string": "fn b() { todo!() }"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(std::fs::read_to_string(&path).unwrap().contains("todo!()"));
-
-        // The file changes underneath, taking the anchor with it; the next edit is
-        // refused as stale.
-        std::fs::write(&path, "totally different and longer content here\n").unwrap();
-        let err = EditTool
-            .execute(
-                json!({"path": p, "old_string": "fn b() { todo!() }", "new_string": "fn b() {}"}),
-                &c,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed on disk"), "{err}");
-    }
-
-    /// The formatter case, which used to be the top source of `edit` failures: a
-    /// hook/`cargo fmt` rewrites the file between read and edit, but the model's
-    /// `old_string` still matches the *current* content uniquely — so the anchor
-    /// is live and the edit is applied, with a note saying the diff is against
-    /// the changed file. A following edit works too: the baseline moved to the
-    /// post-edit content, so the model isn't pushed into a re-read either way.
-    #[tokio::test]
-    async fn edit_over_a_stale_read_applies_when_the_anchor_still_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("code.rs");
-        std::fs::write(&path, "fn a() {}\nfn keep() {}\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        // A formatter reflows an untouched region (different length → stale
-        // regardless of mtime granularity) but leaves the anchor intact.
-        std::fs::write(&path, "fn a() {\n    // reformatted\n}\nfn keep() {}\n").unwrap();
-
-        let out = EditTool
-            .execute(
-                json!({"path": p, "old_string": "fn keep() {}", "new_string": "fn kept() {}"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(out.contains("Replaced 1 occurrence"), "{out}");
-        assert!(
-            out.contains("had changed on disk") && out.contains("anchor still matched"),
-            "the result must say the edit was applied over a changed file: {out}"
-        );
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(after, "fn a() {\n    // reformatted\n}\nfn kept() {}\n");
-
-        // The baseline followed the edit: no re-read needed for the next one.
-        EditTool
-            .execute(
-                json!({"path": p, "old_string": "reformatted", "new_string": "formatted"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("formatted"),
-            "the follow-up edit must not be refused as stale"
-        );
-    }
-
-    /// A stale read whose anchor became *ambiguous* is refused, not applied: two
-    /// matches means the model can't know which one it is aiming at, which is the
-    /// same reason a fresh non-unique edit is refused.
-    #[tokio::test]
-    async fn edit_over_a_stale_read_refuses_an_ambiguous_anchor() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dup.rs");
-        std::fs::write(&path, "fn one() {}\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        // Something duplicates the anchor underneath us.
-        std::fs::write(&path, "fn one() {}\nfn one() {}\n").unwrap();
-
-        let err = EditTool
-            .execute(
-                json!({"path": p, "old_string": "fn one() {}", "new_string": "fn two() {}"}),
-                &c,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed on disk"), "{err}");
-        // Nothing was written.
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "fn one() {}\nfn one() {}\n"
-        );
-    }
-
-    /// `replace` shows the model the new content of every file it rewrote, so the
-    /// stale guard has nothing left to protect: an `edit` to one of those files
-    /// goes through without an intervening re-read.
-    #[tokio::test]
-    async fn edit_after_replace_needs_no_reread() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("lib.rs");
-        std::fs::write(&path, "let old_name = 1;\nlet other = 2;\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        ReplaceTool
-            .execute(
-                json!({"pattern": "old_name", "replace": "new_name", "path": dir.path().to_str().unwrap()}),
-                &c,
-            )
-            .await
-            .unwrap();
-
-        let out = EditTool
-            .execute(
-                json!({"path": p, "old_string": "let other = 2;", "new_string": "let other = 3;"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert!(out.contains("Replaced 1 occurrence"), "{out}");
-        assert!(
-            !out.contains("had changed on disk"),
-            "`replace` refreshed the baseline, so this edit isn't a stale one: {out}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "let new_name = 1;\nlet other = 3;\n"
-        );
-    }
-
-    /// When a `shell` command is what changed a tracked file, the staleness
-    /// refusal names it — "modified by `…`" — so the model re-reads instead of
-    /// suspecting its own bookkeeping (the observed failure mode: distrusting
-    /// `edit` and rewriting whole files with `write`).
-    #[tokio::test]
-    async fn stale_edit_error_names_the_shell_command_that_changed_the_file() {
-        let Some(shell) = crate::test_env::shell() else {
-            return;
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fmt_me.rs");
-        std::fs::write(&path, "fn a(){}\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        let rewrite_cmd = match shell {
-            crate::Shell::Bash | crate::Shell::Posix => {
-                "printf 'fn a() {}\\nfn b() {}\\n' > fmt_me.rs # pretend-fmt"
-            }
-            crate::Shell::PowerShell => {
-                "Write-Output 'pretend-fmt'; [System.IO.File]::WriteAllText('fmt_me.rs', \"fn a() {}`nfn b() {}`n\", [System.Text.UTF8Encoding]::new($false))"
-            }
-        };
-        ShellTool::new(shell)
-            .execute(json!({"command": rewrite_cmd}), &c)
-            .await
-            .unwrap();
-
-        // Anchor gone (the command rewrote that line) → still refused, but now
-        // the refusal says what did it.
-        let err = EditTool
-            .execute(
-                json!({"path": p, "old_string": "fn a(){}", "new_string": "fn a() { todo!() }"}),
-                &c,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed on disk"), "{err}");
-        assert!(
-            err.contains("modified by") && err.contains("pretend-fmt"),
-            "the culprit command must be named: {err}"
-        );
-
-        // A re-read clears the attribution: a later, unexplained change must not
-        // be blamed on that command.
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        std::fs::write(&path, "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
-        let err = EditTool
-            .execute(
-                json!({"path": p, "old_string": "fn zzz() {}", "new_string": "x"}),
-                &c,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed on disk"), "{err}");
-        assert!(
-            !err.contains("modified by"),
-            "stale attribution kept: {err}"
-        );
-    }
-
-    /// Two edits in a row are fine: the first re-records the file post-edit, so
-    /// the second doesn't mistake its own change for a stale-on-disk mismatch.
-    #[tokio::test]
-    async fn consecutive_edits_do_not_trip_the_stale_guard() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("f.txt");
-        std::fs::write(&path, "alpha beta gamma\n").unwrap();
-        let c = ctx(dir.path().to_path_buf());
-        let p = path.to_str().unwrap();
-
-        ReadTool.execute(json!({"path": p}), &c).await.unwrap();
-        EditTool
-            .execute(
-                json!({"path": p, "old_string": "alpha", "new_string": "ALPHA"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        EditTool
-            .execute(
-                json!({"path": p, "old_string": "gamma", "new_string": "GAMMA"}),
-                &c,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "ALPHA beta GAMMA\n"
-        );
     }
 
     // ---- read deny-list (credential exfiltration guard) ----
@@ -810,20 +484,12 @@ mod tests {
     // ---- write ----
 
     #[tokio::test]
-    async fn edit_and_overwrite_require_prior_read() {
+    async fn a_blind_write_is_refused_while_a_blind_edit_uses_a_unique_match() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "content").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        // Blind edit and blind overwrite both refuse.
-        let err = EditTool
-            .execute(
-                serde_json::json!({"path": path.to_str().unwrap(), "old_string": "content", "new_string": "x"}),
-                &c,
-            )
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("read first"), "{err}");
+        // A write to an existing file is refused; it creates new files only.
         let err = WriteTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "content": "x"}),
@@ -831,13 +497,9 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("read first"), "{err}");
-        // A read (relative path — canonicalization must unify spellings)
-        // unlocks the edit.
-        ReadTool
-            .execute(serde_json::json!({"path": "f.txt"}), &c)
-            .await
-            .unwrap();
+        assert!(err.to_string().contains("already exists"), "{err}");
+        assert!(err.to_string().contains("edit"), "{err}");
+        // A blind edit applies on a unique exact match against the live file.
         EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "content", "new_string": "updated"}),
@@ -849,12 +511,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn edit_after_replace_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, "let old_name = 1;\nlet other = 2;\n").unwrap();
+        let c = ctx(dir.path().to_path_buf());
+        let p = path.to_str().unwrap();
+
+        ReplaceTool
+            .execute(
+                json!({"pattern": "old_name", "replace": "new_name", "path": dir.path().to_str().unwrap()}),
+                &c,
+            )
+            .await
+            .unwrap();
+
+        let out = EditTool
+            .execute(
+                json!({"path": p, "old_string": "let other = 2;", "new_string": "let other = 3;"}),
+                &c,
+            )
+            .await
+            .unwrap();
+        assert!(out.contains("Replaced 1 occurrence"), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "let new_name = 1;\nlet other = 3;\n"
+        );
+    }
+
+    /// Two edits in a row both apply.
+    #[tokio::test]
+    async fn consecutive_edits_both_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "alpha beta gamma\n").unwrap();
+        let c = ctx(dir.path().to_path_buf());
+        let p = path.to_str().unwrap();
+
+        EditTool
+            .execute(
+                json!({"path": p, "old_string": "alpha", "new_string": "ALPHA"}),
+                &c,
+            )
+            .await
+            .unwrap();
+        EditTool
+            .execute(
+                json!({"path": p, "old_string": "gamma", "new_string": "GAMMA"}),
+                &c,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ALPHA beta GAMMA\n"
+        );
+    }
+
+    #[tokio::test]
     async fn model_authored_writes_are_editable() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new.txt");
         let c = ctx(dir.path().to_path_buf());
-        // Creating a new file needs no read; the model knows what it wrote,
-        // so an immediate edit (and overwrite) is allowed.
         WriteTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "content": "alpha beta"}),
@@ -905,7 +624,6 @@ mod tests {
         let path = dir.path().join("f.rs");
         std::fs::write(&path, "fn main() {\n    let x = 1;\n}\n").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        c.mark_read(&path);
         // Same tokens, wrong indentation (tab instead of 4 spaces).
         let err = EditTool
             .execute(
@@ -918,7 +636,7 @@ mod tests {
             err.to_string().contains("whitespace/indentation"),
             "expected the near-match hint, got: {err}"
         );
-        // Genuinely absent text keeps the generic stale-file error.
+        // Genuinely absent text keeps the generic not-found error.
         let err = EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "let y = 9;", "new_string": "z"}),
@@ -926,7 +644,8 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("may have changed"), "{err}");
+        assert!(err.to_string().contains("not found"), "{err}");
+        assert!(err.to_string().contains("re-read"), "{err}");
     }
 
     #[tokio::test]
@@ -944,7 +663,6 @@ mod tests {
             run: append_hook_command("hooked\n"),
             timeout_secs: crate::DEFAULT_HOOK_TIMEOUT_SECS,
         }]);
-        c.mark_read(&path);
         let out = EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "hello", "new_string": "hi"}),
@@ -1011,7 +729,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "foo bar baz").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        c.mark_read(&path); // edits require a prior read
         EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "bar", "new_string": "qux"}),
@@ -1028,7 +745,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "line one\nline two\nline three\n").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        c.mark_read(&path);
         let out = EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "two", "new_string": "TWO"}),
@@ -1066,7 +782,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "abc").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        c.mark_read(&path);
         let err = EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "", "new_string": "X", "replace_all": true}),
@@ -1085,7 +800,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "aa bb aa").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        c.mark_read(&path);
         let result = EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "aa", "new_string": "cc"}),
@@ -1101,7 +815,6 @@ mod tests {
         let path = dir.path().join("f.txt");
         std::fs::write(&path, "aa bb aa").unwrap();
         let c = ctx(dir.path().to_path_buf());
-        c.mark_read(&path);
         EditTool
             .execute(
                 serde_json::json!({"path": path.to_str().unwrap(), "old_string": "aa", "new_string": "cc", "replace_all": true}),
@@ -1323,9 +1036,9 @@ mod tests {
         );
 
         // Now do it properly: edit, then a passing whole-tree run *after* it.
-        WriteTool
+        EditTool
             .execute(
-                serde_json::json!({"path": "lib.rs", "content": "fn a() { b(); }\n"}),
+                serde_json::json!({"path": "lib.rs", "old_string": "fn a() {}", "new_string": "fn a() { b(); }"}),
                 &c,
             )
             .await

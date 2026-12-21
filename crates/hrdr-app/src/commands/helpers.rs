@@ -526,13 +526,6 @@ pub fn agent_todos(agent: &Arc<Mutex<Agent>>) -> Vec<hrdr_tools::TodoItem> {
 /// fetches the sub-agent names ([`agent_names`]), cwd ([`agent_cwd`]) and todo
 /// list ([`agent_todos`]) itself.
 ///
-/// This function does **not** mark the inlined `@file` paths read on `agent`:
-/// preparing a message happens before the mailbox decides whether to accept it,
-/// and a refused send (full mailbox, or over the byte budget) must not disarm
-/// the read-before-edit guard for files the model never received. Callers mark
-/// `out.inlined()` read via [`mark_inlined_files_read`] only once the message
-/// has been accepted for delivery.
-///
 /// Use this for messages delivered **to** `agent` (so `todo#N` mentions resolve
 /// against `agent`'s own list); for one merely prepared with its cwd/names and
 /// delivered elsewhere, use [`prepare_outgoing_relayed`] so `todo#N` is not
@@ -565,28 +558,11 @@ pub fn prepare_outgoing_via(
     )
 }
 
-/// Record that `agent`'s context carries the whole current content of `paths`
-/// (from [`crate::Outgoing::inlined`]), satisfying the read-before-edit guard
-/// once the message has been accepted for delivery.
-///
-/// Best-effort, and deliberately not blocking: a turn in flight holds the lock,
-/// and the same `try_lock` gate already decides whether `@agent` routing
-/// resolves at all (see [`agent_names`]). Missing the mark costs one redundant
-/// read; waiting here would stall the frontend.
-pub fn mark_inlined_files_read(agent: &Arc<Mutex<Agent>>, paths: &[PathBuf]) {
-    if !paths.is_empty()
-        && let Ok(a) = agent.try_lock()
-    {
-        a.mark_files_read(paths);
-    }
-}
-
 /// [`prepare_outgoing_via`] for a message expanded with `agent`'s cwd and
 /// sub-agent names but delivered to a *different* agent (a sub-agent pane).
 /// Identical `@file` / `@agent` expansion, but without expanding `todo#N`
-/// against `agent`'s list (and callers do not call [`mark_inlined_files_read`]
-/// on `agent`, since the inlined content lands in the recipient's context, not
-/// this one's).
+/// against `agent`'s list (the expansion runs against the *receiving* agent's
+/// list, not this one's).
 pub fn prepare_outgoing_relayed(
     agent: &Arc<Mutex<Agent>>,
     input: &str,

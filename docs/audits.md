@@ -172,12 +172,10 @@ merge preserve all three fields — the "breakdown, not addition" comment is
 confusing but defensible); SSE overflow handling (`sse.rs` line-buffer cap,
 `data:` fold cap with char-boundary truncation, discard-after-overflow contract
 — all test-pinned); the mid-stream rate-limit 429-only classification asymmetry
-(deliberately pinned by the test table in `client.rs`); `edit` over a stale read
-(refuses when the anchor only fuzzy-matches — the conservative direction); the
-viewport paint-one-screenful math (`first`/`last` via `partition_point` over
-`cum`, rows pre-wrapped to `inner_width` — test-pinned); read/write
-`covered_through`/`clipped` sig model; `Retry-After` delta-seconds + IMF-fixdate
-parsing (clamped, pinned against the RFC's worked example);
+(deliberately pinned by the test table in `client.rs`); the viewport
+paint-one-screenful math (`first`/`last` via `partition_point` over `cum`, rows
+pre-wrapped to `inner_width` — test-pinned); `Retry-After` delta-seconds +
+IMF-fixdate parsing (clamped, pinned against the RFC's worked example);
 `mentions_identifier` (a token cannot match inside
 `max_output_tokens`/`max_completion_tokens` — not substrings); `Accumulator`
 tool-call index (≥1024 skipped before resize; id-less calls get nonce-qualified
@@ -534,8 +532,8 @@ findings below were appended after the section was written.
 - **`read_line_capped`** indexing safe (`take >= 1` whenever the buffer is
   non-empty); shell overflow spool seeding + per-line append consistent
   (regression test present); display re-trim to the real budget present.
-- **`ToolContext::resolve/write/read` gate + signature bookkeeping** — no new
-  gaps found in the read-before-edit or stale-modifier paths.
+- **`ToolContext::resolve/write/read` gate** — no new gaps found in the
+  path-confinement paths.
 
 **Coverage:** full codebase scope (working tree clean at review start). Read in
 full: `hrdr-llm` sse.rs + the three backends' stream loops and map_event,

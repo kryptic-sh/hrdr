@@ -504,29 +504,6 @@ async fn wire_log_rotation_notice_uses_agent_path_style() {
     assert!(std::fs::read_to_string(path).unwrap().contains("hello"));
 }
 
-/// `@file` expansion inlines a file's whole content into the outgoing
-/// message, so the model *has* read it — [`Agent::mark_files_read`] is how
-/// the frontend tells the read-before-edit guard that. Without it the model
-/// is sent back to re-read a file already sitting verbatim in its context
-/// (a transcript's single largest read was a 38 KiB doc it had been handed
-/// via `@`).
-#[test]
-fn mark_files_read_satisfies_the_read_before_edit_guard() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("doc.md");
-    std::fs::write(&file, "# doc\n").unwrap();
-    let agent = Agent::new(test_cfg("http://127.0.0.1:1".to_string(), dir.path())).unwrap();
-
-    assert_eq!(agent.ctx.read_state(&file), hrdr_tools::ReadState::Unread);
-    agent.mark_files_read(std::slice::from_ref(&file));
-    assert_eq!(agent.ctx.read_state(&file), hrdr_tools::ReadState::Fresh);
-
-    // It records the content that was inlined, not the path: a change on
-    // disk afterwards still voids the read, exactly as a real one would.
-    std::fs::write(&file, "# doc\nedited by someone else\n").unwrap();
-    assert_eq!(agent.ctx.read_state(&file), hrdr_tools::ReadState::Stale);
-}
-
 /// A queued message's attachments reach the user turn they belong to.
 ///
 /// The whole point of an `@shot.png` mention is bytes on the wire, and
@@ -7129,8 +7106,6 @@ async fn failed_summaries_preserve_rich_history_and_non_usage_state() {
     ] {
         let server = MockServer::start(vec![response]).await;
         let dir = tempfile::tempdir().unwrap();
-        let read_file = dir.path().join("already-read.txt");
-        std::fs::write(&read_file, "stable bytes").unwrap();
         let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
         agent.client.set_params(hrdr_llm::RequestParams {
             max_tokens: Some(77),
@@ -7143,7 +7118,6 @@ async fn failed_summaries_preserve_rich_history_and_non_usage_state() {
         agent.preserve_recent_tokens = 6_789;
         agent.self_compact_failed_at = Some(54_321);
         agent.last_prompt_tokens = Some(111_111);
-        agent.mark_files_read(std::slice::from_ref(&read_file));
 
         let mut rich_user = ChatMessage::user("RICH_USER_CONTENT");
         rich_user.origin = MessageOrigin::Tool;
@@ -7188,7 +7162,6 @@ async fn failed_summaries_preserve_rich_history_and_non_usage_state() {
             agent.compaction_tail_turns,
             agent.preserve_recent_tokens,
             agent.self_compact_failed_at,
-            agent.ctx.read_state(&read_file),
         );
         let err = agent
             .compact(crate::CompactionReason::UserRequested, None, &mut |_| {})
@@ -7262,7 +7235,6 @@ async fn failed_summaries_preserve_rich_history_and_non_usage_state() {
                 agent.compaction_tail_turns,
                 agent.preserve_recent_tokens,
                 agent.self_compact_failed_at,
-                agent.ctx.read_state(&read_file),
             ),
             before_state,
             "{label}: failed compaction must preserve non-usage state"
@@ -11129,15 +11101,11 @@ async fn failed_switch_compaction_keeps_the_outgoing_identity_and_runtime() {
     let mut agent = Agent::new(cfg).unwrap();
     fill_switch_history(&mut agent);
     let rich_message = enrich_switch_history(&mut agent);
-    let read_file = dir.path().join("switch-read.txt");
-    std::fs::write(&read_file, "read before switching").unwrap();
-    agent.mark_files_read(std::slice::from_ref(&read_file));
     agent.last_prompt_tokens = Some(77_777);
     agent.self_compact_failed_at = Some(66_666);
     agent.client.set_system_cache_split(Some(17));
     let messages_before = Arc::clone(&agent.messages);
     let cache_split_before = agent.client.system_cache_split();
-    let read_before = agent.ctx.read_state(&read_file);
     let outgoing = agent.model_ref().clone();
     let outgoing_endpoint = agent.client.base_url().to_string();
     let runtime_before = agent
@@ -11175,7 +11143,6 @@ async fn failed_switch_compaction_keeps_the_outgoing_identity_and_runtime() {
     assert_eq!(retained.attachments.len(), 1);
     assert_eq!(retained.origin, MessageOrigin::Tool);
     assert_eq!(agent.client.system_cache_split(), cache_split_before);
-    assert_eq!(agent.ctx.read_state(&read_file), read_before);
     assert_eq!(agent.last_prompt_tokens, Some(77_777));
     assert_eq!(agent.self_compact_failed_at, Some(66_666));
     assert_eq!(
@@ -11225,16 +11192,12 @@ async fn switch_refuses_adoption_when_the_compacted_history_still_does_not_fit()
     let mut agent = Agent::new(cfg).unwrap();
     fill_switch_history(&mut agent);
     let rich_message = enrich_switch_history(&mut agent);
-    let read_file = dir.path().join("oversized-switch-read.txt");
-    std::fs::write(&read_file, "stable read record").unwrap();
-    agent.mark_files_read(std::slice::from_ref(&read_file));
     agent.last_prompt_tokens = Some(55_555);
     agent.self_compact_failed_at = Some(44_444);
     agent.client.set_system_cache_split(Some(23));
     let outgoing = agent.model_ref().clone();
     let before_messages = Arc::clone(&agent.messages);
     let cache_split_before = agent.client.system_cache_split();
-    let read_before = agent.ctx.read_state(&read_file);
     let before = agent.estimated_context_for(hrdr_llm::TokenTarget::OpenAi);
 
     let error = agent
@@ -11264,7 +11227,6 @@ async fn switch_refuses_adoption_when_the_compacted_history_still_does_not_fit()
     assert_eq!(retained.attachments.len(), 1);
     assert_eq!(retained.origin, MessageOrigin::Tool);
     assert_eq!(agent.client.system_cache_split(), cache_split_before);
-    assert_eq!(agent.ctx.read_state(&read_file), read_before);
     assert_eq!(agent.last_prompt_tokens, Some(55_555));
     assert_eq!(agent.self_compact_failed_at, Some(44_444));
     assert!(agent.messages.iter().all(|message| !matches!(

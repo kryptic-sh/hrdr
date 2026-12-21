@@ -110,15 +110,28 @@ mod tests {
             );
             assert_diff(&edited, &label, before, after);
             assert_eq!(std::fs::read_to_string(&target).unwrap(), after);
-            let written = WriteTool
+            let overwrite_err = WriteTool
                 .execute(json!({"path": relative, "content": before}), ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                overwrite_err.contains(&label) && overwrite_err.contains("already exists"),
+                "{overwrite_err}"
+            );
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), after);
+            let reverted = EditTool
+                .execute(
+                    json!({"path": relative, "old_string": "new", "new_string": "old"}),
+                    ctx,
+                )
                 .await
                 .unwrap();
             assert!(
-                written.starts_with(&format!("Wrote {} bytes to {label}", before.len())),
-                "{written}"
+                reverted.starts_with(&format!("Replaced 1 occurrence(s) in {label}")),
+                "{reverted}"
             );
-            assert_diff(&written, &label, after, before);
+            assert_diff(&reverted, &label, after, before);
             assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
             let rel = if cfg!(windows) && !ctx.unix_style_paths {
                 relative.replace('/', "\\")

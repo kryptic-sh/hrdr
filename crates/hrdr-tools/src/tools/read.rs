@@ -52,11 +52,10 @@ struct ReadArgs {
     )]
     limit: Option<usize>,
     /// Read the whole file WITHOUT clipping long lines AND without the per-call
-    /// output budget (ignoring `offset`/`limit`), so it can be marked fully read —
-    /// the escape hatch for a full rewrite via `write`, whether the obstacle is a
-    /// line over `MAX_LINE` bytes or simply a file larger than the output budget.
-    /// Returns the whole content (bounded only by the 50 MB file cap), so it costs
-    /// tokens; opt-in.
+    /// output budget (ignoring `offset`/`limit`), so a line over `MAX_LINE`
+    /// bytes or a file larger than the output budget still arrives in one read.
+    /// Returns the whole content (bounded only by the 50 MB file cap), so it
+    /// costs tokens; opt-in.
     #[serde(default, alias = "raw", alias = "whole", alias = "no_clip")]
     full: bool,
 }
@@ -178,15 +177,10 @@ impl Tool for ReadTool {
     fn description(&self) -> &'static str {
         "Read a file from disk (50 MB cap). Returns 1-based line-numbered content (the `N: ` \
          prefix is display-only — never include it in edit strings). Use `offset`/`limit` to \
-         page through large files; paging accumulates, so reading a file start-to-finish \
-         marks it fully read (then `write`/`delete` are allowed). A read that doesn't yet \
-         cover the whole file — `offset`/`limit` short of EOF, or any line over 2000 bytes \
-         (clipped) — marks the file partially-read; \
-         `edit` still works against it, but `write` refuses to overwrite a file that \
-         hasn't been read in full. You must read a file before editing it. To rewrite a large \
-         file, or one with a line over 2000 bytes (which a normal read clips every time so it \
-         can never be marked fully read), read it once with `full: true` (whole file, no \
-         clipping and no output-size cap) first."
+         page through large files. A line over 2000 bytes is clipped unless `full: true`. To \
+         read a large file, or one with a line over 2000 bytes (which a normal read clips \
+         every time), read it once with `full: true` (whole file, no clipping and no \
+         output-size cap)."
     }
     fn parameters(&self) -> serde_json::Value {
         json!({
@@ -195,7 +189,7 @@ impl Tool for ReadTool {
                 "path": {"type": "string", "description": "File path, absolute or relative to cwd."},
                 "offset": {"type": "integer", "default": 1, "description": "1-based line to start at (default 1)."},
                 "limit": {"type": "integer", "default": DEFAULT_READ_LIMIT, "description": "Max lines to return (default 2000)."},
-                "full": {"type": "boolean", "default": false, "description": "Read the entire file with NO line clipping and NO output-size cap (ignores offset/limit); returns the whole file, bounded only by the 50 MB load cap. Use it to fully read a file — large, or with a very long line — so a subsequent `write` rewrite is accepted. Costs more tokens. Default false."}
+                "full": {"type": "boolean", "default": false, "description": "Read the entire file with NO line clipping and NO output-size cap (ignores offset/limit); returns the whole file, bounded only by the 50 MB load cap. Use it to read a large file, or one with a very long line, in one call. Costs more tokens. Default false."}
             },
             "required": ["path"]
         })
@@ -309,9 +303,9 @@ impl Tool for ReadTool {
         .await??;
         // `full` reads the whole file with no per-line clip and no output budget
         // (ignoring offset/limit), so a file with a line over `MAX_LINE` or one
-        // simply larger than the budget can still be read whole and marked fully
-        // read — the legitimate path to a `write` rewrite. A normal read pages with
-        // offset/limit, clips over-long lines, and stops at the read budget.
+        // simply larger than the budget can still be read whole in one call. A
+        // normal read pages with offset/limit, clips over-long lines, and stops
+        // at the read budget.
         //
         // The read budget is a generous multiple of the shared tool-output cap
         // (`ctx.max_output`, which is sized for taming *unbounded* output —
@@ -321,10 +315,9 @@ impl Tool for ReadTool {
         // more room — see `READ_BUDGET_FACTOR`.
         let read_budget = ctx.max_output.saturating_mul(super::READ_BUDGET_FACTOR);
         let mut out = String::new();
-        let mut any_line_truncated = false;
         // The last line number actually emitted (0 = none) and whether the read
-        // stopped at the budget rather than EOF/limit — drives the coverage record
-        // and the "more to read" hint.
+        // stopped at the budget rather than EOF/limit — drives the "more to
+        // read" hint.
         let mut last_line = start.saturating_sub(1);
         let mut budget_stopped = false;
         // `text` holds exactly the requested window, so its lines are numbered
@@ -336,14 +329,10 @@ impl Tool for ReadTool {
             } else {
                 crate::floor_char_boundary(line, MAX_LINE)
             };
-            if cut < line.len() {
-                any_line_truncated = true;
-            }
             let rendered = format!("{n:>6}: {}\n", &line[..cut]);
             // A normal read stops at the budget on a line boundary, so the model
-            // sees whole lines and the recorded coverage is exact. Always emit at
-            // least the first line, however long, so a read never returns nothing
-            // useful.
+            // sees whole lines. Always emit at least the first line, however
+            // long, so a read never returns nothing useful.
             if !a.full && !out.is_empty() && out.len() + rendered.len() > read_budget {
                 budget_stopped = true;
                 break;
@@ -353,15 +342,6 @@ impl Tool for ReadTool {
         }
         if out.is_empty() {
             out.push_str("(file is empty or offset past end)");
-        }
-        // Record what was seen. A `full` read (or an authored file) is fully known;
-        // a normal read records its `[start, last_line]` range, which accumulates
-        // across pages so a file read start-to-finish becomes fully read. A clipped
-        // line keeps it partial until a `full` read sees that line whole.
-        if a.full {
-            ctx.mark_read(&path);
-        } else {
-            ctx.record_read(&path, start, last_line, total_lines, any_line_truncated);
         }
         // Tell the model when there's more to read, and how to get it.
         if !a.full && last_line < total_lines {
@@ -618,17 +598,16 @@ mod tests {
     }
 
     /// `full: true` returns the whole file with no per-line clipping, so a file
-    /// with a line over `MAX_LINE` bytes comes back intact and is marked fully
-    /// read — where a normal read clips that line and records it partial.
+    /// with a line over `MAX_LINE` bytes comes back intact where a normal read
+    /// clips that line.
     #[tokio::test]
-    async fn full_read_does_not_clip_long_lines_and_marks_complete() {
+    async fn full_read_does_not_clip_long_lines() {
         let cwd = tempfile::tempdir().unwrap();
         let path = cwd.path().join("big.txt");
         let long = "y".repeat(MAX_LINE + 300);
         std::fs::write(&path, format!("{long}\n")).unwrap();
         let ctx = ToolContext::new(cwd.path().to_path_buf());
 
-        // A normal read clips the long line and records the file partial.
         let clipped = ReadTool
             .execute(serde_json::json!({"path": "big.txt"}), &ctx)
             .await
@@ -637,9 +616,7 @@ mod tests {
             !clipped.contains(&long),
             "a normal read clips the long line"
         );
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Partial);
 
-        // `full: true` returns the whole line and marks the file complete.
         let whole = ReadTool
             .execute(serde_json::json!({"path": "big.txt", "full": true}), &ctx)
             .await
@@ -648,13 +625,11 @@ mod tests {
             whole.contains(&long),
             "full read returns the whole line: {whole}"
         );
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Fresh);
     }
 
     /// `full: true` also bypasses the per-call output budget (not just line
     /// clipping), so a file merely LARGER than the budget — no long line — can be
-    /// read whole and marked complete, where a normal read caps out partial. This
-    /// is what lets `write` rewrite a large file at all.
+    /// read whole, where a normal read caps out at the budget.
     #[tokio::test]
     async fn full_read_bypasses_the_output_budget() {
         let cwd = tempfile::tempdir().unwrap();
@@ -667,18 +642,17 @@ mod tests {
         // (200 * 20 = 4000 bytes, well under the file's rendered size).
         ctx.max_output = 200;
 
-        // A single normal read stops at the budget and is recorded partial.
+        // A single normal read stops at the budget.
         let paged = ReadTool
             .execute(serde_json::json!({"path": "big.txt"}), &ctx)
             .await
             .unwrap();
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Partial);
         assert!(
             paged.contains("stopped at the output budget"),
             "the read hints there's more: {paged}"
         );
 
-        // Full read returns everything and marks the file complete.
+        // Full read returns everything past the budget.
         let whole = ReadTool
             .execute(serde_json::json!({"path": "big.txt", "full": true}), &ctx)
             .await
@@ -687,63 +661,12 @@ mod tests {
             whole.contains("line 499"),
             "full read returns the whole file, past the budget"
         );
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Fresh);
-    }
-
-    /// The paging contract the model relies on: reading a big file start-to-finish
-    /// with `offset`/`limit` accumulates coverage, so once the last page lands the
-    /// file is fully read and `write`/`delete` are unblocked — no `full` needed.
-    #[tokio::test]
-    async fn paging_start_to_finish_marks_the_file_fully_read() {
-        let cwd = tempfile::tempdir().unwrap();
-        let path = cwd.path().join("big.txt");
-        // 1000 short lines, no over-long line.
-        let body: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
-        std::fs::write(&path, &body).unwrap();
-        let ctx = ToolContext::new(cwd.path().to_path_buf());
-
-        let page = |off: usize, lim: usize| serde_json::json!({"path": "big.txt", "offset": off, "limit": lim});
-        // Page 1: lines 1–400 → still partial (tail unseen).
-        ReadTool.execute(page(1, 400), &ctx).await.unwrap();
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Partial);
-        // Page 2: lines 401–800 → contiguous, still short of the end.
-        ReadTool.execute(page(401, 400), &ctx).await.unwrap();
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Partial);
-        // Page 3: lines 801–1000 → coverage now spans the whole file → fully read.
-        ReadTool.execute(page(801, 400), &ctx).await.unwrap();
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Fresh);
-    }
-
-    /// Coverage is the contiguous run from line 1: paging that leaves a GAP is not
-    /// fully read (a skipped middle is genuinely unseen), and an out-of-order tail
-    /// read does not count until the prefix reaches it — so completing means
-    /// reading contiguously through the gap to the end.
-    #[tokio::test]
-    async fn paging_with_a_gap_stays_partial_until_covered_contiguously() {
-        let cwd = tempfile::tempdir().unwrap();
-        let path = cwd.path().join("big.txt");
-        let body: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
-        std::fs::write(&path, &body).unwrap();
-        let ctx = ToolContext::new(cwd.path().to_path_buf());
-        let page = |off: usize, lim: usize| serde_json::json!({"path": "big.txt", "offset": off, "limit": lim});
-
-        ReadTool.execute(page(1, 400), &ctx).await.unwrap(); // 1–400
-        ReadTool.execute(page(601, 400), &ctx).await.unwrap(); // 601–1000, skips 401–600
-        assert_eq!(
-            ctx.read_state(&path),
-            crate::ReadState::Partial,
-            "a gap in coverage is not fully read"
-        );
-        // Reading from the gap through the end extends the contiguous run to EOF.
-        ReadTool.execute(page(401, 600), &ctx).await.unwrap(); // 401–1000
-        assert_eq!(ctx.read_state(&path), crate::ReadState::Fresh);
     }
 
     /// The scanner's total and window must match `str::lines()` exactly —
     /// trailing newlines, empty lines and `\r\n` included — for any window and
     /// any chunking. This is the correctness net for the byte-level scan; the
-    /// total feeds the coverage record and the "of Z" hint, the window feeds
-    /// the renderer.
+    /// total feeds the "of Z" hint and the window feeds the renderer.
     #[test]
     fn window_scan_matches_str_lines_semantics() {
         let cases: &[&[u8]] = &[

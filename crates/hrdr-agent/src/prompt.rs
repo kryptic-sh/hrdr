@@ -1845,7 +1845,7 @@ mod tests {
         assert!(!says(&p, "old_string"), "{p}");
         assert!(!says(&p, "git add -A"), "{p}");
         assert!(!says(&p, "force-push"), "{p}");
-        assert!(!says(&p, "Read a file before editing it"), "{p}");
+        assert!(!says(&p, "Use edit for a single hunk"), "{p}");
         // Nothing it can reach can destroy anything, so the deletion rules would
         // be advice about tools it does not have.
         assert!(!says(&p, "Deleting:"), "{p}");
