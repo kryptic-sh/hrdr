@@ -772,6 +772,19 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **Scope every CLI flag to the commands that use it** (owner, 2026-12-21).
+  Every flag is shared between the TUI and `hrdr run` (and offered beside
+  `models` and `hub`), so `hrdr run --help` lists flags that do nothing
+  headless: `--no-auto-resume` (only the TUI auto-resumes, `spawn_auto_resume`),
+  `--vim`, `--theme`, `--icons`, `--glyph-mode`, `--color`, `--statusbar`,
+  `--statusbar-renderer`, `--statusline-command`, `--statusline-interval-secs`,
+  `--no-bell`, `--todo-panel-max-items`. Audit every flag on every command (bare
+  `hrdr`, `run`, `models`, `hub`): for each, find what reads it on that
+  command's path, and accept it only where something does. A flag on a command
+  that ignores it is refused as unknown (pre-1.0, no aliases). Config keys are
+  unchanged. The audit table (flag × command × the code that reads it) goes in
+  the change's review, and the help-text tests pin the new per-command sets.
+
 - **`hrdr run --json` labels the task as `prompt`, not `steer`** (owner,
   2026-12-21). The run's opening input reaches the stream as
   `AgentEvent::Steered`, which `event_json` in `apps/hrdr/src/main.rs` writes as
@@ -1190,11 +1203,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 Issues hrdr hit while running headless (`hrdr run --json`) as the coder on its
 own backlog (owner, 2026-12-21: log each, discuss later). The read-guard
 refusals of the first run are under Owed right now.
-
-- **`--no-auto-resume` is offered on `hrdr run` but does nothing there.**
-  Auto-resume happens only in the TUI (`spawn_auto_resume`); `run_headless`
-  never resumes. Options: hide the flag from `run`, or keep it shared and say in
-  its help that it applies to the TUI.
 
 ## Behaviour decisions waiting on the owner
 
