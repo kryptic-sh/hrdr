@@ -402,14 +402,17 @@ of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
     `kryptic-sh/infr` `AGENTS.md` "How the docs are organized"). The rules are
     in hrdr's `AGENTS.md` and `docs/README.md`; left: deleting plans 04 and 05,
     which are shipped and still on disk (leftovers to the backlog, what they
-    established to the owning doc). **Then the release** (owner, 2026-12-20).
-    The next BCTP cut waits until tiers 1 and 2 have all landed — the owner
-    confirmed that includes the thinking/tool grouping, the hub child-session
-    follow-ups and the `ttyr` migration, so it carries every bug fix (the
-    context-window fixes, the todo rework and the rest of tier 1) and every seam
-    refactor (tier 2, plans 24–28 and the seam review's slices). After the cut,
-    update the local install with `paru` (`hrdr-bin`, already the only install)
-    without restarting the running session or hub (the owner restarts it).
+    established to the owning doc). **An interim release first** (owner,
+    2026-12-21): cut one as soon as the goal split and the edit/write change
+    land, to ship the breaking changes built up since the last release; a minor
+    bump, since it breaks. **Then the release** (owner, 2026-12-20). The next
+    BCTP cut waits until tiers 1 and 2 have all landed — the owner confirmed
+    that includes the thinking/tool grouping, the hub child-session follow-ups
+    and the `ttyr` migration, so it carries every bug fix (the context-window
+    fixes, the todo rework and the rest of tier 1) and every seam refactor (tier
+    2, plans 24–28 and the seam review's slices). After the cut, update the
+    local install with `paru` (`hrdr-bin`, already the only install) without
+    restarting the running session or hub (the owner restarts it).
 
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
