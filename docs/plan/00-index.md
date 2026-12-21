@@ -153,3 +153,7 @@ phase file says what is intended, in what order, and what is still open; the
   OpenCode Go's 429 limit, ACP `quota/status` and reported cost charged by the
   provider's `billing` key, a `remote usage:` row on every card, and the
   read-only `agent_usage` tool on the report the `/usage` page renders
+- [30 — Terminal migration from crossterm to ttyr](30-ttyr-migration.md) —
+  planned (tier 2) — the ratatui backend, event reader, terminal modes, title
+  and cursor, Windows VT input and PTY tests move onto `ttyr 0.3`, then
+  crossterm leaves the workspace; the cursor-flicker re-check rides on it

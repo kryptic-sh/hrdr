@@ -388,9 +388,8 @@ small.
 6. Hub child-session follow-ups (plan 21 Slice 6: 6a-2 TUI forwarding, 6a-3 PWA
    child views, durable child history), aligned with the plan 24 core and
    storage slices.
-7. Terminal migration to `ttyr 0.3`
-   ([details](#terminal-migration-to-ttyr--requested-2026-12-11)); it also fixes
-   the Windows cursor flicker.
+7. [Plan 30](plan/30-ttyr-migration.md) — terminal migration from crossterm to
+   `ttyr 0.3`; the Windows cursor flicker is re-checked on it.
 8. Prompt edits (`crates/hrdr-agent/src/templates/`, could go any time, each a
    small slice): a small-slices / small-commits rule; commit and push docs-only
    backlog/plan edits on their own while slice code is uncommitted; explain the
@@ -553,6 +552,10 @@ Everything below that waits on an owner decision rather than on work. Each line
 names the entry holding the options; the entry is the source of truth, this is
 only the list. Delete a line when its question is answered.
 
+- **ttyr migration (plan 30): Windows consoles without VT processing,
+  win32-input-mode under Windows Terminal, and how synchronized output is
+  gated.** Three calls; the first gates the backend swap. _Behaviour decisions
+  waiting on the owner._
 - **Shared transcript core (plan 24): crate boundary, WASM path and CSP, the hub
   wire's transcript shape (plan 21 decision 8), the hub `--state-dir` layout and
   machine-bound paths, persisted record time, activity-section contents.** Six
@@ -681,20 +684,9 @@ only the list. Delete a line when its question is answered.
 
 ## Terminal migration to ttyr — requested 2026-12-11
 
-The TUI still runs on crossterm 0.29 (`CrosstermBackend`, `EventStream`, raw
-mode, alternate screen, titles, the PTY tests); ttyr 0.3 is used only by
-`hrdr-editor` to convert crossterm key events for hjkl-engine 0.47.
-
-ttyr 0.3 ships a `TtyrBackend` that replaces `CrosstermBackend` (`ratatui`
-feature), plus events, terminal modes (including synchronized output, mode 2026,
-with a support query), cursor and style commands, and a reader/waker. Scope for
-hrdr: swap the backend; replace `EventStream`, `crossterm_winapi` and the
-Windows VT reader where ttyr covers them; move raw mode, alternate screen,
-bracketed paste, mouse capture, keyboard enhancement, the title and the cursor
-backend onto ttyr; port the PTY tests (`apps/hrdr/tests/tui_pty.rs`,
-`headless_tty.rs`); then the `hrdr-editor` crossterm→ttyr key adapter can go
-away (the editor receives ttyr events directly). Align on ttyr 0.3 (tmxr/hjkl
-pin 0.2). Not started.
+Not started. Scope, current-tree findings, slice order and the three owner calls
+it waits on (non-VT Windows consoles, win32-input-mode, the synchronized-output
+gate) are in [plan 30](plan/30-ttyr-migration.md).
 
 ## Vim mode — proper support, requested 2026-10-18
 
@@ -1063,6 +1055,49 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   it only if large-but-under-cap files show up in profiles.
 
 ## Behaviour decisions waiting on the owner
+
+- **Windows consoles without VT processing — raised 2026-12-21
+  ([plan 30](plan/30-ttyr-migration.md)).** crossterm runs each command through
+  the WinAPI where `ENABLE_VIRTUAL_TERMINAL_PROCESSING` cannot be turned on
+  (`ansi_support.rs`, `command.rs`); ttyr writes VT only, and its raw mode fails
+  on such a console. That affects the TUI from the backend swap on (slice 1) and
+  the headless `hrdr run` chrome (slice 7), which runs outside raw mode, so
+  nothing turns VT on for it. Such consoles are Windows before 10 1511, or a
+  console with VT processing switched off by policy. Options: (a) drop them: the
+  TUI fails to start with raw mode's error, and the headless chrome turns VT
+  processing on for stderr itself (`windows-sys` `SetConsoleMode`, already an
+  `apps/hrdr` dependency, with its `Win32_System_Console` feature added) and
+  prints uncoloured when that is refused; (b) keep crossterm for the headless
+  chrome only, so `hrdr run` keeps the WinAPI colours while the TUI still needs
+  VT. Trade-off: (a) removes crossterm entirely and costs colour, and the TUI,
+  on consoles nobody has reported using; (b) keeps a second terminal library and
+  its colour gate for one fallback, and the TUI is lost on those consoles either
+  way. Recommended: (a).
+- **Win32-input-mode under Windows Terminal — raised 2026-12-21
+  ([plan 30](plan/30-ttyr-migration.md)).** With VT input on, which bracketed
+  paste needs, Windows Terminal answers no kitty query and sends legacy keys, so
+  Ctrl+Enter (`Action::Flush`), Ctrl+I and Ctrl+M cannot be told from Enter, Tab
+  and Enter; today's `vt_input` path has the same loss. ttyr's
+  `Mode::Win32Input` (`CSI ? 9001 h`) sends every key as a console record and
+  keeps the paste bracketed. Options: (a) turn it on under Windows Terminal; (b)
+  leave it off. Trade-off: (a) brings back the ambiguous keys, but adds key
+  releases and lone-modifier events hrdr must filter, and ConPTY then sends a
+  pasted line break as Enter's records, read back as a bare `\r`, so a paste's
+  lines arrive `\r`-separated where today they are LF or CRLF (a new PTY test
+  and, if the editor keeps `\r`, a normalisation); (b) keeps today's behaviour
+  and its missing Ctrl+Enter. Recommended: (a), as hjkl plans.
+- **How synchronized output is gated — raised 2026-12-21
+  ([plan 30](plan/30-ttyr-migration.md)).** Wrapping each frame in mode 2026 is
+  the candidate fix for the cursor flicker ([tui.md](tui.md#cursor-flicker)).
+  Options: (a) query support at startup
+  (`RequestMode { mode: 2026, private: true }`, answered as `Report::Mode`, read
+  with `Reader::collect_answers` before the reader thread starts) and wrap only
+  where it is set or reset; (b) write the begin/end pair unconditionally.
+  Trade-off: (a) costs a bounded round trip before the first frame, where
+  nothing waits on the terminal today, and the answer handling; (b) costs
+  nothing and relies on terminals ignoring a private mode they do not know,
+  which is what DEC modes are specified to do, but a terminal that mishandles it
+  would show nothing to diagnose. Recommended: (b).
 
 - **Two message routers, or one over an `Address`? — raised 2026-12-21
   ([plan 26](plan/26-messaging-router.md)).** The direction (owner, 2026-12-20)
