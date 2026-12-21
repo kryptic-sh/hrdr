@@ -75,14 +75,13 @@ gates them to a `v*` ref.
 Since 2026-11-29 every third-party action in `ci.yml` and `cron.yml` is pinned
 by commit SHA, with its exact version as a comment. Since 2026-12-09
 `.github/dependabot.yml` (`github-actions`, weekly on Monday) refreshes the
-`uses:` references (the SHA-pinned third-party actions and the tag-pinned
-`kryptic-sh/actions`). Since the move onto `kryptic-sh/actions` (the CI section
-below) that repository's actions are pinned by exact tag (`v0.6.3`), not by
-commit, and the Alpine and Arch image digests are the actions' own defaults. The
-packages `aur-bin` installs from Arch's mirrors at run time are not pinned;
-`pacman` checks their signatures. `publish-crates` runs tag-pinned
+`uses:` references. Since the move onto `kryptic-sh/actions` (the CI section
+below) that repository's actions are pinned by commit SHA with a version comment
+(see `ci.yml`), and the Alpine and Arch image digests are the actions' own
+defaults. The packages `aur-bin` installs from Arch's mirrors at run time are
+not pinned; `pacman` checks their signatures. `publish-crates` runs
 `kryptic-sh/actions` code with `CARGO_REGISTRY_TOKEN`, and `aur-bin`, `brew-tap`
-and `scoop-bucket` run it with their SSH keys, so a re-pointed tag there would
+and `scoop-bucket` run it with their SSH keys, so a changed pin there would
 reach those secrets.
 
 Dependabot pull requests no longer get CI: before merging one, run the CI

@@ -1,7 +1,7 @@
 # Dependabot's `github-actions` ecosystem refreshes the `uses:` references
-# across `.github/workflows/*.yml`: the SHA-pinned third-party actions and the
-# tag-pinned kryptic-sh/actions. Container image digests are the
-# kryptic-sh/actions defaults and move with the tag pin.
+# across `.github/workflows/*.yml`: every SHA-pinned action, third-party and
+# kryptic-sh/actions alike. Container image digests are the kryptic-sh/actions
+# defaults and move with the SHA pin.
 version: 2
 updates:
   - package-ecosystem: 'github-actions'

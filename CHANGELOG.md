@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The Alpine `.apk` now names a maintainer in its APKBUILD.** `alpine-apk`
+  writes a `# Maintainer:` header from its default when hrdr leaves `maintainer`
+  unset, so the package metadata names the maintainer from the next release on.
+
+### Removed
+
+- **Intel macOS (`x86_64-apple-darwin`) binaries are no longer built or
+  published, and the Homebrew formula installs on Apple Silicon only.** The
+  `macos` CI job builds, packages and uploads `aarch64-apple-darwin` alone, and
+  the `brew-tap` job passes `targets: aarch64-apple-darwin`, so the generated
+  formula carries `depends_on arch: :arm64` with no x86_64 branch.
+
 ## [0.33.0] - 2026-12-21
 
 ### Breaking

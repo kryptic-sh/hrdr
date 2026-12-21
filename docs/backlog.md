@@ -517,13 +517,15 @@ where noted.
 
 ## CI and release pipeline
 
-- **`kryptic-sh/actions` follow-ups.** Two items remain after moving
-  `.github/workflows/ci.yml` onto `kryptic-sh/actions@v0.6.3`: `alpine-apk`
-  `v0.6.3` has no `maintainer` input (requested of `kryptic-sh/actions`, not yet
-  filed), so the generated `.apk` has no maintainer field; and
-  `scripts/ci-changes.sh` still picks two job groups (`rust`, `deps`) with no
-  per-job list checked against `ci-result` (a job added with the wrong group
-  name would read as skipped; left as is until the groups need splitting).
+- **`kryptic-sh/actions` follow-ups.** After moving the workflows onto
+  `kryptic-sh/actions@v0.7.0` (pinned by SHA): `alpine-apk` (v0.6.4+) writes a
+  `# Maintainer:` header, and hrdr leaves `maintainer` unset, so the `.apk` gets
+  the action's default maintainer (see `alpine-apk/action.yml`) from the next
+  release on. The owner should confirm that default or give hrdr its own value.
+  Still open: `scripts/ci-changes.sh` picks three job groups (`rust`, `deps`,
+  `pwa`) with no per-job list checked against `ci-result` (a job added with the
+  wrong group name would read as skipped; left as is until the groups need
+  splitting).
 - **The release environment and its secrets.** The `release` environment exists,
   with a `v*` tag policy and no secrets yet. Until the owner sets them, the jobs
   that use it (`publish-crates`, `aur-bin`, `brew-tap`, `scoop-bucket`) read the
@@ -547,9 +549,8 @@ where noted.
   `cron.yml`/`fuzz.yml`), `ci-verdict` (as the single required check, in place
   of `ci-result`), `alpine-apk`, and the publish actions (`github-release`,
   `crates-publish`, `aur-bin`, `brew-tap`, `scoop-bucket`). Pin each by SHA with
-  a version comment: v0.6.4 is `70a74f0c11e1d292a9f60511fd4e47a1ee1da217`
-  (re-check the latest tag when the work starts). hrdr pins some of these today
-  by tag (`kryptic-sh/actions/rust-setup@v0.6.3`); dependabot PR #32 bumps them.
+  a version comment: v0.7.0 is `db415710c9b71ae6232411e1f7bdc665f568bb4c`
+  (re-check the latest tag when the work starts); hrdr's uses are pinned there.
   When `kryptic-sh/actions` tags its `rust-checks` composite (the one-job-per-OS
   check sequence — fmt, clippy, docs, audit, tests, each running after an
   earlier failure, the job failing at the end — written by the dotfiles session
@@ -559,16 +560,6 @@ where noted.
   `allow-skipped: '*'`. Owner (via infr, 2026-12-21): `allow-skipped` names only
   the jobs skipped by design (the `changes`-gated Rust and PWA checks, and the
   darwin/`build` legs), so an unexpected skip fails the verdict.
-- **Drop Intel macOS (`x86_64-apple-darwin`)** (owner, 2026-12-21: "macOS x86 is
-  old, let's drop support for it now"). Remove the target from the `macos` job
-  (its build, package and upload steps), the README's install line ("Apple
-  Silicon + Intel"), and pass `brew-tap` `targets` without it, with a `Removed`
-  changelog entry. Blocked on `kryptic-sh/actions/brew-tap`: at v0.6.3 it
-  requires both architectures of each OS it names, so an aarch64-only darwin
-  release cannot generate its formula. The dotfiles session is cutting
-  `kryptic-sh/actions` v0.7.0 (breaking: `targets` defaults to
-  `aarch64-apple-darwin` alone; a template still naming x86_64 fails loudly);
-  pin every kryptic-sh/actions use to its SHA with `# v0.7.0`.
 - **Dormant pull-request paths in `ci.yml`** (since the `pull_request` trigger
   was dropped, 2026-12-22): the `changes` job's filtering,
   `scripts/ci-changes.sh`, every `github.event_name != 'pull_request'` guard and
@@ -576,9 +567,9 @@ where noted.
   The per-OS CI rework removes them.
 - **Next release cut** (owner, 2026-12-22): the v0.33.0 bump on `b4dbfb0` was
   never tagged (its CI was cancelled when the plan-31 stack landed). Cut the
-  release once the CI changes land (the single macOS job and the dropped
-  `pull_request` trigger are in; Intel macOS dropped with `kryptic-sh/actions`
-  v0.7.0 pinned is left), and include everything done or started by then: finish
+  release now that the CI changes have landed (the single macOS job, the dropped
+  `pull_request` trigger, the Intel macOS drop and the `kryptic-sh/actions`
+  v0.7.0 SHA pin are in), and include everything done or started by then: finish
   in-flight slices first. The version and changelog heading need re-auditing on
   the new tip.
 

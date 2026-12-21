@@ -27,8 +27,8 @@ offered beside `bash` on Linux and macOS, and is the default where there is no
 
 ## Install
 
-Prebuilt binaries for Linux (gnu + musl, x86_64/aarch64), macOS (Apple Silicon +
-Intel), and Windows ship with every
+Prebuilt binaries for Linux (gnu + musl, x86_64/aarch64), macOS (Apple Silicon),
+and Windows ship with every
 [GitHub Release](https://github.com/kryptic-sh/hrdr/releases), alongside `.deb`,
 `.rpm`, and Alpine `.apk` packages.
 

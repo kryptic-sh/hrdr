@@ -9,8 +9,7 @@ target=$1
 tag=${GITHUB_REF_NAME//\//-}
 archive="hrdr-${tag}-${target}.tar.gz"
 # Start from an empty staging dir: a second package run in the same checkout
-# (both darwin targets share the macos job's working tree) must not carry the
-# previous run's binary or notes into this archive.
+# must not carry the previous run's binary or notes into this archive.
 rm -rf dist
 mkdir -p dist
 cp "target/${target}/release/hrdr" dist/

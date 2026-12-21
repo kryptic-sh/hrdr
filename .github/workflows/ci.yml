@@ -8,7 +8,7 @@ name: CI
 # `v*` tag publishes it: the GitHub Release with its notes and every archive
 # and package, then crates.io and the Alpine package, then the AUR, Homebrew
 # and Scoop. The checks and release steps that have a shared action in
-# kryptic-sh/actions use it, pinned to an exact tag.
+# kryptic-sh/actions use it, pinned by commit SHA with a version comment.
 
 on:
   push:
@@ -111,7 +111,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           components: rustfmt
           cache: 'false'
@@ -128,7 +128,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           components: clippy
           build-warnings: ''
@@ -157,7 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/machete@v0.6.3
+      - uses: kryptic-sh/actions/machete@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
 
   # The transcript core is meant to run in the hub PWA as WebAssembly, so it
   # must keep building for the browser target: no I/O, no dependency that does
@@ -169,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           targets: wasm32-unknown-unknown
           cache-key: wasm32
@@ -185,7 +185,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/cargo-deny@v0.6.3
+      - uses: kryptic-sh/actions/cargo-deny@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
 
   audit:
     name: cargo-audit
@@ -198,7 +198,7 @@ jobs:
       # are warnings (exit 0), matching deny.toml's policy for the
       # syntect-transitive `bincode`/`yaml-rust` crates. Do NOT make warnings
       # fatal or those would block the release too.
-      - uses: kryptic-sh/actions/cargo-audit@v0.6.3
+      - uses: kryptic-sh/actions/cargo-audit@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
 
   test:
     name: test ${{ matrix.os }}
@@ -211,7 +211,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           build-warnings: ''
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
@@ -248,7 +248,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           build-warnings: ''
       # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
@@ -304,7 +304,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           build-warnings: ''
       # Windows pty tests run under Microsoft's packaged ConPTY host — a modern
@@ -409,11 +409,11 @@ jobs:
           fi
           echo "Wayland ok on $sock"
 
-  # One macOS runner for every macOS check and both darwin builds: the org's
+  # One macOS runner for every macOS check and the darwin build: the org's
   # macOS runners are scarce, and a separate matrix leg for each check paid its
   # own runner start, checkout, toolchain install, cache restore and cold
   # build. A pull request runs only the checks; every non-PR push also builds
-  # and packages both darwin targets as a dry run, so a packaging break
+  # and packages the darwin target as a dry run, so a packaging break
   # surfaces before a tag, matching the Linux and Windows release legs. Only
   # the tag-gated release jobs publish.
   #
@@ -428,13 +428,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # One setup for the checks and both darwin targets: clippy needs its
-      # component, and every non-PR push compiles and packages both targets.
+      # One setup for the checks and the darwin target: clippy needs its
+      # component, and every non-PR push compiles and packages it.
       - id: setup
-        uses: kryptic-sh/actions/rust-setup@v0.6.3
+        uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           components: clippy
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
           build-warnings: ''
       - name: clippy
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -482,7 +482,7 @@ jobs:
             cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null
           done
           cargo run --locked -q -p hrdr -- --man > /dev/null
-      # The darwin builds, smoke checks, packages and uploads run on every
+      # The darwin build, smoke check, package and upload run on every
       # non-PR push as a dry run, proving packaging works before a tag; only
       # the tag-gated release jobs publish them.
       - name: Build binary aarch64-apple-darwin (dry run; publishes on v* tags)
@@ -509,23 +509,6 @@ jobs:
           'success' }}
         shell: bash
         run: bash scripts/package-tar-gz.sh aarch64-apple-darwin
-      - name: Build binary x86_64-apple-darwin (dry run; publishes on v* tags)
-        id: build-x86_64
-        if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
-          github.event_name != 'pull_request' }}
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '10.15'
-        run:
-          cargo build --release --locked --target x86_64-apple-darwin -p hrdr
-          --bin hrdr
-      - name: Package x86_64-apple-darwin (dry run; publishes on v* tags)
-        if: >-
-          ${{ !cancelled() && steps.setup.outcome == 'success' &&
-          github.event_name != 'pull_request' && steps.build-x86_64.outcome ==
-          'success' }}
-        shell: bash
-        run: bash scripts/package-tar-gz.sh x86_64-apple-darwin
       # Names match the build job's artifacts, which github-release and the
       # publish jobs download with `hrdr-*`. Uploaded as a dry run on every
       # non-PR push; only the tag-gated release jobs publish them.
@@ -537,14 +520,6 @@ jobs:
           path: |
             hrdr-*-aarch64-apple-darwin.tar.gz
             hrdr-*-aarch64-apple-darwin.tar.gz.sha256
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        name: Upload hrdr-x86_64-apple-darwin (dry run; publishes on v* tags)
-        if: github.event_name != 'pull_request'
-        with:
-          name: hrdr-x86_64-apple-darwin
-          path: |
-            hrdr-*-x86_64-apple-darwin.tar.gz
-            hrdr-*-x86_64-apple-darwin.tar.gz.sha256
 
   # A bad tag must fail before anything is public, and the github-release
   # job makes the release public. On a v* ref this checks the tag against
@@ -574,7 +549,7 @@ jobs:
             exit 1
           fi
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: kryptic-sh/actions/github-release@v0.6.3
+        uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           dry-run: 'true'
 
@@ -658,7 +633,7 @@ jobs:
             rpm: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           targets: ${{ matrix.target }}
           cache-key: ${{ matrix.target }}
@@ -796,7 +771,7 @@ jobs:
           pattern: hrdr-*
           merge-multiple: true
           path: dist
-      - uses: kryptic-sh/actions/github-release@v0.6.3
+      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           files: dist/*
 
@@ -831,14 +806,14 @@ jobs:
           persist-credentials: false
       # crates-publish needs cargo 1.90 or later, which the stable that
       # rust-setup installs is. No cache: the verify build is a one-off.
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           # Empty, so the toolchain action does not add its own warnings
           # setting; the workflow-level `RUSTFLAGS` still applies, so
           # warnings still fail the publish build, as in the check jobs.
           build-warnings: ''
           cache: 'false'
-      - uses: kryptic-sh/actions/crates-publish@v0.6.3
+      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       # The action returns once the sparse index lists every version it
@@ -885,7 +860,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: kryptic-sh/actions/aur-bin@v0.6.3
+      - uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           ssh-key: ${{ secrets.AUR_SSH_KEY }}
           description: ${{ env.APK_DESCRIPTION }} (binary release)
@@ -908,13 +883,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/brew-tap@v0.6.3
+      - uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           ssh-key: ${{ secrets.BREW_SSH_KEY }}
           description: ${{ env.BREW_DESCRIPTION }}
           license: ${{ env.APK_LICENSE }}
           completions: 'true'
           man: 'true'
+          targets: aarch64-apple-darwin
 
   scoop-bucket:
     name: Publish Scoop manifest
@@ -930,7 +906,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: kryptic-sh/actions/scoop-bucket@v0.6.3
+      - uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           ssh-key: ${{ secrets.SCOOP_SSH_KEY }}
           description: ${{ env.APK_DESCRIPTION }}
@@ -951,7 +927,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: kryptic-sh/actions/alpine-apk@v0.6.3
+      - uses: kryptic-sh/actions/alpine-apk@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           description: ${{ env.APK_DESCRIPTION }}
           url: ${{ env.APK_URL }}
@@ -983,7 +959,7 @@ jobs:
           persist-credentials: false
       # Same setting as publish-crates, so the rehearsal builds with the same
       # flags.
-      - uses: kryptic-sh/actions/rust-setup@v0.6.3
+      - uses: kryptic-sh/actions/rust-setup@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           build-warnings: ''
           cache: 'false'
@@ -993,11 +969,11 @@ jobs:
           crate=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="hrdr") | .version')
           echo "tag=v$crate" >> "$GITHUB_OUTPUT"
           echo "version=$crate" >> "$GITHUB_OUTPUT"
-      - uses: kryptic-sh/actions/github-release@v0.6.3
+      - uses: kryptic-sh/actions/github-release@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           tag: ${{ steps.version.outputs.tag }}
           dry-run: 'true'
-      - uses: kryptic-sh/actions/crates-publish@v0.6.3
+      - uses: kryptic-sh/actions/crates-publish@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           dry-run: 'true'
       # A stand-in for the release's musl tarball: alpine-apk only installs
@@ -1017,7 +993,7 @@ jobs:
           cp README.md LICENSE stub/
           tar -czf "hrdr-$TAG-x86_64-unknown-linux-musl.tar.gz" -C stub .
       - if: ${{ !contains(steps.version.outputs.version, '-') }}
-        uses: kryptic-sh/actions/alpine-apk@v0.6.3
+        uses: kryptic-sh/actions/alpine-apk@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           dry-run: 'true'
           tarball:
@@ -1059,7 +1035,7 @@ jobs:
               ;;
           esac
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/aur-bin@v0.6.3
+        uses: kryptic-sh/actions/aur-bin@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -1069,7 +1045,7 @@ jobs:
           man: 'true'
           files: pkg/aur/LICENSE pkg/aur/.gitignore
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/brew-tap@v0.6.3
+        uses: kryptic-sh/actions/brew-tap@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -1077,8 +1053,9 @@ jobs:
           license: ${{ env.APK_LICENSE }}
           completions: 'true'
           man: 'true'
+          targets: aarch64-apple-darwin
       - if: steps.released.outputs.exists == 'true'
-        uses: kryptic-sh/actions/scoop-bucket@v0.6.3
+        uses: kryptic-sh/actions/scoop-bucket@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           dry-run: 'true'
           tag: ${{ steps.version.outputs.tag }}
@@ -1121,7 +1098,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@v0.6.3
+      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: alpine aur-bin brew-tap scoop-bucket
@@ -1153,7 +1130,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: kryptic-sh/actions/ci-verdict@v0.6.3
+      - uses: kryptic-sh/actions/ci-verdict@db415710c9b71ae6232411e1f7bdc665f568bb4c # v0.7.0
         with:
           needs: ${{ toJSON(needs) }}
           allow-skipped: '*'
