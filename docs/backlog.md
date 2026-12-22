@@ -622,6 +622,17 @@ only the list. Delete a line when its question is answered.
     (`aws-lc-sys` builds C code). Install it on every machine that runs the
     gate, or leave that step to CI where it is missing. Working assumption:
     leave it to CI, and say so for each push.
+  - **Open Dependabot PRs on the workflows:** #27 (`actions/upload-artifact`
+    7.0.1 to 7.0.2), #41 (`taiki-e/install-action` 2.90.11 to 2.91.4), #30
+    (`actions/download-artifact` 4.3.0 to 8.0.2) and #34
+    (`actions-rust-lang/setup-rust-toolchain` 1.17.0 to 2.0.2, `fuzz.yml` only).
+    #30 and #34 passed CI before the pull request trigger was dropped, but no
+    run exercised either bump: the release job runs on tags only, and `fuzz.yml`
+    never ran on pull requests. The current heads of #27 and #41 have no CI run.
+    Options: take them in one hrdr slice, dispatching both `ci.yml` and
+    `fuzz.yml` on its branch, or leave them. A dispatch does not reach the
+    release job, the only user of #30, and #34 goes away if `fuzz.yml` moves to
+    the shared `rust-setup`. Working assumption: leave them until answered.
 - **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
   non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
   picker or keep startup network-free. _Behaviour decisions waiting on the
