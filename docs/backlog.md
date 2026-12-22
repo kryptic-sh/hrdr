@@ -640,6 +640,17 @@ only the list. Delete a line when its question is answered.
   **numbering the fixed `"Chat about this"` row** — it is rendered and keyed
   `1..=9` alongside the options up to nine without being returned as a numbered
   choice; decide whether it should be unnumbered at every size.
+- **Added 2026-12-22:**
+  - **Plan 31 or the older queue first?** Whether the module splits keep
+    priority over plans 24, 26, 27, 28 and 30. Working assumption: plan 31
+    first.
+  - **Internal commands in the man pages?** Whether `__peer` and its subcommands
+    get pages although they are hidden. Working assumption: no. _Owed right now
+    → "One man page per subcommand"._
+  - **The local gate's windows-gnu clippy step needs a mingw C compiler**
+    (`aws-lc-sys` builds C code). Install it on every machine that runs the
+    gate, or leave that step to CI where it is missing. Working assumption:
+    leave it to CI, and say so for each push.
 - **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
   non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
   picker or keep startup network-free. _Behaviour decisions waiting on the
@@ -866,33 +877,40 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
   (`proc.rs`). Seen 2026-12-21 under the leak guard's workspace run as
   `SpawnFailed` with no status or output, so the script it had just written
-  never started; the same test passed in that gate's nextest run. Suspected, not
-  confirmed: `ETXTBSY`, a sibling test's fork still holding the script open for
-  writing when it is executed. Fix to try: write the script, then retry the
-  spawn on `ETXTBSY`, or create it before any test forks. It failed a second way
-  on macOS (the v0.33.0 tag run's leak guard, 2026-12-22): kind was `TimedOut`
-  but "the descendant holding the pipes was not killed" — the background
-  subshell wrote its marker after the deadline, so it escaped the kill. The same
-  commit's main run passed. Find whether the runner's process-group kill misses
-  a subshell that re-parented, or the kill races the subshell's `sleep 1` before
-  it writes the marker under load.
+  never started; the same test passed in that gate's nextest run. It failed a
+  second way on macOS (the v0.33.0 tag run's leak guard, 2026-12-22): kind was
+  `TimedOut` but "the descendant holding the pipes was not killed". From reading
+  the code (2026-12-22), not reproduced, both point at the test, not the runner:
+  - `SpawnFailed`: `ETXTBSY`, a sibling test's fork still holding the script
+    open for writing when it is executed. Fix to try: run `/bin/sh` with the
+    script as its argument, so the new file is never executed.
+  - Marker written: the subshell writes it 1 s after it starts, while the kill
+    waits for the runner's 100 ms deadline to be polled. A process stalled for
+    about a second kills late but correctly. Fix to try: have the descendant
+    append to a file repeatedly, and assert that it stops growing after `run`
+    returns.
 
 ## Owed right now
 
-- **Parked branches (wrap-up, 2026-12-22).** Two finished-but-unlanded slices
-  wait on remote branches; neither is on main.
-  - `refactor/hub-server-split` (`458b31e`, plus `a226f80`, which is this
-    backlog update and already on main): plan 31 slice 9 part 1, `hub/server.rs`
-    split into `hub/server/` modules as a move only. Its last review rounds by
-    both reviewers found nothing; the only change after them is one doc link
-    turned into a reference link (`HubServerConfig`'s doc). Left: the full local
-    gate, then rebase onto main (dropping the backlog commit), fast-forward
-    main, push, and reinstall the dogfood binary. Then slice 9 part 2 (tests by
-    area).
-  - `ci/per-os` (`a4ce80b`): the "One CI job per OS" entry below, on
-    `rust-checks` v0.8.1. Left: a double review of its last wording round, a
-    `gh workflow run ci.yml --ref ci/per-os` run with every per-OS job green,
-    then fast-forward main and delete the branch.
+- **Parked branch `ci/per-os`** (`a4ce80b`, wrap-up 2026-12-22; not on main):
+  the "One CI job per OS" entry in this file, on `rust-checks` v0.8.1. The Opus
+  half of its last review (2026-12-22) found no blockers and these nits, each
+  confirmed on the branch:
+
+  - the `windows` job restores the cargo cache twice, the second time (in
+    `rust-checks`) after `pin-conpty.ps1` built into `target/`; pass
+    `cache: 'false'` there;
+  - the old audit job's comment, that unmaintained and yanked advisories stay
+    warnings, was lost;
+  - `docs/release.md` does not say the check jobs now build with
+    `CARGO_BUILD_WARNINGS=deny` (the macOS release build included), nor that the
+    ConPTY pin covers the nextest run;
+  - comments in `oauth.rs` and `app/e2e.rs` still call the leak guard a job.
+
+  Left: those fixes, a double review, a rebase (this file conflicts), a
+  `gh workflow run ci.yml --ref ci/per-os` run with every per-OS job green, then
+  fast-forward main and delete the branch.
+
 - **One man page per subcommand in every package** (owner via dotfiles,
   2026-12-22). Every channel already ships the completions and the root man page
   (v0.33.0 checked 2026-12-22: file lists of the .deb, .rpm and .apk; the AUR
@@ -919,13 +937,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   load-bearing documentation, not a stylistic note: …" and the "…would silently
   break `cargo build`" aside, which explain the wording to a developer, not the
   flag to a user. Move them to a plain `//` comment.
-- **A write coder in an untrusted directory silently jails.**
-  `hrdr run --sandbox write` in a directory never trusted interactively prints
-  "running in jail mode (read-only, no shell)" on stderr and the run does
-  nothing useful while exiting 0 (seen 2026-12-22 in the org's `.github` repo).
-  Decide whether a headless run asking for `write` should fail with a non-zero
-  exit instead.
-
 - **Owner input queue: cancel returns everything, one queue in order, drafts
   split by line** (owner, 2026-12-21; [plan 27](plan/27-input-queue.md),
   [messaging.md](messaging.md) "Owner queue").
@@ -1357,6 +1368,11 @@ backlog (owner, 2026-12-21: log each, discuss later).
   or refuse a headless run in an untrusted directory with a config-class error
   (exit 6) naming how to trust it, since nobody is there to answer the prompt.
   Needs the owner's call: refuse, or keep jailing but say so on the stream.
+- **`auth.toml` entries nothing reads are ignored without a word** (2026-12-22).
+  `ProviderName::auth_key` maps both `zen` and `go` to `opencode`, so a file
+  with a `go = "..."` entry leaves `go://` reporting "needs an API key" and
+  never says the entry is unused. Decide whether an unknown name in `auth.toml`
+  gets a notice (no migration, per the pre-1.0 rule).
 - **`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under
   `--sandbox write`** (2026-12-21). The sandbox makes the package caches
   writable, but the advisory database directory is not among them, so both tools
