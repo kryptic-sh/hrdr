@@ -343,9 +343,10 @@ pub fn api_key_env_source(p: &ResolvedProvider) -> Option<String> {
     std::env::var(var).ok().map(|_| var.clone())
 }
 
-/// Whether `(kind, name)` may authenticate via the OpenAI OAuth (Codex) store —
-/// the ONLY providers allowed to report [`ProviderAuthState::OAuth`] or receive
-/// the auth-derived Codex endpoint switch:
+/// Whether `(kind, name)` may authenticate with stored OpenAI OAuth (Codex)
+/// credentials — the ONLY providers allowed to report
+/// [`ProviderAuthState::OAuth`] or receive the auth-derived Codex endpoint
+/// switch:
 ///
 /// * a resolved [`ResolvedProviderKind::ChatGptOAuth`] (already the trusted kind,
 ///   e.g. after [`oauth_derived`](crate::oauth_derived) fired), or
@@ -380,10 +381,11 @@ pub fn provider_auth_state(
     parent_key: Option<&str>,
     parent_base_url: Option<&str>,
 ) -> ProviderAuthState {
-    // The OAuth store is only consulted for an OAuth-capable provider; passing
-    // the real store result into the pure core keeps the core deterministically
-    // testable (no HOME dependency). The credential lives in the fixed `openai`
-    // slot, so `has_oauth_credentials` is asked with the trusted kind.
+    // The stored OAuth credentials are only consulted for an OAuth-capable
+    // provider; passing the real store result into the pure core keeps the core
+    // deterministically testable (no HOME dependency). The credential lives in
+    // the fixed `openai` slot, so `has_oauth_credentials` is asked with the
+    // trusted kind.
     let oauth_ready = is_openai_oauth_capable(resolved.kind, name)
         && has_oauth_credentials(ResolvedProviderKind::ChatGptOAuth, name);
     provider_auth_state_with(name, resolved, parent_key, parent_base_url, oauth_ready)

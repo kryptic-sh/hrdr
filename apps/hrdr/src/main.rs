@@ -670,10 +670,11 @@ fn settle_identity(
 /// exempt from (2) alone; the identity checks still run, and a refusal among them is
 /// a warning here rather than an exit (see [`plan_startup_failure`]).
 async fn startup_checks(config: &AgentConfig, listing: bool) -> Result<(), StartupFailure> {
-    // Apply the auth-derived endpoint switch (reads the OAuth store) so a
-    // keyless built-in `openai` with a stored OAuth credential validates and
-    // probes against the Codex endpoint — not `api.openai.com`, which would
-    // spuriously warn "no credential" and probe the wrong host.
+    // Apply the auth-derived endpoint switch (reads the stored OAuth
+    // credentials) so a keyless built-in `openai` with a stored OAuth
+    // credential validates and probes against the Codex endpoint — not
+    // `api.openai.com`, which would spuriously warn "no credential" and probe
+    // the wrong host.
     let resolved = hrdr_agent::oauth_derived(hrdr_agent::ResolvedModel::from_config(config));
     let verdict = hrdr_agent::validate_identity(&resolved, config);
     // Whatever the NETWORK-FREE pass already knew, `Agent::new` re-derives and shows

@@ -1368,11 +1368,6 @@ backlog (owner, 2026-12-21: log each, discuss later).
   or refuse a headless run in an untrusted directory with a config-class error
   (exit 6) naming how to trust it, since nobody is there to answer the prompt.
   Needs the owner's call: refuse, or keep jailing but say so on the stream.
-- **`auth.toml` entries nothing reads are ignored without a word** (2026-12-22).
-  `ProviderName::auth_key` maps both `zen` and `go` to `opencode`, so a file
-  with a `go = "..."` entry leaves `go://` reporting "needs an API key" and
-  never says the entry is unused. Decide whether an unknown name in `auth.toml`
-  gets a notice (no migration, per the pre-1.0 rule).
 - **`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under
   `--sandbox write`** (2026-12-21). The sandbox makes the package caches
   writable, but the advisory database directory is not among them, so both tools

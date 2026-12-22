@@ -157,16 +157,16 @@ cost-cap message is reported once with the status line's cost formatting.
 
 For debugging harness ⇄ server disagreements, `HRDR_LOG_REQUESTS=<path>` appends
 every chat request body, raw SSE line, and non-2xx response to the file as
-JSON-per-line. On Unix the file is created 0600 (owner-only). On Windows no
-explicit ACL is set — the file inherits the ACLs of the directory you point it
-at, so choose a user-scoped location. The log contains raw request/response data
-including anything sent to or returned by the provider; pointing
-`HRDR_LOG_REQUESTS` at a world-readable directory leaks that data on **any**
-platform, so keep it under a directory only you can read. When it reaches 10 MiB
-it rotates: the active file is renamed to `<path>.1` (replacing any previous
-`.1`) and a fresh active file is started, so the newest entries are always
-captured rather than dropped and on-disk use stays bounded at 2× the cap (≈20
-MiB).
+JSON-per-line. On Unix hrdr sets the file to 0600 (owner-only) each time it
+opens it, including a file that already existed. On Windows no explicit ACL is
+set: a new file inherits the ACLs of the directory you point it at, and an
+existing file keeps its own. The log contains raw request/response data
+including anything sent to or returned by the provider, so on any platform keep
+it under a directory only you can read. When it reaches 10 MiB it rotates: the
+active file is renamed to `<path>.1` (replacing any previous `.1`) and a fresh
+active file is started, which keeps the newest entries and holds disk use to
+about 2× the cap (≈20 MiB). If the rotation fails, hrdr warns once and stops
+logging.
 
 In the TUI, type a message and press `Enter` to send. `@` completes sub-agent
 names (routing the message to that agent) and file paths (attaching the file —
@@ -531,22 +531,25 @@ paste its API key, and hrdr saves it as your default. The key is resolved at
 startup in the order **inline config → `key_env` → saved credential**, so a
 running server or an exported env var still wins.
 
-Credentials are stored **separately from `config.toml`**, in a dedicated
-`~/.config/hrdr/auth.toml` (`0600` on unix) — a flat `provider = "key"` map. The
-wizard prints the exact path and a plaintext-storage warning before it saves.
+Credentials are stored **separately from `config.toml`**, in
+`$XDG_CONFIG_HOME/hrdr/auth.json` (by default `~/.config/hrdr/auth.json`) — one
+JSON map from provider name to either an API key or OAuth tokens. When you paste
+a key, the wizard first shows the exact path and a plaintext-storage warning.
 Keeping keys out of `config.toml` means you can share or version that file
 without leaking secrets.
 
-**File confidentiality.** `auth.toml`, the OAuth token store (`oauth.json`), and
-the request log all live under `~/.config/hrdr` on every platform — hrdr does
-not use `%APPDATA%`; on Windows `~` resolves to your user profile
-(`%USERPROFILE%`, e.g. `C:\Users\you`). On Unix these files are created 0600
-(owner-only) and hrdr enforces that mode on every write. On Windows hrdr sets no
-explicit ACL: it relies on the default ACLs of the containing per-user profile
-directory, which is user-scoped by default. That is the platform default rather
-than an hrdr-enforced guarantee, so if you have loosened the ACLs on your
-profile directory (or override `XDG_CONFIG_HOME` to a shared location) these
-files are only as private as that directory.
+**File confidentiality.** `auth.json` lives in `$XDG_CONFIG_HOME/hrdr`, by
+default `~/.config/hrdr`, on every platform (a relative `XDG_CONFIG_HOME` is
+ignored) — hrdr does not use `%APPDATA%`; on Windows `~` resolves to your user
+profile (`%USERPROFILE%`, e.g. `C:\Users\you`). On Unix every save replaces it
+with a file created 0600 (owner-only). On Windows hrdr sets no explicit ACL: a
+file it saves inherits the ACLs of its directory, which by default is inside
+your user profile and so user-scoped. That is the platform default rather than
+an hrdr-enforced guarantee, and it no longer holds if you have loosened the ACLs
+on your profile directory or pointed `XDG_CONFIG_HOME` at a shared location. An
+`auth.json` you put there yourself keeps its own permissions until hrdr next
+saves it. The request log is a separate file with its own rules; see
+`HRDR_LOG_REQUESTS` above.
 
 #### Custom providers
 

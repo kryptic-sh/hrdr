@@ -1,7 +1,7 @@
 //! OAuth mechanics for provider logins that don't use a plain pasted API key.
 //!
 //! Two flows live here, plus the shared plumbing (PKCE, a localhost callback
-//! server, and a token store):
+//! server, and loading, saving and refreshing the stored tokens):
 //!
 //! - **OpenRouter** — a browser PKCE flow that mints a normal API key. The key
 //!   is handed back to the caller, which saves it via the ordinary
@@ -538,7 +538,7 @@ fn decode_jwt_claims(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-// ── OAuth credential store (OpenAI tokens) ──────────────────────────────────
+// ── Stored OAuth credentials (OpenAI tokens) ────────────────────────────────
 
 /// Stored OAuth credentials for one provider.
 ///

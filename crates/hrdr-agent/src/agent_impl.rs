@@ -78,11 +78,11 @@ impl Agent {
         // it can no longer be a *different* provider's, because nothing but a
         // provider definition can name an endpoint.
         // The auth-derived endpoint switch is applied HERE, at the layer that can
-        // read the OAuth store (`resolve`/`from_config` are pure and cannot): a
-        // built-in `openai` with no resolved key but a stored OpenAI OAuth
-        // credential becomes the ChatGPT/Codex endpoint (base_url + kind). The
-        // client below is configured from this resolved value, not the raw config
-        // fields, so it and `self.resolved` can never disagree.
+        // read the stored OAuth credentials (`resolve`/`from_config` are pure and
+        // cannot): a built-in `openai` with no resolved key but a stored OpenAI
+        // OAuth credential becomes the ChatGPT/Codex endpoint (base_url + kind).
+        // The client below is configured from this resolved value, not the raw
+        // config fields, so it and `self.resolved` can never disagree.
         let resolved = oauth_derived(ResolvedModel::from_config(&config));
         preflight_unnamed_model(&resolved)?;
         let delegation_runtime = new_delegation_runtime(&config, &resolved);

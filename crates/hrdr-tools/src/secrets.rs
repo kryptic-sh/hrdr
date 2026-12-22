@@ -342,7 +342,7 @@ mod tests {
     fn secret_file_reason_allows_normal_files() {
         assert!(secret_file_reason(Path::new("/srv/app/src/main.rs")).is_none());
         assert!(secret_file_reason(Path::new("/srv/app/README.md")).is_none());
-        // A non-auth toml under a non-hrdr dir is fine.
+        // An ordinary manifest is fine.
         assert!(secret_file_reason(Path::new("/srv/app/Cargo.toml")).is_none());
         // `environment` is not a dotenv file.
         assert!(secret_file_reason(Path::new("/srv/app/environment")).is_none());

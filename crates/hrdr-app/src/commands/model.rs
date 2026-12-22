@@ -454,10 +454,11 @@ mod tests {
     use super::*;
     use crate::commands::with_isolated_config;
 
-    /// Serializes the two tests in this binary that are sensitive to the built-in
-    /// `openai` OAuth store: the merged `openai` provider becomes ChatGptOAuth when a
-    /// credential is present (the auth-derived switch reads the shared per-process
-    /// store), so a test that seeds one and a test that must see NONE cannot overlap.
+    /// Serializes the two tests in this binary that are sensitive to the
+    /// built-in `openai` stored OAuth credentials: the merged `openai` provider
+    /// becomes ChatGptOAuth when a credential is present (the auth-derived
+    /// switch reads the shared per-process store), so a test that seeds one and
+    /// a test that must see NONE cannot overlap.
     static OPENAI_OAUTH_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Store an OpenAI OAuth credential in the `openai` slot (valid, or neutralized

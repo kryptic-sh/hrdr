@@ -41,9 +41,9 @@ box can occupy the whole TUI.
   `last_model.json` and `model_usage.json` in `crates/hrdr-agent/src/models.rs`,
   and the history file in `crates/hrdr-app/src/history.rs` — written atomically
   via `hrdr_llm::write_atomic` / `hrdr_agent::write_atomic`. Config-dir content
-  (`config.toml`, `auth.json`, auth store) lives under
-  `hjkl_xdg::config_dir("hrdr")`. The test harness (`hrdr-test-support`)
-  redirects `HOME`/XDG roots before any test runs.
+  (`config.toml`, `auth.json`) lives under `hjkl_xdg::config_dir("hrdr")`. The
+  test harness (`hrdr-test-support`) redirects `HOME`/XDG roots before any test
+  runs.
 - **Drawing and mouse:** `ui::draw` lays out transcript, live panel, input and
   status-bar chunks; `draw_input` owns the input pane and publishes
   `App::input_rect`. Hit rects live on `App` (`input_rect`, `row_hits`,

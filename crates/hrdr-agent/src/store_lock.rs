@@ -449,23 +449,23 @@ mod tests {
 
     #[test]
     fn lock_path_is_sibling_with_lock_suffix() {
-        let p = Path::new("/some/dir/auth.toml");
+        let p = Path::new("/some/dir/auth.json");
         assert_eq!(
             hrdr_llm::sibling_with_suffix(p, ".lock"),
-            PathBuf::from("/some/dir/auth.toml.lock")
+            PathBuf::from("/some/dir/auth.json.lock")
         );
-        let p = Path::new("/x/oauth.json");
+        let p = Path::new("/x/config.toml");
         assert_eq!(
             hrdr_llm::sibling_with_suffix(p, ".lock"),
-            PathBuf::from("/x/oauth.json.lock")
+            PathBuf::from("/x/config.toml.lock")
         );
     }
 
     #[test]
     fn acquire_creates_and_drop_removes_the_lock_file() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
-        let lock = dir.path().join("auth.toml.lock");
+        let store = dir.path().join("auth.json");
+        let lock = dir.path().join("auth.json.lock");
         {
             let _guard = StoreLock::acquire(&store, StoreKind::SmallFileRewrite, false).unwrap();
             assert!(lock.exists(), "lock file exists while held");
@@ -476,8 +476,8 @@ mod tests {
     #[test]
     fn drop_leaves_a_reclaimed_lock_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
-        let lock = dir.path().join("auth.toml.lock");
+        let store = dir.path().join("auth.json");
+        let lock = dir.path().join("auth.json.lock");
         let guard = StoreLock::acquire(&store, StoreKind::SmallFileRewrite, false).unwrap();
         // A concurrent process reaped our lock as stale (Windows has no
         // liveness probe, so every pid reads as dead past the staleness age)
@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn second_acquire_while_held_times_out_cleanly() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
+        let store = dir.path().join("auth.json");
         let _held = StoreLock::acquire(&store, StoreKind::SmallFileRewrite, false).unwrap();
         // A live (this process) lock is never stale, so a second acquire runs
         // out its retry budget and errors instead of hanging or corrupting.
@@ -506,8 +506,8 @@ mod tests {
     #[test]
     fn stale_lock_with_dead_pid_is_reaped() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
-        let lock = dir.path().join("auth.toml.lock");
+        let store = dir.path().join("auth.json");
+        let lock = dir.path().join("auth.json.lock");
         // A dead PID with an old timestamp: PID 4294967294 is effectively never
         // a live process, and the timestamp is well past the staleness window.
         let old = hrdr_tools::unix_now().saturating_sub(SMALL_FILE_STALE_LOCK_AGE_SECS + 60);
@@ -520,8 +520,8 @@ mod tests {
     #[test]
     fn unparseable_old_lock_is_reaped_by_mtime() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
-        let lock = dir.path().join("auth.toml.lock");
+        let store = dir.path().join("auth.json");
+        let lock = dir.path().join("auth.json.lock");
         // An empty/garbage lock file (e.g. a truncated write) with no PID.
         std::fs::write(&lock, b"").unwrap();
         // Backdate its mtime past the staleness window so it ages out.
@@ -535,8 +535,8 @@ mod tests {
     #[test]
     fn fresh_unparseable_lock_is_not_reaped() {
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
-        let lock = dir.path().join("auth.toml.lock");
+        let store = dir.path().join("auth.json");
+        let lock = dir.path().join("auth.json.lock");
         // A just-written garbage lock (fresh mtime) must NOT be treated as
         // stale — a live writer may be mid-write with a slow flush.
         std::fs::write(&lock, b"garbage-no-pid").unwrap();
@@ -599,7 +599,7 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join("auth.toml.lock");
+        let lock = dir.path().join("auth.json.lock");
         let ts = hrdr_tools::unix_now().saturating_sub(SMALL_FILE_STALE_LOCK_AGE_SECS + 60);
         let age = StoreKind::SmallFileRewrite.stale_age_secs();
 
@@ -634,9 +634,9 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let store = dir.path().join("auth.toml");
+        let store = dir.path().join("auth.json");
         let _guard = StoreLock::acquire(&store, StoreKind::SmallFileRewrite, false).unwrap();
-        let content = std::fs::read_to_string(dir.path().join("auth.toml.lock")).unwrap();
+        let content = std::fs::read_to_string(dir.path().join("auth.json.lock")).unwrap();
         assert_eq!(
             content.split_whitespace().nth(STORE_LOCK_LEASE_FIELD),
             Some(lease.created.to_string().as_str()),
@@ -665,7 +665,7 @@ mod tests {
     /// up as the ready file never appearing, not as a pass.
     const CHILD_TEST_PATH: &str = "store_lock::tests::child_process_holds_the_lock";
     /// The store both sides lock, inside the shared directory.
-    const CHILD_STORE_NAME: &str = "auth.toml";
+    const CHILD_STORE_NAME: &str = "auth.json";
 
     /// How long the parent waits for the child to signal, and to exit. Generous
     /// enough for a cold process spawn on a loaded runner, and bounded so a

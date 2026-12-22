@@ -2251,8 +2251,9 @@ impl super::App {
         // built-in `openai` provider resolving to the OAuth auth-state — no key,
         // an OpenAI OAuth credential present. `resolve_provider` is the pure
         // preset (never `ChatGptOAuth` now the two are one provider), so ask
-        // `provider_auth_state`, which reads the OAuth store; a custom
-        // `[providers.openai]` shadow is `Custom` and never reports `OAuth`.
+        // `provider_auth_state`, which reads the stored OAuth credentials; a
+        // custom `[providers.openai]` shadow is `Custom` and never reports
+        // `OAuth`.
         if !self.on_chatgpt_oauth() {
             return;
         }
@@ -2279,7 +2280,8 @@ impl super::App {
                 // leave the cached rows in place, but SAY so. The picker opened
                 // because credentials looked present, so a silent empty result
                 // reads as "you have no models" instead of "you are signed out".
-                // The error itself is not shown — it can name the token store.
+                // The error itself is not shown — it can name the credential
+                // store.
                 Err(_) => TurnMsg::ModelCatalog {
                     generation,
                     models: Vec::new(),

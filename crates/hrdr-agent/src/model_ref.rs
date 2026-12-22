@@ -6,7 +6,7 @@
 //! mismatched pair (an OpenRouter model id against the Anthropic endpoint)
 //! representable and unchecked. [`ModelRef`] couples them: it is always complete,
 //! it round-trips through a single `provider://model` string, and a provider's
-//! three parallel namespaces (app name, models.dev catalog key, auth.toml key)
+//! three parallel namespaces (app name, models.dev catalog key, auth.json key)
 //! are *derived* from [`ProviderName`] rather than re-encoded at every call site.
 //!
 //! [`ModelSpec`] is the *user's* input to a `/model` switch: either a complete
@@ -63,7 +63,7 @@ impl std::error::Error for ModelRefError {}
 /// folding (`opencode` → `zen`, `anthropic` → `claude`, `codex` → `openai`, …)
 /// and of the two *other* namespaces the same provider lives in:
 /// [`catalog_key`](Self::catalog_key) (models.dev) and
-/// [`auth_key`](Self::auth_key) (`auth.toml`).
+/// [`auth_key`](Self::auth_key) (`auth.json`).
 ///
 /// NOT a closed enum: a name matching no built-in is still valid — it may be a
 /// user's `[providers.<name>]`. Names are canonicalized (trimmed, lowercased) on
@@ -180,7 +180,7 @@ impl ProviderName {
         })
     }
 
-    /// The `auth.toml` key. OpenCode's endpoints — `zen` and `go` — authenticate
+    /// The `auth.json` key. OpenCode's endpoints — `zen` and `go` — authenticate
     /// against the same OpenCode account (the same `OPENCODE_API_KEY`), so they
     /// share one stored credential (`opencode`). Every other provider keys on its
     /// own canonical name.
@@ -516,7 +516,7 @@ mod tests {
     }
 
     /// The three namespaces are derived, not parallel: app name, models.dev key,
-    /// auth.toml key.
+    /// auth.json key.
     #[test]
     fn catalog_and_auth_keys_are_derived_from_the_name() {
         let p = ProviderName::new;

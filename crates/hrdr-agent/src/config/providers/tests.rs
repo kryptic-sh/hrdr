@@ -87,8 +87,9 @@ fn builtin_chatgpt_aliases_resolve_to_the_openai_builtin() {
     use super::ResolvedProviderKind;
     let cfg = AgentConfig::default();
     // `chatgpt`/`codex`/`openai-oauth` fold onto the merged built-in `openai`.
-    // Pure resolution (no OAuth store) is the STANDARD OpenAI endpoint; the
-    // Codex/OAuth form is produced only by the auth-derived switch.
+    // Pure resolution (no stored OAuth credentials) is the STANDARD OpenAI
+    // endpoint; the Codex/OAuth form is produced only by the auth-derived
+    // switch.
     for alias in [
         "chatgpt",
         "codex",

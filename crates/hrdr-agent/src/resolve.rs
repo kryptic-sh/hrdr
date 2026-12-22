@@ -78,8 +78,8 @@ impl ResolvedModel {
     }
 
     /// The API key, if one is available (a keyless local endpoint, or a
-    /// ChatGPT-OAuth provider whose Bearer token comes from the OAuth store
-    /// instead, resolves `None`).
+    /// ChatGPT-OAuth provider whose Bearer token comes from the stored OAuth
+    /// credentials instead, resolves `None`).
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
     }
@@ -253,10 +253,10 @@ pub fn resolve_in(
 /// The auth-derived endpoint switch for the merged built-in `openai` provider —
 /// the ONE impure adjustment that [`resolve_in`] cannot make.
 ///
-/// [`resolve_in`] is deliberately PURE: it never reads the OAuth store, so it
-/// cannot know whether the built-in `openai` should talk to `api.openai.com`
-/// (API key) or the Codex backend (OAuth). This runs at the layers that DO know
-/// the OAuth-readiness — [`Agent::new`](crate::Agent) and
+/// [`resolve_in`] is deliberately PURE: it never reads the stored OAuth
+/// credentials, so it cannot know whether the built-in `openai` should talk to
+/// `api.openai.com` (API key) or the Codex backend (OAuth). This runs at the
+/// layers that DO know the OAuth-readiness — [`Agent::new`](crate::Agent) and
 /// [`Agent::set_model_ref`](crate::Agent::set_model_ref) — and rewrites a
 /// resolved `openai` into its OAuth form when, and only when:
 ///
@@ -279,10 +279,11 @@ pub fn oauth_derived(resolved: ResolvedModel) -> ResolvedModel {
     oauth_derived_with(resolved, oauth_ready)
 }
 
-/// Pure core of [`oauth_derived`]: `oauth_ready` is the caller-supplied
-/// OpenAI-OAuth-store readiness bit. The structural guards — built-in `openai`,
-/// no resolved API key — stay here, so a stray `true` can never switch a keyed
-/// `openai`, a custom shadow, or any other provider onto the Codex endpoint.
+/// Pure core of [`oauth_derived`]: `oauth_ready` is the caller-supplied bit
+/// saying OpenAI OAuth credentials are stored and ready. The structural guards —
+/// built-in `openai`, no resolved API key — stay here, so a stray `true` can
+/// never switch a keyed `openai`, a custom shadow, or any other provider onto the
+/// Codex endpoint.
 pub(crate) fn oauth_derived_with(resolved: ResolvedModel, oauth_ready: bool) -> ResolvedModel {
     let name = resolved.reference.provider().as_str();
     let switch = oauth_ready
@@ -372,10 +373,11 @@ mod tests {
         assert_eq!(url("chatgpt"), "https://api.openai.com/v1");
         assert_eq!(url("codex"), "https://api.openai.com/v1");
         assert_eq!(url("local"), "http://localhost:8080/v1");
-        // `resolve` is pure — it never reads the OAuth store — so NO built-in
-        // resolves to the Codex endpoint on its own. The auth-derived switch
-        // (`oauth_derived`) is what turns `openai` into ChatGPT OAuth, and only
-        // when a credential is present (exercised in its own test below).
+        // `resolve` is pure — it never reads the stored OAuth credentials — so
+        // NO built-in resolves to the Codex endpoint on its own. The
+        // auth-derived switch (`oauth_derived`) is what turns `openai` into
+        // ChatGPT OAuth, and only when a credential is present (exercised in
+        // its own test below).
         for name in BUILTIN_PROVIDERS {
             let m = resolve(&r(&format!("{name}://m")), &cfg(), None).unwrap();
             assert!(!m.is_codex_oauth(), "{name}");
@@ -497,9 +499,10 @@ mod tests {
                 assert_eq!(m.api_key(), None, "and no key it was never given");
             }
         }
-        // …while an UNSHADOWED `codex://` folds onto the built-in `openai`. Pure
-        // `resolve` never reads the OAuth store, so it lands on the standard
-        // OpenAI endpoint (BuiltIn); the Codex switch is `oauth_derived`'s job.
+        // …while an UNSHADOWED `codex://` folds onto the built-in `openai`.
+        // Pure `resolve` never reads the stored OAuth credentials, so it lands
+        // on the standard OpenAI endpoint (BuiltIn); the Codex switch is
+        // `oauth_derived`'s job.
         let m = resolve(&r("codex://gpt-5.5"), &cfg(), None).unwrap();
         assert_eq!(m.kind(), ResolvedProviderKind::BuiltIn);
         assert_eq!(m.base_url(), "https://api.openai.com/v1");
@@ -709,7 +712,8 @@ mod tests {
         let after = oauth_derived_with(with_key.clone(), true);
         assert_eq!(after, with_key, "a resolved key blocks the switch");
 
-        // Keyless built-in `openai` + a ready OAuth store → the Codex endpoint.
+        // Keyless built-in `openai` + ready stored OAuth credentials → the
+        // Codex endpoint.
         let keyless = resolve(&r("openai://gpt-5.5"), &cfg(), None).unwrap();
         assert_eq!(keyless.kind(), ResolvedProviderKind::BuiltIn);
         assert_eq!(keyless.base_url(), "https://api.openai.com/v1");

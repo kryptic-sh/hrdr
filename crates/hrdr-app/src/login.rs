@@ -733,7 +733,7 @@ async fn openrouter_exchange_and_save(
 
 /// ChatGPT: wait for the callback code (no 5-minute inner deadline — the caller
 /// wraps the whole flow in the 60-minute backstop), exchange it for the
-/// access/refresh token set, and store it in the OAuth credential store under the
+/// access/refresh token set, and store it in the credential store under the
 /// merged `openai` slot (via the trust-gated [`hrdr_agent::save_oauth_for`], which
 /// canonicalizes `ChatGptOAuth` onto `openai` — the same slot resolution reads).
 /// Exchange/save only — the caller persists the default + performs the switch.

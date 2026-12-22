@@ -170,8 +170,8 @@ pub fn validate_identity_in(
     providers: &HashMap<String, ProviderConfig>,
     m: &ResolvedModel,
 ) -> Identity {
-    // The account catalog is keyed by ACCOUNT: only the credential currently in the
-    // OAuth store can say which rows are this account's entitlements.
+    // The account catalog is keyed by ACCOUNT: only the stored OAuth
+    // credentials can say which rows are this account's entitlements.
     let entitled = m
         .is_codex_oauth()
         .then(|| crate::load_oauth("openai")?.account_id)
@@ -261,9 +261,9 @@ pub async fn confirm_identity(v: Identity) -> Result<Vec<String>> {
     confirm_identity_with(v, fetch_entitlements).await
 }
 
-/// [`confirm_identity`] with the fetch injected, so the confirm/refuse/warn rules —
-/// and the fact that a cached hit fetches NOTHING — are testable without a network
-/// or an OAuth store.
+/// [`confirm_identity`] with the fetch injected, so the confirm/refuse/warn
+/// rules — and the fact that a cached hit fetches NOTHING — are testable
+/// without a network or stored OAuth credentials.
 pub async fn confirm_identity_with<F, Fut>(v: Identity, fetch: F) -> Result<Vec<String>>
 where
     F: FnOnce(Unconfirmed) -> Fut,
@@ -377,10 +377,11 @@ mod tests {
     use serde_json::json;
 
     fn resolved(spec: &str, cfg: &AgentConfig) -> ResolvedModel {
-        // Apply the auth-derived switch with the OAuth store treated as READY, so
-        // a keyless built-in `openai` (the fold target of `chatgpt://`/`codex://`)
-        // resolves to the ChatGPT/Codex endpoint the way a logged-in session does.
-        // A no-op for every other provider (non-`openai`, custom, or keyed).
+        // Apply the auth-derived switch with the stored OAuth credentials
+        // treated as READY, so a keyless built-in `openai` (the fold target of
+        // `chatgpt://`/`codex://`) resolves to the ChatGPT/Codex endpoint the
+        // way a logged-in session does. A no-op for every other provider
+        // (non-`openai`, custom, or keyed).
         crate::resolve::oauth_derived_with(resolve(&r(spec), cfg, None).expect("resolves"), true)
     }
 
@@ -724,9 +725,9 @@ mod tests {
         assert!(err.contains("--model 'mygateway://qwen3-coder'"), "{err}");
     }
 
-    /// The real entry point agrees with the pure core on the one case that needs no
-    /// disk: a Codex identity with no cached account catalog (the test process has
-    /// no OAuth store) refuses nothing.
+    /// The real entry point agrees with the pure core on the one case that
+    /// needs no disk: a Codex identity with no cached account catalog (the test
+    /// process has no stored OAuth credentials) refuses nothing.
     #[test]
     fn the_public_entry_point_is_network_free_and_refuses_nothing_it_cannot_prove() {
         let cfg = cfg();
