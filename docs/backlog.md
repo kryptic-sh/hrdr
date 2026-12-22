@@ -633,10 +633,61 @@ only the list. Delete a line when its question is answered.
     `fuzz.yml` on its branch, or leave them. A dispatch does not reach the
     release job, the only user of #30, and #34 goes away if `fuzz.yml` moves to
     the shared `rust-setup`. Working assumption: leave them until answered.
+  - **Do the user's own hooks run in a jailed session?** They do today, from
+    inside the untrusted directory, so a hook such as `make lint` runs that
+    directory's code. Options: none run in jail (recommended: README says jail
+    spawns nothing), or keep them and warn in the docs. Working assumption: no
+    change until answered.
+  - **Do the memory rules below apply to our own agent sessions on hrdr too?**
+    That is, a "Lessons learned" section in `AGENTS.md` for what holds on any
+    machine. Working assumption: no change until answered. _Memory is not being
+    used._
 - **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
   non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
   picker or keep startup network-free. _Behaviour decisions waiting on the
   owner._
+
+## Memory is not being used — requested 2026-12-22
+
+The owner asked to make sure the model uses the memory tools, and that facts
+which are project-specific and machine-agnostic go into the project's
+`AGENTS.md` instead.
+
+**Evidence (2026-12-22):** 0 `memory_*` calls in 74 headless runs of
+`go://deepseek-v4.1-flash` on this repo, and no memory store on that machine.
+Five consecutive coder runs each rediscovered that their sandbox denies
+`openpty`; three looked for a root `package.json`. Reading is mostly automatic
+(the index in the prompt, `memory::recall` per turn); saving rests on
+`templates/memory.md` and `memory_write`'s description, with no later trigger.
+Not measured: interactive sessions, other models.
+
+**Where a learned fact goes (owner's rule, working details):**
+
+- True for the project on any machine (convention, command, gotcha, decision):
+  the project's `AGENTS.md`, or the file it names as the owner of the topic.
+- True for this project on this machine only (what this checkout has installed,
+  its local paths): project memory only, never `AGENTS.md`.
+- True for this machine in any project (a missing compiler, a sandbox limit):
+  global memory, naming the machine, since that folder can be copied to another
+  one; recall leaves out facts about other machines (proposal, not the owner's).
+- A fact that mixes the two is split: the general half to `AGENTS.md`, the
+  machine half to memory.
+- About the user (preferences, corrections that apply everywhere): global
+  memory.
+- Secrets: nowhere. No names, home paths or host names in `AGENTS.md`.
+
+`AGENTS.md` is edited by the main agent only, as an ordinary visible change it
+tells the user about, updating an existing rule before adding one, a line or two
+each. A sub-agent, read-only or jailed session reports the fact instead. With no
+`AGENTS.md`, suggest one; do not create it unasked.
+
+**Order:** (1) scripted scenarios against a real model: a correction, a stated
+preference, a costly gotcha, a project convention, and controls with nothing
+worth saving; score saved or not, right place, and reused by a new session. (2)
+Rewrite `templates/memory.md` and the tool description with the table above and
+examples; measure again. (3) Only if that is not enough, a harness reminder once
+after a user correction, or at the end of a turn that kept hitting the same
+failure.
 
 ## Terminal migration to ttyr — requested 2026-12-11
 
@@ -886,13 +937,22 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     gets the same pages); the deb and generate-rpm `assets` glob
     `pkgext/man/*.1`.
   - aur-bin, alpine-apk and brew-tap install every page once a
-    kryptic-sh/actions release teaches them to; the dotfiles session sends the
-    tag. Until then those channels keep the root page.
+    kryptic-sh/actions release teaches them to. That is v0.9.0 (`501f4ba0`,
+    reported by the dotfiles session 2026-12-22, not checked here):
+    `man = "dir"` under `[package.metadata.kryptic]` runs
+    `<bin> --man-dir <DIR>`, and empty output fails the package build. v0.8.x
+    refuses the key, so every pin moves in the same commit or before.
+  - Assert that no two subcommands share a page name, and act on the flag before
+    config or logging starts.
   - Expect 4 pages (`hrdr`, `hrdr-run`, `hrdr-models`, `hrdr-hub`), read from
     the source, not run. The audit counted 9 by including `__peer` and its 4
     subcommands, but `__peer` is `hide = true` and `generate_to` in the locked
     clap_mangen skips hidden subcommands. Leave it out unless the owner wants
     internal commands documented.
+- **Shell completions offer the hidden `__peer` command.** Checked 2026-12-22:
+  the bash, zsh and fish output of `hrdr --completions` all name it, since
+  clap_complete does not skip `hide = true`. gatr had the same with `__hold`
+  (its fix: gatr `219db6b`). Fix with a test over every shell.
 - **`hrdr --help` prints a maintainer note.** The `--sandbox-writable-root` doc
   comment in `apps/hrdr/src/main.rs` (clap long help) includes "The 'repeat' is
   load-bearing documentation, not a stylistic note: …" and the "…would silently
