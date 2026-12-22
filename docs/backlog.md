@@ -1326,11 +1326,11 @@ backlog (owner, 2026-12-21: log each, discuss later).
   here interactively once to decide"). The `--json` stream carries no notice,
   the requested `--sandbox write` is overridden, and the run exits 0 after the
   model spends its steps on a task it cannot do (one coder run: 75 calls, then
-  an honest "blocked" report). Options: emit the jail fallback as a `--json`
-  `notice` and give it its own exit code when the task could not be attempted;
-  or refuse a headless run in an untrusted directory with a config-class error
-  (exit 6) naming how to trust it, since nobody is there to answer the prompt.
-  Needs the owner's call: refuse, or keep jailing but say so on the stream.
+  an honest "blocked" report). Decided (owner, 2026-12-22): add a `--trust` flag
+  for running hrdr in an untrusted directory. Working design: it trusts the
+  directory for that run only and writes nothing to the trust store; `hrdr run`
+  without it in an untrusted directory refuses with a config-class error
+  (exit 6) that names the flag.
 - **`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under
   `--sandbox write`** (2026-12-21). The sandbox makes the package caches
   writable, but the advisory database directory is not among them, so both tools
