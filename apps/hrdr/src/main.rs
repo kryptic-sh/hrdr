@@ -24,6 +24,7 @@ mod headless_messaging;
 mod hub_cli;
 mod logging;
 mod peer_cli;
+mod trust_gate;
 
 /// `hrdr run` exit statuses — the one place the codes live. The docs table in
 /// `docs/sessions.md`, the README and `hrdr run --help` all use these classes.
@@ -37,10 +38,11 @@ use clap::{Parser, Subcommand};
 use headless::run_headless;
 use hrdr_agent::AgentConfig;
 use run_exit::RunExitClass;
+use trust_gate::{TrustFlag, TrustGate, TrustGateMode, trust_flag_usage_error, trust_gate};
 
 /// The `hrdr` wordmark: printed above `--help`, and animated in the TUI's
 /// session header (passed to [`hrdr_tui::run`], which embeds no art of its own).
-const LOGO_ART: &str = include_str!("../art.txt");
+pub(crate) const LOGO_ART: &str = include_str!("../art.txt");
 
 /// `hrdr run --help`'s exit-code table, generated from [`run_exit::TABLE`].
 fn run_exit_help() -> String {
@@ -245,6 +247,16 @@ struct Cli {
     /// `write` and says so), or `none`, also spelled `yolo` (no confinement).
     #[arg(long, global = true, value_name = "write|read|jail|none")]
     sandbox: Option<String>,
+
+    /// Trust the working directory for this process only: skip the trust
+    /// question and the headless refusal, and record nothing in the trust store.
+    #[arg(long, global = true, conflicts_with = "trust_always")]
+    trust: bool,
+
+    /// Trust the working directory for this process and record it in the trust
+    /// store, as the interactive prompt's trust answer does.
+    #[arg(long = "trust-always", global = true, conflicts_with = "trust")]
+    trust_always: bool,
 
     /// Extra directory the agent may write to; repeat for more than one.
     ///
@@ -966,6 +978,13 @@ async fn main() -> std::process::ExitCode {
 
 async fn run_main() -> u8 {
     let cli = Cli::parse();
+    // Clap checks `conflicts_with` per subcommand level and then propagates the
+    // global flags, so both trust flags across levels — and either flag on the
+    // commands that run no session — are refused here as clap's own usage error
+    // before anything else runs.
+    if let Some(error) = trust_flag_usage_error(&cli) {
+        error.exit();
+    }
     let is_run = matches!(&cli.command, Some(Command::Run { .. }));
     let run_json = matches!(&cli.command, Some(Command::Run { json: true, .. }));
 
@@ -1073,6 +1092,98 @@ async fn run_main() -> u8 {
     // startup notice validates the same flag-applied config, so it warns too.
     let (ui_overrides, ui_flag_warnings) = apply_ui_flags(&mut ui, &cli);
     config_warnings.extend(ui_flag_warnings);
+
+    // Surface non-fatal config warnings. On the headless / models paths stderr
+    // is the only channel, so print here — the display flags' own warnings
+    // included; printing before the trust gate means a refusal or notice does
+    // not hide a mistyped option. The TUI shows a startup notice instead
+    // (`hrdr_app::startup_config_warning`, so don't double-report), and it
+    // validates the flag-applied config it is handed, so the flag warnings are
+    // in it too.
+    if cli.command.is_some() {
+        for w in &config_warnings {
+            eprintln!("hrdr: {w}");
+        }
+    }
+
+    // Parse `--sandbox` before the trust decision so a mistyped value's warning
+    // precedes a refusal, and `explicit_jail` sees the parsed mode. Its valid
+    // value is applied before `--agent`; a profile's declared mode meets it
+    // after `--agent` by keeping the more confined of the two.
+    let cli_sandbox = match cli.sandbox.as_deref() {
+        Some(s) => match s.parse::<hrdr_tools::SandboxMode>() {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("warning: --sandbox: {e} — ignoring it");
+                None
+            }
+        },
+        None => None,
+    };
+    // The sandbox mode a command-line flag put in force, if any. A mistyped
+    // `--sandbox` is not in force (its warning already said it was ignored).
+    let sandbox_flag = if cli.no_sandbox || cli.yolo {
+        Some(hrdr_tools::SandboxMode::None)
+    } else {
+        cli_sandbox
+    };
+
+    // The working directory decides whether this session may be steered by files
+    // in it. The DECISION is made here — before provider setup and before
+    // anything reads `AGENTS.md` or a project command (`Agent::new` does both,
+    // and the TUI builds one immediately) — so a refusal is one refusal message
+    // on stderr, after any config warnings, and no model call happens. The jail
+    // the decision implies is applied just before dispatch instead, after every
+    // layer that can set `sandbox` or `read_only`; see there for why.
+    let trust_flag = if cli.trust {
+        TrustFlag::Once
+    } else if cli.trust_always {
+        TrustFlag::Always
+    } else {
+        TrustFlag::None
+    };
+    // Whether the user explicitly asked for the session sandbox to be `jail`:
+    // the config file or environment (already in `config.sandbox`) or
+    // `--sandbox jail` here, with `--no-sandbox`/`--yolo` turning it off. Kept
+    // apart from a profile's declared sandbox (`--agent prisoner`), which is not
+    // the user asking for the session mode, so an untrusted headless run still
+    // refuses unless the session itself was put in jail on purpose.
+    let explicit_jail = match sandbox_flag {
+        Some(mode) => mode == hrdr_tools::SandboxMode::Jail,
+        None => config.sandbox == hrdr_tools::SandboxMode::Jail,
+    };
+    let trust_mode = match &cli.command {
+        Some(Command::Run { .. }) => TrustGateMode::Run { explicit_jail },
+        Some(Command::Models) => TrustGateMode::Models,
+        Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
+            unreachable!("handled before provider setup")
+        }
+        None => TrustGateMode::Tui,
+    };
+    let trust_jail = match trust_gate(
+        &config.cwd,
+        trust_mode,
+        trust_flag,
+        &ui,
+        config.unix_style_paths,
+    ) {
+        TrustGate::Proceed => false,
+        TrustGate::Jail => true,
+        TrustGate::Stop => return 0,
+        TrustGate::Refuse(message) => {
+            if run_json {
+                emit_run_json_error(RunExitClass::Config, &message);
+            }
+            return run_exit::CONFIG;
+        }
+    };
+    // Carry the answer on the config so `--agent` resolution here and
+    // `resolve_agent_profiles` in `Agent::new` see it: an untrusted directory
+    // contributes no project agent files. The full untrusted jail — including
+    // the read-only posture — is applied after `--agent` below.
+    if trust_jail {
+        config.project_trusted = false;
+    }
 
     // ── The identity edge ───────────────────────────────────────────────────
     // config.toml, the environment and the CLI each name the model with ONE key —
@@ -1185,6 +1296,24 @@ async fn run_main() -> u8 {
     if let Some(d) = cli.memory_dir {
         config.memory_dir = Some(d);
     }
+    // A mistyped sandbox mode is never dropped silently: quietly running
+    // unconfined is the failure this flag exists to prevent. Parsed before the
+    // trust gate so its warning precedes a refusal; the valid mode is applied
+    // here, before `--agent`, and the more confined of it and a profile's
+    // declared mode is kept after `--agent`.
+    if let Some(m) = cli_sandbox {
+        config.sandbox = m;
+    }
+    // `--no-sandbox` and `--yolo` are the same switch under two names, both
+    // exclusive with `--sandbox`, so order between them cannot matter.
+    if cli.no_sandbox || cli.yolo {
+        config.sandbox = hrdr_tools::SandboxMode::None;
+    }
+    // The session mode is settled here — config/environment plus any sandbox
+    // flag — before `--agent`, so `session_sandbox` holds that baseline with or
+    // without a declared mode and the notice can name what a declaration
+    // displaced.
+    config.session_sandbox = config.sandbox;
     // `--agent NAME`: run the main loop AS that agent — adopt its prompt, tool
     // scope, model/provider, and knobs. Resolved from the same set as the `task`
     // tool (built-ins + discovered files + config), applied onto the main config
@@ -1212,6 +1341,12 @@ async fn run_main() -> u8 {
             Err(error) => return setup_failure(error, is_run, run_json),
         };
     }
+    // Between a sandbox flag on the command line and a profile's declared mode,
+    // the more confined wins (`SandboxMode::more_confined`); without a flag the
+    // declaration stands, as before.
+    if let (Some(flag), Some(declared)) = (sandbox_flag, config.declared_sandbox) {
+        config.sandbox = flag.more_confined(declared);
+    }
     if let Some(b) = cli.auto_compact.as_deref() {
         match hrdr_agent::parse_toggle_or_num(b) {
             Some(b) => {
@@ -1221,7 +1356,7 @@ async fn run_main() -> u8 {
             // A mistyped `--auto-compact` is never dropped silently — the
             // failure mode is compaction left ON for a user who meant to
             // disable it. The `$HRDR_AUTO_COMPACT` env path warns through
-            // `env_warning`; the flag mirrors the `--sandbox` arm below.
+            // `env_warning`; the flag mirrors the `--sandbox` arm above.
             None => eprintln!(
                 "warning: --auto-compact: {:?} is not a boolean or a number (> 0 = on) — \
                  keeping {}",
@@ -1266,20 +1401,6 @@ async fn run_main() -> u8 {
     }
     if let Some(n) = cli.max_write_subagents {
         config.max_write_subagents = n;
-    }
-    // Unlike the neighbours above, a mistyped sandbox mode is never dropped
-    // silently: quietly running unconfined is the failure this flag exists to
-    // prevent.
-    if let Some(s) = cli.sandbox.as_deref() {
-        match s.parse::<hrdr_tools::SandboxMode>() {
-            Ok(m) => config.sandbox = m,
-            Err(e) => eprintln!("warning: --sandbox: {e} — keeping {}", config.sandbox),
-        }
-    }
-    // `--no-sandbox` and `--yolo` are the same switch under two names, both
-    // exclusive with `--sandbox`, so order between them cannot matter.
-    if cli.no_sandbox || cli.yolo {
-        config.sandbox = hrdr_tools::SandboxMode::None;
     }
     // Appended, never assigned: config's own list stays, and both sit on top of
     // the built-in package-manager caches (`package_cache_roots`). A flag that
@@ -1374,38 +1495,13 @@ async fn run_main() -> u8 {
         }
     }
 
-    // Surface non-fatal config warnings. On the headless / models paths stderr
-    // is the only channel, so print here — the display flags' own warnings
-    // included. The TUI shows a startup notice instead
-    // (`hrdr_app::startup_config_warning`, so don't double-report), and it
-    // validates the flag-applied config it is handed, so the flag warnings are
-    // in it too.
-    if cli.command.is_some() {
-        for w in &config_warnings {
-            eprintln!("hrdr: {w}");
-        }
-    }
-
-    // The working directory decides whether this session may be steered by files
-    // in it. Answered before anything reads `AGENTS.md` or a project command —
-    // `Agent::new` does both, and the TUI builds one immediately.
-    match trust_gate(
-        &config.cwd,
-        cli.command.is_some(),
-        &ui,
-        config.unix_style_paths,
-    ) {
-        TrustGate::Proceed => {}
-        TrustGate::Jail => {
-            // Both, and the second is not optional: `jail` floors at `write` for a
-            // write-capable session (it has no shell and no writers, so a writing
-            // agent cannot run under it), which would hand an untrusted checkout a
-            // write-capable session and load its `AGENTS.md` — the exact opposite
-            // of the answer the user gave. Read-only is what makes the jail hold.
-            config.sandbox = hrdr_tools::SandboxMode::Jail;
-            config.read_only = true;
-        }
-        TrustGate::Stop => return 0,
+    // Where the trust jail is applied — after every layer that can set
+    // `sandbox` or `read_only` (`--sandbox`/`--no-sandbox`/`--yolo`, then
+    // `--agent`) and before the command is dispatched, so `Agent::new` sees it.
+    // Applying it at the decision above let those flags overwrite it and opened
+    // an untrusted directory unjailed; keep it here.
+    if trust_jail {
+        config.apply_untrusted_jail();
     }
 
     match cli.command {
@@ -1483,100 +1579,6 @@ async fn run_main() -> u8 {
     }
 }
 
-/// What the trust check decided for this session.
-enum TrustGate {
-    /// The directory is trusted: start normally.
-    Proceed,
-    /// Not trusted: start jailed — read the tree, run nothing out of it.
-    Jail,
-    /// The user cancelled. Start nothing.
-    Stop,
-}
-
-/// Decide whether this working directory may steer the session, asking the user
-/// the first time hrdr is opened in it.
-///
-/// `headless` covers every path with nobody at the keyboard (`hrdr run …`,
-/// `hrdr models`). There is no one to answer, and the two silent answers are both
-/// wrong: trusting by default makes the gate bypassable by adding a subcommand,
-/// and refusing to start breaks every script in a fresh checkout. Jailing is the
-/// third option — the script runs, on the restricted tool set, and says so.
-fn trust_gate(
-    cwd: &std::path::Path,
-    headless: bool,
-    ui: &hrdr_app::UiConfig,
-    unix_style_paths: bool,
-) -> TrustGate {
-    trust_gate_with(
-        cwd,
-        headless,
-        hrdr_agent::trust::is_trusted(cwd),
-        unix_style_paths,
-        |c| ask_to_trust(c, ui, unix_style_paths),
-    )
-}
-
-/// The decision itself, with the store read and the question already supplied —
-/// so the table below is testable without moving this process's XDG roots or
-/// finding a terminal to answer on.
-fn trust_gate_with(
-    cwd: &std::path::Path,
-    headless: bool,
-    trusted: bool,
-    unix_style_paths: bool,
-    ask: impl FnOnce(&std::path::Path) -> hrdr_agent::trust::TrustChoice,
-) -> TrustGate {
-    use hrdr_agent::trust;
-
-    if trusted {
-        return TrustGate::Proceed;
-    }
-    if headless {
-        eprintln!(
-            "hrdr: {} is not a trusted directory — running in jail mode (read-only, no shell).\n\
-             hrdr: open hrdr here interactively once to decide.",
-            hrdr_tools::display_path(cwd, unix_style_paths)
-        );
-        return TrustGate::Jail;
-    }
-    match ask(cwd) {
-        trust::TrustChoice::Trusted => {
-            if let Err(e) = trust::trust(cwd, unix_style_paths) {
-                // Recording failed, but the user did answer. Honour the answer for
-                // this session and say the answer will not stick, rather than
-                // silently downgrading them to a jail they did not ask for.
-                eprintln!("hrdr: could not record this directory as trusted: {e:#}");
-                eprintln!("hrdr: continuing for this session; you will be asked again.");
-            }
-            TrustGate::Proceed
-        }
-        trust::TrustChoice::Untrusted => {
-            // The menu's screen is gone by now, so say what was chosen — a
-            // session that is quietly missing its shell reads as a bug.
-            eprintln!("hrdr: opening jailed — read-only tools, no shell, no project instructions.");
-            TrustGate::Jail
-        }
-        trust::TrustChoice::Cancel => TrustGate::Stop,
-    }
-}
-
-/// Put the question to the user, before the TUI starts.
-///
-/// The screen itself lives in `hrdr-tui`: it is drawn with ratatui so every
-/// colour and attribute goes out through crossterm, which knows whether the
-/// console can parse ANSI at all — a hand-written escape sequence does not, and
-/// on a Windows console without VT processing it reaches the screen as literal
-/// garbage. Drawing it there also shares the session's own theme and logo
-/// animation rather than keeping a second copy that could drift, and it takes
-/// the same `ui` config so the question is drawn in the resolved glyph set and
-/// colour depth.
-fn ask_to_trust(
-    cwd: &std::path::Path,
-    ui: &hrdr_app::UiConfig,
-    unix_style_paths: bool,
-) -> hrdr_agent::trust::TrustChoice {
-    hrdr_tui::ask_trust(cwd, LOGO_ART, ui, unix_style_paths)
-}
 /// Print available model ids, one per line.
 /// `hrdr models` — every model this machine can actually reach, one
 /// `provider://model` identity per line, ready to paste into `--model`.
@@ -1597,182 +1599,6 @@ async fn list_models(config: AgentConfig) -> Result<()> {
 }
 
 #[cfg(test)]
-mod trust_gate_tests {
-    use super::*;
-    use hrdr_agent::trust::TrustChoice;
-
-    fn never_asked(_: &std::path::Path) -> TrustChoice {
-        panic!("a trusted directory must not be asked about")
-    }
-
-    #[test]
-    fn a_trusted_directory_is_never_asked_about() {
-        let g = trust_gate_with(std::path::Path::new("/x"), false, true, true, never_asked);
-        assert!(matches!(g, TrustGate::Proceed));
-    }
-
-    /// Headless has nobody to answer, so it takes the middle answer rather than
-    /// the two bad ones — the script runs, jailed, and stderr says why.
-    #[test]
-    fn headless_in_an_unknown_directory_jails_instead_of_asking() {
-        let g = trust_gate_with(std::path::Path::new("/x"), true, false, true, never_asked);
-        assert!(matches!(g, TrustGate::Jail));
-    }
-
-    /// A trusted directory short-circuits ahead of the headless branch: adding a
-    /// subcommand must not turn an answered directory into a jailed one.
-    #[test]
-    fn headless_still_honours_an_existing_answer() {
-        let g = trust_gate_with(std::path::Path::new("/x"), true, true, true, never_asked);
-        assert!(matches!(g, TrustGate::Proceed));
-    }
-
-    #[test]
-    fn trust_path_headless_stderr() {
-        let cwd = r"C:\work/mixed\literal";
-        for (style, windows_label) in [
-            (true, "C:/work/mixed/literal"),
-            (false, r"C:\work\mixed\literal"),
-        ] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "trust_gate_tests::trust_path_headless_child",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .env("HRDR_TRUST_PATH_STYLE", style.to_string())
-                .env("HRDR_TRUST_PATH_CWD", cwd)
-                .output()
-                .unwrap();
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(output.status.success(), "{stderr}");
-            let label = if cfg!(windows) { windows_label } else { cwd };
-            assert_eq!(
-                stderr.replace("\r\n", "\n"),
-                format!(
-                    "hrdr: {label} is not a trusted directory — running in jail mode (read-only, no shell).\nhrdr: open hrdr here interactively once to decide.\n"
-                )
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "isolated stderr child"]
-    fn trust_path_headless_child() {
-        let cwd = std::path::PathBuf::from(std::env::var_os("HRDR_TRUST_PATH_CWD").unwrap());
-        let style = std::env::var("HRDR_TRUST_PATH_STYLE")
-            .unwrap()
-            .parse()
-            .unwrap();
-        assert!(matches!(
-            trust_gate_with(&cwd, true, false, style, never_asked),
-            TrustGate::Jail
-        ));
-    }
-
-    #[test]
-    fn trust_recording_failure_stderr() {
-        for style in [true, false] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "trust_gate_tests::trust_recording_failure_child",
-                    "--ignored",
-                    "--nocapture",
-                ])
-                .env("HRDR_TRUST_PATH_STYLE", style.to_string())
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert!(output.status.success(), "{stdout}\n{stderr}");
-            let expected = stdout
-                .lines()
-                .find_map(|line| line.strip_prefix("EXPECTED_NOTICE="))
-                .expect("the child exercised the failing store");
-            assert_eq!(
-                stderr.replace("\r\n", "\n"),
-                format!(
-                    "{expected}\nhrdr: continuing for this session; you will be asked again.\n"
-                )
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "isolated stderr child"]
-    fn trust_recording_failure_child() {
-        let style: bool = std::env::var("HRDR_TRUST_PATH_STYLE")
-            .unwrap()
-            .parse()
-            .unwrap();
-        let store = hrdr_agent::trust::trusted_dirs_path().unwrap();
-        let sandbox = std::path::PathBuf::from(std::env::var_os("HRDR_TEST_SANDBOX").unwrap());
-        assert!(store.starts_with(&sandbox));
-        std::fs::create_dir_all(&store).unwrap();
-        let cause = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&store)
-            .unwrap_err();
-        let raw = store.to_string_lossy();
-        let label = if cfg!(windows) && style {
-            raw.replace('\\', "/")
-        } else {
-            raw.into_owned()
-        };
-        println!(
-            "EXPECTED_NOTICE=hrdr: could not record this directory as trusted: opening {label}: {cause}"
-        );
-        let mut asked = false;
-        assert!(matches!(
-            trust_gate_with(&sandbox, false, false, style, |cwd| {
-                assert_eq!(cwd, sandbox);
-                asked = true;
-                TrustChoice::Trusted
-            }),
-            TrustGate::Proceed
-        ));
-        assert!(asked);
-        assert!(!hrdr_agent::trust::is_trusted(&sandbox));
-    }
-
-    #[test]
-    fn trust_path_style_preserves_question_and_choice() {
-        let cwd = std::path::Path::new(r"C:\work/mixed\literal");
-        for style in [true, false] {
-            for choice in [TrustChoice::Untrusted, TrustChoice::Cancel] {
-                let mut asked = false;
-                let gate = trust_gate_with(cwd, false, false, style, |actual| {
-                    asked = true;
-                    assert_eq!(actual.as_os_str(), cwd.as_os_str());
-                    choice
-                });
-                assert!(asked);
-                assert!(matches!(
-                    (choice, gate),
-                    (TrustChoice::Untrusted, TrustGate::Jail)
-                        | (TrustChoice::Cancel, TrustGate::Stop)
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn declining_jails_and_cancelling_starts_nothing() {
-        let jailed = trust_gate_with(std::path::Path::new("/x"), false, false, true, |_| {
-            TrustChoice::Untrusted
-        });
-        assert!(matches!(jailed, TrustGate::Jail));
-        let stopped = trust_gate_with(std::path::Path::new("/x"), false, false, true, |_| {
-            TrustChoice::Cancel
-        });
-        assert!(matches!(stopped, TrustGate::Stop));
-    }
-}
-
-#[cfg(test)]
 mod cli_tests {
     use super::*;
     use clap::Parser;
@@ -1790,6 +1616,65 @@ mod cli_tests {
         let cli = Cli::parse_from(["hrdr"]);
         assert!(cli.command.is_none());
         assert!(cli.input.is_empty());
+    }
+
+    /// `--trust` and `--trust-always` are accepted by the bare TUI, `hrdr run`
+    /// and `hrdr models`, and together they are a usage error.
+    #[test]
+    fn trust_flags_parse_where_declared_and_conflict_with_each_other() {
+        for argv in [
+            vec!["hrdr", "--trust"],
+            vec!["hrdr", "run", "--trust", "hi"],
+            vec!["hrdr", "models", "--trust"],
+        ] {
+            let cli = Cli::parse_from(&argv);
+            assert!(cli.trust, "{argv:?}");
+            assert!(!cli.trust_always, "{argv:?}");
+        }
+        for argv in [
+            vec!["hrdr", "--trust-always"],
+            vec!["hrdr", "run", "--trust-always", "hi"],
+            vec!["hrdr", "models", "--trust-always"],
+        ] {
+            let cli = Cli::parse_from(&argv);
+            assert!(!cli.trust, "{argv:?}");
+            assert!(cli.trust_always, "{argv:?}");
+        }
+        for argv in [
+            vec!["hrdr", "--trust", "--trust-always"],
+            vec!["hrdr", "run", "--trust", "--trust-always", "hi"],
+            vec!["hrdr", "models", "--trust", "--trust-always"],
+            vec!["hrdr", "run", "--trust-always", "--trust", "hi"],
+        ] {
+            assert!(
+                Cli::try_parse_from(&argv).is_err(),
+                "{argv:?} must conflict"
+            );
+        }
+    }
+
+    /// `hrdr run`'s trailing prompt swallows anything after its first word:
+    /// `--trust` and `--sandbox jail` after the prompt are prompt text, not
+    /// flags, so the refusal message says every flag goes before the prompt.
+    #[test]
+    fn flags_after_the_run_prompt_are_prompt_text() {
+        let cli = Cli::parse_from(["hrdr", "run", "write it", "--trust"]);
+        assert!(!cli.trust);
+        assert!(!cli.trust_always);
+        match cli.command {
+            Some(Command::Run { prompt, .. }) => {
+                assert_eq!(prompt.join(" "), "write it --trust")
+            }
+            _ => panic!("expected the run subcommand"),
+        }
+        let cli = Cli::parse_from(["hrdr", "run", "write it", "--sandbox", "jail"]);
+        assert_eq!(cli.sandbox, None);
+        match cli.command {
+            Some(Command::Run { prompt, .. }) => {
+                assert_eq!(prompt.join(" "), "write it --sandbox jail")
+            }
+            _ => panic!("expected the run subcommand"),
+        }
     }
 
     #[test]

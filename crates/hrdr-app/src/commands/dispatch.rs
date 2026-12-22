@@ -348,7 +348,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             // unanswered directory is refused rather than entered — otherwise a
             // trusted session could walk into a fresh checkout and read its
             // AGENTS.md with the tool set the *first* directory earned.
-            if !hrdr_agent::trust::is_trusted(&new) {
+            if !hrdr_agent::trust::is_trusted_for_session(&new) {
                 host.error(format!(
                     "not a trusted directory: {} — hrdr asks about a directory when it opens \
                      there, and cannot ask mid-session. Start hrdr in it to answer.",
@@ -1610,6 +1610,32 @@ mod tests {
         assert!(
             host.info_log.iter().any(|l| l.contains("cwd →")),
             "a trusted directory is entered: {:?}",
+            host.info_log
+        );
+        assert!(
+            !host.info_log.iter().any(|l| l.contains("not a trusted")),
+            "and is not refused: {:?}",
+            host.info_log
+        );
+    }
+
+    /// A directory trusted for this process only (`--trust`/`--trust-always`)
+    /// is entered too — `/cwd` agrees with the process's own answer.
+    #[tokio::test]
+    async fn cwd_enters_a_directory_trusted_for_this_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().join("here");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        hrdr_agent::trust::trust_for_process(&target);
+
+        let mut host = TestHost::new(here.clone());
+        assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
+
+        assert!(
+            host.info_log.iter().any(|l| l.contains("cwd →")),
+            "a process-trusted directory is entered: {:?}",
             host.info_log
         );
         assert!(

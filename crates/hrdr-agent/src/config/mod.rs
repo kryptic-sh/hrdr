@@ -166,6 +166,7 @@ pub const DEFAULT_MODEL: &str = "default";
 mod env;
 mod persist;
 mod providers;
+mod sandbox_notice;
 #[cfg(test)]
 mod tests;
 
@@ -190,6 +191,7 @@ pub use providers::{
     resolve_api_key, resolve_api_key_or_public, resolve_cache_mode, resolve_provider_in,
 };
 pub(crate) use providers::{BuiltinUsageFacts, builtin_usage_facts, provider_auth_state_with};
+pub(crate) use sandbox_notice::sandbox_notice;
 
 /// Default recent turns kept verbatim through compaction (`tail_turns`).
 /// Matches opencode's `DEFAULT_TAIL_TURNS`.
@@ -832,17 +834,28 @@ pub struct AgentConfig {
     /// this plus its [`read_only`](Self::read_only) flag via
     /// [`effective_sandbox`], once, in `Agent::new`.
     pub sandbox: SandboxMode,
-    /// The mode this agent's **profile declared**, if it declared one, and the
-    /// session mode it displaced — kept only so `Agent::new` can say that it did.
+    /// The mode this agent's **profile declared**, if it declared one — the
+    /// displaced session mode is in [`session_sandbox`](Self::session_sandbox) —
+    /// kept only so `Agent::new` can say what governed the agent and what the
+    /// declaration met.
     ///
     /// A pair rather than a bool, because the notice has to name both: "declares
     /// `jail`, overriding the session's `none`" is actionable where "sandbox
-    /// overridden" is a puzzle. `None` for every agent that derives normally, which
-    /// is all of them but `prisoner`.
+    /// overridden" is a puzzle. `None` for every agent that declared nothing;
+    /// any profile with a `sandbox:` sets it, not only `prisoner`.
     pub declared_sandbox: Option<SandboxMode>,
-    /// The session's own mode, before a profile's declaration displaced it — see
-    /// [`declared_sandbox`](Self::declared_sandbox).
+    /// The session's own mode, including a command-line sandbox flag
+    /// (`--sandbox`/`--no-sandbox`/`--yolo`), before a profile's declaration
+    /// displaced it — see [`declared_sandbox`](Self::declared_sandbox).
     pub session_sandbox: SandboxMode,
+    /// Whether the working directory's project agent files may be discovered:
+    /// the trust gate's answer. Only `resolve_agent_profiles` reads it; when
+    /// `false`, that function reads user-level agent files instead of the
+    /// project's. Project commands, skills and `AGENTS.md` are skipped by the
+    /// effective `jail` mode instead. `true` for a trusted directory (including
+    /// one trusted for this process by `--trust`/`--trust-always`) and for
+    /// defaults that never came through the gate.
+    pub project_trusted: bool,
     /// Extra directories a confined agent may write to on top of the built-in
     /// writable roots (cwd, temp, scratch, tool-output, git metadata, the
     /// package-manager caches) — the escape hatch for a **bespoke** layout the
@@ -912,21 +925,27 @@ pub struct SubagentProfile {
     /// [`is_read_only`](Self::is_read_only) to read the effective value.
     #[serde(default)]
     pub read_only: Option<bool>,
-    /// Filesystem confinement this agent runs under, **regardless of the session's
-    /// mode** — including `--yolo`.
+    /// Filesystem confinement this agent runs under.
     ///
-    /// > **A declared mode is absolute; an undeclared one derives from the session
-    /// > exactly as [`effective_sandbox`] does.**
+    /// **A declared mode beats the session's config and environment**, because
+    /// an agent that exists to be contained must not be uncontained by a
+    /// session setting. A declared mode also beats a command-line sandbox flag
+    /// only when it is at least as confined: between a flag (`--sandbox X`,
+    /// `--no-sandbox`, `--yolo`) and a declared mode, the more confined one
+    /// wins (`jail`, `read`, `write`, `none` from most to least), so a profile
+    /// cannot loosen what the user typed on the command line. Without a flag the
+    /// declaration stands, as before; an untrusted directory's forced jail still
+    /// comes last. Delegated sub-agents have no command-line flags, so a
+    /// declared mode keeps winning over the session there.
     ///
-    /// Not "strictest of both": a `--sandbox jail` session with a write-capable
-    /// agent would resolve to jail and the agent could not write at all, and the
-    /// write floor in `effective_sandbox` exists for good reason. And not
-    /// "loosest of both" either, which is the consequence worth stating: **a
-    /// declared mode ignores `--yolo`.** `--yolo` plus the `prisoner` agent gives
-    /// you a contained prisoner, because containment is what that agent *is* — you
-    /// spawned it precisely to contain something. That reverses "session `none` wins
-    /// everywhere", so it is not done quietly: overriding the session emits a
-    /// notice.
+    /// `jail` and `read` need a read-only agent: a profile declaring one without
+    /// `read_only: true` floors at `write`, and the notice names the mode in
+    /// effect. Not "strictest of both" or "loosest of both": a write-capable
+    /// agent cannot run under `jail` or `read` (the write floor in
+    /// [`effective_sandbox`] exists for good reason), and a session flag must
+    /// not undo containment an agent was spawned for — `--agent prisoner` keeps
+    /// its declared `jail`, and the override is announced with a notice naming
+    /// both modes.
     ///
     /// Therefore: **declare a mode only when containment is part of the agent's
     /// identity.** `prisoner` declares `jail`. `coder`, `explore`, `review`, `plan`
@@ -1842,6 +1861,7 @@ impl Default for AgentConfig {
             sandbox: SandboxMode::Write,
             declared_sandbox: None,
             session_sandbox: SandboxMode::Write,
+            project_trusted: true,
             sandbox_writable_roots: Vec::new(),
             wrap_tool_results: false,
             child_transcript_dir: None,
@@ -1967,6 +1987,21 @@ fn diagnostic_path_style(root: &toml::Table) -> bool {
 }
 
 // ── Sandbox mode derivation ─────────────────────────────────────────────────
+
+impl AgentConfig {
+    /// Apply the untrusted-directory jail to this config: the checkout may not
+    /// steer the session, and the session is made read-only so the jail holds
+    /// for a write-capable main agent (which `jail` alone would floor to
+    /// `write`). Keeps the declared/session pair consistent so `Agent::new`
+    /// announces no override that did not happen.
+    pub fn apply_untrusted_jail(&mut self) {
+        self.project_trusted = false;
+        self.sandbox = SandboxMode::Jail;
+        self.read_only = true;
+        self.session_sandbox = SandboxMode::Jail;
+        self.declared_sandbox = None;
+    }
+}
 
 /// The mode this agent actually runs under: the session default
 /// ([`AgentConfig::sandbox`]), floored/capped by what the agent *is*.

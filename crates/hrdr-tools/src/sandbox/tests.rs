@@ -2171,3 +2171,18 @@ fn the_unconfined_notice_says_exactly_what_is_not_confined() {
              OS-confined; the file tools remain guarded. Use --sandbox none to silence this."
     );
 }
+
+/// `more_confined` orders the modes `jail` > `read` > `write` > `none` and is
+/// symmetric: the more confined of either order wins.
+#[test]
+fn more_confined_keeps_the_stricter_of_two_modes() {
+    use SandboxMode::{Jail, None as Yolo, Read, Write};
+    let modes = [Yolo, Write, Read, Jail];
+    for (i, a) in modes.iter().enumerate() {
+        for (j, b) in modes.iter().enumerate() {
+            let expected = modes[i.max(j)];
+            assert_eq!(a.more_confined(*b), expected, "{a:?} vs {b:?}");
+            assert_eq!(b.more_confined(*a), expected, "{b:?} vs {a:?}");
+        }
+    }
+}

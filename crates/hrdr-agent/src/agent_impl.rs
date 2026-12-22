@@ -600,39 +600,19 @@ impl Agent {
                  NOT in effect and the commands you meant it to block are allowed — {err}"
             )
         }));
-        // `--sandbox jail` asked for the audit posture and this agent cannot have it:
-        // jail's tool set has no shell, no writers and no network, so a
-        // write-capable agent under it could not work at all, and `effective_sandbox`
-        // floors it at `write`. That floor is right — but silently handing someone
-        // who typed `jail` a full-write session is the opposite of what they asked
-        // for, and they would not find out. So say it, and name the way to actually
-        // get jail.
-        if config.sandbox == hrdr_tools::SandboxMode::Jail
-            && sandbox_mode != hrdr_tools::SandboxMode::Jail
-        {
-            pending_notices.push(format!(
-                "sandbox: `jail` needs a read-only agent — it has no shell and no writers, so a \
-                 write-capable agent cannot run under it. This session is confined to `{}` \
-                 instead. To audit untrusted code, delegate it: `agent` with the `prisoner` \
-                 agent, which is jailed whatever the session says. `--agent explore` (or any \
-                 read-only agent) honours `jail` directly.",
-                sandbox_mode
-            ));
-        }
-        // An agent whose profile declares its own mode overrides the session's,
-        // `--yolo` included — and says so. The override is right (you spawned
-        // `prisoner` precisely to contain something, so a session flag aimed at
-        // everything else must not uncontain it) but it reverses "session `none` wins
-        // everywhere", and a reversal nobody is told about is the kind of surprise
-        // that gets worked around rather than understood.
-        if let Some(declared) = config.declared_sandbox
-            && declared != config.session_sandbox
-        {
-            pending_notices.push(format!(
-                "sandbox: this agent declares `{declared}` and runs under it, overriding the \
-                 session's `{}` — containment is part of what this agent is.",
-                config.session_sandbox
-            ));
+        // An agent whose profile declared a mode different from the session's
+        // says what actually governs it, and a write-capable or read-only agent
+        // says which step raised or lowered the mode after that — one pure
+        // function picks the one notice, naming only steps that applied.
+        if let Some(notice) = crate::config::sandbox_notice(
+            config.session_sandbox,
+            config.declared_sandbox,
+            config.sandbox,
+            config.read_only,
+            config.delegated,
+            sandbox_mode,
+        ) {
+            pending_notices.push(notice);
         }
 
         // The window this agent works against, decided once, here: a configured

@@ -686,7 +686,7 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 ## Older open items
 
 - **`apps/hrdr/src/main.rs` becomes a thin entry point** (owner, 2026-12-21;
-  plan 31's `main.rs` row). After the headless move it is still ~2,400 lines
+  plan 31's `main.rs` row). After the headless move it is still ~2,300 lines
   holding at least six jobs. Target: `main` parses the CLI and dispatches;
   everything else lives in a module named for what it owns. Move-only commits
   first, one per seam (verbatim; visibility and `use` lines only), then one
@@ -696,8 +696,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     `retention_cli_tests`.
   - `startup.rs`: `settle_identity`, `startup_checks`, `StartupFailure`,
     `StartupPlan`, `plan_startup_failure`, with `refused_model_tests`.
-  - `trust.rs`: `TrustGate`, `trust_gate`, `trust_gate_with`, `ask_to_trust`,
-    with `trust_gate_tests`.
   - `chrome.rs` (stderr chrome and error output): `colour_stderr`,
     `colour_wanted`, `chrome_line`, `print_error`, with `colour_tests`;
     `emit_run_json_error`, `setup_failure` and `run_exit_help` join
@@ -1319,18 +1317,6 @@ backlog (owner, 2026-12-21: log each, discuss later).
   start with `gatr`, the timeout error suggesting `background: true`, or leave
   it to the prompt.
 
-- **`hrdr run` in an untrusted directory silently runs jailed** (2026-12-21).
-  `hrdr run --sandbox write` in a directory the trust store has never seen (a
-  fresh git worktree) drops to jail mode — read-only tools, no shell — and says
-  so only on stderr ("not a trusted directory — running in jail mode … open hrdr
-  here interactively once to decide"). The `--json` stream carries no notice,
-  the requested `--sandbox write` is overridden, and the run exits 0 after the
-  model spends its steps on a task it cannot do (one coder run: 75 calls, then
-  an honest "blocked" report). Decided (owner, 2026-12-22): add a `--trust` flag
-  for running hrdr in an untrusted directory. Working design: it trusts the
-  directory for that run only and writes nothing to the trust store; `hrdr run`
-  without it in an untrusted directory refuses with a config-class error
-  (exit 6) that names the flag.
 - **`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under
   `--sandbox write`** (2026-12-21). The sandbox makes the package caches
   writable, but the advisory database directory is not among them, so both tools
@@ -1773,8 +1759,10 @@ covered is in [audits.md](audits.md).
   benchmark first.
 - **Session-file `read_only` is trusted at resume.** Session-file `read_only`
   and identity are still trusted from disk at resume (same-user files; the `cwd`
-  is re-checked against the trust store since 2026-10-15). **Question:**
-  re-derive `read_only` on resume rather than trusting the file?
+  is re-checked against the trust store since 2026-10-15 or this process's
+  answer — `--trust`, `--trust-always`, or the prompt's trusted answer — since
+  2026-12-22). **Question:** re-derive `read_only` on resume rather than
+  trusting the file?
 - **`gate_rank` vs `kind_rank` merge.** `gate_rank` (gate.rs) vs `kind_rank`
   (verification.rs): identical Format…Test mapping, still deliberately held
   apart by `gate_rank`'s doc comment ("three different questions that only look

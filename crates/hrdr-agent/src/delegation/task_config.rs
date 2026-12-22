@@ -45,6 +45,13 @@ pub(crate) fn subagent_base_config(config: &AgentConfig) -> AgentConfig {
     base.agent_prompt = None;
     base.allowed_tools = None;
     base.read_only = false;
+    // The child inherits the parent's chosen mode (`base.sandbox`) as its
+    // session mode, not its effective one (the write floor and read-only
+    // lowering are re-derived per agent) and not the parent's own profile
+    // declaration: its declaration stays empty until its own profile makes one
+    // (`config_for_agent_profile`).
+    base.session_sandbox = base.sandbox;
+    base.declared_sandbox = None;
     // Sub-agents never spawn sub-agents, so they never write transcripts.
     base.child_transcript_dir = None;
     // ── The session/sub-agent seam ──────────────────────────────────────────

@@ -1,0 +1,779 @@
+//! Directory-trust gate for `hrdr`: whether `cwd`'s files may steer this session.
+
+use super::{Cli, Command};
+
+/// What the trust check decided for this session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TrustGate {
+    /// The directory is trusted — in the store, or for this process by
+    /// `--trust`/`--trust-always`: start normally.
+    Proceed,
+    /// Not trusted: start jailed — read the tree, run nothing out of it.
+    Jail,
+    /// The user cancelled. Start nothing.
+    Stop,
+    /// `hrdr run` in an untrusted directory with no trust flag and no explicit
+    /// `jail` sandbox: refuse with this message before the run starts.
+    Refuse(String),
+}
+
+/// Which command is asking the trust gate, which decides what an untrusted
+/// directory does when nobody is at the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustGateMode {
+    /// Bare `hrdr`: ask the user.
+    Tui,
+    /// `hrdr run`: refuse unless the session sandbox was explicitly `jail`.
+    Run { explicit_jail: bool },
+    /// `hrdr models`: runs no agent, so it returns `Jail` (nothing runs, and
+    /// the untrusted directory contributes no agent files).
+    Models,
+}
+
+/// What the CLI asked the trust gate to do for this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrustFlag {
+    /// No trust flag: the store and the mode decide.
+    None,
+    /// `--trust`: trust the working directory for this process, write nothing.
+    Once,
+    /// `--trust-always`: trust it for this process and record it in the store.
+    Always,
+}
+
+/// Refuse `--trust`/`--trust-always` uses clap's per-level conflict check cannot
+/// see: both flags at different subcommand levels (clap checks each level, then
+/// propagates globals), and either flag on `hrdr hub` / `hrdr __peer`, which run
+/// no session and would ignore it. Returns a clap usage error so the caller
+/// exits 2 with clap's own rendering.
+pub(crate) fn trust_flag_usage_error(cli: &Cli) -> Option<clap::Error> {
+    use clap::CommandFactory;
+
+    let flag = if cli.trust {
+        "--trust"
+    } else {
+        "--trust-always"
+    };
+    let message = if cli.trust && cli.trust_always {
+        "the argument '--trust' cannot be used with '--trust-always'".to_string()
+    } else if cli.trust || cli.trust_always {
+        match &cli.command {
+            Some(Command::Hub(_)) => {
+                format!("the argument '{flag}' cannot be used with 'hrdr hub'")
+            }
+            Some(Command::Peer(_)) => {
+                format!("the argument '{flag}' cannot be used with 'hrdr __peer'")
+            }
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    Some(Cli::command().error(clap::error::ErrorKind::ArgumentConflict, message))
+}
+
+/// Decide whether this working directory may steer the session, asking the user
+/// the first time hrdr is opened in it.
+///
+/// A `--trust` or `--trust-always` flag trusts `cwd` for this process
+/// (without asking, and `--trust` writes nothing); `--trust-always` also records
+/// it through [`record_trust`], the same path the prompt's trusted answer uses.
+///
+/// Headless has nobody to answer. `hrdr models` runs no agent: it builds none,
+/// and its notice says the directory is not trusted, so its agent files are not
+/// read. `hrdr run` refuses an untrusted directory instead: a jailed run looked
+/// like success (exit 0 after the model spent its steps on work the jail could
+/// not do), and nobody is there to answer the prompt. The exception is an
+/// explicit `jail` session sandbox, the documented way to audit code you do not
+/// trust; the run proceeds jailed as before.
+pub(crate) fn trust_gate(
+    cwd: &std::path::Path,
+    mode: TrustGateMode,
+    flag: TrustFlag,
+    ui: &hrdr_app::UiConfig,
+    unix_style_paths: bool,
+) -> TrustGate {
+    trust_gate_with(
+        cwd,
+        mode,
+        flag,
+        hrdr_agent::trust::is_trusted(cwd),
+        unix_style_paths,
+        |c| hrdr_agent::trust::trust(c, unix_style_paths),
+        |c| ask_to_trust(c, ui, unix_style_paths),
+    )
+}
+
+/// The decision itself, with the store read, the recorder and the question
+/// already supplied — so the table below is testable without moving this
+/// process's XDG roots or finding a terminal to answer on.
+fn trust_gate_with(
+    cwd: &std::path::Path,
+    mode: TrustGateMode,
+    flag: TrustFlag,
+    trusted: bool,
+    unix_style_paths: bool,
+    mut record: impl FnMut(&std::path::Path) -> anyhow::Result<()>,
+    ask: impl FnOnce(&std::path::Path) -> hrdr_agent::trust::TrustChoice,
+) -> TrustGate {
+    use hrdr_agent::trust;
+
+    if trusted {
+        // A trust flag in a directory already in the store still marks the
+        // process answer, so later checks agree with it if the store changes
+        // during the session.
+        if matches!(flag, TrustFlag::Once | TrustFlag::Always) {
+            trust::trust_for_process(cwd);
+        }
+        return TrustGate::Proceed;
+    }
+    match flag {
+        TrustFlag::Once => {
+            // `--trust` never records, so the process-scoped answer `/cwd` and
+            // resume read has its one setting place here.
+            trust::trust_for_process(cwd);
+            return TrustGate::Proceed;
+        }
+        TrustFlag::Always => {
+            record_trust(cwd, &mut record);
+            return TrustGate::Proceed;
+        }
+        TrustFlag::None => {}
+    }
+    match mode {
+        TrustGateMode::Tui => match ask(cwd) {
+            trust::TrustChoice::Trusted => {
+                record_trust(cwd, &mut record);
+                TrustGate::Proceed
+            }
+            trust::TrustChoice::Untrusted => {
+                // The menu's screen is gone by now, so say what was chosen — a
+                // session that is quietly missing its shell reads as a bug.
+                eprintln!(
+                    "hrdr: opening jailed — read-only tools, no shell, no project instructions."
+                );
+                TrustGate::Jail
+            }
+            trust::TrustChoice::Cancel => TrustGate::Stop,
+        },
+        TrustGateMode::Models => {
+            let notice = models_jail_notice(cwd, unix_style_paths);
+            eprintln!("{notice}");
+            TrustGate::Jail
+        }
+        TrustGateMode::Run { explicit_jail } => {
+            if explicit_jail {
+                let notice = jail_notice(cwd, unix_style_paths);
+                eprintln!("{notice}");
+                TrustGate::Jail
+            } else {
+                let message = trust_refusal_message(cwd, unix_style_paths);
+                eprintln!("hrdr: {message}");
+                TrustGate::Refuse(message)
+            }
+        }
+    }
+}
+
+/// Record `cwd` as trusted, shared by the prompt's trusted answer and
+/// `--trust-always`. The answer holds for this process even if recording fails:
+/// mark it for the process first, then record it, and on failure warn and
+/// continue rather than downgrading the user's answer. The next start then
+/// treats the directory as untrusted again — the TUI asks, `hrdr run` refuses,
+/// `hrdr models` says its agent files are not read — because it was not
+/// remembered.
+fn record_trust(
+    cwd: &std::path::Path,
+    record: &mut impl FnMut(&std::path::Path) -> anyhow::Result<()>,
+) {
+    hrdr_agent::trust::trust_for_process(cwd);
+    if let Err(e) = record(cwd) {
+        eprintln!("hrdr: could not record this directory as trusted: {e:#}");
+        eprintln!("hrdr: continuing for this session; it will not be remembered.");
+    }
+}
+
+/// The headless jail notice: what an explicit `jail` run says when the
+/// directory is not in the store.
+fn jail_notice(cwd: &std::path::Path, unix_style_paths: bool) -> String {
+    untrusted_jail_notice(
+        cwd,
+        unix_style_paths,
+        "hrdr: to keep a jailed audit, leave this directory untrusted — or once trusted, use --sandbox jail with --agent explore, or --agent prisoner.",
+    )
+}
+
+/// `hrdr models` runs no agent, so its notice says what is true of it: the
+/// directory is not trusted, so its agent files are not read.
+fn models_jail_notice(cwd: &std::path::Path, unix_style_paths: bool) -> String {
+    format!(
+        "hrdr: {} is not a trusted directory — its agent files are not read.\n\
+         hrdr: hrdr models runs no agent; pass --trust or --trust-always to skip this notice, or open hrdr here interactively once to trust it.",
+        hrdr_tools::display_path(cwd, unix_style_paths)
+    )
+}
+
+fn untrusted_jail_notice(
+    cwd: &std::path::Path,
+    unix_style_paths: bool,
+    second_line: &str,
+) -> String {
+    format!(
+        "hrdr: {} is not a trusted directory — running in jail mode (read-only, no shell).\n{second_line}",
+        hrdr_tools::display_path(cwd, unix_style_paths)
+    )
+}
+
+/// The refusal body `hrdr run` carries as the `--json` error event's `message`
+/// (no `hrdr: ` prefix, matching every other error event); stderr prints it
+/// with that prefix.
+fn trust_refusal_message(cwd: &std::path::Path, unix_style_paths: bool) -> String {
+    format!(
+        "{} is not a trusted directory — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.",
+        hrdr_tools::display_path(cwd, unix_style_paths)
+    )
+}
+
+/// Put the question to the user, before the TUI starts.
+///
+/// The screen itself lives in `hrdr-tui`: it is drawn with ratatui so every
+/// colour and attribute goes out through crossterm, which knows whether the
+/// console can parse ANSI at all — a hand-written escape sequence does not, and
+/// on a Windows console without VT processing it reaches the screen as literal
+/// garbage. Drawing it there also shares the session's own theme and logo
+/// animation rather than keeping a second copy that could drift, and it takes
+/// the same `ui` config so the question is drawn in the resolved glyph set and
+/// colour depth.
+fn ask_to_trust(
+    cwd: &std::path::Path,
+    ui: &hrdr_app::UiConfig,
+    unix_style_paths: bool,
+) -> hrdr_agent::trust::TrustChoice {
+    hrdr_tui::ask_trust(cwd, crate::LOGO_ART, ui, unix_style_paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use hrdr_agent::trust::TrustChoice;
+
+    fn never_asked(_: &std::path::Path) -> TrustChoice {
+        panic!("this decision must not ask the user")
+    }
+
+    fn never_recorded(_: &std::path::Path) -> anyhow::Result<()> {
+        panic!("this decision must not record the directory")
+    }
+
+    #[test]
+    fn a_trusted_directory_is_never_asked_about() {
+        let g = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Tui,
+            TrustFlag::None,
+            true,
+            true,
+            never_recorded,
+            never_asked,
+        );
+        assert!(matches!(g, TrustGate::Proceed));
+    }
+
+    /// A trusted directory with `--trust` still marks the process answer, so
+    /// later checks agree if the store changes during the session.
+    #[test]
+    fn the_trust_flag_in_an_already_trusted_directory_marks_the_process() {
+        for flag in [TrustFlag::Once, TrustFlag::Always] {
+            let dir = tempfile::tempdir().unwrap();
+            let g = trust_gate_with(
+                dir.path(),
+                TrustGateMode::Tui,
+                flag,
+                true,
+                true,
+                never_recorded,
+                never_asked,
+            );
+            assert!(matches!(g, TrustGate::Proceed), "{flag:?}");
+            assert!(
+                hrdr_agent::trust::is_trusted_for_process(dir.path()),
+                "{flag:?}: the process answer is marked even when the store already trusts it"
+            );
+        }
+    }
+
+    /// Already in the store: `--trust-always` proceeds and leaves it unchanged
+    /// (nothing recorded, nothing asked).
+    #[test]
+    fn a_trusted_directory_with_trust_always_records_nothing() {
+        let g = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Tui,
+            TrustFlag::Always,
+            true,
+            true,
+            never_recorded,
+            never_asked,
+        );
+        assert!(matches!(g, TrustGate::Proceed));
+    }
+
+    /// `--trust` trusts for this process only: every command proceeds without
+    /// asking or recording, and the process-scoped answer is marked.
+    #[test]
+    fn the_trust_flag_proceeds_without_asking_or_recording_in_every_mode() {
+        for mode in [
+            TrustGateMode::Tui,
+            TrustGateMode::Run {
+                explicit_jail: false,
+            },
+            TrustGateMode::Models,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let g = trust_gate_with(
+                dir.path(),
+                mode,
+                TrustFlag::Once,
+                false,
+                true,
+                never_recorded,
+                never_asked,
+            );
+            assert!(matches!(g, TrustGate::Proceed), "{mode:?}");
+            assert!(
+                hrdr_agent::trust::is_trusted_for_process(dir.path()),
+                "{mode:?}: process-scoped trust is marked"
+            );
+        }
+    }
+
+    /// `--trust-always` trusts for this process and records once — never asks.
+    #[test]
+    fn the_trust_always_flag_records_once_and_never_asks_in_every_mode() {
+        for mode in [
+            TrustGateMode::Tui,
+            TrustGateMode::Run {
+                explicit_jail: false,
+            },
+            TrustGateMode::Models,
+        ] {
+            let mut calls = 0;
+            let g = trust_gate_with(
+                std::path::Path::new("/x"),
+                mode,
+                TrustFlag::Always,
+                false,
+                true,
+                |_| {
+                    calls += 1;
+                    Ok(())
+                },
+                never_asked,
+            );
+            assert!(matches!(g, TrustGate::Proceed), "{mode:?}");
+            assert_eq!(calls, 1, "{mode:?}: one record call");
+        }
+    }
+
+    /// A trusted prompt answer goes through the same recorder as
+    /// `--trust-always`, once.
+    #[test]
+    fn a_trusted_prompt_answer_records_once() {
+        let mut calls = 0;
+        let g = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Tui,
+            TrustFlag::None,
+            false,
+            true,
+            |_| {
+                calls += 1;
+                Ok(())
+            },
+            |_| TrustChoice::Trusted,
+        );
+        assert!(matches!(g, TrustGate::Proceed));
+        assert_eq!(calls, 1);
+    }
+
+    /// A prompt trusted answer holds for this process even when recording
+    /// fails: the shared `record_trust` path marks it first.
+    #[test]
+    fn a_trusted_prompt_answer_holds_for_the_process_when_recording_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let g = trust_gate_with(
+            dir.path(),
+            TrustGateMode::Tui,
+            TrustFlag::None,
+            false,
+            true,
+            |_| Err(anyhow::anyhow!("store unavailable")),
+            |_| TrustChoice::Trusted,
+        );
+        assert!(matches!(g, TrustGate::Proceed));
+        assert!(
+            hrdr_agent::trust::is_trusted_for_process(dir.path()),
+            "the answer must hold for this process after a failed record"
+        );
+    }
+
+    /// `hrdr run` has nobody to answer and a jailed run looked like success, so
+    /// it refuses and names the directory, every flag before the prompt, and the
+    /// explicit-jail audit path.
+    #[test]
+    fn run_in_an_untrusted_directory_refuses_with_the_directory_and_ways_out() {
+        let cwd = std::path::Path::new("/untrusted/project");
+        let gate = trust_gate_with(
+            cwd,
+            TrustGateMode::Run {
+                explicit_jail: false,
+            },
+            TrustFlag::None,
+            false,
+            true,
+            never_recorded,
+            never_asked,
+        );
+        let TrustGate::Refuse(message) = gate else {
+            panic!("an untrusted headless run must refuse");
+        };
+        assert!(message.contains("/untrusted/project"), "{message}");
+        assert!(
+            message.contains("put every flag before the prompt"),
+            "{message}"
+        );
+        assert!(message.contains("--trust for this run"), "{message}");
+        assert!(
+            message.contains("--trust-always to remember it"),
+            "{message}"
+        );
+        assert!(
+            message.contains("--sandbox jail to audit it read-only"),
+            "{message}"
+        );
+        assert!(
+            message.contains("open hrdr here interactively once and trust it"),
+            "{message}"
+        );
+    }
+
+    /// The documented way to audit code you do not trust: an explicit `jail`
+    /// sandbox keeps the old jailed run instead of refusing.
+    #[test]
+    fn run_in_an_untrusted_directory_runs_jailed_when_jail_was_explicitly_asked_for() {
+        let g = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Run {
+                explicit_jail: true,
+            },
+            TrustFlag::None,
+            false,
+            true,
+            never_recorded,
+            never_asked,
+        );
+        assert!(matches!(g, TrustGate::Jail));
+    }
+
+    /// `hrdr models` runs no agent, so the gate still answers `Jail` for an
+    /// untrusted directory; its notice says its agent files are not read.
+    #[test]
+    fn models_in_an_untrusted_directory_keeps_jailing() {
+        let g = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Models,
+            TrustFlag::None,
+            false,
+            true,
+            never_recorded,
+            never_asked,
+        );
+        assert!(matches!(g, TrustGate::Jail));
+    }
+
+    /// A trusted directory short-circuits ahead of the headless refusal: adding
+    /// a subcommand must not turn an answered directory into a refusal.
+    #[test]
+    fn headless_still_honours_an_existing_answer() {
+        let g = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Run {
+                explicit_jail: false,
+            },
+            TrustFlag::None,
+            true,
+            true,
+            never_recorded,
+            never_asked,
+        );
+        assert!(matches!(g, TrustGate::Proceed));
+    }
+
+    #[test]
+    fn trust_path_headless_stderr() {
+        let cwd = r"C:\work/mixed\literal";
+        for (style, windows_label) in [
+            (true, "C:/work/mixed/literal"),
+            (false, r"C:\work\mixed\literal"),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "trust_gate::tests::trust_path_headless_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("HRDR_TRUST_PATH_STYLE", style.to_string())
+                .env("HRDR_TRUST_PATH_CWD", cwd)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stderr}");
+            let label = if cfg!(windows) { windows_label } else { cwd };
+            assert_eq!(
+                stderr.replace("\r\n", "\n"),
+                format!(
+                    "hrdr: {label} is not a trusted directory — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated stderr child"]
+    fn trust_path_headless_child() {
+        let cwd = std::path::PathBuf::from(std::env::var_os("HRDR_TRUST_PATH_CWD").unwrap());
+        let style = std::env::var("HRDR_TRUST_PATH_STYLE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(matches!(
+            trust_gate_with(
+                &cwd,
+                TrustGateMode::Run {
+                    explicit_jail: false,
+                },
+                TrustFlag::None,
+                false,
+                style,
+                never_recorded,
+                never_asked,
+            ),
+            TrustGate::Refuse(_)
+        ));
+    }
+
+    #[test]
+    fn jail_notice_text_in_both_path_styles() {
+        let cwd = std::path::Path::new(r"C:\work/mixed\literal");
+        for style in [true, false] {
+            let label = if cfg!(windows) {
+                if style {
+                    "C:/work/mixed/literal"
+                } else {
+                    r"C:\work\mixed\literal"
+                }
+            } else {
+                r"C:\work/mixed\literal"
+            };
+            assert_eq!(
+                jail_notice(cwd, style),
+                format!(
+                    "hrdr: {label} is not a trusted directory — running in jail mode (read-only, no shell).\nhrdr: to keep a jailed audit, leave this directory untrusted — or once trusted, use --sandbox jail with --agent explore, or --agent prisoner."
+                )
+            );
+        }
+    }
+
+    /// `hrdr models` runs no agent, so its notice says what applies instead of
+    /// claiming a jail it does not enter.
+    #[test]
+    fn models_jail_notice_names_models_and_not_an_audit() {
+        let cwd = std::path::Path::new(r"C:\work/mixed\literal");
+        for style in [true, false] {
+            let label = if cfg!(windows) {
+                if style {
+                    "C:/work/mixed/literal"
+                } else {
+                    r"C:\work\mixed\literal"
+                }
+            } else {
+                r"C:\work/mixed\literal"
+            };
+            let notice = models_jail_notice(cwd, style);
+            assert_eq!(
+                notice,
+                format!(
+                    "hrdr: {label} is not a trusted directory — its agent files are not read.\nhrdr: hrdr models runs no agent; pass --trust or --trust-always to skip this notice, or open hrdr here interactively once to trust it."
+                )
+            );
+            assert!(!notice.contains("audit"), "{notice}");
+            assert!(!notice.contains("jail mode"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn trust_recording_failure_stderr() {
+        for style in [true, false] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "trust_gate::tests::trust_recording_failure_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("HRDR_TRUST_PATH_STYLE", style.to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stdout}\n{stderr}");
+            let expected = stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("EXPECTED_NOTICE="))
+                .expect("the child exercised the failing store");
+            assert_eq!(
+                stderr.replace("\r\n", "\n"),
+                format!(
+                    "{expected}\nhrdr: continuing for this session; it will not be remembered.\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated stderr child"]
+    fn trust_recording_failure_child() {
+        let style: bool = std::env::var("HRDR_TRUST_PATH_STYLE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let store = hrdr_agent::trust::trusted_dirs_path().unwrap();
+        let sandbox = std::path::PathBuf::from(std::env::var_os("HRDR_TEST_SANDBOX").unwrap());
+        assert!(store.starts_with(&sandbox));
+        std::fs::create_dir_all(&store).unwrap();
+        let cause = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&store)
+            .unwrap_err();
+        let raw = store.to_string_lossy();
+        let label = if cfg!(windows) && style {
+            raw.replace('\\', "/")
+        } else {
+            raw.into_owned()
+        };
+        println!(
+            "EXPECTED_NOTICE=hrdr: could not record this directory as trusted: opening {label}: {cause}"
+        );
+        let mut asked = false;
+        assert!(matches!(
+            trust_gate_with(
+                &sandbox,
+                TrustGateMode::Tui,
+                TrustFlag::None,
+                false,
+                style,
+                |c| hrdr_agent::trust::trust(c, style),
+                |cwd| {
+                    assert_eq!(cwd, sandbox);
+                    asked = true;
+                    TrustChoice::Trusted
+                },
+            ),
+            TrustGate::Proceed
+        ));
+        assert!(asked);
+        assert!(
+            hrdr_agent::trust::is_trusted_for_process(&sandbox),
+            "the trusted answer holds for this process even when recording failed"
+        );
+        assert!(!hrdr_agent::trust::is_trusted(&sandbox));
+    }
+
+    #[test]
+    fn trust_path_style_preserves_question_and_choice() {
+        let cwd = std::path::Path::new(r"C:\work/mixed\literal");
+        for style in [true, false] {
+            for choice in [TrustChoice::Untrusted, TrustChoice::Cancel] {
+                let mut asked = false;
+                let gate = trust_gate_with(
+                    cwd,
+                    TrustGateMode::Tui,
+                    TrustFlag::None,
+                    false,
+                    style,
+                    never_recorded,
+                    |actual| {
+                        asked = true;
+                        assert_eq!(actual.as_os_str(), cwd.as_os_str());
+                        choice
+                    },
+                );
+                assert!(asked);
+                assert!(matches!(
+                    (choice, gate),
+                    (TrustChoice::Untrusted, TrustGate::Jail)
+                        | (TrustChoice::Cancel, TrustGate::Stop)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn declining_jails_and_cancelling_starts_nothing() {
+        let jailed = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Tui,
+            TrustFlag::None,
+            false,
+            true,
+            never_recorded,
+            |_| TrustChoice::Untrusted,
+        );
+        assert!(matches!(jailed, TrustGate::Jail));
+        let stopped = trust_gate_with(
+            std::path::Path::new("/x"),
+            TrustGateMode::Tui,
+            TrustFlag::None,
+            false,
+            true,
+            never_recorded,
+            |_| TrustChoice::Cancel,
+        );
+        assert!(matches!(stopped, TrustGate::Stop));
+    }
+
+    /// Cross-level conflicts and flags on commands that ignore them become
+    /// clap usage errors.
+    #[test]
+    fn trust_flag_usage_errors_refuse_cross_level_conflicts_and_hub_or_peer() {
+        for (argv, needle) in [
+            (
+                vec!["hrdr", "--trust", "run", "--trust-always", "hi"],
+                "--trust-always",
+            ),
+            (
+                vec!["hrdr", "--trust-always", "run", "--trust", "hi"],
+                "--trust",
+            ),
+            (vec!["hrdr", "hub", "--trust"], "hrdr hub"),
+            (vec!["hrdr", "hub", "--trust-always"], "hrdr hub"),
+            (vec!["hrdr", "__peer", "list", "--trust"], "hrdr __peer"),
+            (
+                vec!["hrdr", "__peer", "list", "--trust-always"],
+                "hrdr __peer",
+            ),
+        ] {
+            let cli = Cli::parse_from(&argv);
+            let err =
+                trust_flag_usage_error(&cli).unwrap_or_else(|| panic!("must refuse {argv:?}"));
+            let rendered = err.to_string();
+            assert_eq!(err.exit_code(), 2, "{argv:?}: {rendered}");
+            assert!(rendered.contains(needle), "{argv:?}: {rendered}");
+        }
+        let ok = Cli::parse_from(["hrdr", "run", "--trust", "hi"]);
+        assert!(trust_flag_usage_error(&ok).is_none());
+    }
+}

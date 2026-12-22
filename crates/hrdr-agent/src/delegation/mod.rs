@@ -1117,15 +1117,6 @@ fn spawn_retained_worker(
     })
 }
 
-fn sandbox_confinement_rank(mode: hrdr_tools::SandboxMode) -> u8 {
-    match mode {
-        hrdr_tools::SandboxMode::None => 0,
-        hrdr_tools::SandboxMode::Write => 1,
-        hrdr_tools::SandboxMode::Read => 2,
-        hrdr_tools::SandboxMode::Jail => 3,
-    }
-}
-
 /// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
 /// settled snapshot, failing closed (`Err(reason)`) whenever any scope
 /// invariant cannot be verified and reconstructed verbatim.
@@ -1160,9 +1151,11 @@ pub fn rebuild_restored_agent(
 
     let parent_effective =
         crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
-    let parent_rank = sandbox_confinement_rank(parent_cfg.sandbox)
-        .max(sandbox_confinement_rank(parent_effective));
-    if sandbox_confinement_rank(record.sandbox) < parent_rank {
+    let parent_rank = parent_cfg
+        .sandbox
+        .confinement_rank()
+        .max(parent_effective.confinement_rank());
+    if record.sandbox.confinement_rank() < parent_rank {
         return Err(format!(
             "recorded sandbox {:?} is weaker than parent sandbox {:?}",
             record.sandbox, parent_cfg.sandbox
@@ -1245,7 +1238,7 @@ pub fn rebuild_restored_agent(
     cfg.allowed_tools = record.allowed_tools.clone();
     cfg.sandbox = record.sandbox;
     cfg.session_sandbox = parent_cfg.sandbox;
-    cfg.declared_sandbox = Some(record.sandbox);
+    cfg.declared_sandbox = None;
 
     let mut agent =
         Agent::new(cfg).map_err(|e| format!("failed to construct restored sub-agent: {e:#}"))?;
@@ -1366,9 +1359,7 @@ impl Agent {
         effective_parent.headers = self.resolved.headers().to_vec();
         effective_parent.providers = self.providers.clone();
         effective_parent.read_only = effective_parent.read_only || self.read_only;
-        if sandbox_confinement_rank(self.sandbox_mode)
-            > sandbox_confinement_rank(effective_parent.sandbox)
-        {
+        if self.sandbox_mode.confinement_rank() > effective_parent.sandbox.confinement_rank() {
             effective_parent.sandbox = self.sandbox_mode;
         }
 

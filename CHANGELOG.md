@@ -6,6 +6,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`hrdr run` refuses an untrusted directory instead of running jailed.** Put
+  `--trust` (this run), `--trust-always` (record it), or `--sandbox jail` (a
+  read-only audit) before the prompt, or open hrdr interactively once and trust
+  it; without one it exits 6 (`run_exit::CONFIG`) before any model call, with
+  one refusal message on stderr, after any config warnings (and under `--json`
+  an `error` event of kind `config`). `hrdr models` still proceeds — the
+  directory is not trusted, so its agent files are not read; the bare TUI still
+  asks. (`apps/hrdr`).
+
+### Added
+
+- **`--trust` and `--trust-always` for the bare TUI, `hrdr run` and
+  `hrdr models`.** `--trust` trusts the working directory for this process only
+  and writes nothing. `--trust-always` does the same and also records the
+  directory in the trust store, as the prompt's trusted answer does; a failed
+  write warns and the session goes on. The flags conflict with each other, are
+  refused on `hrdr hub` and `hrdr __peer`, and have no config key or environment
+  variable. (`apps/hrdr`, `crates/hrdr-agent`, `crates/hrdr-app`).
+
 ### Changed
 
 - hrdr's review agent and `/review` are now told to check each claim the
@@ -15,6 +36,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "always" that the code does not back. They are also told to test a general
   claim by going through every case for one that breaks it, rather than citing
   examples that fit, and to say which cases they could not check.
+
+### Security
+
+- **An untrusted directory's project agent files are no longer read.** An
+  untrusted session discovers only built-ins, user-level agent files and
+  `[[subagent]]` config, never project-scope `.hrdr/agents`, `.claude/agents` or
+  `.opencode/agent` files. A discovered profile whose name collides with a
+  built-in is ignored with a notice naming the directory it came from, whether
+  project-scope or user-level. (`crates/hrdr-agent`).
+
+- **A profile's declared sandbox mode keeps the more confined of itself and a
+  command-line sandbox flag.** Without a flag, the declaration beats config and
+  environment; an untrusted directory's forced jail comes last. `jail` and
+  `read` need a read-only agent: a write-capable profile declaring one floors at
+  `write`, and the notice names the effective mode and each applied step.
+  Delegated sub-agents' modes are unchanged (no flag to meet); their notices
+  never claim a parent's declaration. (`apps/hrdr`, `crates/hrdr-agent`).
 
 ## [0.33.0] - 2026-12-22
 

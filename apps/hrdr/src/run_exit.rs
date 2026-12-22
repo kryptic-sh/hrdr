@@ -16,8 +16,9 @@ pub const MAX_COST: u8 = 4;
 /// A provider/model error (unknown model, request failure, auth) and any
 /// other failure during the run.
 pub const PROVIDER: u8 = 5;
-/// A config or usage error, including a cost cap that cannot be enforced
-/// because the model is unpriced.
+/// A config or usage error — including a cost cap that cannot be enforced
+/// because the model is unpriced, and `hrdr run` refusing an untrusted working
+/// directory before any model call.
 pub const CONFIG: u8 = 6;
 
 /// `(code, meaning, event, label)` rows for the help table.
@@ -55,7 +56,7 @@ pub const TABLE: &[(u8, &str, &str, &str)] = &[
     ),
     (
         CONFIG,
-        "config or usage error, including a cost cap that cannot be enforced because the model is unpriced",
+        "config or usage error, including `hrdr run` refusing an untrusted working directory and a cost cap that cannot be enforced because the model is unpriced",
         "error kind",
         "config",
     ),

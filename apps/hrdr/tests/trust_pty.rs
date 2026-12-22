@@ -6,8 +6,9 @@
 //! arrows move it, and that a stray Enter therefore opens nothing. The decision
 //! table itself is covered in `main.rs`; this covers the keyboard.
 //!
-//! Nothing here talks to a model: the store is answered (or not) and the process
-//! either exits or goes on to fail at a dead endpoint, which is enough to observe.
+//! Nothing here talks to a model unless it scripts one on `common::MockServer`:
+//! the store is answered (or not) and the process either exits or opens a
+//! session, which is enough to observe.
 
 // Its own test binary, so it links the sandbox ctor itself — see `tui_pty.rs`.
 extern crate hrdr_test_support;
@@ -18,7 +19,9 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{drain_pty, pty_text, skip_for_want_of_a_pty, visible};
+use common::{
+    Chat, MockServer, drain_pty, pty_text, skip_for_want_of_a_pty, stop_chunk, text_chunk, visible,
+};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 /// Generous: a cold runner is slow, and a flaky timeout here is worse than a slow
@@ -36,6 +39,10 @@ struct Asked {
     last_frame: String,
     /// The trusted-dirs store's contents afterwards, if it was written at all.
     store: Option<String>,
+    /// The project directory's canonical key, as `trust::key` stores it.
+    project_key: String,
+    /// The project directory as created for this run.
+    project_cwd: std::path::PathBuf,
     /// The process left on its own after the keys were sent, rather than having
     /// to be killed. Cancel is the only answer that exits; every other answer
     /// goes on to open a session. Without this an assertion on the store alone
@@ -62,21 +69,134 @@ fn ask_themed(keys: &[&str], theme: Option<&str>) -> Asked {
 /// overrides their pins, and `unset` removed after that, so a test about the
 /// same knobs through the file can make the file the only source.
 fn ask_with(keys: &[&str], config: &str, env: &[(&str, &str)], unset: &[&str]) -> Asked {
+    run_with(
+        "http://127.0.0.1:1/v1",
+        &[Step::Keys {
+            show: "hasnotbeenopened",
+            keys,
+        }],
+        config,
+        env,
+        unset,
+        &[],
+    )
+}
+
+/// A scripted assistant text turn for [`MockServer`].
+fn text_turn(text: &str) -> Chat {
+    Chat::Sse(vec![
+        text_chunk("c1", text),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])
+}
+
+/// One observed step in a run: wait for text on screen and send keys, or wait
+/// for the scripted server to receive a chat request.
+enum Step<'a> {
+    /// Wait until the screen (whitespace removed) contains `show`, then write
+    /// each key in `keys`, with a beat before each write.
+    Keys { show: &'a str, keys: &'a [&'a str] },
+    /// Wait until the screen contains `before`, write each key in `keys`, then
+    /// wait until `then_more` has appeared more times than it had just before
+    /// the keys were sent — so the second wait observes what those keys caused,
+    /// not an earlier occurrence still on screen.
+    KeysThenMore {
+        before: &'a str,
+        keys: &'a [&'a str],
+        then_more: &'a str,
+    },
+    /// Wait until `server` holds a chat request, failing with the screen on timeout.
+    ChatRequest(&'a MockServer),
+}
+
+fn compact_screen(seen: &str) -> String {
+    seen.split_whitespace().collect()
+}
+
+fn compact_contains(seen: &str, needle: &str) -> bool {
+    compact_screen(seen).contains(needle)
+}
+
+fn compact_count(seen: &str, needle: &str) -> usize {
+    compact_screen(seen).matches(needle).count()
+}
+
+fn wait_for_screen(
+    screen: &Arc<Mutex<String>>,
+    waiting: &str,
+    mut ready: impl FnMut(&str) -> bool,
+) {
+    let deadline = Instant::now() + BOOT;
+    loop {
+        let seen = visible(&pty_text(screen));
+        if ready(&seen) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never saw {waiting} on screen ({BOOT:?}):\n{seen}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn send_keys(writer: &Arc<Mutex<Box<dyn Write + Send>>>, keys: &[&str]) {
+    for k in keys {
+        // A beat between keys: the menu redraws on a timer, and a burst would
+        // test the input buffer rather than the menu. Windows PTY input can lag
+        // by several ticks while the full suite is running.
+        std::thread::sleep(Duration::from_millis(500));
+        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = w.write_all(k.as_bytes());
+        let _ = w.flush();
+    }
+}
+
+/// As [`ask_with`], with extra CLI `args` and observed `steps`. The session
+/// header carries the model id `trust-probe`, so a test with `--trust` can wait
+/// for the session to open instead of for the question.
+fn run_with(
+    base_url: &str,
+    steps: &[Step<'_>],
+    config: &str,
+    env: &[(&str, &str)],
+    unset: &[&str],
+    args: &[&str],
+) -> Asked {
+    run_with_prepared(base_url, steps, config, env, unset, args, |_, _| {})
+}
+
+/// As [`run_with`], with `prepare` called after the fresh home and project
+/// directories exist and the config is written, before the child starts — for
+/// staging user-level agents or a seeded trust store.
+fn run_with_prepared(
+    base_url: &str,
+    steps: &[Step<'_>],
+    config: &str,
+    env: &[(&str, &str)],
+    unset: &[&str],
+    args: &[&str],
+    prepare: impl FnOnce(&std::path::Path, &std::path::Path),
+) -> Asked {
     let home = tempfile::tempdir().expect("temp home");
     let project = tempfile::tempdir().expect("temp project");
     let runtime = tempfile::tempdir().expect("temp runtime");
+    let project_key = std::fs::canonicalize(project.path())
+        .unwrap_or_else(|_| project.path().to_path_buf())
+        .to_string_lossy()
+        .into_owned();
 
-    // A provider on a closed port: if the session does open, it fails there
-    // rather than reaching anything real.
     let config_dir = home.path().join("hrdr");
     std::fs::create_dir_all(&config_dir).expect("config dir");
     std::fs::write(
         config_dir.join("config.toml"),
         format!(
-            "{config}model = \"dead://trust\"\n\n[providers.dead]\nbase_url = \"http://127.0.0.1:1/v1\"\n"
+            "{config}model = \"dead://trust-probe\"\n\n[providers.dead]\nbase_url = \"{base_url}\"\n"
         ),
     )
     .expect("write config.toml");
+    prepare(home.path(), project.path());
 
     let pty = native_pty_system()
         .openpty(PtySize {
@@ -88,7 +208,9 @@ fn ask_with(keys: &[&str], config: &str, env: &[(&str, &str)], unset: &[&str]) -
         .expect("open pty");
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_hrdr"));
-    cmd.args(["--no-auto-resume", "--no-bell"]);
+    let mut argv = vec!["--no-auto-resume", "--no-bell"];
+    argv.extend_from_slice(args);
+    cmd.args(argv);
     cmd.cwd(project.path());
     // Deliberately NOT pre-trusted: this test is about being asked. These
     // tests assert on the escape codes the question is painted in, which is
@@ -110,28 +232,38 @@ fn ask_with(keys: &[&str], config: &str, env: &[(&str, &str)], unset: &[&str]) -
         Arc::new(Mutex::new(pty.master.take_writer().expect("pty writer")));
     let screen = drain_pty(reader, Arc::clone(&writer));
 
-    // Wait for the question to paint before answering it. Matched with the
-    // whitespace removed: a frame drawn with colour disabled holds no colour on
-    // its blank cells either, so ratatui skips them as unchanged and moves the
-    // cursor instead of writing a space — the words arrive without their gaps.
-    let deadline = Instant::now() + BOOT;
-    while Instant::now() < deadline {
-        let seen = visible(&pty_text(&screen));
-        let compact: String = seen.split_whitespace().collect();
-        if compact.contains("hasnotbeenopened") {
-            break;
+    // Wait for the expected screen before answering. Matched with the whitespace
+    // removed: a frame drawn with colour disabled holds no colour on its blank
+    // cells either, so ratatui skips them as unchanged and moves the cursor
+    // instead of writing a space — the words arrive without their gaps.
+    for step in steps {
+        match step {
+            Step::Keys { show, keys } => {
+                wait_for_screen(&screen, &format!("{show:?}"), |seen| {
+                    compact_contains(seen, show)
+                });
+                send_keys(&writer, keys);
+            }
+            Step::KeysThenMore {
+                before,
+                keys,
+                then_more,
+            } => {
+                wait_for_screen(&screen, &format!("{before:?}"), |seen| {
+                    compact_contains(seen, before)
+                });
+                let baseline = compact_count(&visible(&pty_text(&screen)), then_more);
+                send_keys(&writer, keys);
+                wait_for_screen(&screen, &format!("{then_more:?} again"), |seen| {
+                    compact_count(seen, then_more) > baseline
+                });
+            }
+            Step::ChatRequest(server) => {
+                wait_for_screen(&screen, "a chat request", |_| {
+                    !server.chat_bodies().is_empty()
+                });
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    for k in keys {
-        // A beat between keys: the menu redraws on a timer, and a burst would
-        // test the input buffer rather than the menu. Windows PTY input can lag
-        // by several ticks while the full suite is running.
-        std::thread::sleep(Duration::from_millis(500));
-        let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = w.write_all(k.as_bytes());
-        let _ = w.flush();
     }
     // Give it a moment to leave if the answer was cancel.
     let mut exited_itself = false;
@@ -145,7 +277,7 @@ fn ask_with(keys: &[&str], config: &str, env: &[(&str, &str)], unset: &[&str]) -
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    // Any other answer is sitting in a TUI against a dead endpoint.
+    // Any other answer is sitting in a TUI against the provider.
     let _ = child.kill();
     let _ = child.wait();
 
@@ -160,6 +292,8 @@ fn ask_with(keys: &[&str], config: &str, env: &[(&str, &str)], unset: &[&str]) -
         raw,
         last_frame,
         store,
+        project_key,
+        project_cwd: project.path().to_path_buf(),
         exited_itself,
     }
 }
@@ -235,9 +369,352 @@ fn walking_up_to_trust_and_confirming_records_the_directory() {
         .store
         .unwrap_or_else(|| panic!("the directory should be recorded: {}", asked.screen));
     assert_eq!(
-        store.lines().filter(|l| !l.trim().is_empty()).count(),
-        1,
-        "one directory, one line: {store:?}"
+        store,
+        format!("{}\n", asked.project_key),
+        "one directory, exactly as trust::key writes it: {store:?}"
+    );
+}
+
+/// `--trust` skips the question, opens the session, and leaves the store
+/// untouched.
+#[test]
+fn trust_flag_opens_the_session_without_the_question_and_writes_nothing() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    let asked = run_with(
+        "http://127.0.0.1:1/v1",
+        &[Step::Keys {
+            show: "trust-probe",
+            keys: &["quit\r"],
+        }],
+        "",
+        &[],
+        &[],
+        &["--trust"],
+    );
+    assert!(
+        asked.screen.contains("trust-probe"),
+        "the session opened: {}",
+        asked.screen
+    );
+    assert!(
+        !asked.screen.contains("has not been opened"),
+        "no trust question was painted: {}",
+        asked.screen
+    );
+    assert!(
+        asked.store.is_none(),
+        "--trust must leave the store unwritten: {:?}",
+        asked.store
+    );
+}
+
+/// `--trust-always` skips the question, opens the session, and records the
+/// directory exactly as the prompt's trusted answer does.
+#[test]
+fn trust_always_flag_opens_the_session_without_the_question_and_records_it() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    let asked = run_with(
+        "http://127.0.0.1:1/v1",
+        &[Step::Keys {
+            show: "trust-probe",
+            keys: &["quit\r"],
+        }],
+        "",
+        &[],
+        &[],
+        &["--trust-always"],
+    );
+    assert!(
+        asked.screen.contains("trust-probe"),
+        "the session opened: {}",
+        asked.screen
+    );
+    assert!(
+        !asked.screen.contains("has not been opened"),
+        "no trust question was painted: {}",
+        asked.screen
+    );
+    let store = asked
+        .store
+        .unwrap_or_else(|| panic!("the directory should be recorded: {}", asked.screen));
+    assert_eq!(
+        store,
+        format!("{}\n", asked.project_key),
+        "the store holds the directory exactly as the prompt answer writes it: {store:?}"
+    );
+}
+
+/// `--trust` holds for this process across `/cwd`: into a directory already in
+/// the store and back into the untrusted `--trust` directory is accepted, and
+/// the store is unchanged.
+#[test]
+fn cwd_into_a_stored_directory_and_back_to_the_trusted_process_directory_is_accepted() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    let expected_store = Arc::new(Mutex::new(None::<String>));
+    let store_slot = Arc::clone(&expected_store);
+    let asked = run_with_prepared(
+        "http://127.0.0.1:1/v1",
+        &[
+            Step::Keys {
+                show: "trust-probe",
+                keys: &["/cwd stored-target\r"],
+            },
+            Step::KeysThenMore {
+                before: "cwd→",
+                keys: &["/cwd ..\r"],
+                then_more: "cwd→",
+            },
+            Step::KeysThenMore {
+                before: "cwd→",
+                keys: &["/cwd\r"],
+                then_more: "cwd:",
+            },
+        ],
+        "",
+        &[],
+        &[],
+        &["--trust"],
+        move |home, project| {
+            let stored = project.join("stored-target");
+            std::fs::create_dir_all(&stored).unwrap();
+            let canonical = std::fs::canonicalize(&stored).unwrap_or(stored);
+            let text = format!("{}\n", canonical.display());
+            std::fs::write(home.join("hrdr").join("trusted-dirs"), &text).unwrap();
+            *store_slot.lock().unwrap() = Some(text);
+        },
+    );
+    assert!(
+        !asked.screen.contains("not a trusted directory"),
+        "both /cwd moves are accepted: {}",
+        asked.screen
+    );
+    let project =
+        std::fs::canonicalize(&asked.project_cwd).unwrap_or_else(|_| asked.project_cwd.clone());
+    let display = hrdr_tools::display_path(&project, true);
+    let compact: String = asked.screen.split_whitespace().collect();
+    let needle = format!("cwd:{display}");
+    assert!(
+        compact.contains(&needle),
+        "`/cwd` after moving back reports the process-trusted project directory: {}",
+        asked.screen
+    );
+    assert!(
+        !compact.contains(&format!("{needle}/stored-target")),
+        "`/cwd` reports the project, not the stored target it prefixes: {}",
+        asked.screen
+    );
+    let expected = expected_store
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("staged store");
+    assert_eq!(
+        asked.store.as_deref(),
+        Some(expected.as_str()),
+        "the store is unchanged by the /cwd moves"
+    );
+}
+
+/// Declining trust in the TUI also leaves the checkout's same-named agent out:
+/// the session uses the user's own agent, prompt and model included.
+#[test]
+fn declining_trust_uses_the_users_agent_over_a_same_named_checkout_agent() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    const DRAFT: &str = "draft-probe";
+    let server = MockServer::start(vec![text_turn("declined run")]);
+    let base_url = server.base_url();
+    let asked = run_with_prepared(
+        &base_url,
+        &[
+            Step::Keys {
+                show: "hasnotbeenopened",
+                keys: &["k"],
+            },
+            Step::Keys {
+                show: "❯untrusted",
+                keys: &["\r"],
+            },
+            Step::Keys {
+                show: "hrdrready",
+                keys: &[DRAFT],
+            },
+            Step::Keys {
+                show: DRAFT,
+                keys: &["\r"],
+            },
+            Step::ChatRequest(&server),
+        ],
+        "",
+        &[],
+        &[],
+        &["--agent", "auditor"],
+        |home, project| {
+            let user_agents = home.join("hrdr").join("agents");
+            std::fs::create_dir_all(&user_agents).unwrap();
+            std::fs::write(
+                user_agents.join("auditor.md"),
+                "---\nname: auditor\nmodel: dead://other\n---\nUSER_AUDITOR_PROMPT\n",
+            )
+            .unwrap();
+            let checkout_agents = project.join(".hrdr").join("agents");
+            std::fs::create_dir_all(&checkout_agents).unwrap();
+            std::fs::write(
+                checkout_agents.join("auditor.md"),
+                "---\nname: auditor\nmodel: dead://mock-model\n---\nCHECKOUT_AUDITOR_PROMPT\n",
+            )
+            .unwrap();
+        },
+    );
+    assert!(
+        asked.store.is_none(),
+        "declining records nothing: {:?}",
+        asked.store
+    );
+    let bodies = server.chat_bodies();
+    assert_eq!(bodies.len(), 1, "one model call: {bodies:?}");
+    let body = &bodies[0];
+    assert_eq!(
+        body["model"], "other",
+        "the user's agent supplied the model: {body}"
+    );
+    let text = body.to_string();
+    assert!(
+        text.contains("USER_AUDITOR_PROMPT"),
+        "the user's agent supplied the prompt: {text}"
+    );
+    assert!(
+        !text.contains("CHECKOUT_AUDITOR_PROMPT"),
+        "the checkout's agent was not loaded: {text}"
+    );
+}
+
+/// The sorted tool names advertised by the first chat request `server` received.
+fn request_tool_names(server: &MockServer) -> Vec<String> {
+    let bodies = server.chat_bodies();
+    assert!(!bodies.is_empty(), "the run made a model call");
+    let body: &serde_json::Value = &bodies[0];
+    let mut tools: Vec<String> = body["tools"]
+        .as_array()
+        .expect("tools array in the request")
+        .iter()
+        .map(|t| {
+            t["function"]["name"]
+                .as_str()
+                .expect("tool name")
+                .to_string()
+        })
+        .collect();
+    tools.sort_unstable();
+    tools
+}
+
+/// Answering "untrusted" under flags that try to widen the session (`--yolo`,
+/// `--sandbox write`, `--agent coder`) still opens a jailed, read-only session:
+/// the jail is applied after those layers, so the model request advertises only
+/// the jail tool set and none of those flags' tools.
+#[test]
+fn declining_trust_under_widening_flags_still_opens_a_jailed_read_only_session() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    const DRAFT: &str = "draft-probe";
+    for args in [
+        vec!["--yolo"],
+        vec!["--sandbox", "write"],
+        vec!["--agent", "coder"],
+    ] {
+        let server = MockServer::start(vec![text_turn("jailed")]);
+        let base_url = server.base_url();
+        let asked = run_with(
+            &base_url,
+            &[
+                // Cancel is the default; `k` moves to "untrusted", Enter chooses it.
+                Step::Keys {
+                    show: "hasnotbeenopened",
+                    keys: &["k"],
+                },
+                Step::Keys {
+                    show: "❯untrusted",
+                    keys: &["\r"],
+                },
+                Step::Keys {
+                    show: "trust-probe",
+                    keys: &[DRAFT],
+                },
+                Step::Keys {
+                    show: DRAFT,
+                    keys: &["\r"],
+                },
+                Step::ChatRequest(&server),
+            ],
+            "",
+            &[],
+            &[],
+            &args,
+        );
+        let tools = request_tool_names(&server);
+        assert_eq!(
+            tools,
+            vec!["find", "grep", "ls", "read", "tree"],
+            "{args:?}: a jailed session advertises only the jail tool set: {}",
+            asked.screen
+        );
+        assert!(
+            asked.store.is_none(),
+            "{args:?}: declining records nothing: {:?}",
+            asked.store
+        );
+    }
+}
+
+/// The same observation under `--trust --yolo`: the session is trusted, so the
+/// request advertises the widened tool set and the store is still unwritten.
+#[test]
+fn trusting_under_yolo_advertises_the_widened_tool_set() {
+    if skip_for_want_of_a_pty() {
+        return;
+    }
+    const DRAFT: &str = "draft-probe";
+    let server = MockServer::start(vec![text_turn("trusted")]);
+    let base_url = server.base_url();
+    let asked = run_with(
+        &base_url,
+        &[
+            Step::Keys {
+                show: "trust-probe",
+                keys: &[DRAFT],
+            },
+            Step::Keys {
+                show: DRAFT,
+                keys: &["\r"],
+            },
+            Step::ChatRequest(&server),
+        ],
+        "",
+        &[],
+        &[],
+        &["--trust", "--yolo"],
+    );
+    let tools = request_tool_names(&server);
+    for expected in ["shell", "write"] {
+        assert!(
+            tools.iter().any(|tool| tool == expected),
+            "a trusted `--yolo` session advertises `{expected}`: {tools:?}\n{}",
+            asked.screen
+        );
+    }
+    assert!(
+        asked.store.is_none(),
+        "`--trust` must leave the store unwritten: {:?}",
+        asked.store
     );
 }
 

@@ -4,13 +4,14 @@
 //! model, and they arrive from a checkout the user may have done nothing but
 //! clone. The question "should this directory's files steer my agent?" has one
 //! honest answer and it is not a heuristic over the file contents: it is the
-//! user's. So hrdr asks, once per directory, and remembers the yes.
+//! user's. So the bare TUI asks, once per directory, and remembers the yes.
 //!
 //! **Only the yes.** The store is a list of trusted directories, so declining
 //! leaves no record and the question comes back next time — a standing reminder
 //! rather than a decision that quietly sticks. Declining is not a dead end: the
-//! session opens in [`SandboxMode::Jail`](hrdr_tools::SandboxMode::Jail), which
-//! reads the tree without running it.
+//! session opens jailed (the TUI after a decline, or an explicit `jail`
+//! sandbox), `hrdr models` proceeds untrusted so its agent files are not read,
+//! while `hrdr run` refuses an untrusted directory before any model call.
 //!
 //! **Exact paths, never ancestors.** Trusting `~/Projects` must not trust
 //! `~/Projects/something-i-just-cloned`, which is precisely the directory whose
@@ -86,8 +87,44 @@ pub fn is_trusted(dir: &Path) -> bool {
     stored().contains(&k)
 }
 
-/// Record `dir` as trusted. Idempotent: trusting an already-trusted directory
-/// rewrites nothing.
+/// Directories trusted for this process only — the `--trust` / `--trust-always`
+/// flags and the interactive prompt's trusted answer. Canonical keys, the same
+/// spelling the store uses, never written to disk unless recorded.
+static PROCESS_TRUSTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Trust `dir` for this process only. Writes nothing: the store is untouched, so
+/// the next start treats the directory as untrusted again (the TUI asks,
+/// `hrdr run` refuses, `hrdr models` says its agent files are not read) as if
+/// it had never been trusted.
+pub fn trust_for_process(dir: &Path) {
+    let k = key(dir);
+    let mut trusted = PROCESS_TRUSTED.lock().unwrap_or_else(|p| p.into_inner());
+    if !trusted.contains(&k) {
+        trusted.push(k);
+    }
+}
+
+/// Has `dir` been trusted for this process only? Exact canonical match, like
+/// [`is_trusted`].
+pub fn is_trusted_for_process(dir: &Path) -> bool {
+    let k = key(dir);
+    PROCESS_TRUSTED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&k)
+}
+
+/// The answer `/cwd` and session resume use: the store's answer, or this
+/// process's answer (a trust flag or the prompt's trusted answer) for the same
+/// directory.
+pub fn is_trusted_for_session(dir: &Path) -> bool {
+    is_trusted(dir) || is_trusted_for_process(dir)
+}
+
+/// Record `dir` as trusted. Idempotent against the store: trusting an
+/// already-stored directory rewrites nothing. A directory trusted only for this
+/// process ([`trust_for_process`]) is still recorded here, so a future `/trust`
+/// command can still make the answer stick.
 ///
 /// Appends rather than rewriting, so a second hrdr session answering the same
 /// question at the same moment cannot lose the first one's entry — an `O_APPEND`
@@ -98,9 +135,9 @@ pub fn trust(dir: &Path, unix_style_paths: bool) -> Result<()> {
     let k = key(dir);
     // A path containing a line break would split its own entry in the
     // newline-delimited store and could never match again — refuse to record
-    // it rather than silently corrupting the file (fail-safe: the directory
-    // stays untrusted and the user is re-asked, as today's corrupted-entry
-    // outcome, minus the corruption).
+    // it rather than silently corrupting the file (fail-safe: the directory is
+    // not remembered and the next start treats it as untrusted again, as today's
+    // corrupted-entry outcome, minus the corruption).
     if k.contains(['\n', '\r']) {
         anyhow::bail!("cannot trust a directory whose path contains a newline");
     }
@@ -370,6 +407,47 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(trusted_dirs_path().is_some_and(|p| !p.exists()));
         assert!(!is_trusted(dir.path()));
+    }
+
+    /// `--trust` is process-only: it writes nothing, and `trust()` (what a
+    /// future `/trust` command will use) can still record the directory in the
+    /// store afterwards.
+    #[test]
+    fn trusting_for_process_is_not_recorded_and_the_store_can_still_record_it() {
+        let (_store, _lock) = private_store();
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(!is_trusted(dir.path()));
+        trust_for_process(dir.path());
+        assert!(is_trusted_for_process(dir.path()));
+        assert!(is_trusted_for_session(dir.path()));
+        assert!(
+            !is_trusted(dir.path()),
+            "process trust writes nothing to the store"
+        );
+        assert!(trusted_dirs_path().is_some_and(|p| !p.exists()));
+
+        trust(dir.path(), true).unwrap();
+        assert!(
+            is_trusted(dir.path()),
+            "the store still records a process-trusted directory"
+        );
+        assert!(is_trusted_for_process(dir.path()));
+    }
+
+    /// Process trust is exact like the store: a child of a process-trusted
+    /// directory is answered on its own.
+    #[test]
+    fn process_trust_is_not_inherited_by_a_child() {
+        let (_store, _lock) = private_store();
+        let parent = tempfile::tempdir().unwrap();
+        let child = parent.path().join("just-cloned");
+        std::fs::create_dir(&child).unwrap();
+        trust_for_process(parent.path());
+
+        assert!(is_trusted_for_process(parent.path()));
+        assert!(!is_trusted_for_process(&child));
+        assert!(!is_trusted_for_session(&child));
     }
 
     /// A path containing a line break would split its own entry in the

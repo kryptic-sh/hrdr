@@ -135,7 +135,7 @@ pub fn resume_plan(
         // gate `/cwd` applies: an unanswered directory is not walked into
         // mid-session, where its `AGENTS.md` would load under the tools the
         // current directory earned.
-        if target.is_dir() && !hrdr_agent::trust::is_trusted(&target) {
+        if target.is_dir() && !hrdr_agent::trust::is_trusted_for_session(&target) {
             lines.push(format!(
                 "note: session cwd {} is not a trusted directory — hrdr asks about a \
                  directory when it opens there, and cannot ask mid-session; staying in {}",
@@ -647,6 +647,28 @@ mod reload_message_tests {
 
 #[cfg(test)]
 mod resume_trust_tests {
+    /// A directory trusted for this process only (`--trust`/`--trust-always`)
+    /// is followed by resume, the same answer `/cwd` gives.
+    #[test]
+    fn resuming_into_a_directory_trusted_for_this_process_moves_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = dir.path().join("previous");
+        let target = dir.path().join("process-trusted");
+        std::fs::create_dir(&target).unwrap();
+        hrdr_agent::trust::trust_for_process(&target);
+        let session = crate::SessionState {
+            cwd: target.display().to_string(),
+            ..Default::default()
+        };
+        let plan = super::resume_plan(&session, &prev, "", true);
+        assert_eq!(plan.new_cwd.as_ref(), Some(&target), "{:?}", plan.lines);
+        assert!(
+            plan.lines[1].starts_with("cwd → "),
+            "the process-trusted directory is followed: {:?}",
+            plan.lines
+        );
+    }
+
     /// A session saved in a directory nobody answered for does not move the
     /// tools there: the resume stays put and says why, as `/cwd` would.
     #[test]

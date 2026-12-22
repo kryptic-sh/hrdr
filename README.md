@@ -139,21 +139,46 @@ hrdr run --max-cost 0.50 "audit the error handling"
 `hrdr run` exit codes (`run_exit` in `apps/hrdr/src/run_exit.rs`), also shown by
 `hrdr run --help`:
 
-| Code | Meaning                                                                                           | `--json`                   |
-| ---- | ------------------------------------------------------------------------------------------------- | -------------------------- |
-| 0    | success                                                                                           | `done.reason: "completed"` |
-| 1    | a `user_prompt` hook blocked the prompt                                                           | `error.kind: "other"`      |
-| 2    | argument parsing error, printed by clap; no JSON event                                            | —                          |
-| 3    | tool-round limit reached (`--max-steps`)                                                          | `done.reason: "max_steps"` |
-| 4    | cost cap reached (`max_cost`)                                                                     | `error.kind: "max_cost"`   |
-| 5    | provider/model error (model, request, auth) and any other failure during the run                  | `error.kind: "provider"`   |
-| 6    | config or usage error, including a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
+| Code | Meaning                                                                                                                                                  | `--json`                   |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| 0    | success                                                                                                                                                  | `done.reason: "completed"` |
+| 1    | a `user_prompt` hook blocked the prompt                                                                                                                  | `error.kind: "other"`      |
+| 2    | argument parsing error, printed by clap; no JSON event                                                                                                   | —                          |
+| 3    | tool-round limit reached (`--max-steps`)                                                                                                                 | `done.reason: "max_steps"` |
+| 4    | cost cap reached (`max_cost`)                                                                                                                            | `error.kind: "max_cost"`   |
+| 5    | provider/model error (model, request, auth) and any other failure during the run                                                                         | `error.kind: "provider"`   |
+| 6    | config or usage error, including `hrdr run` refusing an untrusted working directory and a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
 
 On `--json`, the opening input is `{"type":"prompt","text":…}` (later queued
 input is `{"type":"steer",…}`), every failure from the run emits an `error`
 event with its `kind` (including pre-run config errors and a `user_prompt` hook
 block; argument parsing errors are clap's own and print no event), and the
 cost-cap message is reported once with the status line's cost formatting.
+
+**Directory trust.** Before a session starts, hrdr decides whether the working
+directory's files may steer the agent (`AGENTS.md`, project commands and skills,
+and project agent files). The bare TUI asks in a directory not yet in the trust
+store and remembers a yes in `$XDG_CACHE_HOME/hrdr/trusted-dirs`; a decline is
+not remembered, so the next start asks again. `--trust` or `--trust-always`
+skips the question. `hrdr models` runs no agent: without a trust flag it still
+proceeds, and the directory is not trusted, so its agent files are not read.
+`hrdr run` has nobody to answer and refuses before any model call: exit `6`
+(`run_exit::CONFIG`), one refusal message on stderr after any config warnings,
+and with `--json` an `error` event of kind `config` with the same message,
+naming the directory and the ways out. `--trust` trusts the working directory
+for this process only and records nothing; `--trust-always` trusts it for this
+process and records it in the trust store like the prompt's trusted answer. Both
+flags are accepted by the bare TUI, `hrdr run` and `hrdr models`, conflict with
+each other, are refused on `hrdr hub` and `hrdr __peer`, and have no config key
+or environment variable; a directory already in the store proceeds and leaves
+the store unchanged. On `hrdr run` put every flag before the prompt — trailing
+words are the prompt, `--sandbox jail` included. An explicit `jail` sandbox
+(`--sandbox jail`, `sandbox = "jail"`, or `HRDR_SANDBOX=jail`) is the documented
+way to audit code you do not trust: while the directory is untrusted, `hrdr run`
+proceeds jailed instead of refusing. `jail` needs a read-only session; an
+untrusted directory makes any session read-only, so the jailed audit holds
+there, while in a trusted directory use `--sandbox jail --agent explore` or
+`--agent prisoner` (which declares `jail` itself).
 
 For debugging harness ⇄ server disagreements, `HRDR_LOG_REQUESTS=<path>` appends
 every chat request body, raw SSE line, and non-2xx response to the file as
@@ -926,15 +951,20 @@ Each runs on the main provider (respecting `subagent_model`) with a specialized
 system prompt and a scoped tool set — `explore`/`review`/`plan`/`prisoner` are
 read-only, `coder`/`general` get everything.
 
-`prisoner` is also the one built-in that **declares its own sandbox mode**,
-which overrides the session's — `--yolo` included, with a notice saying so. That
-is the point of it: you spawned it to contain something, so a flag aimed at
-everything else must not uncontain it. Every other agent derives its mode from
+`prisoner` is also the one built-in that **declares its own sandbox mode**
+(`jail`), which beats the session's config and environment. A command-line
+sandbox flag (`--sandbox X`, `--no-sandbox`, `--yolo`) meets a declared mode by
+keeping the more confined of the two (`jail`, `read`, `write`, `none` from most
+to least), so a profile cannot loosen what the user typed on the command line;
+without a flag the declaration stands. An untrusted directory's forced jail
+still comes last. Every other agent declares nothing and derives its mode from
 the session as usual. An agent file can declare one too (`sandbox: jail` in
 frontmatter), and the advice is to do that only when containment is part of what
-the agent _is_. Without an explicit `subagent_model`, later delegations inherit
-the main agent's current provider, model, and effort, including changes made
-through `/model` or `/effort`.
+the agent _is_: `jail` and `read` need a read-only agent, so a profile declaring
+either needs `read_only: true` (a write-capable one floors at `write`, and its
+notice names the mode in effect). Without an explicit `subagent_model`, later
+delegations inherit the main agent's current provider, model, and effort,
+including changes made through `/model` or `/effort`.
 
 The read-only `models` tool lets an agent inspect its current provider, model,
 effort and resolved default sub-agent model, and drill down from there into what
@@ -1726,6 +1756,16 @@ own permissions:
   so it needs no OS backend and works identically on every platform.
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
+
+The directory trust gate sits above the sandbox: without `--trust` or
+`--trust-always`, an untrusted directory asks in the TUI, leaves `hrdr models`
+proceeding (it runs no agent, and its agent files are not read), and makes
+`hrdr run` refuse with exit 6, except when the session sandbox was explicitly
+`jail`; the trust flags, the refusal and the jailed-audit rule are described
+under **Directory trust** above. The sandbox mode itself still comes from
+`--sandbox`/config/environment and any declared profile mode: with a sandbox
+flag on the command line, the more confined of the flag and the declared mode
+wins; without one the declared mode beats config and environment.
 
 Two layers enforce it. The file tools check every path the model hands them —
 symlinks and `..` resolved first — and refuse with

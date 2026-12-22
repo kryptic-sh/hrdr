@@ -66,7 +66,7 @@ fn run_on_a_pty(env: &[(&str, &str)]) -> String {
         .expect("open pty");
 
     let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_hrdr"));
-    cmd.args(["run", "say hello"]);
+    cmd.args(["run", "--trust", "say hello"]);
     cmd.cwd(project.path());
     common::isolate_pty_child(&mut cmd, home.path(), None);
     for (key, value) in env {

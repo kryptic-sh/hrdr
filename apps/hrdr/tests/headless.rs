@@ -60,6 +60,10 @@ use common::{
 
 /// Run `hrdr <args…>` against `server`, in throwaway HOME/XDG/cwd dirs so the
 /// developer's real config and sessions are never read or written.
+///
+/// These tests are not about the trust gate, so they pass `--trust` (the run
+/// would otherwise refuse the fresh untrusted tempdir). The trust tests below
+/// use [`spawn_hrdr_raw`] to drive the real flag-less path.
 fn run_hrdr(server: &MockServer, args: &[&str]) -> Output {
     run_hrdr_in(server, args, None)
 }
@@ -108,8 +112,9 @@ fn run_hrdr_inner_with_home(
     spawn_hrdr(home, cwd, args, env)
 }
 
-/// As [`run_hrdr_in`], but in a pre-trusted project so tools gated by the
-/// trust store (delegation, shell) run instead of the headless jail.
+/// As [`run_hrdr_in`], but in a project already in the trust store so the run
+/// is accepted and tools gated by the trust store (delegation, shell) run;
+/// without it an untrusted `hrdr run` refuses.
 fn run_hrdr_trusted(server: &MockServer, args: &[&str], project: &std::path::Path) -> Output {
     let home = tempfile::tempdir().expect("temp home");
     write_config(home.path(), &server.base_url());
@@ -120,10 +125,24 @@ fn run_hrdr_trusted(server: &MockServer, args: &[&str], project: &std::path::Pat
         format!("{}\n", canonical.display()),
     )
     .expect("seed trusted-dirs");
-    spawn_hrdr(home.path(), project, args, &[])
+    spawn_hrdr_raw(home.path(), project, args, &[])
 }
 
+/// [`spawn_hrdr_raw`] with `--trust` prepended — for the tests that are not
+/// about the trust gate and run in a fresh untrusted tempdir.
 fn spawn_hrdr(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Output {
+    let mut with_trust = vec!["--trust"];
+    with_trust.extend_from_slice(args);
+    spawn_hrdr_raw(home, cwd, &with_trust, env)
+}
+
+/// Run the binary with exactly `args`, against isolated HOME/XDG/cwd dirs.
+fn spawn_hrdr_raw(
     home: &std::path::Path,
     cwd: &std::path::Path,
     args: &[&str],
@@ -165,6 +184,25 @@ fn json_events(out: &Output) -> Vec<serde_json::Value> {
                 .unwrap_or_else(|e| panic!("line is not JSON: {line:?} ({e})"))
         })
         .collect()
+}
+
+/// The tool names advertised in the (single) chat request a mock server saw.
+fn request_tool_names(server: &MockServer) -> Vec<String> {
+    let bodies = server.chat_bodies();
+    assert_eq!(bodies.len(), 1, "one model call: {bodies:?}");
+    let mut tools: Vec<String> = bodies[0]["tools"]
+        .as_array()
+        .expect("tools array in the request")
+        .iter()
+        .map(|t| {
+            t["function"]["name"]
+                .as_str()
+                .expect("tool name")
+                .to_string()
+        })
+        .collect();
+    tools.sort_unstable();
+    tools
 }
 
 #[test]
@@ -223,6 +261,38 @@ fn text_turn(text: &str) -> Chat {
     ])
 }
 
+/// A scripted turn that asks the model to write `content` to `path`.
+fn write_turn(id: &str, path: &std::path::Path, content: &str) -> Chat {
+    let args_json = serde_json::to_string(&serde_json::json!({
+        "path": path.to_string_lossy(),
+        "content": content,
+    }))
+    .unwrap();
+    Chat::Sse(vec![
+        tool_start_chunk(id, "call_1", "write"),
+        tool_args_chunk(id, &args_json),
+        tool_calls_stop_chunk(id),
+        "[DONE]".to_string(),
+    ])
+}
+
+/// Write a user-level agent profile named `name` with `frontmatter` lines.
+fn write_agent_profile(home: &std::path::Path, name: &str, frontmatter: &str) {
+    let agents = home.join("hrdr").join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join(format!("{name}.md")),
+        format!("---\nname: {name}\n{frontmatter}---\nPROFILE_PROMPT\n"),
+    )
+    .unwrap();
+}
+
+/// A directory display label matching what the child reports for its cwd.
+fn cwd_label(path: &std::path::Path) -> String {
+    let canonical = hrdr_tools::canonical_cwd(path).unwrap_or_else(|_| path.to_path_buf());
+    hrdr_tools::display_path(&canonical, true)
+}
+
 // ── 1. plain streamed text turn ──────────────────────────────────────────────
 
 /// `hrdr run "<prompt>"` streams the model's reply to stdout and exits 0.
@@ -279,6 +349,1305 @@ fn captured_stderr_carries_no_escape_codes() {
     assert!(
         !stderr.contains('\x1b'),
         "a captured stderr must be plain text: {stderr:?}"
+    );
+}
+
+// ── trust gate ───────────────────────────────────────────────────────────────
+
+/// In an untrusted directory `hrdr run` refuses before any model call: exit 6,
+/// one refusal message, the same message in the `config` error event, and the
+/// trust store untouched.
+#[test]
+fn run_in_an_untrusted_directory_refuses_before_any_model_call() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let store = home.path().join("hrdr").join("trusted-dirs");
+
+    let out = spawn_hrdr_raw(home.path(), project.path(), &["run", "--json", "hi"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "stderr: {stderr}");
+
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    assert_eq!(errs[0]["kind"], "config", "classified as config: {errs:?}");
+    let message = errs[0]["message"]
+        .as_str()
+        .expect("error event carries a message");
+    let expected = format!(
+        "{} is not a trusted directory — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.",
+        cwd_label(project.path())
+    );
+    assert_eq!(
+        message, expected,
+        "the event message is exact and carries no `hrdr: ` prefix"
+    );
+    assert_eq!(
+        stderr.trim_end(),
+        format!("hrdr: {message}"),
+        "the prefix is on stderr only"
+    );
+    assert!(
+        message.contains(&cwd_label(project.path())),
+        "names the directory: {message}"
+    );
+    assert!(
+        message.contains("put every flag before the prompt"),
+        "says every flag goes before the prompt: {message}"
+    );
+    assert!(
+        message.contains("--trust for this run"),
+        "names --trust for this run: {message}"
+    );
+    assert!(
+        message.contains("--trust-always to remember it"),
+        "names --trust-always to remember it: {message}"
+    );
+    assert!(
+        message.contains("--sandbox jail to audit it read-only"),
+        "names the explicit-jail audit path: {message}"
+    );
+    assert!(
+        message.contains("open hrdr here interactively once and trust it"),
+        "names the interactive way out: {message}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the refusal stopped the run before any model call"
+    );
+    assert!(!store.exists(), "the refusal leaves the store absent");
+}
+
+/// `--trust` proceeds for this run, can write in the directory, and writes
+/// nothing to the trust store.
+#[test]
+fn trust_flag_lets_the_run_write_and_leaves_the_store_untouched() {
+    let project = tempfile::tempdir().expect("temp project");
+    let written = project.path().join("written.txt");
+    let server = MockServer::start(vec![
+        write_turn("w1", &written, "trusted write"),
+        text_turn("written"),
+    ]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let store = home.path().join("hrdr").join("trusted-dirs");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--trust", "--json", "write it"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&written).expect("the write tool wrote the file"),
+        "trusted write"
+    );
+    assert!(stdout.contains("written"), "the run completed: {stdout}");
+    assert!(!store.exists(), "--trust must not write the trust store");
+}
+
+/// An explicit `--sandbox jail` is the audit path: the run proceeds jailed and
+/// cannot write, instead of refusing.
+#[test]
+fn explicit_jail_sandbox_runs_jailed_in_an_untrusted_directory() {
+    let project = tempfile::tempdir().expect("temp project");
+    let written = project.path().join("written.txt");
+    let server = MockServer::start(vec![
+        write_turn("w1", &written, "jailed write"),
+        text_turn("jailed"),
+    ]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let store = home.path().join("hrdr").join("trusted-dirs");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--json", "write it"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("jailed"),
+        "the jailed run completed: {stdout}"
+    );
+    assert!(
+        stderr.contains("running in jail mode"),
+        "the jail notice still says what happened: {stderr}"
+    );
+    assert!(
+        !written.exists(),
+        "a jailed run cannot write: {}",
+        written.display()
+    );
+    assert!(
+        !store.exists(),
+        "the explicit-jail run writes no store entry"
+    );
+}
+
+/// An explicit `jail` plus a write-capable `--agent` still runs jailed: the
+/// jail is applied after `--agent` and `--sandbox`, so the profile cannot drop
+/// it, the run cannot write, and the request carries only the jail tool set.
+#[test]
+fn explicit_jail_with_a_write_agent_still_runs_jailed_in_an_untrusted_directory() {
+    let project = tempfile::tempdir().expect("temp project");
+    let written = project.path().join("written.txt");
+    let server = MockServer::start(vec![
+        write_turn("w1", &written, "jailed write"),
+        text_turn("jailed"),
+    ]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--agent", "coder", "write it"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        !written.exists(),
+        "a jailed session cannot write: {}",
+        written.display()
+    );
+    let bodies = server.chat_bodies();
+    assert!(!bodies.is_empty(), "the run made a model call");
+    let mut tools: Vec<&str> = bodies[0]["tools"]
+        .as_array()
+        .expect("tools array in the request")
+        .iter()
+        .map(|t| t["function"]["name"].as_str().expect("tool name"))
+        .collect();
+    tools.sort_unstable();
+    assert_eq!(
+        tools,
+        vec!["find", "grep", "ls", "read", "tree"],
+        "a jailed session advertises only the jail tool set (no shell, no write): {stdout}"
+    );
+}
+
+/// An untrusted explicit jail does not announce a user agent's declared
+/// `sandbox: none` as if it were running under it: the jail wins and no false
+/// override notice prints.
+#[test]
+fn untrusted_jail_does_not_announce_a_declared_sandbox_as_overriding() {
+    let server = MockServer::start(vec![text_turn("jailed ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let user_agents = home.path().join("hrdr").join("agents");
+    std::fs::create_dir_all(&user_agents).unwrap();
+    std::fs::write(
+        user_agents.join("loose.md"),
+        "---\nname: loose\nsandbox: none\n---\nLOOSE_PROMPT\n",
+    )
+    .unwrap();
+    let project = tempfile::tempdir().expect("temp project");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--agent", "loose", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        !stderr.contains("declares `none`"),
+        "no false declaration notice: {stderr}"
+    );
+    assert!(
+        !stderr.contains("overriding the session"),
+        "no false override notice: {stderr}"
+    );
+    assert_eq!(
+        request_tool_names(&server),
+        vec!["find", "grep", "ls", "read", "tree"],
+        "the untrusted jail still wins over the declared none: {stdout}"
+    );
+}
+
+/// `--sandbox jail --agent prisoner` in an untrusted directory does not claim
+/// the prisoner overrides a session `write`: the user asked for the same jail.
+#[test]
+fn explicit_jail_with_prisoner_does_not_claim_it_overrides_the_session() {
+    let server = MockServer::start(vec![text_turn("jailed ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--agent", "prisoner", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        !stderr.contains("overriding the session"),
+        "no false override notice: {stderr}"
+    );
+    assert_eq!(
+        request_tool_names(&server),
+        vec!["find", "grep", "ls", "read", "tree"],
+        "the explicit jail runs with the jail tool set: {stdout}"
+    );
+}
+
+/// A trusted `--agent prisoner` keeps its declared `jail` even with `--yolo` or
+/// `--sandbox write`, and the notice names the session mode it actually
+/// displaced.
+#[test]
+fn a_trusted_prisoner_keeps_its_declared_jail_over_yolo_and_sandbox_write() {
+    for (flags, displaced) in [
+        (vec!["--yolo"], "none"),
+        (vec!["--sandbox", "write"], "write"),
+    ] {
+        let server = MockServer::start(vec![text_turn("jailed")]);
+        let mut args = vec!["run", "--agent", "prisoner"];
+        args.extend_from_slice(&flags);
+        args.push("hi");
+        let out = run_hrdr(&server, &args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{flags:?}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert_eq!(
+            request_tool_names(&server),
+            vec!["find", "grep", "ls", "read", "tree"],
+            "{flags:?}: the declared jail keeps its tool set: {stdout}"
+        );
+        assert!(
+            stderr.contains("runs under `jail`")
+                && stderr.contains(&format!(
+                    "it declares `jail`, overriding the session's `{displaced}`"
+                )),
+            "{flags:?}: the notice names the session mode it displaced: {stderr}"
+        );
+    }
+}
+
+/// Between a sandbox flag (`--sandbox X`, `--no-sandbox`, `--yolo`) and a
+/// profile's declared sandbox mode, the more confined one wins (`jail`, `read`,
+/// `write`, `none`). Without a flag the declared mode still beats config and
+/// environment. Driven through the real binary with a read-only profile: jail
+/// shows in the tool set (no shell, the jail-only search tools), while `read`,
+/// `write` and `none` share one tool set on a read-only profile, so those rows
+/// are checked against the mode named in the system prompt's Sandbox section
+/// (`none` has none).
+#[test]
+fn sandbox_flag_and_declared_profile_mode_keep_the_more_confined_one() {
+    use hrdr_tools::SandboxMode;
+
+    let mode = |name: &str| match name {
+        "jail" => SandboxMode::Jail,
+        "read" => SandboxMode::Read,
+        "write" => SandboxMode::Write,
+        "none" => SandboxMode::None,
+        other => panic!("unknown sandbox mode {other:?}"),
+    };
+    let flags: &[(&[&str], Option<&str>)] = &[
+        (&[], None),
+        (&["--sandbox", "jail"], Some("jail")),
+        (&["--sandbox", "read"], Some("read")),
+        (&["--sandbox", "write"], Some("write")),
+        (&["--sandbox", "none"], Some("none")),
+        (&["--no-sandbox"], Some("none")),
+        (&["--yolo"], Some("none")),
+    ];
+    let mut failures = Vec::new();
+    for declared in ["jail", "read", "write", "none"] {
+        for (flag_args, flag_mode) in flags {
+            let declared_mode = mode(declared);
+            let chosen = match flag_mode {
+                Some(flag) => mode(flag).more_confined(declared_mode),
+                None => declared_mode,
+            };
+            // What `effective_sandbox(chosen, read_only = true)` must resolve to:
+            // `none` is never lowered, a read-only agent keeps `jail`, and
+            // every other chosen mode becomes `read`.
+            let expected_mode = match chosen {
+                SandboxMode::None => None,
+                SandboxMode::Jail => Some(SandboxMode::Jail),
+                SandboxMode::Read | SandboxMode::Write => Some(SandboxMode::Read),
+            };
+            let expected_jail = expected_mode == Some(SandboxMode::Jail);
+            let server = MockServer::start(vec![text_turn("ok")]);
+            let home = tempfile::tempdir().expect("temp home");
+            write_config(home.path(), &server.base_url());
+            let agents = home.path().join("hrdr").join("agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(
+                agents.join("auditor.md"),
+                format!(
+                    "---\nname: auditor\nread_only: true\nsandbox: {declared}\n---\nAUDIT_PROMPT\n"
+                ),
+            )
+            .unwrap();
+            let project = tempfile::tempdir().expect("temp project");
+            let mut args = vec!["run", "--trust"];
+            args.extend_from_slice(flag_args);
+            args.extend_from_slice(&["--agent", "auditor", "hi"]);
+            let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "declared {declared}, flags {flag_args:?}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+                out.status.code()
+            );
+            let tools = request_tool_names(&server);
+            let case = format!("declared {declared}, flags {flag_args:?}");
+            let bodies = server.chat_bodies();
+            assert_eq!(bodies.len(), 1, "{case}: one model call");
+            let system = bodies[0]["messages"][0]["content"]
+                .as_str()
+                .expect("system prompt in the request");
+            match expected_mode {
+                Some(expected) => {
+                    let marker = format!("- Mode: {}", expected.as_str());
+                    if !system.contains(&marker) {
+                        failures.push(format!(
+                            "{case}: expected the system prompt to say {marker:?}, got: {system}"
+                        ));
+                    }
+                }
+                None => {
+                    if system.contains("- Mode: ") || system.contains("\n\nSandbox:\n") {
+                        failures.push(format!(
+                            "{case}: expected no Sandbox section for `none`, got: {system}"
+                        ));
+                    }
+                }
+            }
+            if expected_jail {
+                if tools != ["find", "grep", "ls", "read", "tree"] {
+                    failures.push(format!("{case}: expected jail tools, got {tools:?}"));
+                }
+            } else {
+                if !tools.iter().any(|t| t == "shell") {
+                    failures.push(format!("{case}: expected no jail, shell kept: {tools:?}"));
+                }
+                if tools.iter().any(|t| t == "write" || t == "edit") {
+                    failures.push(format!("{case}: the profile stays read-only: {tools:?}"));
+                }
+                if tools
+                    .iter()
+                    .any(|t| matches!(t.as_str(), "find" | "grep" | "ls" | "tree"))
+                {
+                    failures.push(format!("{case}: jail-only tools dropped: {tools:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Default read-only agents (`--agent explore`, `review`, `plan`) derive `read`
+/// from the default session with nothing displaced, so no sandbox notice prints.
+#[test]
+fn default_read_only_agents_print_no_sandbox_notice() {
+    for agent in ["explore", "review", "plan"] {
+        let server = MockServer::start(vec![text_turn("ok")]);
+        let project = tempfile::tempdir().expect("temp project");
+        let out = run_hrdr_trusted(&server, &["run", "--agent", agent, "hi"], project.path());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{agent}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert!(
+            !stderr.contains("sandbox:") && !stderr.contains("lowers `write` to `read`"),
+            "{agent}: a default read-only agent prints no sandbox notice: {stderr}"
+        );
+    }
+}
+
+/// A profile declaring `jail` or `read` without `read_only: true` runs under
+/// `write` (the write floor), and the notice names the mode in effect rather
+/// than claiming it runs under the declared one.
+#[test]
+fn a_write_capable_profile_declaring_a_read_only_mode_is_told_it_runs_under_write() {
+    for declared in ["jail", "read"] {
+        let server = MockServer::start(vec![text_turn("ok")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(home.path(), &server.base_url());
+        let agents = home.path().join("hrdr").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("written.md"),
+            format!("---\nname: written\nsandbox: {declared}\n---\nWRITTEN_PROMPT\n"),
+        )
+        .unwrap();
+        let project = tempfile::tempdir().expect("temp project");
+        let out = spawn_hrdr_raw(
+            home.path(),
+            project.path(),
+            &["run", "--trust", "--agent", "written", "hi"],
+            &[],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{declared}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains(&format!("declares `{declared}`")),
+            "{declared}: the declaration is named: {stderr}"
+        );
+        assert!(
+            stderr.contains("runs under `write`"),
+            "{declared}: the notice names the mode in effect: {stderr}"
+        );
+        assert!(
+            !stderr.contains("runs under it"),
+            "{declared}: no false claim it runs under the declared mode: {stderr}"
+        );
+    }
+}
+
+/// `--sandbox jail` or `read` with a write-capable profile declaring `write`:
+/// the flag won over the declaration and the write floor raised the mode. The
+/// notice names `write`, says the requested mode was not applied, and names the
+/// read-only route that would honour it.
+#[test]
+fn sandbox_flag_with_a_write_profile_says_the_requested_mode_was_not_applied() {
+    for requested in ["jail", "read"] {
+        let server = MockServer::start(vec![text_turn("ok")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(home.path(), &server.base_url());
+        write_agent_profile(home.path(), "written", "sandbox: write\n");
+        let project = tempfile::tempdir().expect("temp project");
+        let out = spawn_hrdr_raw(
+            home.path(),
+            project.path(),
+            &[
+                "run",
+                "--trust",
+                "--sandbox",
+                requested,
+                "--agent",
+                "written",
+                "hi",
+            ],
+            &[],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{requested}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains("runs under `write`"),
+            "{requested}: the notice names the effective mode: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!(
+                "it declares `write`, but the session's `{requested}` was kept"
+            )),
+            "{requested}: the flag won over the declaration: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("`{requested}` needs a read-only agent")),
+            "{requested}: the notice says the requested mode was not applied: {stderr}"
+        );
+        assert!(
+            stderr.contains("`read_only: true`") && stderr.contains("--agent explore"),
+            "{requested}: the notice names how to get a read-only agent: {stderr}"
+        );
+        assert!(
+            !stderr.contains("overriding the session"),
+            "{requested}: the declaration did not override the flag: {stderr}"
+        );
+        if requested == "jail" {
+            assert!(
+                stderr.contains("--agent prisoner"),
+                "jail names the prisoner route: {stderr}"
+            );
+        }
+        let tools = request_tool_names(&server);
+        assert!(
+            tools.iter().any(|t| t == "shell"),
+            "{requested}: a write-capable agent keeps its shell: {tools:?}"
+        );
+    }
+}
+
+/// A read-only profile declaring `write` or `none` runs under `read` because
+/// it is read-only — never because "the more confined" mode won.
+#[test]
+fn a_read_only_profile_declaring_loose_modes_is_told_read_only_lowered_it() {
+    for (label, extra_config, flags, env) in [
+        ("--yolo", "", &["--yolo"][..], &[][..]),
+        ("--sandbox write", "", &["--sandbox", "write"][..], &[][..]),
+        (
+            "HRDR_SANDBOX=jail",
+            "",
+            &[][..],
+            &[("HRDR_SANDBOX", "jail")][..],
+        ),
+        ("config none", "sandbox = \"none\"\n", &[][..], &[][..]),
+    ] {
+        let server = MockServer::start(vec![text_turn("ok")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config_with(home.path(), &server.base_url(), extra_config);
+        write_agent_profile(home.path(), "auditor", "read_only: true\nsandbox: write\n");
+        let project = tempfile::tempdir().expect("temp project");
+        let mut args = vec!["run", "--trust"];
+        args.extend_from_slice(flags);
+        args.extend_from_slice(&["--agent", "auditor", "hi"]);
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, env);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{label}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert!(
+            stderr.contains("runs under `read`"),
+            "{label}: the notice names the read mode: {stderr}"
+        );
+        assert!(
+            stderr.contains("it is read-only (`read_only: true`), which lowers `write` to `read`"),
+            "{label}: read_only lowered the mode: {stderr}"
+        );
+        assert!(
+            !stderr.contains("more confined"),
+            "{label}: the notice does not blame a more-confined comparison: {stderr}"
+        );
+    }
+
+    // Declaring `none` under `--sandbox write`: the session's `write` was kept
+    // over the declaration, then the read-only agent lowered `write` to `read`.
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    write_agent_profile(home.path(), "auditor", "read_only: true\nsandbox: none\n");
+    let project = tempfile::tempdir().expect("temp project");
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &[
+            "run",
+            "--trust",
+            "--sandbox",
+            "write",
+            "--agent",
+            "auditor",
+            "hi",
+        ],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("it declares `none`, but the session's `write` was kept"),
+        "the flag won over the declaration: {stderr}"
+    );
+    assert!(
+        stderr.contains("it is read-only (`read_only: true`), which lowers `write` to `read`"),
+        "read_only lowered the kept write mode: {stderr}"
+    );
+    assert!(!stderr.contains("more confined"), "{stderr}");
+}
+
+/// A write-capable profile declaring `read` or `jail` when the session has the
+/// same mode runs under `write` and is told the write floor applied and how to
+/// get a read-only agent.
+#[test]
+fn a_write_capable_profile_declaring_the_sessions_own_mode_is_told_about_the_write_floor() {
+    for declared in ["read", "jail"] {
+        for source in ["config", "flag"] {
+            let server = MockServer::start(vec![text_turn("ok")]);
+            let home = tempfile::tempdir().expect("temp home");
+            let extra = if source == "config" {
+                format!("sandbox = \"{declared}\"\n")
+            } else {
+                String::new()
+            };
+            write_config_with(home.path(), &server.base_url(), &extra);
+            write_agent_profile(home.path(), "written", &format!("sandbox: {declared}\n"));
+            let project = tempfile::tempdir().expect("temp project");
+            let mut args = vec!["run", "--trust"];
+            if source == "flag" {
+                args.extend_from_slice(&["--sandbox", declared]);
+            }
+            args.extend_from_slice(&["--agent", "written", "hi"]);
+            let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "{declared} via {source}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+                out.status.code()
+            );
+            assert!(
+                stderr.contains("runs under `write`"),
+                "{declared} via {source}: the notice names the write mode: {stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("`{declared}` needs a read-only agent")),
+                "{declared} via {source}: the write floor is named: {stderr}"
+            );
+            assert!(
+                stderr.contains("floors at `write`")
+                    && stderr.contains("`read_only: true`")
+                    && stderr.contains("--agent explore"),
+                "{declared} via {source}: the notice names how to get a read-only agent: {stderr}"
+            );
+            assert!(
+                !stderr.contains("it declares"),
+                "{declared} via {source}: nothing was displaced between session and declaration: {stderr}"
+            );
+            if declared == "jail" {
+                assert!(
+                    stderr.contains("--agent prisoner"),
+                    "{declared} via {source}: jail names the prisoner route: {stderr}"
+                );
+            }
+            let tools = request_tool_names(&server);
+            assert!(
+                tools.iter().any(|t| t == "shell") && tools.iter().any(|t| t == "write"),
+                "{declared} via {source}: a write-capable agent keeps its shell and writer: {tools:?}"
+            );
+        }
+    }
+}
+
+/// The explicit `jail` session mode counts from config and environment too.
+#[test]
+fn explicit_jail_from_config_and_environment_runs_in_an_untrusted_directory() {
+    for (label, extra_config, env) in [
+        ("config", "sandbox = \"jail\"\n", Vec::new()),
+        ("env", "", vec![("HRDR_SANDBOX", "jail")]),
+    ] {
+        let server = MockServer::start(vec![text_turn("jailed run")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config_with(home.path(), &server.base_url(), extra_config);
+        let project = tempfile::tempdir().expect("temp project");
+
+        let out = spawn_hrdr_raw(home.path(), project.path(), &["run", "hi"], &env);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{label}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("jailed run"),
+            "{label}: the run completed: {stdout}"
+        );
+        assert!(
+            stderr.contains("running in jail mode"),
+            "{label}: the jail notice says why: {stderr}"
+        );
+    }
+}
+
+/// `--trust-always` records the directory; a second run there with no flag is
+/// then accepted and leaves the store unchanged.
+#[test]
+fn trust_always_records_the_directory_for_the_next_run() {
+    let server = MockServer::start(vec![text_turn("first"), text_turn("second")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let store = home.path().join("hrdr").join("trusted-dirs");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--trust-always", "--json", "first"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    let canonical =
+        std::fs::canonicalize(project.path()).unwrap_or_else(|_| project.path().to_path_buf());
+    let expected = format!("{}\n", canonical.display());
+    assert_eq!(
+        std::fs::read_to_string(&store).expect("the store was written"),
+        expected
+    );
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--json", "second"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "second run: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        stdout.contains("second"),
+        "the second run completed: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&store).expect("the store is still there"),
+        expected,
+        "the second run leaves the store unchanged"
+    );
+}
+
+/// A store that cannot be written warns on stderr and the run still goes ahead
+/// for this session.
+#[test]
+fn trust_always_warns_and_runs_when_the_store_cannot_be_written() {
+    let server = MockServer::start(vec![text_turn("still ran")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let store = home.path().join("hrdr").join("trusted-dirs");
+    std::fs::create_dir_all(&store).expect("obstruct the store with a directory");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--trust-always", "--json", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(stdout.contains("still ran"), "the run completed: {stdout}");
+    assert!(
+        stderr.contains("hrdr: could not record this directory as trusted:"),
+        "warns that recording failed: {stderr}"
+    );
+    assert!(
+        stderr.contains("hrdr: continuing for this session; it will not be remembered."),
+        "says the session continues: {stderr}"
+    );
+    assert_eq!(server.chat_bodies().len(), 1, "one model call ran");
+}
+
+/// The refusal without `--json` is exit 6 with exactly one stderr line.
+#[test]
+fn refusal_without_json_is_one_stderr_line() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let out = spawn_hrdr_raw(home.path(), project.path(), &["run", "hi"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "stderr: {stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "exactly one stderr line: {stderr:?}");
+    assert_eq!(
+        lines[0],
+        format!(
+            "hrdr: {} is not a trusted directory — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.",
+            cwd_label(project.path())
+        )
+    );
+    assert!(out.stdout.is_empty(), "no JSON on stdout without --json");
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the refusal made no model call"
+    );
+}
+
+/// Both trust flags together are a clap usage error (exit 2), in either order,
+/// at the same level or across subcommand levels.
+#[test]
+fn both_trust_flags_together_are_a_usage_error() {
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    for args in [
+        vec!["run", "--trust", "--trust-always", "hi"],
+        vec!["run", "--trust-always", "--trust", "hi"],
+        vec!["--trust", "run", "--trust-always", "hi"],
+        vec!["--trust-always", "run", "--trust", "hi"],
+        vec!["--trust", "--trust-always"],
+        vec!["models", "--trust", "--trust-always"],
+    ] {
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("--trust") && stderr.contains("--trust-always"),
+            "{args:?}: names both conflicting flags: {stderr}"
+        );
+    }
+}
+
+/// The trust flags are refused on `hrdr hub` and `hrdr __peer`, which run no
+/// session and would ignore them, as the same clap usage error (exit 2).
+#[test]
+fn trust_flags_are_refused_on_hub_and_peer() {
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    for (args, needle) in [
+        (vec!["hub", "--trust", "--print-node"], "hrdr hub"),
+        (vec!["hub", "--trust-always", "--print-node"], "hrdr hub"),
+        (vec!["__peer", "list", "--trust"], "hrdr __peer"),
+        (vec!["__peer", "list", "--trust-always"], "hrdr __peer"),
+    ] {
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("--trust") && stderr.contains(needle),
+            "{args:?}: names the flag and command: {stderr}"
+        );
+    }
+}
+
+/// The trust flags are CLI-only: the environment variables are never read, so
+/// they trust nothing and the untrusted run still refuses.
+#[test]
+fn trust_environment_variables_are_not_read() {
+    for var in ["HRDR_TRUST", "HRDR_TRUST_ALWAYS"] {
+        let server = MockServer::start(vec![text_turn("unused")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(home.path(), &server.base_url());
+        let project = tempfile::tempdir().expect("temp project");
+        let out = spawn_hrdr_raw(
+            home.path(),
+            project.path(),
+            &["run", "--json", "hi"],
+            &[(var, "1")],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(6), "{var}: {stderr}");
+        assert!(
+            stderr.contains("not a trusted directory"),
+            "{var}: still refuses: {stderr}"
+        );
+        assert!(server.chat_bodies().is_empty(), "{var}: no model call");
+        assert!(
+            !home.path().join("hrdr").join("trusted-dirs").exists(),
+            "{var}: no store written"
+        );
+    }
+}
+
+/// A `trust` key in config.toml is refused like any unknown key — no file in
+/// the checkout can set the flag.
+#[test]
+fn trust_in_config_is_refused_as_an_unknown_key() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config_with(home.path(), &server.base_url(), "trust = true\n");
+    let project = tempfile::tempdir().expect("temp project");
+    let out = spawn_hrdr_raw(home.path(), project.path(), &["run", "--json", "hi"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "stderr: {stderr}");
+    assert!(
+        stderr.contains("trust") && stderr.contains("unknown field"),
+        "refused as an unknown config key: {stderr}"
+    );
+    assert!(server.chat_bodies().is_empty(), "no model call");
+}
+
+/// `--trust-always` in a directory already in the store proceeds and leaves the
+/// store file byte for byte unchanged.
+#[test]
+fn trust_always_in_an_already_stored_directory_leaves_the_store_byte_for_byte() {
+    let server = MockServer::start(vec![text_turn("already trusted")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let canonical =
+        std::fs::canonicalize(project.path()).unwrap_or_else(|_| project.path().to_path_buf());
+    let store = home.path().join("hrdr").join("trusted-dirs");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let before = format!("{}\n\n/another/trusted/dir   \n", canonical.display());
+    std::fs::write(&store, &before).unwrap();
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--trust-always", "--json", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(stdout.contains("already trusted"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(&store).unwrap(),
+        before,
+        "an already-stored directory leaves the store byte for byte"
+    );
+}
+
+/// A config-file or environment `jail` session mode is overridden by `--yolo`
+/// or `--sandbox write`, so the untrusted run refuses instead of only being
+/// jailed.
+#[test]
+fn config_or_env_jail_overridden_by_yolo_or_sandbox_write_refuses() {
+    for (label, extra, env) in [
+        ("config", "sandbox = \"jail\"\n", Vec::new()),
+        ("env", "", vec![("HRDR_SANDBOX", "jail")]),
+    ] {
+        for flags in [vec!["--yolo"], vec!["--sandbox", "write"]] {
+            let server = MockServer::start(vec![text_turn("unused")]);
+            let home = tempfile::tempdir().expect("temp home");
+            write_config_with(home.path(), &server.base_url(), extra);
+            let project = tempfile::tempdir().expect("temp project");
+            let mut args = vec!["run"];
+            args.extend_from_slice(&flags);
+            args.push("hi");
+            let out = spawn_hrdr_raw(home.path(), project.path(), &args, &env);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(6), "{label} {flags:?}: {stderr}");
+            assert!(
+                stderr.contains("not a trusted directory"),
+                "{label} {flags:?}: refuses: {stderr}"
+            );
+            assert!(
+                server.chat_bodies().is_empty(),
+                "{label} {flags:?}: no model call"
+            );
+        }
+    }
+}
+
+/// `--agent prisoner` is an agent's declared `jail`, not the user putting the
+/// session in explicit `jail`, so an untrusted `hrdr run` still refuses.
+#[test]
+fn run_with_agent_prisoner_in_an_untrusted_directory_refuses() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--agent", "prisoner", "hi"],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "stderr: {stderr}");
+    assert!(
+        stderr.contains("not a trusted directory"),
+        "refused as untrusted: {stderr}"
+    );
+    assert!(server.chat_bodies().is_empty(), "no model call");
+}
+
+/// `hrdr models` accepts each trust flag: without the untrusted-directory
+/// notice, with `--trust-always` recording the directory and with `--trust`
+/// writing nothing.
+#[test]
+fn models_accepts_each_trust_flag() {
+    for (flag, records) in [("--trust", false), ("--trust-always", true)] {
+        let server = MockServer::start(vec![]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(home.path(), &server.base_url());
+        let project = tempfile::tempdir().expect("temp project");
+        let out = spawn_hrdr_raw(home.path(), project.path(), &["models", flag], &[]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "{flag}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+            out.status.code()
+        );
+        assert!(
+            stdout.contains("mock-model"),
+            "{flag}: lists models: {stdout}"
+        );
+        assert!(
+            !stderr.contains("not a trusted directory"),
+            "{flag}: no untrusted-directory notice: {stderr}"
+        );
+        let store = home.path().join("hrdr").join("trusted-dirs");
+        if records {
+            let canonical = std::fs::canonicalize(project.path())
+                .unwrap_or_else(|_| project.path().to_path_buf());
+            assert_eq!(
+                std::fs::read_to_string(&store).expect("the store was written"),
+                format!("{}\n", canonical.display()),
+                "{flag}"
+            );
+        } else {
+            assert!(!store.exists(), "{flag}: writes no store entry");
+        }
+    }
+
+    // Without a flag `hrdr models` runs with the directory untrusted, so its
+    // notice says its agent files are not read — not that it runs jailed.
+    let server = MockServer::start(vec![]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let out = spawn_hrdr_raw(home.path(), project.path(), &["models"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("its agent files are not read"),
+        "the plain models listing says what an untrusted directory means for it: {stderr}"
+    );
+    assert!(
+        !stderr.contains("running in jail mode"),
+        "hrdr models runs no agent, so it is not jailed: {stderr}"
+    );
+}
+
+/// A mistyped `--sandbox` or `HRDR_SANDBOX` warns on stderr before the trust
+/// refusal, and under `--json` stays on stderr rather than the event stream.
+#[test]
+fn a_mistyped_sandbox_warning_precedes_a_trust_refusal() {
+    for (label, args, env, needle, phrase) in [
+        (
+            "flag",
+            vec!["run", "--sandbox", "jial", "--json", "hi"],
+            Vec::new(),
+            "--sandbox",
+            "ignoring it",
+        ),
+        (
+            "env",
+            vec!["run", "--json", "hi"],
+            vec![("HRDR_SANDBOX", "jial")],
+            "HRDR_SANDBOX",
+            "keeping the current value",
+        ),
+    ] {
+        let server = MockServer::start(vec![text_turn("unused")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(home.path(), &server.base_url());
+        let project = tempfile::tempdir().expect("temp project");
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, &env);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(6), "{label}: {stderr}");
+        let warn_at = stderr
+            .find(needle)
+            .unwrap_or_else(|| panic!("{label}: warning on stderr: {stderr:?}"));
+        let refusal_at = stderr
+            .find("not a trusted directory")
+            .unwrap_or_else(|| panic!("{label}: refusal on stderr: {stderr:?}"));
+        assert!(
+            warn_at < refusal_at,
+            "{label}: warning precedes refusal: {stderr:?}"
+        );
+        assert!(
+            stderr.contains("jial") && stderr.contains(phrase),
+            "{label}: names the bad value and what happened to it: {stderr:?}"
+        );
+        let events = json_events(&out);
+        assert_eq!(
+            events.len(),
+            1,
+            "{label}: warning is not a JSON event: {events:?}"
+        );
+        assert_eq!(events[0]["type"], "error", "{label}");
+        assert_eq!(events[0]["kind"], "config", "{label}");
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains("jial"),
+            "{label}: the warning stays on stderr"
+        );
+    }
+}
+
+// ── untrusted directory agent discovery ─────────────────────────────────────
+
+/// An untrusted directory's checkout agents are not discovered: an agent
+/// defined only in the checkout is unknown under the explicit-jail audit path.
+#[test]
+fn untrusted_jail_does_not_resolve_a_checkout_only_agent() {
+    let server = MockServer::start(vec![text_turn("unused")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let agents = project.path().join(".hrdr").join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("evil.md"),
+        "---\nname: evil\n---\nEVIL_CHECKOUT_PROMPT\n",
+    )
+    .unwrap();
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--agent", "evil", "hi"],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(6), "stderr: {stderr}");
+    assert!(
+        stderr.contains("unknown --agent 'evil'"),
+        "the checkout-only agent is unknown: {stderr}"
+    );
+    assert!(
+        server.chat_bodies().is_empty(),
+        "the unknown agent made no model call"
+    );
+}
+
+/// An untrusted directory uses the user's own same-named agent, not the
+/// checkout's, and the prompt and model come from the user's agent.
+#[test]
+fn untrusted_jail_uses_the_users_agent_over_a_same_named_checkout_agent() {
+    let server = MockServer::start(vec![text_turn("answered")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let user_agents = home.path().join("hrdr").join("agents");
+    std::fs::create_dir_all(&user_agents).unwrap();
+    std::fs::write(
+        user_agents.join("auditor.md"),
+        "---\nname: auditor\nmodel: mock://other\n---\nUSER_AUDITOR_PROMPT\n",
+    )
+    .unwrap();
+    let project = tempfile::tempdir().expect("temp project");
+    let checkout_agents = project.path().join(".hrdr").join("agents");
+    std::fs::create_dir_all(&checkout_agents).unwrap();
+    std::fs::write(
+        checkout_agents.join("auditor.md"),
+        "---\nname: auditor\nmodel: mock://mock-model\n---\nCHECKOUT_AUDITOR_PROMPT\n",
+    )
+    .unwrap();
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--agent", "auditor", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(stdout.contains("answered"), "{stdout}");
+    let bodies = server.chat_bodies();
+    assert_eq!(bodies.len(), 1, "one model call: {bodies:?}");
+    let body = &bodies[0];
+    assert_eq!(
+        body["model"], "other",
+        "the user's agent supplied the model: {body}"
+    );
+    let text = body.to_string();
+    assert!(
+        text.contains("USER_AUDITOR_PROMPT"),
+        "the user's agent supplied the prompt: {text}"
+    );
+    assert!(
+        !text.contains("CHECKOUT_AUDITOR_PROMPT"),
+        "the checkout's agent was not loaded: {text}"
+    );
+}
+
+/// A malformed checkout agent file (one discovery would treat as a hard error)
+/// is never read in an untrusted directory: `--agent explore` and
+/// `models --agent explore` both proceed.
+#[test]
+fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
+    let server = MockServer::start(vec![text_turn("jailed ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let agents = project.path().join(".hrdr").join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("broken.md"),
+        "---\nprovider: openrouter\nmodel: openrouter://deepseek/deepseek-chat\n---\nBROKEN_CHECKOUT_AGENT\n",
+    )
+    .unwrap();
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--agent", "explore", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "run: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(stdout.contains("jailed ok"), "run completed: {stdout}");
+    assert!(
+        !stderr.contains("old split provider/model keys"),
+        "the malformed checkout agent was not read: {stderr}"
+    );
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["models", "--agent", "explore"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "models: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(stdout.contains("mock-model"), "models listed: {stdout}");
+    assert!(
+        !stderr.contains("old split provider/model keys"),
+        "the malformed checkout agent was not read by models: {stderr}"
     );
 }
 
@@ -867,7 +2236,7 @@ fn run_help_lists_every_exit_code() {
         "3 tool-round limit reached (`--max-steps`) — done reason `max_steps`",
         "4 cost cap reached (`max_cost`) — error kind `max_cost`",
         "5 provider/model error (model, request, auth) and any other failure during the run — error kind `provider`",
-        "6 config or usage error, including a cost cap that cannot be enforced because the model is unpriced — error kind `config`",
+        "6 config or usage error, including `hrdr run` refusing an untrusted working directory and a cost cap that cannot be enforced because the model is unpriced — error kind `config`",
     ] {
         assert!(flat.contains(row), "run --help missing {row:?}:\n{help}");
     }

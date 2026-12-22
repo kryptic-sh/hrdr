@@ -85,6 +85,29 @@ impl SandboxMode {
             SandboxMode::Jail => "jail",
         }
     }
+
+    /// How confined a mode is: `jail`, `read`, `write`, `none` from most to
+    /// least. The one ranking [`more_confined`](Self::more_confined) and the
+    /// delegation scope checks share.
+    pub fn confinement_rank(self) -> u8 {
+        match self {
+            SandboxMode::None => 0,
+            SandboxMode::Write => 1,
+            SandboxMode::Read => 2,
+            SandboxMode::Jail => 3,
+        }
+    }
+
+    /// The more confined of two modes, ordering `jail`, `read`, `write`, `none`
+    /// from most to least. Where a command-line sandbox flag meets a profile's
+    /// declared mode, neither may loosen the other.
+    pub fn more_confined(self, other: Self) -> Self {
+        if self.confinement_rank() >= other.confinement_rank() {
+            self
+        } else {
+            other
+        }
+    }
 }
 
 impl std::str::FromStr for SandboxMode {

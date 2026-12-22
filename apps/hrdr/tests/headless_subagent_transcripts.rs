@@ -232,8 +232,8 @@ fn headless_run_persists_subagent_transcript_and_snapshot_without_messaging() {
         .unwrap_or_else(|_| project.path().to_path_buf());
     #[cfg(not(unix))]
     let cwd = project.path().to_path_buf();
-    // Pre-trust the project dir so `hrdr run` starts normally rather than in
-    // jail mode (which blocks the `task` tool).
+    // Pre-trust the project dir so `hrdr run` starts normally rather than
+    // refusing in an untrusted directory.
     let canonical_cwd = std::fs::canonicalize(&cwd).unwrap_or_else(|_| cwd.clone());
     std::fs::write(
         home.path().join("hrdr").join("trusted-dirs"),

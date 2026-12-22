@@ -158,15 +158,15 @@ other harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
 Each run ends with one class, as an exit status and on the `--json` stream
 (`run_exit` in `apps/hrdr/src/run_exit.rs`):
 
-| Code | Meaning                                                                                           | `--json`                   |
-| ---- | ------------------------------------------------------------------------------------------------- | -------------------------- |
-| 0    | success                                                                                           | `done.reason: "completed"` |
-| 1    | a `user_prompt` hook blocked the prompt                                                           | `error.kind: "other"`      |
-| 2    | argument parsing error, printed by clap; no JSON event                                            | —                          |
-| 3    | tool-round limit reached (`--max-steps`)                                                          | `done.reason: "max_steps"` |
-| 4    | cost cap reached (`max_cost`)                                                                     | `error.kind: "max_cost"`   |
-| 5    | provider/model error (model, request, auth) and any other failure during the run                  | `error.kind: "provider"`   |
-| 6    | config or usage error, including a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
+| Code | Meaning                                                                                                                                                  | `--json`                   |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| 0    | success                                                                                                                                                  | `done.reason: "completed"` |
+| 1    | a `user_prompt` hook blocked the prompt                                                                                                                  | `error.kind: "other"`      |
+| 2    | argument parsing error, printed by clap; no JSON event                                                                                                   | —                          |
+| 3    | tool-round limit reached (`--max-steps`)                                                                                                                 | `done.reason: "max_steps"` |
+| 4    | cost cap reached (`max_cost`)                                                                                                                            | `error.kind: "max_cost"`   |
+| 5    | provider/model error (model, request, auth) and any other failure during the run                                                                         | `error.kind: "provider"`   |
+| 6    | config or usage error, including `hrdr run` refusing an untrusted working directory and a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
 
 On `--json`, the run's opening input is `{"type":"prompt","text":…}`; later
 queued input stays `{"type":"steer","text":…}`. Every failure from the run,

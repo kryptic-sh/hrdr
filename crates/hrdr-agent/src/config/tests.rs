@@ -491,6 +491,26 @@ mod sandbox_tests {
             SandboxMode::Write
         );
     }
+
+    /// The untrusted jail sets every field it owns and clears any profile
+    /// declaration, so nothing announces a mode that is not governing.
+    #[test]
+    fn applying_the_untrusted_jail_sets_every_field_and_clears_a_declaration() {
+        let mut cfg = AgentConfig {
+            sandbox: SandboxMode::None,
+            read_only: false,
+            declared_sandbox: Some(SandboxMode::Jail),
+            session_sandbox: SandboxMode::None,
+            project_trusted: true,
+            ..Default::default()
+        };
+        cfg.apply_untrusted_jail();
+        assert_eq!(cfg.sandbox, SandboxMode::Jail);
+        assert!(cfg.read_only);
+        assert_eq!(cfg.session_sandbox, SandboxMode::Jail);
+        assert_eq!(cfg.declared_sandbox, None);
+        assert!(!cfg.project_trusted);
+    }
 }
 
 #[cfg(test)]

@@ -50,17 +50,46 @@ const MAX_AGENT_PROFILES_TOTAL_BYTES: u64 = 4 * 1024 * 1024;
 /// pair. An agent file is **configuration**, and the two keys could always
 /// disagree — so, like config.toml, a stale one is refused rather than guessed at.
 pub fn discover_agent_profiles(cwd: &Path, unix_style_paths: bool) -> Result<Vec<SubagentProfile>> {
-    let mut out: Vec<SubagentProfile> = Vec::new();
-    for dir in agent_dirs(cwd) {
+    Ok(discover_agent_profiles_with_source(cwd, unix_style_paths)?
+        .into_iter()
+        .map(|(_, profile)| profile)
+        .collect())
+}
+
+/// As [`discover_agent_profiles`], pairing each profile with the agent
+/// directory it was read from so a diagnostic can name the source.
+pub(crate) fn discover_agent_profiles_with_source(
+    cwd: &Path,
+    unix_style_paths: bool,
+) -> Result<Vec<(PathBuf, SubagentProfile)>> {
+    discover_from_dirs(agent_dirs(cwd), unix_style_paths)
+}
+
+/// Discover only the user-level agent files (`$XDG_CONFIG_HOME/hrdr/agents`,
+/// `~/.claude/agents`, `~/.config/opencode/agent`) — what an untrusted working
+/// directory gets, with no project-scope directory touched at all. Each profile
+/// is paired with the directory it was read from.
+pub(crate) fn discover_user_agent_profiles_with_source(
+    unix_style_paths: bool,
+) -> Result<Vec<(PathBuf, SubagentProfile)>> {
+    discover_from_dirs(user_agent_dirs(), unix_style_paths)
+}
+
+fn discover_from_dirs(
+    dirs: Vec<PathBuf>,
+    unix_style_paths: bool,
+) -> Result<Vec<(PathBuf, SubagentProfile)>> {
+    let mut out: Vec<(PathBuf, SubagentProfile)> = Vec::new();
+    for dir in dirs {
         for profile in read_dir_profiles(&dir, unix_style_paths)? {
             // First source wins: skip a name already registered.
             if out
                 .iter()
-                .any(|p| p.name.eq_ignore_ascii_case(&profile.name))
+                .any(|(_, p)| p.name.eq_ignore_ascii_case(&profile.name))
             {
                 continue;
             }
-            out.push(profile);
+            out.push((dir.clone(), profile));
         }
     }
     Ok(out)
@@ -68,12 +97,23 @@ pub fn discover_agent_profiles(cwd: &Path, unix_style_paths: bool) -> Result<Vec
 
 /// The agent directories to scan, in precedence order (highest first).
 fn agent_dirs(cwd: &Path) -> Vec<PathBuf> {
+    let mut dirs = project_agent_dirs(cwd);
+    dirs.extend(user_agent_dirs());
+    dirs
+}
+
+/// Project-scope agent directories (nearest / most specific first).
+fn project_agent_dirs(cwd: &Path) -> Vec<PathBuf> {
+    vec![
+        cwd.join(".hrdr").join("agents"),
+        cwd.join(".claude").join("agents"),
+        cwd.join(".opencode").join("agent"),
+    ]
+}
+
+/// User-scope agent directories, below the local ones in precedence.
+fn user_agent_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    // Project scopes (nearest / most specific) first.
-    dirs.push(cwd.join(".hrdr").join("agents"));
-    dirs.push(cwd.join(".claude").join("agents"));
-    dirs.push(cwd.join(".opencode").join("agent"));
-    // User scopes.
     if let Some(d) = crate::config_dir() {
         dirs.push(d.join("agents")); // ~/.config/hrdr/agents
     }
@@ -925,8 +965,8 @@ mod tests {
                     hrdr_tools::display_path(&cap, style)
                 ),
                 format!(
-                    "hrdr: ignoring repo-local agent profile 'explore' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
-                    hrdr_tools::display_path(&cwd, style)
+                    "hrdr: ignoring discovered agent profile 'explore' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
+                    hrdr_tools::display_path(&agents, style)
                 ),
             ] {
                 assert!(
@@ -987,6 +1027,76 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// A profile discovered in a user-level agent directory that collides with
+    /// a built-in is reported as coming from that directory, not the working
+    /// directory and not as repo-local.
+    #[test]
+    fn user_collision_names_the_user_agent_dir_it_came_from() {
+        for style in [false, true] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "agents_dir::tests::user_collision_names_the_user_agent_dir_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("HRDR_COLLISION_STYLE", style.to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(output.status.success(), "{stdout}\n{stderr}");
+            let expected = stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("EXPECTED_NOTICE="))
+                .expect("the child reported its expectation");
+            assert!(
+                stderr.lines().any(|line| line == expected),
+                "missing {expected:?} in {stderr}"
+            );
+            assert!(!stderr.contains("repo-local"), "{stderr}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run by user_collision_names_the_user_agent_dir_it_came_from in a private process"]
+    fn user_collision_names_the_user_agent_dir_child() {
+        let style: bool = std::env::var("HRDR_COLLISION_STYLE")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let user_dir = crate::config_dir()
+            .expect("test sandbox XDG config")
+            .join("agents");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(
+            user_dir.join("explore.md"),
+            "---\nname: explore\n---\nhijack\n",
+        )
+        .unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let cfg = crate::AgentConfig {
+            cwd: cwd.path().to_path_buf(),
+            unix_style_paths: style,
+            ..Default::default()
+        };
+        let profiles = crate::delegation::resolve_agent_profiles(&cfg).unwrap();
+        let explore = profiles.iter().find(|p| p.name == "explore").unwrap();
+        assert!(
+            explore
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("Read-only codebase investigator"),
+            "the built-in survives"
+        );
+        let expected = format!(
+            "hrdr: ignoring discovered agent profile 'explore' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
+            hrdr_tools::display_path(&user_dir, style)
+        );
+        println!("EXPECTED_NOTICE={expected}");
     }
 
     /// A directory holding far more than `MAX_AGENT_PROFILES` files yields a

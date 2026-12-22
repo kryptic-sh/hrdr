@@ -592,6 +592,96 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     );
 }
 
+/// A restored `explore` run under a `write` parent runs under the recorded
+/// `read` mode and announces nothing: it declared no mode, so no declaration
+/// displaced the parent's session.
+#[tokio::test]
+async fn a_restored_read_agent_under_a_write_parent_keeps_read_without_a_notice() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        base_url,
+        11,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+    assert_eq!(record.sandbox, hrdr_tools::SandboxMode::Read);
+    let mut restored = rebuild_restored_agent(&parent_cfg, &record, &saved)
+        .expect("a read record under a write parent restores");
+    assert_eq!(restored.ctx.sandbox.mode, hrdr_tools::SandboxMode::Read);
+    assert!(
+        !restored
+            .take_pending_notices()
+            .iter()
+            .any(|n| n.starts_with("sandbox:")),
+        "no declaration was made, so no sandbox notice is printed"
+    );
+}
+
+/// A restored sub-agent under a parent running `--agent` with a declared mode
+/// keeps the recorded mode and passes the restore scope checks unchanged.
+#[tokio::test]
+async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent() {
+    use crate::{builtin_subagent_profiles, config_for_agent_profile};
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let session = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let prisoner = builtin_subagent_profiles()
+        .into_iter()
+        .find(|p| p.name == "prisoner")
+        .unwrap();
+    let parent_cfg = config_for_agent_profile(&session, &prisoner).unwrap();
+    assert_eq!(
+        parent_cfg.declared_sandbox,
+        Some(hrdr_tools::SandboxMode::Jail)
+    );
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        base_url,
+        9,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+    record.sandbox = hrdr_tools::SandboxMode::Jail;
+    let mut restored = rebuild_restored_agent(&parent_cfg, &record, &saved)
+        .expect("recorded jail matches the declared parent jail");
+    assert_eq!(restored.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
+    assert!(
+        !restored
+            .take_pending_notices()
+            .iter()
+            .any(|n| n.contains("declares")),
+        "the restored agent claims no declaration"
+    );
+
+    let mut weak = record.clone();
+    weak.sandbox = hrdr_tools::SandboxMode::Write;
+    let err = rebuild_restored_agent(&parent_cfg, &weak, &saved)
+        .err()
+        .expect("weaker recorded mode still fails closed");
+    assert!(err.contains("sandbox"), "{err}");
+}
+
 #[tokio::test]
 async fn restored_subagent_fails_closed_when_transcript_is_compressed() {
     let work = tempfile::tempdir().unwrap();

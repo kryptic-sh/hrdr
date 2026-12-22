@@ -52,30 +52,23 @@ struct Run {
 }
 
 fn spawn_run(server: &MockServer, env: &[(&str, &str)]) -> Run {
-    spawn_run_args(server, env, &["run", "summarize the repository"], false)
+    spawn_run_args(server, env, &["run", "summarize the repository"])
 }
 
-fn spawn_run_args(
-    server: &MockServer,
-    env: &[(&str, &str)],
-    args: &[&str],
-    trusted_project: bool,
-) -> Run {
+fn spawn_run_args(server: &MockServer, env: &[(&str, &str)], args: &[&str]) -> Run {
     let home = tempfile::tempdir().unwrap();
     write_config(home.path(), &server.base_url());
     let project = tempfile::tempdir().unwrap();
-    if trusted_project {
-        // `trust::key` stores verified entries canonicalized, which on Windows
-        // adds the `\\?\` verbatim prefix; seed the same spelling on every OS.
-        let canonical =
-            std::fs::canonicalize(project.path()).unwrap_or_else(|_| project.path().to_path_buf());
-        std::fs::create_dir_all(home.path().join("hrdr")).unwrap();
-        std::fs::write(
-            home.path().join("hrdr").join("trusted-dirs"),
-            format!("{}\n", canonical.display()),
-        )
-        .expect("seed trusted-dirs");
-    }
+    // `trust::key` stores verified entries canonicalized, which on Windows
+    // adds the `\\?\` verbatim prefix; seed the same spelling on every OS.
+    let canonical =
+        std::fs::canonicalize(project.path()).unwrap_or_else(|_| project.path().to_path_buf());
+    std::fs::create_dir_all(home.path().join("hrdr")).unwrap();
+    std::fs::write(
+        home.path().join("hrdr").join("trusted-dirs"),
+        format!("{}\n", canonical.display()),
+    )
+    .expect("seed trusted-dirs");
     let mut command = Command::new(env!("CARGO_BIN_EXE_hrdr"));
     command
         .args(args)
@@ -308,7 +301,6 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
         &server,
         &[("HRDR_SESSION_MESSAGING", "0")],
         &["run", "--json", "spawn a worker"],
-        true,
     );
     let output = finish(run).await;
     assert!(
@@ -406,7 +398,6 @@ async fn a_finished_subagent_normal_report_reaches_headless_main() {
         &server,
         &[("HRDR_SESSION_MESSAGING", "0")],
         &["run", "--json", "spawn a reporter"],
-        true,
     );
     let output = finish(run).await;
     assert!(
@@ -560,7 +551,6 @@ async fn a_retained_subagent_followup_runs_before_headless_exit_and_delivers_pro
         &server,
         &[("HRDR_SESSION_MESSAGING", "0")],
         &["run", "--json", "spawn retained worker"],
-        true,
     );
     // Wait until the worker has made its first request and main is sitting in
     // its gated post-tool request, then wait for the worker's settled transcript

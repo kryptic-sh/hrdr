@@ -25,7 +25,7 @@ async fn a_write_capable_session_cannot_be_jailed_and_is_told_why() {
         .find(|n| n.starts_with("sandbox:"))
         .expect("the declined request is announced");
     assert!(notice.contains("needs a read-only agent"), "{notice}");
-    assert!(notice.contains("confined to `write`"), "{notice}");
+    assert!(notice.contains("runs under `write`"), "{notice}");
     // …and names both ways to actually get jail.
     assert!(notice.contains("prisoner"), "{notice}");
     assert!(notice.contains("--agent explore"), "{notice}");
@@ -155,6 +155,29 @@ async fn a_declared_sandbox_mode_beats_the_session_including_yolo() {
             .any(|n| n.contains("overriding the session")),
         "nothing was overridden, so nothing is announced"
     );
+
+    // A command-line sandbox flag that is more confined than the declared mode
+    // wins, and the notice says what actually governs the agent.
+    let mut overridden = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: true,
+        session_sandbox: hrdr_tools::SandboxMode::Jail,
+        declared_sandbox: Some(hrdr_tools::SandboxMode::None),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(overridden.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
+    let notice = overridden
+        .take_pending_notices()
+        .into_iter()
+        .find(|n| n.starts_with("sandbox:"))
+        .expect("the flag win is announced");
+    assert!(notice.contains("declares `none`"), "{notice}");
+    assert!(notice.contains("runs under `jail`"), "{notice}");
+    assert!(notice.contains("was kept"), "{notice}");
+    assert!(!notice.contains("runs under it"), "{notice}");
+    assert!(!notice.contains("more confined"), "{notice}");
 }
 
 /// **A jailed agent reads no instruction out of the working tree, and a
@@ -418,4 +441,81 @@ fn a_read_only_agent_gets_read_confinement() {
         .to_string();
     assert!(err.contains("strictly confined"), "{err}");
     strict.ctx.resolve_write("out.txt").unwrap_err();
+}
+
+/// A delegated child inherits its parent's mode, not the declaration its
+/// parent's own profile made: its notice names only a declaration from its own
+/// profile, and the inherited mode itself is unchanged.
+#[tokio::test]
+async fn a_delegated_child_inherits_the_parents_mode_not_its_declaration() {
+    use crate::{
+        SubagentProfile, builtin_subagent_profiles, config_for_agent_profile, subagent_base_config,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = builtin_subagent_profiles();
+    let by = |n: &str| profiles.iter().find(|p| p.name == n).unwrap().clone();
+
+    // Parent `--agent loose` declares `none` over the default `write` session.
+    let loose = SubagentProfile {
+        name: "loose".to_string(),
+        sandbox: Some(hrdr_tools::SandboxMode::None),
+        ..Default::default()
+    };
+    let session = AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let parent_cfg = config_for_agent_profile(&session, &loose).unwrap();
+    assert_eq!(
+        parent_cfg.declared_sandbox,
+        Some(hrdr_tools::SandboxMode::None)
+    );
+    assert_eq!(parent_cfg.session_sandbox, hrdr_tools::SandboxMode::Write);
+    let mut parent = Agent::new(parent_cfg.clone()).unwrap();
+    assert_eq!(parent.ctx.sandbox.mode, hrdr_tools::SandboxMode::None);
+    assert!(
+        parent
+            .take_pending_notices()
+            .iter()
+            .any(|n| n.contains("it declares `none`, overriding the session's `write`")),
+        "the parent's own declaration is announced"
+    );
+
+    // Child `general` declares no mode: it inherits `none`, with no declaration.
+    let base = subagent_base_config(&parent_cfg);
+    assert_eq!(base.sandbox, hrdr_tools::SandboxMode::None);
+    assert_eq!(base.session_sandbox, hrdr_tools::SandboxMode::None);
+    assert_eq!(base.declared_sandbox, None);
+    let child_cfg = config_for_agent_profile(&base, &by("general")).unwrap();
+    assert_eq!(child_cfg.sandbox, hrdr_tools::SandboxMode::None);
+    assert_eq!(child_cfg.session_sandbox, hrdr_tools::SandboxMode::None);
+    assert_eq!(child_cfg.declared_sandbox, None);
+    let mut child = Agent::new(child_cfg).unwrap();
+    assert_eq!(child.ctx.sandbox.mode, hrdr_tools::SandboxMode::None);
+    assert!(
+        !child
+            .take_pending_notices()
+            .iter()
+            .any(|n| n.starts_with("sandbox:")),
+        "the child has no declaration of its own to announce"
+    );
+
+    // The child's own profile declaration still applies and is announced.
+    let declared_cfg = config_for_agent_profile(&base, &by("prisoner")).unwrap();
+    assert_eq!(declared_cfg.session_sandbox, hrdr_tools::SandboxMode::None);
+    assert_eq!(
+        declared_cfg.declared_sandbox,
+        Some(hrdr_tools::SandboxMode::Jail)
+    );
+    let mut declared = Agent::new(declared_cfg).unwrap();
+    assert_eq!(declared.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
+    let notice = declared
+        .take_pending_notices()
+        .into_iter()
+        .find(|n| n.starts_with("sandbox:"))
+        .expect("the child's own declaration is announced");
+    assert!(
+        notice.contains("it declares `jail`, overriding the session's `none`"),
+        "{notice}"
+    );
 }

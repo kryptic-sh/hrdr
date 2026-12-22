@@ -14030,6 +14030,40 @@ async fn a_successful_config_reload_applies_it_and_says_so() {
     }
 }
 
+/// The trust gate's answer and the jail it applied are the session's: a config
+/// reload must not reset `project_trusted` to its default or let a file's
+/// sandbox setting unjail the session.
+#[tokio::test]
+async fn a_config_reload_keeps_the_trust_gate_answer_and_its_jail() {
+    let _home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    h.app.cfg.apply_untrusted_jail();
+    std::fs::write(&path, "sandbox = \"none\"\nunix_style_paths = false\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert!(!h.app.cfg.unix_style_paths, "the reload applied");
+    assert!(
+        !h.app.cfg.project_trusted,
+        "the session's trust answer survives the reload"
+    );
+    assert_eq!(
+        h.app.cfg.sandbox,
+        hrdr_tools::SandboxMode::Jail,
+        "the jail the gate applied survives the reload"
+    );
+    assert!(
+        h.app.cfg.read_only,
+        "the read-only jail posture survives the reload"
+    );
+    assert_eq!(
+        h.app.cfg.session_sandbox,
+        hrdr_tools::SandboxMode::Jail,
+        "the session sandbox the jail displaced survives the reload"
+    );
+}
+
 /// The hot reload end to end: a save the OS watcher sees reaches the UI loop
 /// as `ConfigChanged` and applies the new config. The other reload tests call
 /// `maybe_reload_config` themselves, which skips this link.

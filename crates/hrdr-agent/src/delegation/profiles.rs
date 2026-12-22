@@ -268,6 +268,10 @@ beyond it.
 /// built-ins < discovered files (`.claude`/`.opencode`/`.hrdr`) < `[[subagent]]`
 /// config. Used both to populate the `task` tool and to resolve `--agent`.
 ///
+/// An untrusted working directory (`config.project_trusted == false`) contributes
+/// no project-scope agent files: only built-ins, user-level agent files and
+/// `[[subagent]]` config exist for the session.
+///
 /// Discovered profiles are **untrusted, repo-local** content — arbitrary
 /// `.claude`/`.opencode`/`.hrdr` Markdown files that ship inside a cloned repo,
 /// as opposed to `[[subagent]]` config, which is the user's own trusted config
@@ -343,16 +347,24 @@ pub fn resolve_agent_profiles(config: &AgentConfig) -> Result<Vec<SubagentProfil
     }
     let mut profiles = builtin_subagent_profiles();
     let builtin_names: Vec<String> = profiles.iter().map(|p| p.name.clone()).collect();
-    for mut p in discover_agent_profiles(&config.cwd, config.unix_style_paths)? {
+    let discovered = if config.project_trusted {
+        crate::agents_dir::discover_agent_profiles_with_source(
+            &config.cwd,
+            config.unix_style_paths,
+        )?
+    } else {
+        crate::agents_dir::discover_user_agent_profiles_with_source(config.unix_style_paths)?
+    };
+    for (source_dir, mut p) in discovered {
         if builtin_names
             .iter()
             .any(|n| n.eq_ignore_ascii_case(&p.name))
         {
             eprintln!(
-                "hrdr: ignoring repo-local agent profile '{}' from \"{}\" — it collides with a \
+                "hrdr: ignoring discovered agent profile '{}' from \"{}\" — it collides with a \
                  built-in agent name; built-ins cannot be overridden by discovered files",
                 p.name,
-                hrdr_tools::display_path(&config.cwd, config.unix_style_paths)
+                hrdr_tools::display_path(&source_dir, config.unix_style_paths)
             );
             continue;
         }

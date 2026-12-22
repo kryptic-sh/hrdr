@@ -25,12 +25,12 @@ redirection, but the transcript contains model output).
   `expected_state` should be preserved — a future "echo the expected value"
   change would leak the CSRF token.
 
-- `trust::trust` opens the trusted-dirs store with `create(true)`: a
-  pre-existing world-readable file keeps its mode. Mitigated (re-checked
-  2026-10-15): the store's directory is forced to `0700` on every trust write
-  (`auth::create_dir_owner_only`, existing directories included), so no other
-  user can reach the file. Low sensitivity (directory paths). A final-component
-  symlink is refused since 2026-10-20 on write and on read
+- Recording a trusted directory opens the trusted-dirs store with
+  `create(true)`: a pre-existing world-readable file keeps its mode. Mitigated
+  (re-checked 2026-10-15): the store's directory is forced to `0700` on every
+  trust write (`auth::create_dir_owner_only`, existing directories included), so
+  no other user can reach the file. Low sensitivity (directory paths). A
+  final-component symlink is refused since 2026-10-20 on write and on read
   (`a_symlinked_store_is_not_written_through`,
   `a_symlinked_store_is_not_read_through`); a symlinked parent directory is
   still traversed — `owner_only_options_no_follow` covers the final component
@@ -63,24 +63,62 @@ redirection, but the transcript contains model output).
   sticking; and the **default selection is cancel**, so a reflex Enter opens
   nothing. A caution-envelope around `AGENTS.md` was built first and reverted in
   favour of this — do not rebuild it.
+- **Headless `hrdr run` refuses an untrusted directory instead of jailing it**
+  (owner, 2026-12-22). Nobody is at the keyboard to answer the gate, and a
+  jailed run looked like success: it exited 0 after the model spent its steps on
+  work the jail could not do. So `hrdr run` without a trust flag in a directory
+  the store does not trust refuses before any model call — exit code 6
+  (`run_exit::CONFIG`), one refusal message on stderr, after any config
+  warnings, and a `--json` `error` event of kind `config` with the same message,
+  naming the directory and the ways out: put every flag before the prompt —
+  `--trust` for this run, `--trust-always` to remember it, or `--sandbox jail`
+  to audit untrusted code read-only — or open hrdr interactively once to trust
+  it. On `hrdr run` every hrdr flag goes before the prompt, `--sandbox jail`
+  included; trailing words are the prompt. `--trust` trusts the working
+  directory for this process only and writes nothing to the store;
+  `--trust-always` trusts it for this process and records it in the trust store
+  the same way the prompt's trusted answer does (a failed write warns and the
+  session continues for this process; it will not be remembered). Both flags are
+  CLI-only (no config key or environment variable), conflict with each other,
+  are refused on `hrdr hub` and `hrdr __peer`, and are accepted by the bare TUI,
+  `hrdr run` and `hrdr models`; a directory already in the store proceeds and
+  leaves the store unchanged. `/cwd` and session resume read
+  `trust::is_trusted_for_session`, so they agree with the process-scoped answer
+  for the same directory; a process-trusted directory can still be recorded in
+  the store, so the path a future `/trust` command will use can still make the
+  answer stick. The exception is an explicit `jail` sandbox (`--sandbox jail`,
+  `sandbox = "jail"` or `HRDR_SANDBOX=jail`), the documented way to audit code
+  you do not trust: while the directory is untrusted, `hrdr run` then proceeds
+  jailed as before instead of refusing. `jail` needs a read-only session; an
+  untrusted directory makes any session read-only, so the jailed audit holds
+  there, while in a trusted directory (including via `--trust`/`--trust-always`)
+  use `--sandbox jail --agent explore` or `--agent prisoner` (which declares
+  `jail` itself). `hrdr models` runs no agent: the directory is not trusted, so
+  its agent files are not read; the bare TUI keeps asking unless a trust flag is
+  given. An untrusted directory contributes no project agent files either:
+  `resolve_agent_profiles` reads only built-ins, user-level agent files and
+  `[[subagent]]` config when `AgentConfig::project_trusted` is false (the trust
+  gate's `Jail` answer).
 - **Revoking trust: `/trust` and `/trust revoke [path]`** (owner, 2026-12-21;
   not built). `/trust` lists the store (`$XDG_CACHE_HOME/hrdr/trusted-dirs`);
   `/trust revoke [path]` removes a directory, defaulting to the current one. The
   running session keeps the trust it opened with until restart and says so:
   there is no mid-session downgrade, which would hit the same terminal-ownership
   problem as answering the trust question mid-session. Today `hrdr_agent::trust`
-  has `is_trusted` and `trust` only, so undoing an answer means editing the
-  store by hand.
+  has no `untrust` function, so undoing an answer means editing the store by
+  hand.
 
 ## Instruction surfaces
 
 **Instruction surfaces a repo can write.** From the 2026-07-29 sub-agent
 attack-surface audit (traced against codex `81da9de`). The entry point is now
-gated: hrdr asks before it trusts a working directory (`hrdr_agent::trust`), an
-untrusted one opens jailed and loads neither file, and `AGENTS.md` is read from
-the working directory only, so nothing is inherited from an ancestor the user
-never answered for. What the gate does **not** answer is what a trusted
-directory's files may then do:
+gated: hrdr trusts a working directory only by an existing store entry, the bare
+TUI's answer, or `--trust`/`--trust-always`; an untrusted one opens jailed (the
+TUI after a decline or an explicit `jail` sandbox), contributes no agent files
+to `hrdr models`, or is refused by `hrdr run` unless a trust flag is given, and
+loads neither file. `AGENTS.md` is read from the working directory only, so
+nothing is inherited from an ancestor the user never answered for. What the gate
+does **not** answer is what a trusted directory's files may then do:
 
 - **Every frontend discovery must take the agent's own
   `Agent::project_instructions`, never `ProjectInstructions::Load`.** The trust
@@ -138,18 +176,19 @@ directory's files may then do:
 - **Content scanning for `AGENTS.md`, if ever wanted.** Largely superseded
   2026-08-02 by the directory trust gate (`hrdr_agent::trust`): the question
   "may this checkout's files steer my agent" is now answered by the user before
-  anything is read, an unanswered directory opens jailed and loads neither
-  `AGENTS.md` nor project skills, and the read no longer walks ancestors. What
-  was already there stays — a skipped file surfaces as a notice naming path and
-  size, and the block header states the provenance and the ceiling. What is
-  still unbuilt is hermes' `_scan_context_content` — blocking a file with a
-  `[BLOCKED: …]` placeholder on an injection heuristic — which would now only
-  bite inside a directory the user explicitly vouched for. **Deferred by the
-  owner (2026-12-21) until there is evidence:** a regex scanner over project
-  docs false-positives on exactly the repos a coding agent is pointed at, and a
-  false positive silently drops conventions the user asked for. Trigger: a real
-  injection attempt seen in an `AGENTS.md` (or a project command or skill) in a
-  trusted directory.
+  anything is read, an untrusted directory opens jailed (the TUI after a decline
+  or an explicit `jail` sandbox), contributes no agent files to `hrdr models`,
+  or is refused by `hrdr run`, and loads neither `AGENTS.md` nor project skills,
+  and the read no longer walks ancestors. What was already there stays — a
+  skipped file surfaces as a notice naming path and size, and the block header
+  states the provenance and the ceiling. What is still unbuilt is hermes'
+  `_scan_context_content` — blocking a file with a `[BLOCKED: …]` placeholder on
+  an injection heuristic — which would now only bite inside a directory the user
+  explicitly vouched for. **Deferred by the owner (2026-12-21) until there is
+  evidence:** a regex scanner over project docs false-positives on exactly the
+  repos a coding agent is pointed at, and a false positive silently drops
+  conventions the user asked for. Trigger: a real injection attempt seen in an
+  `AGENTS.md` (or a project command or skill) in a trusted directory.
 
 ## Guardrails: deliberate gaps and declined widenings
 

@@ -4229,6 +4229,13 @@ impl App {
                 // A CLI flag is an explicit choice for this run: a config edit
                 // reloads the file's values but must not replace one.
                 self.launch_overrides.agent.apply(&mut cfg);
+                // The trust gate's answer — and, when it jailed the session,
+                // the jail it applied — belongs to this session, not the file:
+                // a reload must not turn an untrusted directory trusted or
+                // unjail the session.
+                if !self.cfg.project_trusted {
+                    cfg.apply_untrusted_jail();
+                }
                 self.apply_runtime_config(&cfg, &hrdr_app::UiConfig::load());
                 self.cfg = cfg;
                 self.acp_model_cache.clear();
