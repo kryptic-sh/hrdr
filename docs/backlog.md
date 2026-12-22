@@ -893,6 +893,19 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     `rust-checks` v0.8.1. Left: a double review of its last wording round, a
     `gh workflow run ci.yml --ref ci/per-os` run with every per-OS job green,
     then fast-forward main and delete the branch.
+- **Man page and completions in every package** (owner via dotfiles,
+  2026-12-22): every kryptic-sh CLI ships its man page and bash/zsh/fish
+  completions in each format that supports them (.deb, .rpm, AUR, Homebrew,
+  Alpine; Scoop gets PowerShell completions at most). hrdr has one binary,
+  `hrdr`, which generates both (`hrdr --completions <shell>`, `hrdr --man`). Its
+  config already asks for them everywhere: `[package.metadata.kryptic]` sets
+  `completions` and `man` (aur-bin, alpine-apk, brew-tap), the
+  `[package.metadata.deb]` and `[package.metadata.generate-rpm]` `assets` list
+  the CI-generated `pkgext/` files, and the Scoop notes give the PowerShell
+  line. Not verified: that the v0.33.0 artifacts actually contain them. Open
+  each package (`dpkg -c`, `rpm -qlp`, the .apk, the AUR and Homebrew installs)
+  and fix any channel that drops a file. The dotfiles session's cross-repo audit
+  is to send hrdr's rows; fold them in here.
 - **`hrdr --help` prints a maintainer note.** The `--sandbox-writable-root` doc
   comment in `apps/hrdr/src/main.rs` (clap long help) includes "The 'repeat' is
   load-bearing documentation, not a stylistic note: …" and the "…would silently
