@@ -32,12 +32,13 @@ available on demand.
   `spawn_background` (`crates/hrdr-agent/src/delegation/mod.rs`), so its own
   `ToolContext` has a separate registry: commands run by sub-agents are
   invisible to the TUI.
-- **What a spawn does.** `ShellTool::execute`
-  (`crates/hrdr-tools/src/tools/shell.rs`) pushes the `BackgroundKind::Command`
-  entry **before** spawning the tokio task, streams bounded output into `log`
-  through `append_background_log` (a ring capped by `COMMAND_LOG_MAX_BYTES`, 64
-  KiB), and sets `done` / `result` on completion. Cancellation is a
-  `tokio::sync::Notify` in `cancel_notify`; `task_cancel` notifies it.
+- **What a spawn does.** `ShellTool::execute` calls `start_background_command`
+  (`crates/hrdr-tools/src/tools/shell/background.rs`), which pushes the
+  `BackgroundKind::Command` entry **before** spawning the tokio task, streams
+  bounded output into `log` through `append_background_log` (a ring capped by
+  `COMMAND_LOG_MAX_BYTES`, 64 KiB), and sets `done` / `result` on completion.
+  Cancellation is a `tokio::sync::Notify` in `cancel_notify`; `task_cancel`
+  notifies it.
 - **Panels.** `live_panel_chunks` (`crates/hrdr-tui/src/ui/panels.rs`) stacks
   the loader, the TODO/goal panel (`todo_lines`) and the sub-agent switcher
   (`subagent_lines`, rows from `hrdr_app::pane_rows`), the latter two through

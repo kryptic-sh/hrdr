@@ -143,7 +143,7 @@ On Windows, `bash` and `sh` are MSYS programs, and a user command reaches them
 in the `HRDR_SHELL_COMMAND` environment variable rather than on the command line
 (decided 2026-12-21). The command line holds only
 `-c 'eval ${HRDR_SHELL_SCRIPT:-exit 125}'` (`MSYS_COMMAND_ARG` in
-`crates/hrdr-tools/src/tools/shell.rs`), and `HRDR_SHELL_SCRIPT`
+`crates/hrdr-tools/src/tools/shell/interpreter.rs`), and `HRDR_SHELL_SCRIPT`
 (`MSYS_COMMAND_SCRIPT`) copies the command into an unexported shell variable,
 unsets both variables and `eval`s the copy. Every user command goes through
 `Shell::invocation`: `Shell::command` for the shell tool and hooks, and the

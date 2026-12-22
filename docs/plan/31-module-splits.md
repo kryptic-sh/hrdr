@@ -30,7 +30,6 @@ declares them (`delegation/mod.rs`). `e2e.rs` is itself a test module.
 | `hrdr-llm/src/client.rs`              | 2,352 / 0     | `wire_log`, `errors`, `backend`; `impl Client` stays                                       |
 | `hrdr-agent/src/turn_loop.rs`         | 2,802 / 798   | `turn_loop/{acp,tools}.rs`, `run` stays                                                    |
 | `hrdr-tui/src/app/commands.rs`        | 2,603 / 562   | `usage_view.rs`, `pickers.rs`; `TuiHost` waits for plan 28                                 |
-| `hrdr-tools/src/tools/shell.rs`       | 1,816 / 0     | `shell/background.rs`                                                                      |
 | `hrdr-tools/src/sandbox.rs`           | 1,635 / 0     | OS backends to `sandbox/backend_*.rs` (cfg-gated: CI-only check)                           |
 | `hrdr-agent/src/messaging/network.rs` | 2,102 / 0     | `messaging/network/{loopback,trust,noise,transfers,listener,leader,transport}.rs`          |
 | `hrdr-agent/src/compaction.rs`        | 1,908 / 1,344 | leave: one responsibility                                                                  |
@@ -40,35 +39,34 @@ declares them (`delegation/mod.rs`). `e2e.rs` is itself a test module.
 
 1. `delegation/mod.rs`: the modules its row lists, once plan 26 has landed.
    28a24582 left that code in place for it.
-2. `tools/shell.rs` background handling to `shell/background.rs`.
-3. `messaging/network.rs` production split, along the seams its row lists.
-4. `apps/hrdr/src/main.rs`: the move-only commits of the backlog entry
+2. `messaging/network.rs` production split, along the seams its row lists.
+3. `apps/hrdr/src/main.rs`: the move-only commits of the backlog entry
    [`apps/hrdr/src/main.rs` becomes a thin entry point](../backlog.md), one per
    seam. Its last step, splitting `run_main`, is a refactor, not part of this
    plan, and stays in the backlog.
-5. `llm/client.rs` production split; `turn_loop.rs` `acp` and `tools`;
+4. `llm/client.rs` production split; `turn_loop.rs` `acp` and `tools`;
    `commands.rs` `usage_view` and `pickers`; the sandbox OS backends (needs a CI
    round trip).
-6. `e2e.rs` by area, one or two areas per commit, `hub.rs` first, only while no
+5. `e2e.rs` by area, one or two areas per commit, `hub.rs` first, only while no
    writer has e2e open. The helpers defined mid-file (`subagent_entry`,
    `register_subagent_with_tool`, `finished_subagent_entry`, `tool_block`,
    `queued_peer`, `png_bytes`, `install_png_clipboard`, `startup_checks_app`)
    move to the harness first.
-7. `app.rs` (`types`, `startup`, `keys`, `input`, `mouse`, `panes`,
+6. `app.rs` (`types`, `startup`, `keys`, `input`, `mouse`, `panes`,
    `config_reload`, `turn_events`, `file_watch`, `tests`): right after plan 27
    slice 1 lands and before plan 28 slice 1 and plan 30 slice 3, so each of
    those diffs lands in one file.
 
 ## Ordering against the other plans
 
-Slice 1 waits for plan 26. Slices 2–5 can start now. Slice 3 is best done before
+Slice 1 waits for plan 26. Slices 2–4 can start now. Slice 2 is best done before
 plan 26 slice 2, which reroutes network inbound in `handle_connection`, and plan
 26 slice 4, which deletes `register_route` and
-`impl Transport for NetworkTransport`, both in `messaging/network.rs`. Slice 4
+`impl Transport for NetworkTransport`, both in `messaging/network.rs`. Slice 3
 is best done before plan 30 slice 7, which rewrites `chrome_line` in `main.rs`.
-Slice 5's `commands.rs` part and slice 6 are best done before plan 30 slice 3,
+Slice 4's `commands.rs` part and slice 5 are best done before plan 30 slice 3,
 which rewrites the key handlers in `commands.rs` and the key constructors in
 `e2e.rs`. In each case, whichever lands second follows the code to its new file.
-Slice 6 goes between slices that add e2e tests. Slice 7 goes after plan 27 slice
+Slice 5 goes between slices that add e2e tests. Slice 6 goes after plan 27 slice
 1 and before plan 28 slice 1 and plan 30 slice 3. `registry.rs`'s production
 code is left to plan 26 and `TuiHost` to plan 28, which restructure them anyway.

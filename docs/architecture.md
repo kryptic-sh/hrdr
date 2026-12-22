@@ -72,9 +72,9 @@ refactors already weighed and declined.
 ## Seams done right
 
 Seams already done right, worth copying rather than reinventing: `Shell`
-(`tools/shell.rs`), `EditorEngine` (`hrdr-editor`, trait + impls with zero
-call-site branching), `Transport` (`mcp/types.rs`), `ModelRef`, `ChatErrorKind`,
-`proc::ProcessGroup`.
+(`tools/shell/interpreter.rs`), `EditorEngine` (`hrdr-editor`, trait + impls
+with zero call-site branching), `Transport` (`mcp/types.rs`), `ModelRef`,
+`ChatErrorKind`, `proc::ProcessGroup`.
 
 ## Declined refactors and dedups
 
