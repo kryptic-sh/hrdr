@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- **`hrdr_tools::save_overflow` is no longer exported.** (`crates/hrdr-tools`).
+- **`hrdr_tools::save_overflow` is no longer exported** (`crates/hrdr-tools`).
 
 - **`hrdr run` refuses an untrusted directory instead of running jailed.** Put
   `--trust` (this run), `--trust-always` (record it), or `--sandbox jail` (a
@@ -30,6 +30,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   variable. (`apps/hrdr`, `crates/hrdr-agent`, `crates/hrdr-app`).
 
 ### Changed
+
+- **The agent saves durable facts you tell or correct it about in the place the
+  next session reads them:** project rules, commands and gotchas go into
+  `AGENTS.md` (a main agent that can edit files writes it; a sub-agent, or a
+  main agent without an editing tool, reports it), project-local facts into
+  project memory, machine-wide facts into global memory starting with the
+  machine's name, and preferences and corrections that hold in every project
+  into global memory. Facts the model discovers itself are still not saved.
 
 - hrdr's review agent and `/review` are now told to check each claim the
   reviewed code or change makes in docs, comments, help and messages against the

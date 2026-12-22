@@ -58,6 +58,16 @@ mod frag {
     pub const COMMITTING: &str = include_str!("templates/committing.md");
     /// `can_write` and NOT a sub-agent: changelog ownership, push rules.
     pub const COMMITTING_MAIN: &str = include_str!("templates/committing_main.md");
+    /// NOT a sub-agent, and holding `edit` or `replace`: how to record a fact
+    /// true for this project on any machine in `AGENTS.md` (or the topic file).
+    /// `write` does not count — it refuses an existing file, so it cannot edit
+    /// `AGENTS.md`. Its own fragment and section because a read-only main agent
+    /// keeps its shell — `can_write` is true — while having no file-editing tool.
+    pub const AGENTS_MD: &str = include_str!("templates/agents_md.md");
+    /// NOT a sub-agent and holding no file-editing tool (`edit` or `replace`;
+    /// read-only, jailed, or only `write`): the one-sentence form of the
+    /// `AGENTS.md` rule.
+    pub const AGENTS_MD_REPORT: &str = include_str!("templates/agents_md_report.md");
     /// `can_delegate`: how to use `task`, pick a model, and not duplicate work.
     pub const DELEGATE: &str = include_str!("templates/delegate.md");
     /// `has_messaging` (`session_list` + `session_message`): trust tiers, role
@@ -93,7 +103,11 @@ mod frag {
 ///    agent saves a note.
 /// 6. **Capability group** ([`capability_sections`]) — write/shell/delegate/
 ///    sub-agent guidance. Differs by tool set, so it sits below everything that
-///    every agent in this project shares.
+///    every agent in this project shares. Its main-only tail holds the
+///    `AGENTS.md` rule ([`SECTION_AGENTS_MD`]): the edit form when the agent has
+///    `edit` or `replace`, the one-sentence report form otherwise, after every
+///    shared write section so a sub-agent keeps the main agent's cached prefix
+///    up to that gate.
 /// 7. **Persona** ([`crate::system_prompt::persona_section`]) — differs per agent profile.
 /// 8. **Environment** ([`environment_section`]) — tool list, OS, date, and the
 ///    working directory. The start of the volatile tail.
@@ -131,13 +145,17 @@ mod frag {
 /// only when the first capability gate opens. Keep new shared guidance above the
 /// gates, and put anything a gate could suppress inside one.
 /// The capability-gated sections for an explicit set of flags — the assembly
-/// half, with no policy in it.
+/// half, with no policy in it. `can_edit` is the file-editing half of writing
+/// (`edit` or `replace` present — `write` refuses an existing file): a
+/// read-only main agent keeps its shell, so `can_write` alone is true for an
+/// agent that must report an `AGENTS.md` fact rather than edit the file.
 ///
 /// Separated from [`capability_sections`] (which derives the flags from a tool
 /// set) so a caller — notably a test — can ask for any combination without
 /// having to construct a registry that happens to produce it.
 pub fn capability_sections_for(
     can_write: bool,
+    can_edit: bool,
     can_delegate: bool,
     delegated: bool,
     shells: &[hrdr_tools::Shell],
@@ -184,6 +202,20 @@ pub fn capability_sections_for(
             out.push((SECTION_COMMITTING_MAIN, frag::COMMITTING_MAIN));
         }
     }
+    // Main-only tail: the rule only a main agent gets, either as the edit it
+    // can carry out or the one-sentence report a read-only or jailed main must
+    // make instead. After every shared write section so a write sub-agent keeps
+    // sharing the main agent's cached prefix up to the main-only gate.
+    if !delegated {
+        out.push((
+            SECTION_AGENTS_MD,
+            if can_edit {
+                frag::AGENTS_MD
+            } else {
+                frag::AGENTS_MD_REPORT
+            },
+        ));
+    }
     if can_delegate {
         out.push((SECTION_DELEGATE, frag::DELEGATE));
     }
@@ -210,6 +242,11 @@ pub fn capability_sections(
     // persona).
     let can_write = tools.has_write_tool();
     let has = |name: &str| tools.defs().iter().any(|d| d.function.name == name);
+    // `edit` or `replace` means the main agent can edit `AGENTS.md` itself;
+    // `write` does not — it refuses an existing file. A read-only main agent
+    // keeps its shell, so `can_write` alone is true for an agent that cannot
+    // edit the file.
+    let can_edit = has("edit") || has("replace");
     // Delegation guidance is for an agent that can actually delegate — a sub-agent
     // has no `agent` tool, and telling it how to pick a model for one would be
     // instructions for a tool it cannot call.
@@ -228,6 +265,7 @@ pub fn capability_sections(
     // agrees with what was actually registered.
     capability_sections_for(
         can_write,
+        can_edit,
         can_delegate,
         delegated,
         &tools.shells(),
@@ -289,6 +327,7 @@ pub const SECTION_SHELL_POWERSHELL: &str = "shell_powershell";
 pub const SECTION_COMMITTING: &str = "committing";
 pub const SECTION_WRITE_MAIN: &str = "write_main";
 pub const SECTION_COMMITTING_MAIN: &str = "committing_main";
+pub const SECTION_AGENTS_MD: &str = "agents_md";
 pub const SECTION_DELEGATE: &str = "delegate";
 pub const SECTION_MESSAGING: &str = "messaging";
 pub const SECTION_SUBAGENT: &str = "subagent";

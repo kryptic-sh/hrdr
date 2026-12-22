@@ -640,56 +640,29 @@ only the list. Delete a line when its question is answered.
     status-line command also still runs; its options: keep it, but start it
     outside the untrusted directory (recommended), or turn it off too. Working
     assumption: no change until answered.
-  - **Do the memory rules below apply to our own agent sessions on hrdr too?**
-    That is, a "Lessons learned" section in `AGENTS.md` for what holds on any
-    machine. Working assumption: no change until answered. _Memory is not being
-    used._
+  - **Do the memory rules in [prompt.md](prompt.md#memory-placement) apply to
+    our own agent sessions on hrdr too?** That is, a "Lessons learned" section
+    in `AGENTS.md` for what holds on any machine. Working assumption: no change
+    until answered. _Memory: self-discovered facts are not saved._
 - **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
   non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
   picker or keep startup network-free. _Behaviour decisions waiting on the
   owner._
 
-## Memory is not being used — requested 2026-12-22
+## Memory: self-discovered facts are not saved — requested 2026-12-22
 
-The owner asked to make sure the model uses the memory tools, and that facts
-which are project-specific and machine-agnostic go into the project's
-`AGENTS.md` instead.
+The placement rule and the measurements behind the prompt rewrite are in
+[prompt.md](prompt.md#memory-placement).
 
-**Evidence (2026-12-22):** 0 `memory_*` calls in 74 headless runs of
-`go://deepseek-v4.1-flash` on this repo, and no memory store on that machine.
-Five consecutive coder runs each rediscovered that their sandbox denies
-`openpty`; three looked for a root `package.json`. Reading is mostly automatic
-(the index in the prompt, `memory::recall` per turn); saving rests on
-`templates/memory.md` and `memory_write`'s description, with no later trigger.
-Not measured: interactive sessions, other models.
+**Open:** facts the model discovers itself (a setup step nobody documented, a
+limit of the machine or sandbox) are still not saved. Corrections about the
+project and machine facts are saved in about half of the runs (3/6 each). Next
+to try: a short note on the first failing command result of a turn, seen by the
+model only; measure with the same scripted scenarios. An end-of-turn reminder is
+the fallback: it costs a model call and shows the user a second closing message.
 
-**Where a learned fact goes (owner's rule, working details):**
-
-- True for the project on any machine (convention, command, gotcha, decision):
-  the project's `AGENTS.md`, or the file it names as the owner of the topic.
-- True for this project on this machine only (what this checkout has installed,
-  its local paths): project memory only, never `AGENTS.md`.
-- True for this machine in any project (a missing compiler, a sandbox limit):
-  global memory, naming the machine, since that folder can be copied to another
-  one; recall leaves out facts about other machines (proposal, not the owner's).
-- A fact that mixes the two is split: the general half to `AGENTS.md`, the
-  machine half to memory.
-- About the user (preferences, corrections that apply everywhere): global
-  memory.
-- Secrets: nowhere. No names, home paths or host names in `AGENTS.md`.
-
-`AGENTS.md` is edited by the main agent only, as an ordinary visible change it
-tells the user about, updating an existing rule before adding one, a line or two
-each. A sub-agent, read-only or jailed session reports the fact instead. With no
-`AGENTS.md`, suggest one; do not create it unasked.
-
-**Order:** (1) scripted scenarios against a real model: a correction, a stated
-preference, a costly gotcha, a project convention, and controls with nothing
-worth saving; score saved or not, right place, and reused by a new session. (2)
-Rewrite `templates/memory.md` and the tool description with the table above and
-examples; measure again. (3) Only if that is not enough, a harness reminder once
-after a user correction, or at the end of a turn that kept hitting the same
-failure.
+**Proposal (not the owner's):** recall leaves out facts about other machines,
+since the global memory folder can be copied between them.
 
 ## Terminal migration to ttyr — requested 2026-12-11
 
@@ -1397,7 +1370,7 @@ backlog (owner, 2026-12-21: log each, discuss later).
 - **A brief's machine facts are forgotten between runs** (2026-12-23). A run
   formatted markdown with the `prettier` on PATH, an older version that adds
   stray blank lines, although earlier briefs named the right one. A project
-  memory would have carried it. _Memory is not being used._
+  memory would have carried it. _Memory: self-discovered facts are not saved._
 
 ## Behaviour decisions waiting on the owner
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::prompt::says;
 
 /// A new conversation starts from the `AGENTS.md` that is on disk *now*, and
 /// says so when that differs from what was in the prompt.
@@ -465,4 +466,149 @@ fn clear_rereads_agents_md() {
     std::fs::remove_file(&agents_md).unwrap();
     agent.clear();
     assert!(!system_prompt(&agent).contains("UPDATED_MARKER"));
+}
+
+/// Every agent kind gets the `AGENTS.md` sentence it can act on, in its
+/// assembled system prompt: a main agent with `edit` or `replace` edits the
+/// file, a read-only, jailed or write-only main agent reports to the user, and
+/// a sub-agent reports to its parent once.
+#[test]
+fn the_agents_md_rule_matches_what_each_agent_can_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let edit_rule = "add it to the file the project's `AGENTS.md` or docs index names";
+    let report_user =
+        "report it to the user, who can add it to `AGENTS.md` or the file its docs index names.";
+    let report_parent = "Do not edit `AGENTS.md` unless your task tells you to edit it";
+
+    let default = Agent::new(config()).unwrap();
+    let p = system_prompt(&default);
+    assert!(says(&p, edit_rule), "default main agent: {p}");
+    assert!(!says(&p, report_user), "default main agent: {p}");
+    assert!(!says(&p, report_parent), "default main agent: {p}");
+
+    let read_only = Agent::new(AgentConfig {
+        read_only: true,
+        ..config()
+    })
+    .unwrap();
+    let p = system_prompt(&read_only);
+    assert!(says(&p, report_user), "read-only main agent: {p}");
+    assert!(!says(&p, edit_rule), "read-only main agent: {p}");
+    assert!(!says(&p, report_parent), "read-only main agent: {p}");
+
+    let jailed = Agent::new(AgentConfig {
+        read_only: true,
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        ..config()
+    })
+    .unwrap();
+    let p = system_prompt(&jailed);
+    assert!(says(&p, report_user), "jailed main agent: {p}");
+    assert!(!says(&p, edit_rule), "jailed main agent: {p}");
+    assert!(!says(&p, report_parent), "jailed main agent: {p}");
+
+    // `write` refuses an existing file, so an agent holding only `write`
+    // cannot edit `AGENTS.md` and reports instead; `replace` edits it.
+    let write_only = Agent::new(AgentConfig {
+        allowed_tools: Some(vec!["write".to_string()]),
+        ..config()
+    })
+    .unwrap();
+    let p = system_prompt(&write_only);
+    assert!(says(&p, report_user), "write-only main agent: {p}");
+    assert!(!says(&p, edit_rule), "write-only main agent: {p}");
+    assert!(!says(&p, report_parent), "write-only main agent: {p}");
+
+    let replace_only = Agent::new(AgentConfig {
+        allowed_tools: Some(vec!["replace".to_string()]),
+        ..config()
+    })
+    .unwrap();
+    let p = system_prompt(&replace_only);
+    assert!(says(&p, edit_rule), "replace-only main agent: {p}");
+    assert!(!says(&p, report_user), "replace-only main agent: {p}");
+    assert!(!says(&p, report_parent), "replace-only main agent: {p}");
+
+    // `--agent` profiles: `coder` edits, read-only `explore` reports, and the
+    // jailed `prisoner` reports.
+    fn profile(name: &str) -> crate::SubagentProfile {
+        crate::builtin_subagent_profiles()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("no built-in profile {name}"))
+    }
+    for (name, edits) in [("coder", true), ("explore", false), ("prisoner", false)] {
+        let cfg = crate::config_for_agent_profile(&config(), &profile(name)).unwrap();
+        let agent = Agent::new(cfg).unwrap();
+        let p = system_prompt(&agent);
+        assert_eq!(says(&p, edit_rule), edits, "--agent {name}: {p}");
+        assert_eq!(says(&p, report_user), !edits, "--agent {name}: {p}");
+        assert!(!says(&p, report_parent), "--agent {name}: {p}");
+    }
+
+    for (label, read_only) in [("write sub-agent", false), ("read-only sub-agent", true)] {
+        let sub = Agent::new(AgentConfig {
+            delegated: true,
+            read_only,
+            ..config()
+        })
+        .unwrap();
+        let p = system_prompt(&sub);
+        assert!(says(&p, report_parent), "{label}: {p}");
+        assert_eq!(
+            p.matches("Do not edit `AGENTS.md`").count(),
+            1,
+            "{label}: report rule appears once: {p}"
+        );
+        assert!(!says(&p, edit_rule), "{label}: {p}");
+        assert!(!says(&p, report_user), "{label}: {p}");
+    }
+}
+
+/// The assembled system prompt carries the memory-save section exactly when
+/// the agent holds `memory_write`.
+#[test]
+fn the_assembled_prompt_carries_the_memory_section_when_memory_write_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory_dir = dir.path().join("memory");
+    let with = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        memory: true,
+        memory_dir: Some(memory_dir.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    let p = system_prompt(&with);
+    assert!(
+        with.tools().iter().any(|(name, _)| name == "memory_write"),
+        "memory_write is registered"
+    );
+    assert!(says(&p, "Saving memory:"), "{p}");
+    assert!(says(&p, "One question decides: would a new session"), "{p}");
+
+    // A read-only agent holds `memory_view`/`memory_search` only, so the
+    // memory-save section is absent even with memory enabled.
+    let without = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        memory: true,
+        read_only: true,
+        memory_dir: Some(memory_dir),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        !without
+            .tools()
+            .iter()
+            .any(|(name, _)| name == "memory_write"),
+        "a read-only agent holds no memory_write"
+    );
+    assert!(
+        !says(&system_prompt(&without), "Saving memory:"),
+        "no memory_write, no memory-save section"
+    );
 }

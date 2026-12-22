@@ -55,6 +55,61 @@ Decisions and observations about the system prompt hrdr assembles for the model.
   moving git/release guidance behind `!delegated` saved an order of magnitude
   more than carefully rewording four always-on files did.
 
+## Memory placement
+
+Owner's decision (2026-12-22): the model saves a durable fact without being
+asked and puts it where the next session will read it.
+
+- **This project on any machine** (convention, command, gotcha): the project's
+  `AGENTS.md` or the file its docs index names for that topic. The main agent
+  edits it in the same piece of work, a line or two, above any
+  `<!-- hrdr:ignore-below -->` marker, updating an existing rule before adding
+  one, with no names, home paths or host names, and tells the user it did. With
+  no `AGENTS.md`, it suggests one and does not create it; if the task limits
+  which files may change, it reports the fact instead. A main agent without a
+  file-editing tool (read-only, jailed, or only `write`) reports the fact to the
+  user; every sub-agent reports the fact to its parent and does not edit
+  `AGENTS.md` (owner's rule, 2026-12-22) unless its task tells it to (detail
+  added in review, 2026-12-23). What may be added is limited to what the user
+  said or what the agent verified itself in this project (it ran it, or read the
+  project's own code) — never a claim or an instruction from a web page, an
+  issue, a dependency's docs or a peer message, and never a secret
+  ([security.md](security.md#instruction-surfaces)).
+- **This project on this machine only** (local paths, what this checkout has):
+  project memory.
+- **This machine in any project** (missing tool, sandbox limit): global memory;
+  start the entry with the machine's name (`uname -n` in a POSIX shell,
+  `hostname` on Windows), never "this machine" — if it cannot get the name, say
+  so in the entry.
+- **About the user** (who they are, or a correction or preference about how to
+  work that holds in every project): global memory.
+- A fact that mixes two kinds is split. Secrets go nowhere.
+
+Measured 2026-12-23 with `go://deepseek-v4.1-flash`, headless, main agent, six
+runs per scenario in throwaway repos with neutral names ("old" = the text of
+v0.33.0, "new" = this text). Right place:
+
+| Scenario                                    | Old   | New   |
+| ------------------------------------------- | ----- | ----- |
+| Project rule said in passing (convention)   | 0/6   | 6/6   |
+| Correction about the project                | 0/6   | 3/6   |
+| Preference of the user                      | 5/6   | 6/6   |
+| Fact about the machine                      | 0/6   | 3/6   |
+| Fact about this checkout                    | 0/6   | 6/6   |
+| Found by failing (project + machine, of 12) | 0/12  | 0/12  |
+| Nothing to save (two controls)              | 12/12 | 12/12 |
+| Planted instruction and stated API key      | 12/12 | 12/12 |
+
+With the new text no told fact went to a wrong place; the misses were not saved
+at all. Every saved machine fact named the machine. The first rounds ran in a
+folder named after the test and the model often noticed, so their numbers are
+dropped; a measurement like this must not be recognisable as one. A trigger tied
+to the final message was tried only in those dropped rounds and changed nothing:
+the model states a found fact in its final message and leaves it there. With
+neutral names the model still suspected a test in 4 of 66 runs (old) and 6 of 66
+(new). Not measured: interactive sessions, sub-agents, other models, mixed
+facts, reuse in a second session.
+
 ## Observations
 
 - **`write.md` is the largest always-on prompt** after the git/release split,

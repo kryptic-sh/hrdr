@@ -158,7 +158,7 @@ const MEMORY_PREAMBLE: &str = "Durable notes you saved in earlier sessions (via 
 /// and is documented in full on [`prompt::render_system`]; the short version:
 ///
 ///   1. base        — changes only when hrdr itself changes
-///   2. agents_md   — changes when the project's docs change on disk
+///   2. project_agents_md — changes when the project's docs change on disk
 ///   3. memory      — changes when the agent saves a note
 ///   4. persona     — differs per agent profile
 ///   5. environment — cwd and date: the start of the volatile tail
@@ -428,6 +428,8 @@ mod tests {
             // describing how to do exactly those
             "write_main",
             "committing_main",
+            // the main-only AGENTS.md rule (edit or report form)
+            "agents_md",
             // the message seam: trust tiers, role targets and proactive coordination
             "messaging",
             // names + one-liners of what `command` can load: project-scoped, so
@@ -485,7 +487,7 @@ mod tests {
         // capability group still applies (this is a write agent).
         assert!(!p.names().contains(&"memory"));
         assert!(!p.names().contains(&"persona"));
-        assert!(!p.names().contains(&"agents_md"));
+        assert!(!p.names().contains(&"project_agents_md"));
         assert_eq!(p.names().first(), Some(&SECTION_BASE));
         assert_eq!(p.names().last(), Some(&SECTION_ENVIRONMENT));
         assert!(!p.render().contains("# Memory"));

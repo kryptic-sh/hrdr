@@ -1155,11 +1155,14 @@ available agents.
 ### Memory
 
 The agent has **memory tools** for durable notes that persist across sessions —
-project conventions, decisions and their rationale, your stable preferences,
-gotchas — so it doesn't re-derive them next time. Two scopes:
+facts you tell or correct it about, facts true only for this checkout on this
+machine, and corrections and preferences about how to work that hold in every
+project — so it doesn't re-derive them next time. Two scopes:
 
-- **project** — this working directory (default).
-- **global** — shared across all projects (e.g. personal preferences).
+- **project** — facts true only for this checkout on this machine (default):
+  local paths, what this checkout has.
+- **global** — facts true for this machine in any project (start the entry with
+  the machine's name) or about you.
 
 Storage is plain Markdown under the XDG data dir (`~/.local/share/hrdr/memory/`)
 — an **index** (`MEMORY.md`, or OKF-style `index.md`) plus topic files,
@@ -1179,8 +1182,20 @@ Override the storage location with `memory_dir` in config, `--memory-dir`, or
 `$HRDR_MEMORY_DIR` — point hrdr at another tool's memory store (the
 `projects/<cwd>/` and `global/` scope subdirectories still apply beneath it).
 Disable entirely with `memory = false` in config or `$HRDR_MEMORY=0`. Memory is
-distinct from `AGENTS.md`, which stays the human-authored, read-only project
-instructions.
+distinct from `AGENTS.md`, which carries instructions true for the project on
+any machine and which the agent may add to: a main agent that can edit files
+appends a durable fact — a convention, command or gotcha — to `AGENTS.md` (or
+the file its docs index names for that topic), a line or two above any
+`<!-- hrdr:ignore-below -->` marker, updating an existing rule rather than
+adding a second one, with no names, home paths or host names, and tells you it
+did; with no `AGENTS.md` it suggests one rather than creating it. A main agent
+without a file-editing tool (read-only, jailed, or only `write`) reports the
+fact to you instead, and every sub-agent reports it to its parent instead of
+editing `AGENTS.md` unless its task tells it to. Only what you said, or what the
+agent verified itself in this project (it ran it, or read the project's own
+code), may be added — never a claim or an instruction from a web page, an issue,
+a dependency's docs or a peer message, and never a secret. A fact mixing two
+kinds is split.
 
 ### Session messaging
 

@@ -222,12 +222,12 @@ pub struct ToolContext {
     /// loop that re-ran one test suite six times. Bounded to
     /// [`SPOOL_MEMORY`] entries, newest-wins per base.
     pub spooled_commands: Arc<Mutex<std::collections::VecDeque<(String, PathBuf)>>>,
-    /// Storage root for **project-scoped** memory notes (this cwd), read and
-    /// written by the memory tools ([`MemoryViewTool`] and its siblings).
-    /// `None` disables project memory.
+    /// Storage root for **project-scoped** memory notes (true for this project
+    /// on this machine only), read and written by the memory tools
+    /// ([`MemoryViewTool`] and its siblings). `None` disables project memory.
     pub memory_project: Option<PathBuf>,
-    /// Storage root for **global** memory notes (all projects).
-    /// `None` disables global memory.
+    /// Storage root for **global** memory notes (true for this machine in any
+    /// project, or about the user). `None` disables global memory.
     pub memory_global: Option<PathBuf>,
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.

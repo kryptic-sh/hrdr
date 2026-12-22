@@ -49,7 +49,9 @@
   not a bug, and coverage gaps (what you did NOT review or verify, stated
   plainly). A backlog entry links to that doc in a line instead of carrying the
   narrative. When no doc owns the topic yet, start `docs/<topic>.md` and list it
-  wherever the project indexes its docs.
+  wherever the project indexes its docs. Only conventions, commands and gotchas
+  go to `AGENTS.md`: it gets what a session must know before it works, while the
+  topic doc gets the record.
 - Moving a doc or a section changes no wording: land the move in its own commit,
   with every link and index that points at it updated in that same commit, and
   make wording edits in a separate one — otherwise nobody can check that the

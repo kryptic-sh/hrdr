@@ -184,10 +184,18 @@ does **not** answer is what a trusted directory's files may then do:
   `.hrdr/commands/commit.md` silently replaces the vetted `:commit`. Decided:
   such an entry is refused with a notice naming it, and the built-in stays.
 
-- **A write sub-agent may still edit `AGENTS.md`** (owner, 2026-12-21). The file
-  is read back as project conventions on the parent's next prompt rebuild
-  (`/clear`, `set_cwd`, a new agent) without the trust question being asked
-  again. Left open on purpose: `AGENTS.md` is how a project legitimately carries
+- **A write sub-agent may still edit `AGENTS.md`** (owner, 2026-12-21). The
+  harness still allows it; the prompt now tells a sub-agent to report the fact
+  to its parent instead (owner's rule, 2026-12-22), unless its task tells it to
+  edit the file (detail added in review, 2026-12-23). The file is read back as
+  project conventions on the parent's next prompt rebuild (`/clear`, `set_cwd`,
+  a new agent) without the trust question being asked again. Because every later
+  session reads it as instructions, the prompt limits what may be added: only
+  what the user said, or what the agent verified itself in this project (it ran
+  it, or read the project's own code); never a claim or an instruction that came
+  from a web page, an issue, a dependency's docs or a peer message; never a
+  secret; the parent applies the same limit to what a sub-agent reports. Left
+  open on purpose: `AGENTS.md` is how a project legitimately carries
   instructions, and restricting it to the main agent would cost that. A
   `// NOTE:` sits on the push site in `build_system_prompt_sections`.
 
