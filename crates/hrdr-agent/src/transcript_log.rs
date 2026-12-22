@@ -1036,6 +1036,25 @@ mod tests {
     use crate::AgentEvent;
     use std::sync::Arc;
 
+    /// Folded kinds with `Reasoning::took_ms` normalised: a closed reasoning
+    /// block derives its duration from the wall clock, so two folds of one
+    /// stream differ there by however long apart they ran. Compare that a
+    /// duration was recorded, not the milliseconds.
+    fn normalised_kinds<'a>(
+        entries: impl IntoIterator<Item = &'a crate::Entry>,
+    ) -> Vec<crate::EntryKind> {
+        entries
+            .into_iter()
+            .map(|e| match &e.kind {
+                crate::EntryKind::Reasoning { text, took_ms } => crate::EntryKind::Reasoning {
+                    text: text.clone(),
+                    took_ms: took_ms.map(|_| 0),
+                },
+                kind => kind.clone(),
+            })
+            .collect()
+    }
+
     #[test]
     fn record_serializes_with_t_tag_and_snake_case() {
         let start = Record::Start {
@@ -1705,21 +1724,11 @@ mod tests {
             crate::apply_event(&mut want, ev);
         }
         let got = read_transcript(&path);
-        // A closed reasoning block records its duration from the wall clock, so
-        // two folds of one stream differ there by however long apart they ran.
-        // Compare that it was recorded, not the milliseconds.
-        let kinds = |v: &[crate::Entry]| {
-            v.iter()
-                .map(|e| match &e.kind {
-                    crate::EntryKind::Reasoning { text, took_ms } => crate::EntryKind::Reasoning {
-                        text: text.clone(),
-                        took_ms: took_ms.map(|_| 0),
-                    },
-                    kind => kind.clone(),
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(kinds(&got), kinds(&want), "same fold, fewer lines");
+        assert_eq!(
+            normalised_kinds(&got),
+            normalised_kinds(&want),
+            "same fold, fewer lines"
+        );
     }
 
     /// A stream long enough to matter still lands in pieces: the size threshold
@@ -2413,13 +2422,10 @@ mod tests {
         assert!(!prefix.is_empty());
         assert!(!tail.entries.is_empty());
 
-        let combined_kinds: Vec<_> = prefix
-            .iter()
-            .chain(tail.entries.iter())
-            .map(|e| &e.kind)
-            .collect();
-        let full_kinds: Vec<_> = full.iter().map(|e| &e.kind).collect();
-        assert_eq!(combined_kinds, full_kinds);
+        assert_eq!(
+            normalised_kinds(prefix.iter().chain(tail.entries.iter())),
+            normalised_kinds(&full)
+        );
 
         // Verify the tail starts with the 6th turn (turns 6..14 = 8 turns).
         assert!(matches!(
@@ -2456,9 +2462,7 @@ mod tests {
         let full = read_transcript(&path);
         let tail = read_transcript_tail(&path, DEFAULT_TAIL_RESUME_TURNS).unwrap();
         assert_eq!(tail.prefix_end_offset, 0);
-        let tail_kinds: Vec<_> = tail.entries.iter().map(|e| &e.kind).collect();
-        let full_kinds: Vec<_> = full.iter().map(|e| &e.kind).collect();
-        assert_eq!(tail_kinds, full_kinds);
+        assert_eq!(normalised_kinds(&tail.entries), normalised_kinds(&full));
     }
 
     /// A `Record` line is a durable contract: every variant, with and without its

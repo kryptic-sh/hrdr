@@ -739,13 +739,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   Split it at the `FileConfig` and its impl (`FileConfig::validate`) seam (~370
   lines); the plan-31 split kept the config types in `config/mod.rs` on purpose,
   and this split would move `FileConfig` out.
-- **Flaky on macOS:
-  `transcript_log::tests::tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries`**
-  (2026-12-21). It compares folded entries including `Reasoning.took_ms`, which
-  is derived from wall-clock time during the fold, so a slow runner gets
-  `Some(4)` where the full read got `Some(0)` (seen on PR #36's macOS run).
-  Compare with `took_ms` normalised, as another test in the same module already
-  does, or make the fold derive it from the records' timestamps.
 - **Two stranded doc comments in the delegation module** (2026-12-21, found
   during the plan-31 move, present at HEAD before it): the doc for
   `WORKSPACE_MAP_MAX` ("Hard cap on the injected workspace map…") sits merged
@@ -859,12 +852,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `json_rpc_error_responses_are_forwarded_not_discarded` reported "the python3
   language server is not available"; all four passed alone and in the next full
   run. Needs attribution or a recurrence with a log.
-- **`transcript_log::tests::tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries`
-  failed once.** 1 of 15 runs of the hrdr-agent lib suite at `--test-threads=32`
-  (2026-12-21), on its `assert_eq!` (`left == right`); 0 of 10 at the default
-  thread count. The comparison values were not kept. Waits on a reproduction:
-  loop that test (alone and beside the full lib suite) at high thread counts
-  with the panic output logged, then find what it shares with its siblings.
 - **`a_real_tool_round_keeps_the_scrolled_up_viewport` failed once** with
   `Elapsed(())` and leaked tempdirs into `/tmp`; never attributed.
 - **Default-nextest shell/watch timeouts** seen during the session-write label
@@ -898,6 +885,14 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **`/temp` and `/effort` report before their spawned change has run**
+  (2026-12-23). In `dispatch.rs` the `"temp"` arm with a value and the
+  `"effort"` arm call `set_temperature`/`set_effort` behind the agent lock and
+  report `temperature → …`/`effort → …` at once (the TUI's `TuiHost::set_effort`
+  also spawns `Agent::set_effort`); a prompt sent right after can take the lock
+  first. The same pattern `/cwd` had, low harm; two `/cwd` moves waiting for the
+  lock at once can also land in the other order. Read from the code, not
+  observed. Fix: make the next turn wait for it, or report after the change ran.
 - **One man page per subcommand in every package** (owner via dotfiles,
   2026-12-22). Every channel already ships the completions and the root man page
   (v0.33.0 checked 2026-12-22: file lists of the .deb, .rpm and .apk; the AUR
