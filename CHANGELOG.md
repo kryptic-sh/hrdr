@@ -8,11 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- hrdr's review agent and `/review` now check each claim the reviewed code or
-  change makes in docs, comments, help and messages against the code in every
-  configuration and state the claim does not rule out, and report one that is
-  false in any of them or uses a word such as "every" or "always" that the code
-  does not back.
+- hrdr's review agent and `/review` are now told to check each claim the
+  reviewed code or change makes in docs, comments, help and messages against the
+  code in every configuration and state the claim does not rule out, and to
+  report one that is false in any of them or uses a word such as "every" or
+  "always" that the code does not back. They are also told to test a general
+  claim by going through every case for one that breaks it, rather than citing
+  examples that fit, and to say which cases they could not check.
 
 ## [0.33.0] - 2026-12-22
 

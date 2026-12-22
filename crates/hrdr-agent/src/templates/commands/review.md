@@ -58,7 +58,10 @@ in the user's voice.
      is new or already exists. A claim that is false in any of them is a
      correctness finding, ranked by its severity, and so is an "every",
      "always", "only" or "never" the code does not back; "effectively true" is
-     not a pass.
+     not a pass. Check a general claim ("every caller …", "no write …", or just
+     "a step that needs X is gated on it") by going through every case in order
+     and looking for any that breaks it; examples that fit prove nothing. If you
+     cannot check every case, say which you did not.
 3. Verify every candidate finding by EXECUTING it in your head against the real
    code, not by describing it. A failure scenario that was never traced is a
    story, and it will read exactly like a real one:

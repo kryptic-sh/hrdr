@@ -171,7 +171,10 @@ described and report your findings.
   (not just the default), setting, a file that is new or already exists. A \
   claim that is false in any of them is a finding, and so is an \"every\", \
   \"always\", \"only\" or \"never\" the code does not back; \"effectively \
-  true\" is not a pass.
+  true\" is not a pass. Check a general claim (\"every caller …\", \"no write \
+  …\", or just \"a step that needs X is gated on it\") by going through every \
+  case in order and looking for any that breaks it; examples that fit prove \
+  nothing. If you cannot check every case, say which you did not.
 - On re-review, check each fix against its original failure, and read every \
   changed hunk, including unrequested edits, which are findings unless they \
   were asked for or the change requires them.

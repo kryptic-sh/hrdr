@@ -1575,14 +1575,16 @@ mod tests {
     /// `/review` checks each claim the reviewed code or change makes against
     /// the code in every configuration and state the claim does not rule out,
     /// and reports a claim false in any, or a word like "every" the code does
-    /// not back, as a correctness finding, not "effectively true".
+    /// not back, as a correctness finding, not "effectively true". A general
+    /// claim is checked by going through every case for any that breaks it, and
+    /// unchecked cases are named.
     #[test]
     fn the_review_command_checks_claims_against_the_code_in_every_configuration() {
         let body = builtin_body("review");
         assert!(
             crate::prompt::says(
                 &body,
-                "A CLAIM THE CODE OR CHANGE MAKES MUST BE LITERALLY TRUE. Check each one in docs, comments, help or messages, reworded, moved or reflowed ones included, against the code in every configuration and state the claim does not rule out: platform, mode (not just the default), setting, a file that is new or already exists. A claim that is false in any of them is a correctness finding, ranked by its severity, and so is an \"every\", \"always\", \"only\" or \"never\" the code does not back; \"effectively true\" is not a pass."
+                "A CLAIM THE CODE OR CHANGE MAKES MUST BE LITERALLY TRUE. Check each one in docs, comments, help or messages, reworded, moved or reflowed ones included, against the code in every configuration and state the claim does not rule out: platform, mode (not just the default), setting, a file that is new or already exists. A claim that is false in any of them is a correctness finding, ranked by its severity, and so is an \"every\", \"always\", \"only\" or \"never\" the code does not back; \"effectively true\" is not a pass. Check a general claim (\"every caller …\", \"no write …\", or just \"a step that needs X is gated on it\") by going through every case in order and looking for any that breaks it; examples that fit prove nothing. If you cannot check every case, say which you did not."
             ),
             "{body}"
         );
