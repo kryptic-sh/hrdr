@@ -1620,6 +1620,73 @@ async fn a_re_run_of_a_spilled_command_is_pointed_back_at_the_spool() {
     );
 }
 
+/// The shell's streaming spill uses the same short `<label>-<n>.txt` naming as
+/// the shared overflow helper — no timestamp to miscopy.
+#[tokio::test]
+async fn shell_spill_file_name_is_label_and_counter_only() {
+    let Some(shell) = test_env::shell() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = ToolContext::new(dir.path());
+    c.max_output = 200;
+    c.max_output_lines = 10;
+    let command = match shell {
+        Shell::Bash | Shell::Posix => {
+            "for i in $(seq 1 50); do echo \"line $i: padding text\"; done"
+        }
+        Shell::PowerShell => "for ($i = 1; $i -le 50; $i++) { \"line $($i): padding text\" }",
+    };
+    // Bracket the run with files from the same helper: if the shell took its
+    // number from the shared counter, its number lies strictly between these
+    // two. A private counter or a timestamp would fall outside.
+    let number_of = |path: &std::path::Path| -> u64 {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        name.strip_prefix("shell-")
+            .and_then(|rest| rest.strip_suffix(".txt"))
+            .unwrap_or_else(|| panic!("expected shell-<n>.txt, got {name}"))
+            .parse()
+            .unwrap_or_else(|_| panic!("expected a decimal counter in {name}"))
+    };
+    let spill_dir = crate::tool_output_dir();
+    let (before, before_file) = crate::create_overflow_file(&spill_dir, "shell").unwrap();
+    drop(before_file);
+    let before_number = number_of(&before);
+    let out = super::ShellTool::new(shell)
+        .execute(serde_json::json!({"command": command}), &c)
+        .await
+        .unwrap();
+    assert!(out.contains("full output"), "the run must spill: {out}");
+    let spool = c
+        .spooled_output_for(command)
+        .expect("the spill was recorded under the command's base");
+    let (after, after_file) = crate::create_overflow_file(&spill_dir, "shell").unwrap();
+    drop(after_file);
+    let after_number = number_of(&after);
+    let name = spool.file_name().unwrap().to_str().unwrap();
+    let digits = name
+        .strip_prefix("shell-")
+        .and_then(|rest| rest.strip_suffix(".txt"))
+        .unwrap_or_else(|| panic!("expected shell-<n>.txt, got {name}"));
+    assert!(!digits.is_empty(), "missing counter: {name}");
+    assert!(
+        digits.bytes().all(|b| b.is_ascii_digit()),
+        "name must be shell-<decimal>.txt (no stamp or extra fields): {name}"
+    );
+    let shell_number = number_of(&spool);
+    assert!(
+        before_number < shell_number && shell_number < after_number,
+        "the shell's number ({shell_number}) must come from the shared counter between {before_number} and {after_number}"
+    );
+    assert!(
+        out.contains(&crate::display_path(&spool, c.unix_style_paths)),
+        "the pointer must name the spilled path: {out}"
+    );
+    let _ = std::fs::remove_file(&before);
+    let _ = std::fs::remove_file(&after);
+    let _ = std::fs::remove_file(&spool);
+}
+
 /// The spool history is bounded and newest-wins: `SPOOL_MEMORY` entries, the
 /// oldest evicted, and a fresh run of the same base replacing its own older
 /// path rather than accumulating.

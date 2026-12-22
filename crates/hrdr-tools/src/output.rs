@@ -1,5 +1,8 @@
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 
@@ -310,33 +313,54 @@ pub(crate) fn collect_lines(
     taken.join("\n")
 }
 
-/// Write `text` to a uniquely-named file under `dir` (created if needed),
-/// returning the path. Best-effort prunes files older than 7 days first, so the
-/// scratch dir can't grow without bound.
+/// Counter behind every overflow file name in this process. Shared across
+/// labels and callers so no two files differ only in their label.
+static OVERFLOW_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Create a fresh overflow file named `<label>-<n>.txt` under `dir` and return
+/// its path with the open handle. Streaming callers (`shell`) keep writing
+/// through the handle; [`save_overflow`] writes its whole text through the same
+/// helper.
 ///
-/// `pub`: [`truncate_saved`] is this crate's own caller, but `hrdr-agent`'s
-/// history-pruning mechanism (clearing old tool results / background-task
-/// deliveries from the model-facing conversation) reuses the exact same
-/// save-to-file-and-point-at-it move rather than reimplementing it — same
-/// overflow dir, same 7-day GC, same naming.
-pub fn save_overflow(dir: &std::path::Path, label: &str, text: &str) -> std::io::Result<PathBuf> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
+/// `n` comes from [`OVERFLOW_SEQ`], so numbers are unique across labels and
+/// concurrent calls in the process. The file is opened with `create_new(true)`,
+/// so an existing file or symlink at the candidate name is neither overwritten
+/// nor followed: `AlreadyExists` tries the next number, and any other error is
+/// returned.
+pub(crate) fn create_overflow_file(dir: &Path, label: &str) -> std::io::Result<(PathBuf, File)> {
+    create_overflow_file_with_counter(dir, label, &OVERFLOW_SEQ)
+}
 
+fn create_overflow_file_with_counter(
+    dir: &Path,
+    label: &str,
+    counter: &AtomicU64,
+) -> std::io::Result<(PathBuf, File)> {
     std::fs::create_dir_all(dir)?;
-    prune_old_overflow(dir);
-
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let safe: String = label
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let path = dir.join(format!("{safe}-{stamp}-{seq}.txt"));
-    std::fs::write(&path, text)?;
+    loop {
+        let n = counter.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{safe}-{n}.txt"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Write `text` to a uniquely-named file under `dir` (created if needed),
+/// returning the path. Best-effort prunes files older than 7 days first, so the
+/// scratch dir can't grow without bound.
+///
+/// Called by [`truncate_saved`] and the `fetch` tool, both in this crate.
+pub(crate) fn save_overflow(dir: &Path, label: &str, text: &str) -> std::io::Result<PathBuf> {
+    prune_old_overflow(dir);
+    let (path, mut file) = create_overflow_file(dir, label)?;
+    file.write_all(text.as_bytes())?;
     Ok(path)
 }
 
@@ -683,6 +707,130 @@ TAIL-ERROR-LINE",
         );
         assert!(mid.starts_with("HEAD"));
         assert!(mid.trim_end().ends_with("TAIL"), "tail must survive");
+    }
+
+    /// Saved-output names are short enough for the model to copy: the label and
+    /// a decimal counter, with no timestamp or extra separator.
+    #[test]
+    fn overflow_file_name_is_label_and_counter_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = save_overflow(dir.path(), "grep", "data").unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let digits = name
+            .strip_prefix("grep-")
+            .and_then(|rest| rest.strip_suffix(".txt"))
+            .unwrap_or_else(|| panic!("expected grep-<n>.txt, got {name}"));
+        assert!(!digits.is_empty(), "missing counter: {name}");
+        assert!(
+            digits.bytes().all(|b| b.is_ascii_digit()),
+            "name must be label-<decimal>.txt (no stamp or extra fields): {name}"
+        );
+
+        // Labels are still reduced to ASCII alphanumerics and `-`.
+        let path = save_overflow(dir.path(), "weird label/x.y", "data").unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let digits = name
+            .strip_prefix("weird-label-x-y-")
+            .and_then(|rest| rest.strip_suffix(".txt"))
+            .unwrap_or_else(|| panic!("expected weird-label-x-y-<n>.txt, got {name}"));
+        assert!(
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()),
+            "sanitized label name must keep only alphanumerics and '-': {name}"
+        );
+    }
+
+    #[test]
+    fn the_overflow_helper_takes_one_counter_across_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicU64::new(1);
+        let (first, _first_file) =
+            create_overflow_file_with_counter(dir.path(), "grep", &counter).unwrap();
+        let (second, _second_file) =
+            create_overflow_file_with_counter(dir.path(), "fetch", &counter).unwrap();
+        assert_eq!(first.file_name().unwrap().to_str().unwrap(), "grep-1.txt");
+        assert_eq!(second.file_name().unwrap().to_str().unwrap(), "fetch-2.txt");
+    }
+
+    #[test]
+    fn an_existing_file_or_dangling_symlink_is_skipped_and_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let counter = AtomicU64::new(1);
+        let existing = dir.path().join("grep-1.txt");
+        std::fs::write(&existing, "original").unwrap();
+        #[cfg(unix)]
+        let (link, missing, expected) = {
+            let link = dir.path().join("grep-2.txt");
+            let missing = dir.path().join("symlink-target-never-created");
+            std::os::unix::fs::symlink(&missing, &link).unwrap();
+            (link, missing, "grep-3.txt")
+        };
+        #[cfg(not(unix))]
+        let expected = "grep-2.txt";
+
+        let (path, mut file) =
+            create_overflow_file_with_counter(dir.path(), "grep", &counter).unwrap();
+        file.write_all(b"fresh").unwrap();
+        drop(file);
+        assert_eq!(path.file_name().unwrap().to_str().unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(), "original");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "fresh");
+        #[cfg(unix)]
+        {
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "a dangling symlink at the candidate name must be left in place"
+            );
+            assert!(
+                !missing.exists(),
+                "the spill must not follow the symlink and create its target"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_saves_take_distinct_numbers_and_write_their_own_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let n = 16usize;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let mut handles = Vec::new();
+        for i in 0..n {
+            let dir = dir.path().to_path_buf();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let label = if i % 2 == 0 { "grep" } else { "fetch" };
+                let content = format!("content-{i}");
+                barrier.wait();
+                let path = save_overflow(&dir, label, &content).unwrap();
+                (path, label, content)
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let mut numbers = std::collections::HashSet::new();
+        let mut paths = std::collections::HashSet::new();
+        for (path, label, content) in &results {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let number: u64 = name
+                .strip_prefix(&format!("{label}-"))
+                .and_then(|rest| rest.strip_suffix(".txt"))
+                .unwrap_or_else(|| panic!("expected {label}-<n>.txt, got {name}"))
+                .parse()
+                .unwrap_or_else(|_| panic!("expected a decimal counter in {name}"));
+            assert!(
+                numbers.insert(number),
+                "counter value {number} was reused across labels or concurrent saves: {name}"
+            );
+            assert!(
+                paths.insert(path.clone()),
+                "duplicate path: {}",
+                path.display()
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), *content);
+        }
+        assert_eq!(numbers.len(), n);
+        assert_eq!(dir.path().read_dir().unwrap().count(), n);
     }
 
     #[test]

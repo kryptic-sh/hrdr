@@ -125,11 +125,10 @@ acknowledged in a comment); `unix_millis` vs `unix_now` (different units);
 hand-rolled Levenshtein in `models.rs` (justified as not worth a dependency);
 `usage_key` via `ModelRef`'s Display (would canonicalize providers and change
 store keys — NOT behavior-identical); `cached_body` vs `cached_block` (different
-maps/types, a generic is more machinery than it removes); shell overflow-file
-naming vs `save_overflow` (shell must keep the handle open — a streaming design
-the helper doesn't support); `PlainEngine::paste` override (deliberately more
-efficient than the default); `ProcessGroup`/`GroupKill` two-wrapper design;
-`mcp::parse_sse_for_id` with its explained `#[allow]`.
+maps/types, a generic is more machinery than it removes); `PlainEngine::paste`
+override (deliberately more efficient than the default);
+`ProcessGroup`/`GroupKill` two-wrapper design; `mcp::parse_sse_for_id` with its
+explained `#[allow]`.
 
 **Dropped by the 2026-08-05 tidy pass:** the `sandbox.rs` `home_dir` copy (wrong
 dependency direction — already recorded), the `now_ms` one-line delegations in

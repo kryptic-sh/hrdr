@@ -1386,16 +1386,6 @@ backlog (owner, 2026-12-21: log each, discuss later).
   Add `~/.cargo/advisory-db` (and `$CARGO_HOME/advisory-db*`) to the writable
   package-cache roots, with a test.
 
-- **The model miscopies saved-output file names** (2026-12-22). `output.rs`
-  names a spilled result `<tool>-<nanosecond stamp>-<seq>.txt`, and in 4 of
-  about 40 headless runs that day (`go://deepseek-v4.1-flash`) a `read` failed
-  with "No such file" on a name no tool result had given: twice a real stamp
-  joined to another file's sequence number, once a stamp with digits dropped,
-  once one with digits changed. The model recovers, at the cost of a call. The
-  directory is already per session, so a short name such as `<tool>-<seq>.txt`
-  may be enough; check first what the stamp protects (a resumed session, a
-  second process in the same directory).
-
 - **`todo_update` without `evidence` is repeated instead of corrected**
   (2026-12-23). In one run about 20 calls failed on "cannot mark an item
   completed without `evidence`": the model resent

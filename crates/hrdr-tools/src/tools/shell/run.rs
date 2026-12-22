@@ -287,20 +287,7 @@ pub(crate) async fn run_streamed_command(
                         // lacks when it filled `head` to exactly `head_budget`
                         // (it went to the `tail` ring instead) — append it so
                         // the spool misses nothing.
-                        let _ = std::fs::create_dir_all(&overflow_dir);
-                        let stamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos())
-                            .unwrap_or(0);
-                        static COUNTER: std::sync::atomic::AtomicU64 =
-                            std::sync::atomic::AtomicU64::new(0);
-                        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let p = overflow_dir.join(format!("shell-{stamp}-{seq}.txt"));
-                        if let Ok(f) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .write(true)
-                            .open(&p)
-                        {
+                        if let Ok((p, f)) = crate::create_overflow_file(&overflow_dir, "shell") {
                             let mut f = BufWriter::new(f);
                             let _ = f.write_all(head.as_bytes());
                             if went_to_tail {

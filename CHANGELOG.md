@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **`hrdr_tools::save_overflow` is no longer exported.** (`crates/hrdr-tools`).
+
 - **`hrdr run` refuses an untrusted directory instead of running jailed.** Put
   `--trust` (this run), `--trust-always` (record it), or `--sandbox jail` (a
   read-only audit) before the prompt, or open hrdr interactively once and trust
@@ -36,6 +38,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "always" that the code does not back. They are also told to test a general
   claim by going through every case for one that breaks it, rather than citing
   examples that fit, and to say which cases they could not check.
+
+- **Saved tool-output files are named `<label>-<n>.txt` instead of
+  `<label>-<nanosecond stamp>-<seq>.txt`.** `save_overflow` and the `shell`
+  streaming spill share `create_overflow_file`, which names spills with a short
+  per-process counter (`shell-3.txt`) so the model can copy the path from a
+  result without miscopying a long timestamp. Numbers are unique across labels
+  and concurrent calls, and each file is created with `create_new(true)`, so an
+  existing file or symlink at the next name is skipped rather than overwritten
+  or followed. (`crates/hrdr-tools`).
 
 ### Security
 

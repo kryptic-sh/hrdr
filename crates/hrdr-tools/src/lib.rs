@@ -75,10 +75,13 @@ pub use memory::{
     MemoryDeleteTool, MemoryEditTool, MemorySearchTool, MemoryViewTool, MemoryWriteTool,
 };
 pub use output::{
-    TruncateSide, cap_matches, floor_char_boundary, save_overflow, tool_output_dir, truncate,
-    truncate_inline, truncate_middle, truncate_saved,
+    TruncateSide, cap_matches, floor_char_boundary, tool_output_dir, truncate, truncate_inline,
+    truncate_middle, truncate_saved,
 };
-pub(crate) use output::{collect_lines, ensure_private_dir, overflow_hint, overflow_preview};
+pub(crate) use output::{
+    collect_lines, create_overflow_file, ensure_private_dir, overflow_hint, overflow_preview,
+    save_overflow,
+};
 pub(crate) use paths::hardlink_count;
 pub use paths::{canonical_cwd, canonicalize_nearest, guard_not_swapped, resolve_under};
 pub use presentation::display_path;
