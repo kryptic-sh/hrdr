@@ -98,7 +98,7 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   hub log test
   `hub_logs_registration_rejection_and_idle_timeout_without_key_material` timed
   out that way on macOS CI. Capture logs through `install_capture_subscriber` in
-  `crates/hrdr-agent/src/hub/server/tests.rs`, which installs one global
+  `crates/hrdr-agent/src/hub/server/tests/logs.rs`, which installs one global
   subscriber and routes each event to the capture of the thread that emitted it.
   The capture only covers events emitted on the test's own thread, so a capture
   test must run on a `current_thread` runtime.
