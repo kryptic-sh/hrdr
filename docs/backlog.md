@@ -1396,7 +1396,28 @@ backlog (owner, 2026-12-21: log each, discuss later).
   may be enough; check first what the stamp protects (a resumed session, a
   second process in the same directory).
 
+- **`todo_update` without `evidence` is repeated instead of corrected**
+  (2026-12-23). In one run about 20 calls failed on "cannot mark an item
+  completed without `evidence`": the model resent
+  `{"id":1,"status": "completed"}`, for all items and then one by one, until the
+  repeat guard refused it. The schema and the error both already say evidence is
+  required; the error shows a sample string, not a whole call. Fix to try: an
+  error that shows the corrected call for the first item named. Measure on a
+  rerun of the same shape of task.
+- **A brief's machine facts are forgotten between runs** (2026-12-23). A run
+  formatted markdown with the `prettier` on PATH, an older version that adds
+  stray blank lines, although earlier briefs named the right one. A project
+  memory would have carried it. _Memory is not being used._
+
 ## Behaviour decisions waiting on the owner
+
+- **Should a sandbox flag also cap agents the model delegates to?** `--agent`
+  profiles are capped by `--sandbox X` (the more confined wins); a delegated
+  profile's declared mode applies as it is, so one declaring `sandbox: none`
+  runs unconfined under `--sandbox write`. Options: cap it the same way
+  (recommended: nothing in the session loosens what the user typed), or leave it
+  and rely on the docs. No built-in agent would change. Working assumption: no
+  change until answered.
 
 - **Should later queued input on `hrdr run --json` drop the `steer` name?** The
   opening input is now `{"type":"prompt"}`, while later queued input still emits
@@ -1684,6 +1705,12 @@ What the redesign taught is in
   and `TuiHost` returns `true`, so `help_body_for`'s `show` closure never
   filters anything, in production or in tests. **Question:** delete the defaults
   (the test hosts then spell out the no-ops), or keep them as a documented seam?
+
+- **A failed ACP model probe is cached as "no models".** `spawn_acp_model_probe`
+  (`crates/hrdr-tui/src/app/commands.rs`) turns every error into an empty list,
+  and a provider in `acp_model_cache` is never probed again until a config
+  reload or restart, so an ACP agent that was missing or slow once stays hidden
+  from `/model`. Cache successes only, or retry a failure when the picker opens.
 
 ## Test coverage gaps
 
