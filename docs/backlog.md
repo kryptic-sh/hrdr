@@ -701,8 +701,8 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     CLI, trust-gate and headless tests unchanged and green.
 - **`config/mod.rs` is still ~2,000 production lines** after plan 31's split.
   Split it at the `FileConfig` and its impl (`FileConfig::validate`) seam (~370
-  lines); that conflicts with plan 31's "types stay" for `config`, which the
-  split must resolve.
+  lines); the plan-31 split kept the config types in `config/mod.rs` on purpose,
+  and this split would move `FileConfig` out.
 - **Flaky on macOS:
   `transcript_log::tests::tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries`**
   (2026-12-21). It compares folded entries including `Reasoning.took_ms`, which
