@@ -281,10 +281,28 @@ fn write_agent_profile(home: &std::path::Path, name: &str, frontmatter: &str) {
     .unwrap();
 }
 
-/// A directory display label matching what the child reports for its cwd.
-fn cwd_label(path: &std::path::Path) -> String {
-    let canonical = hrdr_tools::canonical_cwd(path).unwrap_or_else(|_| path.to_path_buf());
-    hrdr_tools::display_path(&canonical, true)
+/// Assert `message` is the untrusted-directory refusal for `cwd`, comparing the
+/// directory as a path — the child may print it in a short or canonical form —
+/// and the rest of the wording exactly.
+fn assert_refusal_names_directory(message: &str, cwd: &std::path::Path) {
+    const MARKER: &str = " is not a trusted directory";
+    let (shown, rest) = message
+        .split_once(MARKER)
+        .unwrap_or_else(|| panic!("not an untrusted-directory refusal: {message:?}"));
+    let shown = shown.strip_prefix("hrdr: ").unwrap_or(shown);
+    let shown = std::fs::canonicalize(shown)
+        .unwrap_or_else(|e| panic!("refusal path {shown:?} does not resolve: {e}"));
+    let expected =
+        std::fs::canonicalize(cwd).unwrap_or_else(|e| panic!("expected cwd {cwd:?}: {e}"));
+    assert_eq!(
+        shown, expected,
+        "the refusal names the directory: {message:?}"
+    );
+    assert_eq!(
+        rest,
+        " — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.",
+        "the refusal wording is exact: {message:?}"
+    );
 }
 
 // ── 1. plain streamed text turn ──────────────────────────────────────────────
@@ -370,42 +388,15 @@ fn run_in_an_untrusted_directory_refuses_before_any_model_call() {
     let message = errs[0]["message"]
         .as_str()
         .expect("error event carries a message");
-    let expected = format!(
-        "{} is not a trusted directory — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.",
-        cwd_label(project.path())
+    assert!(
+        !message.starts_with("hrdr: "),
+        "the event message carries no `hrdr: ` prefix: {message}"
     );
-    assert_eq!(
-        message, expected,
-        "the event message is exact and carries no `hrdr: ` prefix"
-    );
+    assert_refusal_names_directory(message, project.path());
     assert_eq!(
         stderr.trim_end(),
         format!("hrdr: {message}"),
         "the prefix is on stderr only"
-    );
-    assert!(
-        message.contains(&cwd_label(project.path())),
-        "names the directory: {message}"
-    );
-    assert!(
-        message.contains("put every flag before the prompt"),
-        "says every flag goes before the prompt: {message}"
-    );
-    assert!(
-        message.contains("--trust for this run"),
-        "names --trust for this run: {message}"
-    );
-    assert!(
-        message.contains("--trust-always to remember it"),
-        "names --trust-always to remember it: {message}"
-    );
-    assert!(
-        message.contains("--sandbox jail to audit it read-only"),
-        "names the explicit-jail audit path: {message}"
-    );
-    assert!(
-        message.contains("open hrdr here interactively once and trust it"),
-        "names the interactive way out: {message}"
     );
     assert!(
         server.chat_bodies().is_empty(),
@@ -1185,13 +1176,12 @@ fn refusal_without_json_is_one_stderr_line() {
     assert_eq!(out.status.code(), Some(6), "stderr: {stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(lines.len(), 1, "exactly one stderr line: {stderr:?}");
-    assert_eq!(
-        lines[0],
-        format!(
-            "hrdr: {} is not a trusted directory — put every flag before the prompt: --trust for this run, --trust-always to remember it, or --sandbox jail to audit it read-only; or open hrdr here interactively once and trust it.",
-            cwd_label(project.path())
-        )
+    assert!(
+        lines[0].starts_with("hrdr: "),
+        "the stderr line carries the `hrdr: ` prefix: {:?}",
+        lines[0]
     );
+    assert_refusal_names_directory(lines[0], project.path());
     assert!(out.stdout.is_empty(), "no JSON on stdout without --json");
     assert!(
         server.chat_bodies().is_empty(),

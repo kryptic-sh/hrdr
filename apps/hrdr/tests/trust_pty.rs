@@ -41,8 +41,6 @@ struct Asked {
     store: Option<String>,
     /// The project directory's canonical key, as `trust::key` stores it.
     project_key: String,
-    /// The project directory as created for this run.
-    project_cwd: std::path::PathBuf,
     /// The process left on its own after the keys were sent, rather than having
     /// to be killed. Cancel is the only answer that exits; every other answer
     /// goes on to open a session. Without this an assertion on the store alone
@@ -293,7 +291,6 @@ fn run_with_prepared(
         last_frame,
         store,
         project_key,
-        project_cwd: project.path().to_path_buf(),
         exited_itself,
     }
 }
@@ -399,7 +396,7 @@ fn trust_flag_opens_the_session_without_the_question_and_writes_nothing() {
         asked.screen
     );
     assert!(
-        !asked.screen.contains("has not been opened"),
+        !compact_contains(&asked.screen, "hasnotbeenopened"),
         "no trust question was painted: {}",
         asked.screen
     );
@@ -434,7 +431,7 @@ fn trust_always_flag_opens_the_session_without_the_question_and_records_it() {
         asked.screen
     );
     assert!(
-        !asked.screen.contains("has not been opened"),
+        !compact_contains(&asked.screen, "hasnotbeenopened"),
         "no trust question was painted: {}",
         asked.screen
     );
@@ -456,10 +453,17 @@ fn cwd_into_a_stored_directory_and_back_to_the_trusted_process_directory_is_acce
     if skip_for_want_of_a_pty() {
         return;
     }
+    const PROMPT: &str = "where am i";
+    let server = MockServer::start(vec![text_turn("here")]);
+    let base_url = server.base_url();
     let expected_store = Arc::new(Mutex::new(None::<String>));
     let store_slot = Arc::clone(&expected_store);
+    // The temp project is gone when `run_with_prepared` returns, so record the
+    // canonical project path while the directories still exist.
+    let staged = Arc::new(Mutex::new(None::<String>));
+    let staged_slot = Arc::clone(&staged);
     let asked = run_with_prepared(
-        "http://127.0.0.1:1/v1",
+        &base_url,
         &[
             Step::Keys {
                 show: "trust-probe",
@@ -470,11 +474,11 @@ fn cwd_into_a_stored_directory_and_back_to_the_trusted_process_directory_is_acce
                 keys: &["/cwd ..\r"],
                 then_more: "cwd→",
             },
-            Step::KeysThenMore {
-                before: "cwd→",
-                keys: &["/cwd\r"],
-                then_more: "cwd:",
+            Step::Keys {
+                show: "cwd→",
+                keys: &[PROMPT, "\r"],
             },
+            Step::ChatRequest(&server),
         ],
         "",
         &[],
@@ -487,27 +491,39 @@ fn cwd_into_a_stored_directory_and_back_to_the_trusted_process_directory_is_acce
             let text = format!("{}\n", canonical.display());
             std::fs::write(home.join("hrdr").join("trusted-dirs"), &text).unwrap();
             *store_slot.lock().unwrap() = Some(text);
+            let project_canonical = hrdr_tools::canonical_cwd(project)
+                .unwrap_or_else(|e| panic!("project canonicalizes: {e}"));
+            let project_canonical = hrdr_tools::display_path(&project_canonical, true);
+            *staged_slot.lock().unwrap() = Some(project_canonical);
         },
     );
     assert!(
-        !asked.screen.contains("not a trusted directory"),
+        !compact_contains(&asked.screen, "notatrusteddirectory"),
         "both /cwd moves are accepted: {}",
         asked.screen
     );
-    let project =
-        std::fs::canonicalize(&asked.project_cwd).unwrap_or_else(|_| asked.project_cwd.clone());
-    let display = hrdr_tools::display_path(&project, true);
-    let compact: String = asked.screen.split_whitespace().collect();
-    let needle = format!("cwd:{display}");
-    assert!(
-        compact.contains(&needle),
-        "`/cwd` after moving back reports the process-trusted project directory: {}",
-        asked.screen
+    let bodies = server.chat_bodies();
+    assert_eq!(
+        bodies.len(),
+        1,
+        "one model call after the prompt: {bodies:?}"
     );
-    assert!(
-        !compact.contains(&format!("{needle}/stored-target")),
-        "`/cwd` reports the project, not the stored target it prefixes: {}",
-        asked.screen
+    let system = bodies[0]["messages"][0]["content"]
+        .as_str()
+        .expect("system prompt in the request");
+    let working_dir = system
+        .lines()
+        .find_map(|line| line.strip_prefix("- Working directory: "))
+        .unwrap_or_else(|| panic!("the system prompt names the working directory: {system}"));
+    let project_canonical = staged
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("recorded project spelling");
+    assert_eq!(
+        working_dir, project_canonical,
+        "after moving back the prompt reports the project directory, not the \
+         stored target: {system}"
     );
     let expected = expected_store
         .lock()
@@ -544,11 +560,7 @@ fn declining_trust_uses_the_users_agent_over_a_same_named_checkout_agent() {
             },
             Step::Keys {
                 show: "hrdrready",
-                keys: &[DRAFT],
-            },
-            Step::Keys {
-                show: DRAFT,
-                keys: &["\r"],
+                keys: &[DRAFT, "\r"],
             },
             Step::ChatRequest(&server),
         ],
@@ -580,6 +592,7 @@ fn declining_trust_uses_the_users_agent_over_a_same_named_checkout_agent() {
     );
     let bodies = server.chat_bodies();
     assert_eq!(bodies.len(), 1, "one model call: {bodies:?}");
+    assert_user_message_is_draft(&server, DRAFT, "declining trust");
     let body = &bodies[0];
     assert_eq!(
         body["model"], "other",
@@ -616,6 +629,32 @@ fn request_tool_names(server: &MockServer) -> Vec<String> {
     tools
 }
 
+/// Assert the request's user message is `draft` behind the timestamp prefix
+/// (`[YYYY-MM-DD HH:MM:SS ±HH:MM] draft`, added by
+/// `timestamped_user_message`), and nothing else.
+fn assert_user_message_is_draft(server: &MockServer, draft: &str, context: &str) {
+    let bodies = server.chat_bodies();
+    assert_eq!(bodies.len(), 1, "one model call: {bodies:?}");
+    let body = &bodies[0];
+    let message = body["messages"]
+        .as_array()
+        .expect("messages array in the request")
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or_else(|| panic!("the request carries a user message: {body}"));
+    let rest = hrdr_agent::strip_user_timestamp(message);
+    assert_ne!(
+        rest, message,
+        "{context}: the user message carries a timestamp prefix: {message:?}"
+    );
+    assert_eq!(
+        rest, draft,
+        "{context}: exactly the typed draft follows the timestamp: {message:?}"
+    );
+}
+
 /// Answering "untrusted" under flags that try to widen the session (`--yolo`,
 /// `--sandbox write`, `--agent coder`) still opens a jailed, read-only session:
 /// the jail is applied after those layers, so the model request advertises only
@@ -647,11 +686,7 @@ fn declining_trust_under_widening_flags_still_opens_a_jailed_read_only_session()
                 },
                 Step::Keys {
                     show: "trust-probe",
-                    keys: &[DRAFT],
-                },
-                Step::Keys {
-                    show: DRAFT,
-                    keys: &["\r"],
+                    keys: &[DRAFT, "\r"],
                 },
                 Step::ChatRequest(&server),
             ],
@@ -661,6 +696,7 @@ fn declining_trust_under_widening_flags_still_opens_a_jailed_read_only_session()
             &args,
         );
         let tools = request_tool_names(&server);
+        assert_user_message_is_draft(&server, DRAFT, &format!("{args:?}"));
         assert_eq!(
             tools,
             vec!["find", "grep", "ls", "read", "tree"],
@@ -690,11 +726,7 @@ fn trusting_under_yolo_advertises_the_widened_tool_set() {
         &[
             Step::Keys {
                 show: "trust-probe",
-                keys: &[DRAFT],
-            },
-            Step::Keys {
-                show: DRAFT,
-                keys: &["\r"],
+                keys: &[DRAFT, "\r"],
             },
             Step::ChatRequest(&server),
         ],
@@ -704,6 +736,7 @@ fn trusting_under_yolo_advertises_the_widened_tool_set() {
         &["--trust", "--yolo"],
     );
     let tools = request_tool_names(&server);
+    assert_user_message_is_draft(&server, DRAFT, "--trust --yolo");
     for expected in ["shell", "write"] {
         assert!(
             tools.iter().any(|tool| tool == expected),
@@ -751,7 +784,7 @@ fn going_back_from_the_confirmation_does_not_stack_a_second_header() {
         asked.last_frame
     );
     assert!(
-        !asked.last_frame.contains("Trusting is remembered"),
+        !compact_contains(&asked.last_frame, "Trustingisremembered"),
         "the confirmation is replaced, not left above: {}",
         asked.last_frame
     );
