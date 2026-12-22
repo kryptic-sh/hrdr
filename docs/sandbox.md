@@ -75,6 +75,36 @@ agents that can be, `write` for the ones that must write"), and `Agent::new`
 emits a notice pointing at the `prisoner` agent when the floor bites
 (`a_write_capable_session_cannot_be_jailed_and_is_told_why`).
 
+A jailed agent starts neither a language server nor an MCP server, and refuses
+an ACP provider, whatever the config says: when the effective sandbox mode is
+`jail`, `Agent::new` builds no `LspRegistry` (so `mode = "on"` pre-warms nothing
+and `auto` has no read-only tool that could start one), `connect_mcp` connects
+nothing and returns one notice when an enabled server is configured (a disabled
+entry alone prints nothing), a delegated jailed sub-agent (`prisoner`) inherits
+no language servers from its parent, and an ACP spawn is refused before it
+starts because the ACP provider runs its own agent binary and tools outside
+hrdr's jail (the error says so and tells you to pick another model). A
+write-capable agent asked for `jail` runs under `write` and keeps its language
+servers and MCP servers. The reason is the sandbox's contract: LSP, MCP and ACP
+subprocesses are app infrastructure that run outside the in-process guard, and
+rust-analyzer executes build scripts and proc macros — so opening an untrusted
+checkout jailed must not start any of them. Language servers run with the
+checkout as their working directory; a stdio MCP server inherits hrdr's process
+working directory and a `url` MCP server has none. The tools the model holds
+spawn no subprocess, so their confinement is entirely in-process, and the
+commands that still run are local: the user's own hooks and a configured
+status-line command. hrdr's own network use (the model catalog, provider
+requests, the hub) is not affected by jail. Session messaging still runs, but a
+jailed model has no message tools (`Agent::new`; see
+[messaging.md](messaging.md)). Coverage includes
+`a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
+`a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set`,
+`a_restored_jailed_subagent_gets_no_language_server_from_its_parent`, the
+process-level
+`a_jailed_run_starts_neither_the_language_server_nor_the_mcp_server`, and the
+ACP refusal tests in `crates/hrdr-agent` and `apps/hrdr/tests/headless.rs` (not
+an exhaustive list).
+
 **Decided, not built (owner, 2026-12-21): `--sandbox jail` means jail.** The
 main agent gets the jail tool set (`JAIL_TOOLS`, no shell, no writers), and a
 jailed session can start only jailed sub-agents, never write-capable ones. The

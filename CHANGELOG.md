@@ -39,6 +39,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A jailed session starts no language server, MCP server or ACP agent.** When
+  the effective sandbox mode is `jail`, no `LspRegistry` is built (even with
+  `[lsp] mode = "on"`), `connect_mcp` starts nothing and returns one notice when
+  an enabled `[[mcp]]` server is configured, a jailed sub-agent inherits no
+  language servers, and an ACP provider is refused with a message to pick
+  another model because its own agent runs outside hrdr's jail.
+  (`crates/hrdr-agent`).
+
 - **An untrusted directory's project agent files are no longer read.** An
   untrusted session discovers only built-ins, user-level agent files and
   `[[subagent]]` config, never project-scope `.hrdr/agents`, `.claude/agents` or

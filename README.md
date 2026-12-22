@@ -716,6 +716,11 @@ An entry under a preset's name with no `command` and no `kind = "openai"` is
 such an override, so an HTTP provider under a preset's name needs
 `kind = "openai"`.
 
+An ACP provider runs its own agent binary and its own tools outside hrdr's
+sandbox, so it cannot run in `jail`: a jailed session (effective mode `jail`)
+refuses an ACP model with an error saying the provider runs outside hrdr's jail
+and to pick another model.
+
 \* Provisional: `gemini-acp` and `codex-acp` run on an API key or a subscription
 login, and a custom ACP provider says nothing about how it bills; all three
 default to `metered` (the safe choice, since it keeps `max_cost` protecting real
@@ -885,6 +890,13 @@ batched concurrently like the built-in read tools; everything else runs
 sequentially. (The Streamable-HTTP transport handles both `application/json` and
 SSE responses and carries the server's session id.)
 
+When the effective sandbox mode is `jail`, no MCP server is started or
+connected, even when `[[mcp]]` entries are configured; one notice says so when
+an enabled server is configured (a `disabled = true` entry alone prints
+nothing). This holds for every route to a jailed agent; an ACP provider cannot
+run in jail at all (see ACP providers). A write-capable agent asked for `jail`
+runs under `write` (see Sandbox) and keeps its MCP servers.
+
 ### Sub-agents
 
 The model can delegate a self-contained sub-task to a fresh **sub-agent** via
@@ -952,19 +964,27 @@ system prompt and a scoped tool set — `explore`/`review`/`plan`/`prisoner` are
 read-only, `coder`/`general` get everything.
 
 `prisoner` is also the one built-in that **declares its own sandbox mode**
-(`jail`), which beats the session's config and environment. A command-line
-sandbox flag (`--sandbox X`, `--no-sandbox`, `--yolo`) meets a declared mode by
-keeping the more confined of the two (`jail`, `read`, `write`, `none` from most
-to least), so a profile cannot loosen what the user typed on the command line;
-without a flag the declaration stands. An untrusted directory's forced jail
-still comes last. Every other agent declares nothing and derives its mode from
-the session as usual. An agent file can declare one too (`sandbox: jail` in
-frontmatter), and the advice is to do that only when containment is part of what
-the agent _is_: `jail` and `read` need a read-only agent, so a profile declaring
-either needs `read_only: true` (a write-capable one floors at `write`, and its
-notice names the mode in effect). Without an explicit `subagent_model`, later
-delegations inherit the main agent's current provider, model, and effort,
-including changes made through `/model` or `/effort`.
+(`jail`), which beats the session's config and environment. The two routes
+handle a command-line sandbox flag differently:
+
+- **`--agent <name>`** runs the main loop as that profile, so a command-line
+  sandbox flag (`--sandbox X`, `--no-sandbox`, `--yolo`) meets the declared mode
+  by keeping the more confined of the two (`jail`, `read`, `write`, `none` from
+  most to least) — a profile cannot loosen what the user typed on the command
+  line. Without a flag the declaration stands.
+- **A delegated sub-agent** has no command-line flag to meet: its profile's
+  declared mode applies as it is, so a profile declaring `sandbox: none` runs
+  unconfined even under a `--sandbox write` session.
+
+An untrusted directory's forced jail still comes last. Every other agent
+declares nothing and derives its mode from the session as usual. An agent file
+can declare one too (`sandbox: jail` in frontmatter), and the advice is to do
+that only when containment is part of what the agent _is_: `jail` and `read`
+need a read-only agent, so a profile declaring either needs `read_only: true` (a
+write-capable one floors at `write`, and its notice names the mode in effect).
+Without an explicit `subagent_model`, later delegations inherit the main agent's
+current provider, model, and effort, including changes made through `/model` or
+`/effort`.
 
 The read-only `models` tool lets an agent inspect its current provider, model,
 effort and resolved default sub-agent model, and drill down from there into what
@@ -1127,7 +1147,10 @@ hrdr --agent plan "design the migration"   # investigate, return a plan
 
 Unlike a delegated sub-agent, a primary agent keeps delegation (the `agent`
 tool) and its MCP servers — it's a full session, just wearing the agent's
-persona and scope. An unknown name lists the available agents.
+persona and scope. Neither holds when its effective mode is `jail`
+(`--agent prisoner`, or a jail sandbox with a read-only agent): a jailed agent
+has no `agent` tool, no MCP, and no language servers. An unknown name lists the
+available agents.
 
 ### Memory
 
@@ -1752,8 +1775,18 @@ own permissions:
   its own output dir, and holds **only the read-only tools**: `read`, `grep`,
   `find`, `ls`, `tree`. No shell, no `verify`, no LSP, no `web_fetch`/
   `web_search`, no MCP, no `agent`, no memory tools. _You read, you do not run._
-  With nothing that spawns a subprocess, the confinement is entirely in-process,
-  so it needs no OS backend and works identically on every platform.
+  Configured language servers and MCP servers are off in jail: no language
+  server is built or started (even with `[lsp] mode = "on"` and a manifest
+  present), no MCP server is started or connected (one notice says so when an
+  enabled server is configured), and an ACP provider is refused because it runs
+  its own agent outside hrdr's jail. The tools the model holds spawn no
+  subprocess, so their confinement is entirely in-process and needs no OS
+  backend — it works identically on every platform. That is about the model's
+  tools, and the commands that still run are local: the user's own hooks and a
+  configured status-line command. hrdr's own network use (the model catalog,
+  provider requests, the hub) is not affected by jail. The session-messaging
+  connection still runs, but a jailed model has no message tools (`Agent::new`;
+  see [docs/messaging.md](docs/messaging.md)).
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
 
@@ -1983,6 +2016,14 @@ The old on/off spelling still works: `[lsp] enabled = true` / `$HRDR_LSP=1` mean
 together are accepted only when they agree; `enabled` cannot express `auto`, so
 `enabled = true` with `mode = "auto"` is refused at startup. `$HRDR_LSP_MODE`
 and `$HRDR_LSP_IDLE_SECS` are the new env spellings.
+
+When the effective sandbox mode is `jail`, no language server is built or
+started, whatever `mode` says: `on` does not pre-warm, and `auto` could not
+start one anyway because a jailed agent holds only read-only tools. A language
+server runs outside the in-process read guard (rust-analyzer executes build
+scripts and proc macros), which is why jail excludes it. A write-capable agent
+asked for `jail` runs under `write` (see Sandbox) and keeps its language
+servers.
 
 After `edit`/`write`/`replace` mutate a file, its language server checks the
 result and any **errors** ride back to the model appended to the tool result — a

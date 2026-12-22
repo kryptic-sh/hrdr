@@ -107,6 +107,36 @@ redirection, but the transcript contains model output).
   problem as answering the trust question mid-session. Today `hrdr_agent::trust`
   has no `untrust` function, so undoing an answer means editing the store by
   hand.
+- **Jail starts no language server or MCP server and refuses ACP.** When the
+  effective sandbox mode is `jail`, `Agent::new` builds no `LspRegistry` (so
+  `[lsp] mode = "on"` pre-warms nothing and `auto`, whose only starter is a
+  mutating tool, has no registry to start); `connect_mcp` starts or connects
+  nothing and returns one notice when an enabled server is configured (nothing
+  for disabled entries alone); a delegated jailed sub-agent (`prisoner`)
+  inherits no language servers from its parent; and an ACP provider is refused
+  before spawning, because its ACP server runs its own agent binary and tools
+  outside hrdr's jail (the error says so and to pick another model). A
+  write-capable agent asked for `jail` runs under `write` and keeps its language
+  servers and MCP servers. LSP, MCP and ACP subprocesses are app infrastructure
+  that would otherwise run outside the in-process read guard, and rust-analyzer
+  executes build scripts and proc macros — opening an untrusted checkout jailed
+  must not run its code. Language servers run with the checkout as their working
+  directory; a stdio MCP server inherits hrdr's process working directory and a
+  `url` MCP server has none. The tools the model holds spawn no subprocess, so
+  their confinement is entirely in-process, and the commands that still run are
+  local: the user's own hooks and a configured status-line command. hrdr's own
+  network use (the model catalog, provider requests, the hub) is not affected by
+  jail. Session messaging still runs, but a jailed model has no message tools
+  (`Agent::new`; see [messaging.md](messaging.md)). Pinned in part by
+  `a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
+  `a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set`,
+  `a_restored_jailed_subagent_gets_no_language_server_from_its_parent`,
+  `a_jailed_acp_agent_refuses_the_turn_with_the_jail_reason`,
+  `a_prisoner_subagent_under_an_acp_parent_fails_with_the_jail_reason`, and the
+  process-level
+  `a_jailed_run_starts_neither_the_language_server_nor_the_mcp_server` and
+  `a_jailed_run_refuses_an_acp_provider_before_spawning`; this is not an
+  exhaustive list.
 
 ## Instruction surfaces
 

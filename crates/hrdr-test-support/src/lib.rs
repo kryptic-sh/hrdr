@@ -578,6 +578,25 @@ pub fn skip_for_want_of(what: &str, present: bool) -> bool {
     true
 }
 
+/// A working Python 3 interpreter, probed by running it (on Windows `python3`
+/// can resolve to a Store alias that runs nothing). Skips locally, fails on CI.
+///
+/// Call it as `let Some(py) = probe_python() else { return; };`.
+pub fn probe_python() -> Option<&'static str> {
+    let found = ["python3", "python"].into_iter().find(|exe| {
+        std::process::Command::new(exe)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| {
+                o.status.success() && String::from_utf8_lossy(&o.stdout).starts_with("Python 3")
+            })
+    });
+    if skip_for_want_of("a Python 3 interpreter", found.is_some()) {
+        return None;
+    }
+    found
+}
+
 /// Create a symlink at `link` pointing at `target` — relative targets resolve
 /// against `link`'s directory, as the OS resolves them — and return whether it
 /// was created. Windows makes a directory or a file link by the target's kind

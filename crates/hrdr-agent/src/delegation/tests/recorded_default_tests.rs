@@ -682,6 +682,56 @@ async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent(
     assert!(err.contains("sandbox"), "{err}");
 }
 
+/// A restored jailed sub-agent gets no language servers from its parent either:
+/// resume goes through the same jail gate as a fresh spawn.
+#[tokio::test]
+async fn a_restored_jailed_subagent_gets_no_language_server_from_its_parent() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        lsp: crate::LspMode::Auto,
+        ..Default::default()
+    };
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-prisoner",
+        work.path(),
+        base_url,
+        11,
+        "audit this",
+        "clean",
+    );
+    record.sandbox = hrdr_tools::SandboxMode::Jail;
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    assert!(
+        parent.ctx.lsp.is_some(),
+        "control: the parent built a language-server registry"
+    );
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("jailed record restores")
+        .expect("first restore registers");
+    let agent = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is registered");
+    let agent = agent.lock().await;
+    assert!(
+        agent.ctx.lsp.is_none(),
+        "a restored jailed sub-agent must not inherit the parent's language servers"
+    );
+}
+
 #[tokio::test]
 async fn restored_subagent_fails_closed_when_transcript_is_compressed() {
     let work = tempfile::tempdir().unwrap();

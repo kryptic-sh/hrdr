@@ -117,38 +117,50 @@ impl Agent {
         // registry's pair: a delegated agent is handed its parent's, and the
         // pair on its own (unread) registry stays unused.
         let (cost_total, cost_partial) = registry.session_spend();
+        // Filesystem confinement, derived once here for every agent — main, sub,
+        // and revived alike all come through this constructor, so there is no
+        // second place a mode could be decided (see `effective_sandbox`). Resolved
+        // this early because several things below depend on it: the tool set,
+        // whether the working tree's own instruction files are read at all, and
+        // whether anything that spawns outside the sandbox (LSP, MCP) is allowed.
+        let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
         // Post-edit diagnostics: the session's language servers. Custom
         // `[[lsp.servers]]` are consulted before the built-ins so they win for
         // their extensions. Built before the `task` tool so sub-agents share
         // the same warm set instead of spawning their own. `mode = "auto"`
         // hands the registry an idle window (it starts servers on first use and
         // stops them again); `mode = "on"` hands it none, so its pre-warmed
-        // servers stay up.
-        let lsp: Option<Arc<hrdr_tools::LspRegistry>> = config.lsp.is_enabled().then(|| {
-            let mut servers: Vec<hrdr_tools::LspServerConfig> = config
-                .lsp_servers
-                .iter()
-                .map(|s| hrdr_tools::LspServerConfig {
-                    command: s.command.clone(),
-                    args: s.args.clone(),
-                    extensions: s.extensions.iter().map(|e| e.to_lowercase()).collect(),
-                    initialization_options: s.initialization_options.clone(),
-                })
-                .collect();
-            servers.extend(hrdr_tools::default_lsp_servers());
-            Arc::new(hrdr_tools::LspRegistry::new(
-                config.cwd.clone(),
-                servers,
-                config.lsp_wait_secs,
-                config.lsp_idle_stop(),
-            ))
-        });
+        // servers stay up. A jailed agent builds no registry at all: language
+        // servers run outside the in-process guard (rust-analyzer executes build
+        // scripts and proc macros), and no read-only tool could start one in
+        // `auto` anyway.
+        let lsp: Option<Arc<hrdr_tools::LspRegistry>> =
+            (sandbox_mode != hrdr_tools::SandboxMode::Jail && config.lsp.is_enabled()).then(|| {
+                let mut servers: Vec<hrdr_tools::LspServerConfig> = config
+                    .lsp_servers
+                    .iter()
+                    .map(|s| hrdr_tools::LspServerConfig {
+                        command: s.command.clone(),
+                        args: s.args.clone(),
+                        extensions: s.extensions.iter().map(|e| e.to_lowercase()).collect(),
+                        initialization_options: s.initialization_options.clone(),
+                    })
+                    .collect();
+                servers.extend(hrdr_tools::default_lsp_servers());
+                Arc::new(hrdr_tools::LspRegistry::new(
+                    config.cwd.clone(),
+                    servers,
+                    config.lsp_wait_secs,
+                    config.lsp_idle_stop(),
+                ))
+            });
         // Pre-warm the project's language server(s) in the background so
         // indexing-heavy servers (rust-analyzer) overlap their warm-up with
         // the first prompt instead of missing the first edit's diagnostics.
         // Only `mode = "on"` does this: `auto` deliberately starts nothing
         // until an edit needs it. `try_current` keeps this a no-op outside a
-        // runtime (sync tests).
+        // runtime (sync tests). A jailed agent has no registry (`lsp` is
+        // `None`), so nothing is pre-warmed or spawned for it.
         if config.lsp == LspMode::On
             && let Some(lsp) = &lsp
             && let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -256,12 +268,6 @@ impl Agent {
         if config.ask_user && !config.delegated {
             tools.register(Arc::new(hrdr_tools::AskTool::new(config.max_ask_options)));
         }
-        // Filesystem confinement, derived once here for every agent — main, sub,
-        // and revived alike all come through this constructor, so there is no
-        // second place a mode could be decided (see `effective_sandbox`). Resolved
-        // this early because two things below depend on it: the tool set, and
-        // whether the working tree's own instruction files are read at all.
-        let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
         // Main agents get the role-aware message tools even without a frontend
         // starting cross-session messaging: they can always reach their own
         // sub-agents, and other sessions when the runtime is attached later.
@@ -710,14 +716,29 @@ impl Agent {
     /// tools (namespaced `<name>_<tool>`) into the tool set and re-rendering the
     /// system prompt so they're listed. Resilient: a server that fails to start
     /// or handshake is skipped. Returns one human-readable status line per
-    /// server (for the frontend to surface). Call once, after [`Self::new`],
-    /// before the first turn; a second call is a no-op (guarded by
-    /// `mcp_connected`, while `mcp_configs` stays intact for ACP forwarding).
+    /// server (for the frontend to surface). In `jail` nothing is started or
+    /// connected; it returns one notice when an enabled server is configured and
+    /// nothing when none is. Call once, after [`Self::new`], before the first
+    /// turn; a second call is a no-op (guarded by `mcp_connected`, while
+    /// `mcp_configs` stays intact for ACP forwarding).
     pub async fn connect_mcp(&mut self) -> Vec<String> {
         if self.mcp_connected {
             return Vec::new();
         }
         self.mcp_connected = true;
+        // A jailed agent runs no MCP server: stdio servers are child processes
+        // outside the sandbox and `url` servers are remote, and their tools would
+        // sit outside the jail set. Language servers run with the checkout as
+        // their working directory; a stdio MCP server inherits hrdr's process
+        // working directory and a `url` server has none. One notice says so when
+        // an enabled server was configured; nothing at all when none was.
+        if self.sandbox_mode == hrdr_tools::SandboxMode::Jail {
+            return if self.mcp_configs.iter().any(|c| !c.disabled) {
+                vec!["MCP: configured servers are off in jail".to_string()]
+            } else {
+                Vec::new()
+            };
+        }
         let configs = self.mcp_configs.clone();
         let mut notices = Vec::new();
         for cfg in &configs {
@@ -1430,7 +1451,8 @@ impl Agent {
 
     /// Status of the post-edit LSP layer for `/doctor`: the mode, the per-edit
     /// wait, the `auto` idle window, and one row per configured server, or `None`
-    /// when diagnostics are off.
+    /// when the agent has no registry: diagnostics are off, or the effective
+    /// sandbox mode is `jail`, which builds none whatever `lsp_mode` says.
     pub async fn lsp_statuses(
         &self,
     ) -> Option<(LspMode, u64, u64, Vec<hrdr_tools::LspServerReport>)> {

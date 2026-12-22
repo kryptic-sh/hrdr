@@ -123,6 +123,9 @@ pub enum AcpError {
     },
     /// Server sent a malformed or unexpected protocol frame.
     Protocol(String),
+    /// A jailed agent tried to use an ACP provider: the ACP server runs its own
+    /// agent binary and tools outside hrdr's in-process jail.
+    JailRefused(String),
 }
 
 impl fmt::Display for AcpError {
@@ -140,6 +143,10 @@ impl fmt::Display for AcpError {
                 duration,
             } => write!(f, "ACP {operation} timed out after {duration:?}"),
             Self::Protocol(msg) => write!(f, "ACP protocol error: {msg}"),
+            Self::JailRefused(provider) => write!(
+                f,
+                "ACP provider '{provider}' runs its own agent outside hrdr's jail — pick another model."
+            ),
         }
     }
 }
@@ -153,7 +160,8 @@ impl std::error::Error for AcpError {
             Self::LineTooLong { .. }
             | Self::TransportClosed(_)
             | Self::Timeout { .. }
-            | Self::Protocol(_) => None,
+            | Self::Protocol(_)
+            | Self::JailRefused(_) => None,
         }
     }
 }

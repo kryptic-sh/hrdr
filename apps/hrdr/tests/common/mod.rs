@@ -50,6 +50,14 @@ pub enum Chat {
     /// the sender), then stream these payloads like [`Chat::Sse`] — so a test
     /// can act while a turn is provably mid-request.
     Gated(std::sync::mpsc::Receiver<()>, Vec<String>),
+    /// Like [`Chat::Gated`], but signals `arrived` when the request reaches the
+    /// server, before waiting on `release` — so a test's clock can start at
+    /// request arrival rather than when the mock was built.
+    GatedOnRequest {
+        arrived: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        lines: Vec<String>,
+    },
     /// Answer only a chat request whose JSON body satisfies the predicate, leaving
     /// the other scripted chats for the matching requests. Consumed once matched.
     When {
@@ -202,6 +210,15 @@ fn handle(mut stream: TcpStream, queue: &Mutex<VecDeque<Chat>>, chat_bodies: &Mu
                 write_sse(&mut stream, &lines);
             }
             Some(Chat::Gated(release, lines)) => {
+                let _ = release.recv_timeout(std::time::Duration::from_secs(120));
+                write_sse(&mut stream, &lines);
+            }
+            Some(Chat::GatedOnRequest {
+                arrived,
+                release,
+                lines,
+            }) => {
+                let _ = arrived.send(());
                 let _ = release.recv_timeout(std::time::Duration::from_secs(120));
                 write_sse(&mut stream, &lines);
             }

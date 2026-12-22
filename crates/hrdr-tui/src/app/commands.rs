@@ -2430,6 +2430,19 @@ impl super::App {
         self.acp_model_loading = true;
         let generation = self.model_gen;
         let cwd = self.tools_cwd();
+        // The pane's sandbox is the agent's real mode; the config's effective mode
+        // is the session's before the first pane sync. In jail no probe runs and
+        // nothing is cached: the ACP server cannot run there, and caching an empty
+        // catalog would hide the ACP models from an unjailed session sharing this
+        // process until a config reload or restart.
+        let pane_sandbox = self.panes.active_pane().sandbox;
+        if pane_sandbox == hrdr_tools::SandboxMode::Jail
+            || hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
+                == hrdr_tools::SandboxMode::Jail
+        {
+            self.acp_model_loading = false;
+            return;
+        }
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(ACP_PROBE_CONCURRENCY));
@@ -2442,6 +2455,7 @@ impl super::App {
                     let models = match hrdr_agent::acp::probe_acp_models(
                         &spec,
                         &cwd,
+                        pane_sandbox,
                         hrdr_agent::acp::DEFAULT_ACP_PROBE_TIMEOUT,
                     )
                     .await

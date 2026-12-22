@@ -1407,7 +1407,11 @@ impl Agent {
         self.acp_session = None;
         let client = match self.acp_client_override.take() {
             Some(injected) => injected,
-            None => Arc::new(acp::AcpClient::spawn(spec, &self.ctx.cwd)?),
+            None => Arc::new(acp::AcpClient::spawn(
+                spec,
+                &self.ctx.cwd,
+                self.sandbox_mode,
+            )?),
         };
         let init = client.initialize().await?;
         // The reply lands in the connection's quota snapshot; the session does

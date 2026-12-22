@@ -24,6 +24,7 @@ use crate::ui;
 use hrdr_agent::AgentConfig;
 
 mod ask;
+mod jail;
 mod messaging;
 mod statusline;
 mod title;

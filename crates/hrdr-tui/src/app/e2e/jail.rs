@@ -1,0 +1,320 @@
+//! End-to-end TUI tests for a jailed session: an ACP turn refused for jail and
+//! the `/model` ACP probe skipped on a jailed pane without poisoning the cache
+//! the main session shares.
+
+use super::*;
+
+/// Minimal ACP server: answers `initialize` and `session/new` with one model
+/// and leaves a marker at `sys.argv[1]` when it starts.
+const ACP_PROBE: &str = r#"
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text("ran")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    i = m.get("id")
+    method = m.get("method")
+    if method == "initialize":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "agentInfo": {"name": "probe-acp", "version": "0"},
+        }}
+    elif method == "session/new":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "sessionId": "sess-probe",
+            "models": {
+                "currentModelId": "probe-model",
+                "availableModels": [
+                    {"modelId": "probe-model", "name": "Probe Model"}
+                ],
+            },
+        }}
+    elif i is None:
+        continue
+    else:
+        r = {"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "not found"}}
+    sys.stdout.write(json.dumps(r) + "\n")
+    sys.stdout.flush()
+"#;
+
+struct AcpProbeHarness {
+    h: Harness,
+    spec: hrdr_agent::acp::AcpServerSpec,
+    marker: std::path::PathBuf,
+    _script_dir: tempfile::TempDir,
+}
+
+async fn acp_probe_harness() -> Option<AcpProbeHarness> {
+    acp_probe_harness_with(hrdr_tools::SandboxMode::None, false).await
+}
+
+async fn acp_probe_harness_with(
+    sandbox: hrdr_tools::SandboxMode,
+    read_only: bool,
+) -> Option<AcpProbeHarness> {
+    let py = hrdr_test_support::probe_python()?;
+    let script_dir = tempfile::tempdir().unwrap();
+    let script = script_dir.path().join("acp_probe.py");
+    std::fs::write(&script, ACP_PROBE).unwrap();
+    let marker = script_dir.path().join("acp_ran");
+    let script_arg = script.display().to_string();
+    let marker_arg = marker.display().to_string();
+    let h = Harness::build_with(vec![], 50, sandbox, read_only, move |cfg| {
+        cfg.providers.insert(
+            "probe".to_string(),
+            hrdr_agent::ProviderConfig {
+                kind: Some(hrdr_agent::ProviderProtocol::Acp),
+                command: Some(py.to_string()),
+                args: vec!["-u".to_string(), script_arg, marker_arg],
+                ..Default::default()
+            },
+        );
+    })
+    .await;
+    let spec = h
+        .app
+        .cfg
+        .resolve_acp_provider("probe")
+        .expect("configured ACP provider resolves");
+    Some(AcpProbeHarness {
+        h,
+        spec,
+        marker,
+        _script_dir: script_dir,
+    })
+}
+
+/// Register a jailed `prisoner` sub-agent pane and focus it.
+fn focus_jailed_pane(h: &mut Harness) {
+    let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    h.app.registry.register(hrdr_agent::AgentEntry {
+        key: 1,
+        bg_id: None,
+        tool_id: Some("call-1".to_string()),
+        label: "prisoner".to_string(),
+        model: "test-model".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        todos: Default::default(),
+        goal: Default::default(),
+        background_tasks: Default::default(),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        mailbox: hrdr_agent::Mailbox::new(),
+        running: false,
+        compacting: false,
+        done: false,
+        delivered: false,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access: false,
+    });
+    h.app.sync_panes();
+    h.app.focus_pane(hrdr_app::PaneId(1));
+}
+
+/// Drain turn messages until the ACP probe result is cached, and return it.
+async fn await_acp_models(
+    h: &mut Harness,
+    spec: &hrdr_agent::acp::AcpServerSpec,
+) -> Vec<hrdr_agent::acp::AcpModelInfo> {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            if let Some(models) = h.app.acp_model_cache.get(spec) {
+                return models.clone();
+            }
+            let msg = h.rx.recv().await.expect("turn channel closed");
+            h.app.on_turn_msg(msg);
+        }
+    })
+    .await
+    .expect("the ACP probe lands within 15s")
+}
+
+/// A jailed session refuses an ACP model at turn time with the jail reason and
+/// stays usable: the user can switch back with `/model` and run another turn.
+#[tokio::test]
+async fn a_jailed_session_refuses_an_acp_model_and_recovers_after_a_model_switch() {
+    let mut h = Harness::build_with(
+        vec![MockReply::Text("recovered reply".to_string())],
+        50,
+        hrdr_tools::SandboxMode::Jail,
+        true,
+        |cfg| {
+            cfg.model = "mock://mock-model".parse().unwrap();
+            cfg.context_window = Some(200_000);
+            cfg.providers.insert(
+                "mock".to_string(),
+                hrdr_agent::ProviderConfig {
+                    base_url: cfg.base_url.clone(),
+                    context_window: Some(200_000),
+                    ..Default::default()
+                },
+            );
+            cfg.providers.insert(
+                "agy".to_string(),
+                hrdr_agent::ProviderConfig {
+                    kind: Some(hrdr_agent::ProviderProtocol::Acp),
+                    command: Some("nonexistent-fake-agy-binary".to_string()),
+                    args: vec!["acp".to_string()],
+                    ..Default::default()
+                },
+            );
+        },
+    )
+    .await;
+    h.app.sync_panes();
+    h.app.apply_model_choice_for_test("agy", "model-a", None);
+    h.settle_switch().await;
+    h.submit("hi").await;
+
+    let refusal = "ACP provider 'agy' runs its own agent outside hrdr's jail — pick another model.";
+    assert!(
+        h.app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::System(s) if s.contains(refusal))),
+        "the turn failed with the jail reason"
+    );
+    assert!(
+        !h.app.running(),
+        "the session is idle after the failed turn, so /model can fix it"
+    );
+
+    h.app
+        .apply_model_choice_for_test("mock", "mock-model", Some(200_000));
+    h.settle_switch().await;
+    h.submit("try again").await;
+    assert!(
+        h.app.transcript().iter().any(|e| matches!(
+            &e.kind,
+            EntryKind::Assistant(s) if s.contains("recovered reply")
+        )),
+        "the session stays usable and completes a turn on another model"
+    );
+}
+
+/// Opening `/model` on a jailed pane runs no probe and caches nothing, so the
+/// main session's probe still runs afterwards and its ACP row appears.
+#[tokio::test]
+async fn a_jailed_pane_does_not_hide_acp_models_from_main() {
+    let Some(mut p) = acp_probe_harness().await else {
+        return;
+    };
+    focus_jailed_pane(&mut p.h);
+    p.h.submit("/model").await;
+    assert!(
+        !p.h.app.acp_model_loading,
+        "a jailed pane starts no ACP probe"
+    );
+    assert!(
+        !p.h.app.acp_model_cache.contains_key(&p.spec),
+        "and caches nothing for the shared session cache"
+    );
+    assert!(
+        !p.marker.exists(),
+        "the ACP command did not start from the jailed pane"
+    );
+
+    p.h.app.close_model_selector();
+    p.h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    p.h.submit("/model").await;
+    let models = await_acp_models(&mut p.h, &p.spec).await;
+    assert!(
+        models.iter().any(|m| m.model_id == "probe-model"),
+        "the main pane's probe discovered the ACP model: {models:?}"
+    );
+    assert!(p.marker.exists(), "the ACP command ran for the main pane");
+    let sel =
+        p.h.app
+            .model_selector
+            .as_ref()
+            .expect("model selector open");
+    assert!(
+        sel.rows()
+            .any(|c| c.provider == "probe" && c.model == "probe-model"),
+        "the discovered ACP row is shown on main"
+    );
+}
+
+/// The second half of the probe guard: a jailed config (`sandbox = jail`,
+/// read-only) stops the ACP probe even before the main pane has synced its
+/// sandbox from the registry, so an unsynced jailed session neither starts the
+/// ACP binary nor caches an empty catalog.
+#[tokio::test]
+async fn a_jailed_config_with_an_unsynced_main_pane_starts_no_acp_probe() {
+    let Some(mut p) = acp_probe_harness_with(hrdr_tools::SandboxMode::Jail, true).await else {
+        return;
+    };
+    assert_ne!(
+        p.h.app.panes.active_pane().sandbox,
+        hrdr_tools::SandboxMode::Jail,
+        "the main pane is unsynced, so its own sandbox is not the jail mode yet"
+    );
+    p.h.submit("/model").await;
+    assert!(
+        !p.h.app.acp_model_loading,
+        "the config's effective jail starts no ACP probe before the first pane sync"
+    );
+    assert!(
+        !p.h.app.acp_model_cache.contains_key(&p.spec),
+        "and caches nothing for the shared session cache"
+    );
+    assert!(
+        !p.marker.exists(),
+        "the ACP command did not start for the jailed config"
+    );
+}
+
+/// The reverse order: with the ACP catalog cached by main, opening `/model` on
+/// a jailed pane starts no probe and leaves the cached rows intact.
+#[tokio::test]
+async fn a_jailed_pane_keeps_the_acp_models_main_already_cached() {
+    let Some(mut p) = acp_probe_harness().await else {
+        return;
+    };
+    p.h.submit("/model").await;
+    let models = await_acp_models(&mut p.h, &p.spec).await;
+    assert!(
+        models.iter().any(|m| m.model_id == "probe-model"),
+        "the main pane's probe discovered the ACP model: {models:?}"
+    );
+    p.h.app.close_model_selector();
+    std::fs::remove_file(&p.marker).unwrap();
+
+    focus_jailed_pane(&mut p.h);
+    p.h.submit("/model").await;
+    assert!(
+        !p.h.app.acp_model_loading,
+        "a jailed pane starts no ACP probe"
+    );
+    assert_eq!(
+        p.h.app
+            .acp_model_cache
+            .get(&p.spec)
+            .map(|m| m.len())
+            .unwrap_or(0),
+        1,
+        "the catalog main cached survives opening /model on a jailed pane"
+    );
+    assert!(
+        !p.marker.exists(),
+        "the ACP command did not start from the jailed pane"
+    );
+}

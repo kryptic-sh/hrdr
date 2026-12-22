@@ -519,3 +519,108 @@ async fn a_delegated_child_inherits_the_parents_mode_not_its_declaration() {
         "{notice}"
     );
 }
+
+/// **A jailed agent builds no language server and connects no MCP server**, even
+/// with `[lsp] mode = "on"` and `[[mcp]]` entries configured, and says so once.
+/// A non-jailed agent with the same config still builds its LSP registry, so the
+/// assertion can tell the gate from the config.
+#[tokio::test]
+async fn a_jailed_agent_builds_no_language_server_and_connects_no_mcp() {
+    use crate::{LspMode, LspServerEntry, McpServerConfig};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let mcp = || McpServerConfig {
+        name: "probe".to_string(),
+        command: Some("probe-mcp".to_string()),
+        args: Vec::new(),
+        env: std::collections::HashMap::new(),
+        url: None,
+        transport: None,
+        headers: std::collections::HashMap::new(),
+        disabled: false,
+    };
+    let lsp_server = || LspServerEntry {
+        command: "probe-lsp".to_string(),
+        args: Vec::new(),
+        extensions: vec!["rs".to_string()],
+        initialization_options: None,
+    };
+    let jailed_cfg = |lsp: LspMode| AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        session_sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: true,
+        lsp,
+        lsp_servers: vec![lsp_server()],
+        mcp: vec![mcp()],
+        ..Default::default()
+    };
+
+    for mode in [LspMode::On, LspMode::Auto] {
+        let mut jailed = Agent::new(jailed_cfg(mode)).unwrap();
+        assert!(
+            jailed.ctx.lsp.is_none(),
+            "{mode:?}: a jailed agent must not build an LSP registry"
+        );
+        assert_eq!(
+            jailed.connect_mcp().await,
+            vec!["MCP: configured servers are off in jail".to_string()],
+            "{mode:?}: one notice says configured MCP servers are off in jail"
+        );
+        assert!(
+            jailed.mcp_clients.is_empty(),
+            "{mode:?}: no MCP client was connected"
+        );
+        assert!(
+            jailed.connect_mcp().await.is_empty(),
+            "{mode:?}: the notice is not repeated"
+        );
+    }
+
+    // Control: the same config outside jail does build the registry, so the
+    // assertion above is testing the jail gate and not an inert config.
+    let open = Agent::new(AgentConfig {
+        sandbox: hrdr_tools::SandboxMode::Write,
+        read_only: false,
+        ..jailed_cfg(LspMode::On)
+    })
+    .unwrap();
+    assert!(
+        open.ctx.lsp.is_some(),
+        "a non-jailed agent with the same config builds its LSP registry"
+    );
+}
+
+/// A jailed agent with no enabled MCP server configured (none at all, or only
+/// disabled entries) returns no notice, so a plain default jailed run prints
+/// nothing new.
+#[tokio::test]
+async fn a_jailed_agent_with_no_enabled_mcp_configured_returns_no_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let disabled = || crate::McpServerConfig {
+        name: "off".to_string(),
+        command: Some("probe-mcp".to_string()),
+        args: Vec::new(),
+        env: std::collections::HashMap::new(),
+        url: None,
+        transport: None,
+        headers: std::collections::HashMap::new(),
+        disabled: true,
+    };
+    for mcp in [Vec::new(), vec![disabled()]] {
+        let mut jailed = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::Jail,
+            session_sandbox: hrdr_tools::SandboxMode::Jail,
+            read_only: true,
+            mcp,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(jailed.connect_mcp().await.is_empty());
+    }
+}

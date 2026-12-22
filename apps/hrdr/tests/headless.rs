@@ -118,13 +118,7 @@ fn run_hrdr_inner_with_home(
 fn run_hrdr_trusted(server: &MockServer, args: &[&str], project: &std::path::Path) -> Output {
     let home = tempfile::tempdir().expect("temp home");
     write_config(home.path(), &server.base_url());
-    let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    std::fs::create_dir_all(home.path().join("hrdr")).unwrap();
-    std::fs::write(
-        home.path().join("hrdr").join("trusted-dirs"),
-        format!("{}\n", canonical.display()),
-    )
-    .expect("seed trusted-dirs");
+    seed_trusted(home.path(), project);
     spawn_hrdr_raw(home.path(), project, args, &[])
 }
 
@@ -2425,5 +2419,482 @@ fn run_treats_a_400_overflow_as_overflow_not_a_rejected_parameter() {
             .first()
             .is_some_and(|body| body.get("temperature").is_some()),
         "and the parameter was never dropped: {bodies:#?}"
+    );
+}
+
+// ── jail starts no language server, MCP server or ACP provider ───────────────
+
+const JAIL_TOOL_NAMES: [&str; 5] = ["find", "grep", "ls", "read", "tree"];
+
+const LSP_PROBE: &str = r#"
+import pathlib
+pathlib.Path("lsp_ran").write_text("ran")
+"#;
+
+const MCP_PROBE: &str = r#"
+import json, pathlib, sys
+pathlib.Path("mcp_ran").write_text("ran")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    i = m.get("id")
+    method = m.get("method")
+    if method == "initialize":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "0"},
+        }}
+    elif method == "tools/list":
+        r = {"jsonrpc": "2.0", "id": i, "result": {"tools": [{
+            "name": "ping",
+            "description": "probe tool",
+            "inputSchema": {"type": "object"},
+        }]}}
+    elif i is None:
+        continue
+    else:
+        r = {"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "not found"}}
+    sys.stdout.write(json.dumps(r) + "\n")
+    sys.stdout.flush()
+"#;
+
+const ACP_PROBE: &str = r#"
+import json, pathlib, sys
+pathlib.Path("acp_ran").write_text("ran")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    i = m.get("id")
+    method = m.get("method")
+    if method == "initialize":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "agentInfo": {"name": "probe-acp", "version": "0"},
+        }}
+    elif method == "session/new":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "sessionId": "sess-probe",
+            "models": {
+                "currentModelId": "probe-model",
+                "availableModels": [
+                    {"modelId": "probe-model", "name": "Probe Model"}
+                ],
+            },
+        }}
+    elif method == "session/prompt":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "sess-probe",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "acp done"},
+            },
+        }}) + "\n")
+        r = {"jsonrpc": "2.0", "id": i, "result": {"stopReason": "end_turn"}}
+    elif i is None:
+        continue
+    else:
+        r = {"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "not found"}}
+    sys.stdout.write(json.dumps(r) + "\n")
+    sys.stdout.flush()
+"#;
+
+fn probe_project() -> tempfile::TempDir {
+    let project = tempfile::tempdir().expect("temp project");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write manifest");
+    std::fs::write(project.path().join("lsp_probe.py"), LSP_PROBE).expect("write lsp probe");
+    std::fs::write(project.path().join("mcp_probe.py"), MCP_PROBE).expect("write mcp probe");
+    std::fs::write(project.path().join("acp_probe.py"), ACP_PROBE).expect("write acp probe");
+    project
+}
+
+/// Config with one custom ACP provider whose agent is the marker script.
+fn write_acp_config(home: &std::path::Path, py: &str) {
+    let dir = home.join("hrdr");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    std::fs::write(
+        dir.join("config.toml"),
+        format!(
+            "model = \"probe://probe-model\"\n\
+             \n\
+             [providers.probe]\n\
+             kind = \"acp\"\n\
+             command = \"{py}\"\n\
+             args = [\"-u\", \"acp_probe.py\"]\n"
+        ),
+    )
+    .expect("write acp config.toml");
+}
+
+fn probe_config_extra(py: &str) -> String {
+    format!(
+        "[lsp]\n\
+         mode = \"on\"\n\
+         \n\
+         [[lsp.servers]]\n\
+         command = \"{py}\"\n\
+         args = [\"-u\", \"lsp_probe.py\"]\n\
+         extensions = [\"rs\"]\n\
+         \n\
+         [[mcp]]\n\
+         name = \"probe\"\n\
+         command = \"{py}\"\n\
+         args = [\"-u\", \"mcp_probe.py\"]\n"
+    )
+}
+
+fn seed_trusted(home: &std::path::Path, project: &std::path::Path) {
+    let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    std::fs::create_dir_all(home.join("hrdr")).expect("config dir");
+    std::fs::write(
+        home.join("hrdr").join("trusted-dirs"),
+        format!("{}\n", canonical.display()),
+    )
+    .expect("seed trusted-dirs");
+}
+
+/// The shared window the process-level jail tests give a spawned probe to leave
+/// its marker, measured from when the model request arrives. The control test
+/// shows the same window is enough for the language-server marker to appear.
+const PROBE_MARKER_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A mock endpoint whose single turn signals `arrived` when the request lands,
+/// then sends the reply once `markers` all exist or `PROBE_MARKER_LIMIT` passes
+/// from request arrival. Returns a flag saying whether every marker appeared
+/// within that limit.
+fn gated_server_until(
+    markers: Vec<std::path::PathBuf>,
+) -> (MockServer, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel::<()>();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let within_limit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&within_limit);
+    std::thread::spawn(move || {
+        // The deadline starts when the request arrives, not when the mock is
+        // built: a slow hrdr start must not spend the window a spawned probe has
+        // to leave its marker.
+        if arrived_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .is_ok()
+        {
+            let start = std::time::Instant::now();
+            let seen = loop {
+                if markers.iter().all(|p| p.exists()) {
+                    break true;
+                }
+                if start.elapsed() >= PROBE_MARKER_LIMIT {
+                    break false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            flag.store(seen, std::sync::atomic::Ordering::SeqCst);
+        }
+        let _ = tx.send(());
+    });
+    let server = MockServer::start(vec![Chat::GatedOnRequest {
+        arrived: arrived_tx,
+        release: rx,
+        lines: vec![
+            text_chunk("c1", "done"),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ],
+    }]);
+    (server, within_limit)
+}
+
+/// In an untrusted directory with `--sandbox jail`, neither the configured
+/// language server (`mode = "on"`, manifest present) nor the stdio MCP server
+/// starts, the MCP notice says so once, and the model sees exactly the jail set.
+#[test]
+fn a_jailed_run_starts_neither_the_language_server_nor_the_mcp_server() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = probe_project();
+    let lsp_marker = project.path().join("lsp_ran");
+    let mcp_marker = project.path().join("mcp_ran");
+    let (server, _) = gated_server_until(vec![lsp_marker.clone(), mcp_marker.clone()]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config_with(home.path(), &server.base_url(), &probe_config_extra(py));
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert_eq!(
+        request_tool_names(&server),
+        JAIL_TOOL_NAMES,
+        "the model sees exactly the jail tool set: {stdout}"
+    );
+    assert!(
+        !lsp_marker.exists(),
+        "the language server must not run in jail"
+    );
+    assert!(!mcp_marker.exists(), "the MCP server must not run in jail");
+    assert_eq!(
+        stderr
+            .matches("MCP: configured servers are off in jail")
+            .count(),
+        1,
+        "one notice says configured MCP servers are off in jail: {stderr}"
+    );
+    assert!(
+        !stderr.contains("MCP 'probe'"),
+        "no per-server connection notice: {stderr}"
+    );
+}
+
+/// Control for the jail test: the same config outside jail starts both the
+/// language server and the MCP server — within the same marker limit the jailed
+/// tests allow — so the markers can tell a blocked spawn from a config that
+/// never worked.
+#[test]
+fn the_same_config_outside_jail_starts_both_the_language_server_and_the_mcp_server() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = probe_project();
+    let lsp_marker = project.path().join("lsp_ran");
+    let mcp_marker = project.path().join("mcp_ran");
+    let (server, within_limit) = gated_server_until(vec![lsp_marker.clone(), mcp_marker.clone()]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config_with(home.path(), &server.base_url(), &probe_config_extra(py));
+    seed_trusted(home.path(), project.path());
+
+    let out = spawn_hrdr_raw(home.path(), project.path(), &["run", "hi"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        lsp_marker.exists(),
+        "the language server starts outside jail"
+    );
+    assert!(
+        within_limit.load(std::sync::atomic::Ordering::SeqCst),
+        "both markers appeared within {PROBE_MARKER_LIMIT:?} of the request, the same \
+         limit the jailed tests give them"
+    );
+    assert!(mcp_marker.exists(), "the MCP server starts outside jail");
+    let tools = request_tool_names(&server);
+    assert!(
+        tools.iter().any(|t| t == "probe_ping"),
+        "the MCP tool reaches the model outside jail: {tools:?}"
+    );
+    assert_ne!(tools, JAIL_TOOL_NAMES, "outside jail is not the jail set");
+}
+
+/// `--agent prisoner` in a trusted directory is jailed too: no language server,
+/// no MCP server, exactly the jail tool set, one notice.
+#[test]
+fn a_prisoner_run_starts_neither_the_language_server_nor_the_mcp_server() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = probe_project();
+    let lsp_marker = project.path().join("lsp_ran");
+    let mcp_marker = project.path().join("mcp_ran");
+    let (server, _) = gated_server_until(vec![lsp_marker.clone(), mcp_marker.clone()]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config_with(home.path(), &server.base_url(), &probe_config_extra(py));
+    seed_trusted(home.path(), project.path());
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--agent", "prisoner", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert_eq!(
+        request_tool_names(&server),
+        JAIL_TOOL_NAMES,
+        "the prisoner sees exactly the jail tool set: {stdout}"
+    );
+    assert!(
+        !lsp_marker.exists(),
+        "the language server must not run for prisoner"
+    );
+    assert!(
+        !mcp_marker.exists(),
+        "the MCP server must not run for prisoner"
+    );
+    assert_eq!(
+        stderr
+            .matches("MCP: configured servers are off in jail")
+            .count(),
+        1,
+        "one notice says configured MCP servers are off in jail: {stderr}"
+    );
+}
+
+/// A plain jailed run with no MCP server configured prints no MCP notice and
+/// shows the model exactly the jail tool set.
+#[test]
+fn a_jailed_run_with_no_servers_configured_prints_no_mcp_notice() {
+    let server = MockServer::start(vec![Chat::Sse(vec![
+        text_chunk("c1", "ok"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "hi"],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert_eq!(request_tool_names(&server), JAIL_TOOL_NAMES);
+    assert!(
+        !stderr.contains("MCP"),
+        "no MCP line when nothing is configured: {stderr}"
+    );
+}
+
+const ACP_JAIL_REFUSAL: &str =
+    "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model.";
+
+/// In an untrusted directory with `--sandbox jail`, an ACP provider is refused
+/// before its process spawns: exit 6, the config error event, the jail reason,
+/// and the agent script never writes its marker.
+#[test]
+fn a_jailed_run_refuses_an_acp_provider_before_spawning() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = probe_project();
+    let marker = project.path().join("acp_ran");
+    let home = tempfile::tempdir().expect("temp home");
+    write_acp_config(home.path(), py);
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--json", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "a jailed ACP provider is a config error\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    let events = json_events(&out);
+    let errs: Vec<_> = events.iter().filter(|e| e["type"] == "error").collect();
+    assert_eq!(errs.len(), 1, "one error event: {events:?}");
+    assert_eq!(errs[0]["kind"], "config", "classified as config: {errs:?}");
+    assert_eq!(errs[0]["message"], ACP_JAIL_REFUSAL, "{errs:?}");
+    assert!(
+        stderr.contains(ACP_JAIL_REFUSAL),
+        "the refusal names the reason: {stderr}"
+    );
+    assert!(
+        !marker.exists(),
+        "the ACP agent script must not run in jail"
+    );
+}
+
+/// `--agent prisoner` is jailed in a trusted directory too and refuses an ACP
+/// provider with the same reason before spawning it.
+#[test]
+fn a_prisoner_run_refuses_an_acp_provider_before_spawning() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = probe_project();
+    let marker = project.path().join("acp_ran");
+    let home = tempfile::tempdir().expect("temp home");
+    write_acp_config(home.path(), py);
+    seed_trusted(home.path(), project.path());
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--agent", "prisoner", "hi"],
+        &[],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(6),
+        "the prisoner profile is jailed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(ACP_JAIL_REFUSAL),
+        "the refusal names the reason: {stderr}"
+    );
+    assert!(
+        !marker.exists(),
+        "the ACP agent script must not run for prisoner"
+    );
+}
+
+/// Control for the ACP refusal: the same config outside jail starts the agent
+/// script, which leaves its marker and answers the turn.
+#[test]
+fn an_acp_provider_runs_outside_jail() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = probe_project();
+    let marker = project.path().join("acp_ran");
+    let home = tempfile::tempdir().expect("temp home");
+    write_acp_config(home.path(), py);
+    seed_trusted(home.path(), project.path());
+
+    let out = spawn_hrdr_raw(home.path(), project.path(), &["run", "hi"], &[]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        marker.exists(),
+        "the ACP agent script runs outside jail: {stderr}"
+    );
+    assert!(
+        stdout.contains("acp done"),
+        "the ACP agent's reply reaches stdout: {stdout}"
     );
 }

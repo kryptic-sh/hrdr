@@ -554,7 +554,11 @@ async fn spawn_background(
     let mut sub = tokio::task::spawn_blocking(move || Agent::new(cfg)).await??;
     sub.cost_total = cost_total;
     sub.cost_partial = cost_partial;
-    sub.ctx.lsp = lsp;
+    // A jailed sub-agent (prisoner) must not inherit the parent's language
+    // servers: its effective mode is jail, so it gets none.
+    if cfg_sandbox != hrdr_tools::SandboxMode::Jail {
+        sub.ctx.lsp = lsp;
+    }
     // Mint the run's id and open its durable transcript under the same number,
     // so `task#N`, the registry key and the `NNN-` file are one id. The
     // transcript is opened before anything is registered so a clone can ride on
@@ -1366,7 +1370,10 @@ impl Agent {
         let mut sub = rebuild_restored_agent(&effective_parent, record, saved)?;
         sub.cost_total = Arc::clone(&self.cost_total);
         sub.cost_partial = Arc::clone(&self.cost_partial);
-        sub.ctx.lsp = self.ctx.lsp.clone();
+        // A restored jailed sub-agent gets no language servers either.
+        if sub.sandbox_mode != hrdr_tools::SandboxMode::Jail {
+            sub.ctx.lsp = self.ctx.lsp.clone();
+        }
 
         let write_dir = target_transcript_dir
             .map(PathBuf::from)

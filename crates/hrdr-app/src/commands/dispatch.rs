@@ -714,12 +714,18 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
 /// The `/doctor` LSP block: whether post-edit diagnostics are enabled, and one
 /// line per configured server with its lifecycle status.
 async fn lsp_status_text(agent: &std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>) -> String {
-    match agent.lock().await.lsp_statuses().await {
+    let agent = agent.lock().await;
+    let jailed = agent.sandbox_policy().mode == hrdr_tools::SandboxMode::Jail;
+    match agent.lsp_statuses().await {
+        // `lsp_statuses` returns `None` when the agent has no registry: `[lsp]
+        // mode = "off"`, or an effective sandbox mode of `jail` (which builds no
+        // registry whatever mode says) — the jail case says why it is off.
+        None if jailed => "lsp: off (jail starts no language server)".to_string(),
         None => "lsp: disabled".to_string(),
         Some((mode, wait_secs, idle_secs, reports)) => {
-            // `lsp_statuses` returns `None` — the arm above — for an agent built
-            // with `Off`; a sub-agent can still be `Some((Off, …))` because it
-            // borrows its parent's registry, so `off` is folded in here.
+            // This arm is a `Some` because the agent has a registry; a
+            // sub-agent can still be `Some((Off, …))` because it borrows its
+            // parent's registry, so `off` is folded in here.
             let mut out = match mode {
                 hrdr_agent::LspMode::Auto if idle_secs == 0 => {
                     format!("lsp: auto (wait {wait_secs}s, never stops when idle)")
@@ -2441,6 +2447,35 @@ mod tests {
         settle(|| !host.async_log.lock().unwrap().is_empty()).await;
         let joined = host.async_log.lock().unwrap().join("\n");
         assert!(joined.contains("git: on branch"), "{joined}");
+    }
+
+    /// `/doctor` says the LSP layer is off because of jail when the effective
+    /// mode is `jail`, even with `mode = "on"` configured.
+    #[tokio::test]
+    async fn doctor_says_lsp_is_off_because_of_jail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+        let jailed = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            model: "local://test-model".parse().unwrap(),
+            base_url: TEST_BASE_URL.to_string(),
+            sandbox: hrdr_tools::SandboxMode::Jail,
+            session_sandbox: hrdr_tools::SandboxMode::Jail,
+            read_only: true,
+            lsp: hrdr_agent::LspMode::On,
+            ..Default::default()
+        })
+        .unwrap();
+        host.agent = Arc::new(Mutex::new(jailed));
+
+        assert!(dispatch(&mut host, "/doctor"));
+        settle(|| !host.async_log.lock().unwrap().is_empty()).await;
+        let joined = host.async_log.lock().unwrap().join("\n");
+        assert!(
+            joined.contains("lsp: off (jail starts no language server)"),
+            "{joined}"
+        );
+        assert!(!joined.contains("lsp: disabled"), "{joined}");
     }
 
     /// `/login <arg>` says the argument is unused but still opens the wizard.

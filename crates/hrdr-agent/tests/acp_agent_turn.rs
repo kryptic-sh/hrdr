@@ -60,6 +60,23 @@ fn acp_agent_config(model: &str, sandbox: SandboxMode) -> AgentConfig {
     }
 }
 
+/// A jailed agent on a custom ACP provider whose command does not exist: a
+/// broken spawn gate must not start a developer's installed agent.
+fn jailed_acp_agent_config() -> AgentConfig {
+    let mut cfg = acp_agent_config("probe://model-a", SandboxMode::Jail);
+    cfg.read_only = true;
+    cfg.providers.insert(
+        "probe".to_string(),
+        hrdr_agent::ProviderConfig {
+            kind: Some(hrdr_agent::ProviderProtocol::Acp),
+            command: Some("nonexistent-fake-acp-binary".to_string()),
+            args: vec!["acp".to_string()],
+            ..Default::default()
+        },
+    );
+    cfg
+}
+
 async fn handle_init_and_session_new<R, W>(
     server_in: &mut R,
     server_out: &mut W,
@@ -1290,6 +1307,50 @@ async fn acp_agent_passes_hrdr_mcp_bridge_user_mcp_servers_and_antigravity_promp
             .any(|e| matches!(e, AgentEvent::Text(t) if t == "Bridge verified."))
     );
     server.await.expect("server task clean");
+}
+
+/// A jailed ACP agent never spawns its provider: the ACP server runs its own
+/// agent binary and tools outside hrdr's jail, so the turn fails with the jail
+/// reason that tells the user to pick another model.
+#[tokio::test]
+async fn a_jailed_acp_agent_refuses_the_turn_with_the_jail_reason() {
+    let mut agent = Agent::new(jailed_acp_agent_config()).expect("construct jailed ACP agent");
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("audit")));
+    let mut events = Vec::new();
+    let err = agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect_err("a jailed ACP turn is refused");
+    assert_eq!(
+        err.to_string(),
+        "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model."
+    );
+}
+
+/// Resuming a saved ACP session in jail does not bypass the spawn gate either:
+/// the pending `session/resume` waits for the same refused spawn.
+#[tokio::test]
+async fn a_resumed_jailed_acp_session_refuses_to_spawn() {
+    let mut agent = Agent::new(jailed_acp_agent_config()).expect("construct jailed ACP agent");
+    agent.set_acp_session_binding(Some(PersistedAcpSession {
+        provider: "probe".to_string(),
+        session_id: "sess-saved".to_string(),
+        reported_cost: Default::default(),
+    }));
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("audit")));
+    let mut events = Vec::new();
+    let err = agent
+        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .await
+        .expect_err("a jailed resumed ACP turn is refused");
+    assert_eq!(
+        err.to_string(),
+        "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model."
+    );
 }
 
 #[tokio::test]

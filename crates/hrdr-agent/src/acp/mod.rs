@@ -29,6 +29,8 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use hrdr_tools::SandboxMode;
+
 pub use protocol::{
     ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpBilling, AcpCommandInfo, AcpCost, AcpError,
     AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo, ClientInfo,
@@ -137,12 +139,21 @@ impl AcpClient {
     }
 
     /// Spawn an ACP server subprocess directly (no shell interpolation) and
-    /// attach a client to its `stdin` and `stdout`.
+    /// attach a client to its `stdin` and `stdout`. A jailed agent refuses
+    /// before spawning: the ACP server runs its own agent binary and its own
+    /// tools outside hrdr's in-process jail, so `jail` has no ACP route.
     ///
     /// `stderr` is redirected to null so a verbose child never blocks on a full
     /// pipe buffer, and `kill_on_drop(true)` ensures the subprocess is cleaned
     /// up if the client is dropped.
-    pub fn spawn(spec: &AcpServerSpec, cwd: &Path) -> io::Result<Self> {
+    pub fn spawn(
+        spec: &AcpServerSpec,
+        cwd: &Path,
+        sandbox_mode: SandboxMode,
+    ) -> Result<Self, AcpError> {
+        if sandbox_mode == SandboxMode::Jail {
+            return Err(jail_refusal(&spec.name));
+        }
         let mut cmd = Command::new(&spec.command);
         cmd.args(&spec.args)
             .current_dir(cwd)
@@ -934,15 +945,24 @@ pub async fn probe_acp_client(
 
 /// Spawn an ACP server, run `initialize` + `session/new` to discover its
 /// advertised models and modes, and shut down cleanly within `timeout_duration`.
+/// Returns [`AcpError::JailRefused`] without spawning when `sandbox_mode` is
+/// [`SandboxMode::Jail`].
 pub async fn probe_acp_models(
     spec: &AcpServerSpec,
     cwd: &Path,
+    sandbox_mode: SandboxMode,
     timeout_duration: Duration,
 ) -> Result<AcpProbeResult, AcpError> {
-    let client = AcpClient::spawn(spec, cwd)?;
+    let client = AcpClient::spawn(spec, cwd, sandbox_mode)?;
     let result = probe_acp_client(&client, cwd, timeout_duration).await;
     client.shutdown().await;
     result
+}
+
+/// The refusal a jailed agent gets for an ACP provider. Shared with `hrdr run`'s
+/// early check so every route names the same reason and the same way out.
+pub fn jail_refusal(provider: &str) -> AcpError {
+    AcpError::JailRefused(provider.to_string())
 }
 
 #[cfg(test)]
@@ -978,6 +998,63 @@ mod tests {
         bytes.push(b'\n');
         writer.write_all(&bytes).await.expect("write line");
         writer.flush().await.expect("flush");
+    }
+
+    /// A jailed spawn is refused before the command is ever run; outside jail
+    /// the same spec reaches the spawn and fails as I/O, which is what makes
+    /// the refusal distinguishable from a missing binary.
+    #[tokio::test]
+    async fn a_jailed_spawn_is_refused_before_spawning_its_command() {
+        let spec = AcpServerSpec {
+            name: "probe".to_string(),
+            command: "definitely-no-such-acp-agent-binary".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            billing: AcpBilling::Metered,
+        };
+        let err = match AcpClient::spawn(&spec, Path::new("."), SandboxMode::Jail) {
+            Ok(_) => panic!("a jailed spawn must be refused"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, AcpError::JailRefused(_)), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model."
+        );
+        let err = match AcpClient::spawn(&spec, Path::new("."), SandboxMode::Write) {
+            Ok(_) => panic!("a missing binary cannot spawn"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, AcpError::Io(_)),
+            "outside jail the same spec tries to spawn: {err}"
+        );
+    }
+
+    /// A model probe in jail returns the same refusal without attempting a
+    /// spawn, so `/model`'s background discovery cannot start an ACP binary.
+    #[tokio::test]
+    async fn a_jailed_model_probe_is_refused_before_spawning() {
+        let spec = AcpServerSpec {
+            name: "probe".to_string(),
+            command: "definitely-no-such-acp-agent-binary".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            billing: AcpBilling::Metered,
+        };
+        let err = probe_acp_models(
+            &spec,
+            Path::new("."),
+            SandboxMode::Jail,
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("a jailed probe is refused");
+        assert!(matches!(err, AcpError::JailRefused(_)), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model."
+        );
     }
 
     #[tokio::test]

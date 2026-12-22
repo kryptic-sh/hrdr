@@ -2499,6 +2499,125 @@ async fn a_write_task_result_tells_the_parent_to_review_and_verify() {
     );
 }
 
+/// A prisoner sub-agent gets no language servers from its parent: its effective
+/// mode is jail, so the parent's registry is not handed down, and its tool set
+/// is exactly the jail set.
+#[tokio::test]
+async fn a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set() {
+    use super::AgentRegistry;
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("p1", "clean"),
+        stop_chunk("p1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut parent_cfg = test_cfg(server.base_url(), cwd.path());
+    parent_cfg.lsp = crate::LspMode::On;
+    let base = crate::subagent_base_config(&parent_cfg);
+    let runtime = super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+    let live = AgentRegistry::new();
+    let parent_lsp = Arc::new(hrdr_tools::LspRegistry::new(
+        cwd.path().to_path_buf(),
+        Vec::new(),
+        None,
+        None,
+    ));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        crate::builtin_subagent_profiles(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Some(parent_lsp),
+        None,
+        live.clone(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(
+        json!({
+            "agent": "prisoner",
+            "prompt": "audit this",
+            "description": "audit",
+            "cwd": "."
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let _ = await_background(&tool, &ctx).await;
+
+    let agent = live
+        .with(|entries| entries.first().and_then(|e| e.agent.clone()))
+        .expect("the prisoner run is registered");
+    let agent = agent.lock().await;
+    assert!(
+        agent.ctx.lsp.is_none(),
+        "a jailed sub-agent must not inherit the parent's language servers"
+    );
+    let mut tools: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+    tools.sort();
+    assert_eq!(tools, ["find", "grep", "ls", "read", "tree"]);
+}
+
+/// A delegated `prisoner` under an ACP parent has an effective mode of jail, so
+/// its turn is refused with the same ACP reason a jailed main agent gets,
+/// instead of running the parent's ACP provider.
+#[tokio::test]
+async fn a_prisoner_subagent_under_an_acp_parent_fails_with_the_jail_reason() {
+    use hrdr_tools::Tool;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut parent_cfg = test_cfg("http://127.0.0.1:9/v1".to_string(), cwd.path());
+    parent_cfg.model = "probe://model-a".parse().unwrap();
+    parent_cfg.providers.insert(
+        "probe".to_string(),
+        crate::ProviderConfig {
+            kind: Some(crate::ProviderProtocol::Acp),
+            command: Some("nonexistent-fake-acp-binary".to_string()),
+            args: vec!["acp".to_string()],
+            ..Default::default()
+        },
+    );
+    let base = crate::subagent_base_config(&parent_cfg);
+    let runtime = super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        crate::builtin_subagent_profiles(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        super::AgentRegistry::new(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(
+        json!({
+            "agent": "prisoner",
+            "prompt": "audit this",
+            "description": "audit",
+            "cwd": "."
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("background task failed"),
+        "the failed run is reported to the parent: {result}"
+    );
+    assert!(
+        result.contains(
+            "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model."
+        ),
+        "the failure carries the jail reason: {result}"
+    );
+}
+
 /// A read-only task changed nothing. Telling its parent to review a diff
 /// that cannot exist trains it to skim the instruction when it matters.
 #[tokio::test]

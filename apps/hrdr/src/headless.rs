@@ -74,6 +74,17 @@ pub(crate) async fn run_headless(
     json: bool,
     quiet: bool,
 ) -> std::result::Result<RunExitClass, HeadlessFailure> {
+    // A jailed agent may not use an ACP provider: the ACP server runs its own
+    // agent binary and tools outside hrdr's jail. Refuse before any spawn and
+    // before the turn, with the config class, so `--json` scripts see the same
+    // reason the agent-level gate produces.
+    if hrdr_agent::effective_sandbox(config.sandbox, config.read_only)
+        == hrdr_tools::SandboxMode::Jail
+        && let Some(spec) = config.resolve_acp_provider(config.model.provider().as_str())
+    {
+        let error = anyhow::Error::new(hrdr_agent::acp::jail_refusal(&spec.name));
+        return Err(headless_failure(json, RunExitClass::Config, error));
+    }
     // The endpoint's advertised context window (drives the auto-compaction
     // threshold) is probed here, before the turn — but ONLY when the catalog
     // couldn't answer, and `context_window_for` is a network-free cache read.

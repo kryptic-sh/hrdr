@@ -599,8 +599,8 @@ pub struct Agent {
     /// The last `refresh_system` found different project docs on disk than were in
     /// the prompt. Read by a frontend after `/new` to say so.
     project_docs_changed: bool,
-    /// Configured `[[mcp]]` servers (connected once by [`Self::connect_mcp`]
-    /// and also forwarded into ACP sessions).
+    /// Configured `[[mcp]]` servers: connected once by [`Self::connect_mcp`]
+    /// (which starts none in `jail`) and also forwarded into ACP sessions.
     mcp_configs: Vec<McpServerConfig>,
     /// Whether [`Self::connect_mcp`] has already connected [`Self::mcp_configs`].
     mcp_connected: bool,
