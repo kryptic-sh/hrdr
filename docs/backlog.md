@@ -879,6 +879,32 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
+- **Parked branches (wrap-up, 2026-12-22).** Two finished-but-unlanded slices
+  wait on remote branches; neither is on main.
+  - `refactor/hub-server-split` (`458b31e`, plus `a226f80`, which is this
+    backlog update and already on main): plan 31 slice 9 part 1, `hub/server.rs`
+    split into `hub/server/` modules as a move only. Its last review rounds by
+    both reviewers found nothing; the only change after them is one doc link
+    turned into a reference link (`HubServerConfig`'s doc). Left: the full local
+    gate, then rebase onto main (dropping the backlog commit), fast-forward
+    main, push, and reinstall the dogfood binary. Then slice 9 part 2 (tests by
+    area).
+  - `ci/per-os` (`a4ce80b`): the "One CI job per OS" entry below, on
+    `rust-checks` v0.8.1. Left: a double review of its last wording round, a
+    `gh workflow run ci.yml --ref ci/per-os` run with every per-OS job green,
+    then fast-forward main and delete the branch.
+- **`hrdr --help` prints a maintainer note.** The `--sandbox-writable-root` doc
+  comment in `apps/hrdr/src/main.rs` (clap long help) includes "The 'repeat' is
+  load-bearing documentation, not a stylistic note: …" and the "…would silently
+  break `cargo build`" aside, which explain the wording to a developer, not the
+  flag to a user. Move them to a plain `//` comment.
+- **A write coder in an untrusted directory silently jails.**
+  `hrdr run --sandbox write` in a directory never trusted interactively prints
+  "running in jail mode (read-only, no shell)" on stderr and the run does
+  nothing useful while exiting 0 (seen 2026-12-22 in the org's `.github` repo).
+  Decide whether a headless run asking for `write` should fail with a non-zero
+  exit instead.
+
 - **Owner input queue: cancel returns everything, one queue in order, drafts
   split by line** (owner, 2026-12-21; [plan 27](plan/27-input-queue.md),
   [messaging.md](messaging.md) "Owner queue").
