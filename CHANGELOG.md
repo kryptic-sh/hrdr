@@ -56,6 +56,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   existing file or symlink at the next name is skipped rather than overwritten
   or followed. (`crates/hrdr-tools`).
 
+### Fixed
+
+- **`/cwd` moves the agent before it reports.** When the agent lock was free,
+  the move was spawned and `cwd →` reported at once, so a prompt sent right
+  after could take the lock first and run in the old directory. Now a free lock
+  is taken at once — the agent has moved when `/cwd` returns, and the report is
+  synchronous — and when something else holds the agent lock, such as MCP
+  servers still connecting, the move is spawned and `cwd →` reported only after
+  `Agent::set_cwd` has run. (`crates/hrdr-app`)
+
 ### Security
 
 - **A jailed session starts no language server, MCP server or ACP agent.** When

@@ -360,15 +360,25 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 return true;
             };
             let target = new.clone();
-            host.spawn_line(Box::pin(async move {
-                agent.lock().await.set_cwd(target);
-                String::new()
-            }));
-            host.cwd_changed(&new);
-            host.info(format!(
-                "cwd → {}",
-                hrdr_tools::display_path(&new, unix_style_paths)
-            ));
+            let display = hrdr_tools::display_path(&new, unix_style_paths);
+            // Take the lock at once when it is free, so the agent has moved by
+            // the time `dispatch` returns and a prompt typed right after cannot
+            // take the lock first and run in the old directory. Only when
+            // something else holds it, such as MCP servers still connecting
+            // (a running turn is refused above by `is_busy`), does the move
+            // wait for the lock and report afterwards; `cwd_changed` stays
+            // synchronous so the chrome moves at once.
+            if let Ok(mut guard) = agent.try_lock() {
+                guard.set_cwd(target);
+                host.cwd_changed(&new);
+                host.info(format!("cwd → {display}"));
+            } else {
+                host.spawn_line(Box::pin(async move {
+                    agent.lock().await.set_cwd(target);
+                    format!("cwd → {display}")
+                }));
+                host.cwd_changed(&new);
+            }
         }
         "verbose" => {
             // A strict on/off toggle: a bare `/verbose` flips the current
@@ -1203,7 +1213,6 @@ mod tests {
                 &format!("cwd → {}", hrdr_tools::display_path(&raw, style))
             );
             assert_eq!(host.cwd, raw);
-            settle(|| host.agent.try_lock().is_ok_and(|a| a.cwd() == raw)).await;
             assert_eq!(host.agent.lock().await.cwd(), raw);
         }
     }
@@ -1612,16 +1621,23 @@ mod tests {
 
         let mut host = TestHost::new(here.clone());
         assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
-
+        let raw = hrdr_tools::canonical_cwd(&target).unwrap();
         assert!(
-            host.info_log.iter().any(|l| l.contains("cwd →")),
-            "a trusted directory is entered: {:?}",
+            host.info_log
+                .iter()
+                .any(|l| l.contains(&format!("cwd → {}", hrdr_tools::display_path(&raw, true)))),
+            "a trusted directory is reported at once: {:?}",
             host.info_log
         );
         assert!(
             !host.info_log.iter().any(|l| l.contains("not a trusted")),
             "and is not refused: {:?}",
             host.info_log
+        );
+        assert_eq!(
+            host.agent.lock().await.cwd(),
+            raw,
+            "the agent has moved when dispatch returns"
         );
     }
 
@@ -1638,17 +1654,65 @@ mod tests {
 
         let mut host = TestHost::new(here.clone());
         assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
-
+        let raw = hrdr_tools::canonical_cwd(&target).unwrap();
         assert!(
             host.info_log.iter().any(|l| l.contains("cwd →")),
-            "a process-trusted directory is entered: {:?}",
+            "a process-trusted directory is reported at once: {:?}",
             host.info_log
         );
         assert!(
             !host.info_log.iter().any(|l| l.contains("not a trusted")),
-            "and is not refused: {:?}",
+            "a process-trusted directory is entered: {:?}",
             host.info_log
         );
+        assert_eq!(
+            host.agent.lock().await.cwd(),
+            raw,
+            "the agent has moved when dispatch returns"
+        );
+    }
+
+    /// `/cwd` reports `cwd →` only after `set_cwd` has run: with the agent lock
+    /// held, the chrome has moved but nothing is reported until the lock is
+    /// released and the directory is changed.
+    #[tokio::test]
+    async fn cwd_reports_only_after_the_agent_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().join("here");
+        let target = dir.path().join("target");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        hrdr_agent::trust::trust(&target, true).expect("record the answer");
+
+        let mut host = TestHost::new(here.clone());
+        let target = hrdr_tools::canonical_cwd(&target).unwrap();
+        let agent = host.agent.clone();
+        let guard = agent.lock().await;
+        assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
+        // Give the spawned task a real window to reach the lock: one that
+        // reported without waiting would have posted its line by now.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(host.cwd, target, "the chrome moved at once");
+        assert!(
+            host.async_log.lock().unwrap().is_empty(),
+            "no cwd → before the agent lock was released: {:?}",
+            host.async_log.lock().unwrap()
+        );
+        assert!(
+            !host.info_log.iter().any(|l| l.contains("cwd →")),
+            "no synchronous cwd → either: {:?}",
+            host.info_log
+        );
+        drop(guard);
+        settle(|| {
+            host.async_log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("cwd →"))
+        })
+        .await;
+        assert_eq!(host.agent.lock().await.cwd(), target);
     }
 
     /// `/paste` of an image path leaves the `@mention` that attaches it, however
