@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- hrdr's review agent and `/review` now check each claim the reviewed code or
+  change makes in docs, comments, help and messages against the code in every
+  configuration and state the claim does not rule out, and report one that is
+  false in any of them or uses a word such as "every" or "always" that the code
+  does not back.
+
 ## [0.33.0] - 2026-12-22
 
 ### Breaking

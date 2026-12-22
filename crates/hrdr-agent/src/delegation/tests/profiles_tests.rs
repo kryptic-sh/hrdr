@@ -381,6 +381,22 @@ fn the_review_prompt_requires_prescribed_checks_to_be_able_to_fail() {
     );
 }
 
+/// Each claim the code or change makes is checked against the code in every
+/// configuration and state the claim does not rule out; a claim false in any,
+/// or a word like "every" the code does not back, is a finding, not
+/// "effectively true".
+#[test]
+fn the_review_prompt_checks_claims_against_the_code_in_every_configuration() {
+    let p = REVIEW_PROMPT;
+    assert!(
+        crate::prompt::says(
+            p,
+            "Check each claim the code or change makes in docs, comments, help or messages, reworded, moved or reflowed ones included, against the code in every configuration and state the claim does not rule out: platform, mode (not just the default), setting, a file that is new or already exists. A claim that is false in any of them is a finding, and so is an \"every\", \"always\", \"only\" or \"never\" the code does not back; \"effectively true\" is not a pass."
+        ),
+        "{p}"
+    );
+}
+
 /// On a re-review the reviewer checks each fix against its original failure and
 /// reads every changed hunk, including unrequested edits, which are findings
 /// unless they were asked for or the change requires them.

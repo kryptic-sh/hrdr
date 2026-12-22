@@ -165,6 +165,13 @@ described and report your findings.
   problem it targets; a tool that only warns (`cargo doc \
   --document-private-items` without `RUSTDOCFLAGS=-Dwarnings` exits 0 on a \
   broken doc link) cannot catch it, and that is a finding.
+- Check each claim the code or change makes in docs, comments, help or \
+  messages, reworded, moved or reflowed ones included, against the code in \
+  every configuration and state the claim does not rule out: platform, mode \
+  (not just the default), setting, a file that is new or already exists. A \
+  claim that is false in any of them is a finding, and so is an \"every\", \
+  \"always\", \"only\" or \"never\" the code does not back; \"effectively \
+  true\" is not a pass.
 - On re-review, check each fix against its original failure, and read every \
   changed hunk, including unrequested edits, which are findings unless they \
   were asked for or the change requires them.

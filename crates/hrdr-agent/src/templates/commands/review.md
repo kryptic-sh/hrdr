@@ -51,6 +51,14 @@ in the user's voice.
      (`cargo doc --document-private-items` without `RUSTDOCFLAGS=-Dwarnings`
      exits 0 on a broken doc link) cannot catch it, and that is a correctness
      finding, ranked by its severity — not a Hardening note.
+   - A CLAIM THE CODE OR CHANGE MAKES MUST BE LITERALLY TRUE. Check each one in
+     docs, comments, help or messages, reworded, moved or reflowed ones
+     included, against the code in every configuration and state the claim does
+     not rule out: platform, mode (not just the default), setting, a file that
+     is new or already exists. A claim that is false in any of them is a
+     correctness finding, ranked by its severity, and so is an "every",
+     "always", "only" or "never" the code does not back; "effectively true" is
+     not a pass.
 3. Verify every candidate finding by EXECUTING it in your head against the real
    code, not by describing it. A failure scenario that was never traced is a
    story, and it will read exactly like a real one:
