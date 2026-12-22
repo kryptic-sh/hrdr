@@ -395,17 +395,14 @@ of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
     `kryptic-sh/infr` `AGENTS.md` "How the docs are organized"). The rules are
     in hrdr's `AGENTS.md` and `docs/README.md`; left: deleting plans 04 and 05,
     which are shipped and still on disk (leftovers to the backlog, what they
-    established to the owning doc). **An interim release first** (owner,
-    2026-12-21): cut one as soon as the goal split and the edit/write change
-    land, to ship the breaking changes built up since the last release; a minor
-    bump, since it breaks. **Then the release** (owner, 2026-12-20). The next
-    BCTP cut waits until tiers 1 and 2 have all landed — the owner confirmed
-    that includes the thinking/tool grouping, the hub child-session follow-ups
-    and the `ttyr` migration, so it carries every bug fix (the context-window
-    fixes, the todo rework and the rest of tier 1) and every seam refactor (tier
-    2, plans 24–28 and the seam review's slices). After the cut, update the
-    local install with `paru` (`hrdr-bin`, already the only install) without
-    restarting the running session or hub (the owner restarts it).
+    established to the owning doc). **Then the release** (owner, 2026-12-20).
+    The next BCTP cut waits until tiers 1 and 2 have all landed — the owner
+    confirmed that includes the thinking/tool grouping, the hub child-session
+    follow-ups and the `ttyr` migration, so it carries every bug fix (the
+    context-window fixes, the todo rework and the rest of tier 1) and every seam
+    refactor (tier 2, plans 24–28 and the seam review's slices). After the cut,
+    update the local install with `paru` (`hrdr-bin`, already the only install)
+    without restarting the running session or hub (the owner restarts it).
 
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
@@ -561,13 +558,6 @@ where noted.
   `scripts/ci-changes.sh`, every `github.event_name != 'pull_request'` guard and
   the comments describing PR behaviour (the `macos` and `build` jobs) never run.
   The per-OS CI rework removes them.
-- **Next release cut** (owner, 2026-12-22): the v0.33.0 bump on `b4dbfb0` was
-  never tagged (its CI was cancelled when the plan-31 stack landed). Cut the
-  release now that the CI changes have landed (the single macOS job, the dropped
-  `pull_request` trigger, the Intel macOS drop, the `kryptic-sh/actions` v0.8.0
-  SHA pin and the Cargo.toml package metadata are in), and include everything
-  done or started by then: finish in-flight slices first. The version and
-  changelog heading need re-auditing on the new tip.
 
 ## Questions for the owner — index, 2026-10-15
 
@@ -728,6 +718,10 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     split at its steps into named functions, one per command arm, so `run_main`
     reads as the sequence. Not a move: reviewed as a refactor, with the existing
     CLI, trust-gate and headless tests unchanged and green.
+- **`config/mod.rs` is still ~2,000 production lines** after plan 31's split.
+  Split it at the `FileConfig` and its impl (`FileConfig::validate`) seam (~370
+  lines); that conflicts with plan 31's "types stay" for `config`, which the
+  split must resolve.
 - **Flaky on macOS:
   `transcript_log::tests::tail_first_read_plus_prefix_matches_full_transcript_across_chunk_boundaries`**
   (2026-12-21). It compares folded entries including `Reasoning.took_ms`, which
@@ -750,13 +744,33 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **Stale `INC_HL` comment in `hrdr-tui` `ui/mod.rs`**: it says rows are "cached
   per entry by BLOCK_CACHE below", but `BLOCK_CACHE` now lives in
   `ui/assembly.rs` (plan-31 move). Reword in a wording commit.
-- **`hrdr-tui` private rustdoc is broken** (pre-existing, found 2026-12-22):
-  `cargo doc -p hrdr-tui --document-private-items` with `-Dwarnings` fails on
-  unresolved intra-doc links in `app.rs`, `app/completion.rs`,
-  `app/messaging.rs`, `trust_prompt.rs`, `tui.rs` and `ui/mod.rs` (`SPINNER_MS`'
-  [`tui`]), plus an unclosed `<text>` tag in an `app.rs` doc. CI documents
-  public items only, so nothing catches it. Fix the links, then decide whether
-  CI should add `--document-private-items`.
+- **Two `hrdr-agent` test section headers are off** (carried by the plan-31
+  lib.rs move):
+  `// ---- is_transient / is_context_overflow (additional variants) ----` heads
+  nothing at the end of `lib_tests/config.rs`, and
+  `// ---- timestamps + durations ----` in `lib_tests/messages.rs` no longer
+  covers `format_duration_is_magnitude_relative` (now in `turn_loop.rs`). Delete
+  or move them in a wording commit.
+- **Two doc comments still say every ACP turn is unpriced** (found in the
+  v0.33.0 changelog audit, 2026-12-22): the doc on
+  `an_unpriced_call_makes_the_agents_own_cost_unknown_not_zero`
+  (`crates/hrdr-agent/src/usage.rs`) and on `fmt_own_cost`
+  (`crates/hrdr-agent/src/usage_report.rs`). A metered ACP agent that reports
+  USD is priced now (`AcpTurnCost::settle`). Reword both.
+- **Private rustdoc in `hrdr-tui` and `hrdr-agent` is broken** (pre-existing,
+  found 2026-12-22): `cargo doc -p hrdr-tui --document-private-items` with
+  `-Dwarnings` fails on unresolved intra-doc links in `app.rs`,
+  `app/completion.rs`, `app/messaging.rs`, `trust_prompt.rs`, `tui.rs` and
+  `ui/mod.rs` (`SPINNER_FRAME_MS`' [`tui`]), plus an unclosed `<text>` tag in an
+  `app.rs` doc; `cargo doc -p hrdr-agent --document-private-items` with
+  `-Dwarnings` fails on 21 diagnostics (counted 2026-12-22). CI documents public
+  items only, so nothing catches either. Fix both crates' diagnostics, then
+  decide whether CI should add `--document-private-items`.
+- **Plan 20's audit claims are stale.** `docs/plan/20-hub-remote.md` says the
+  hub runs with `allowed_node_fingerprints: None`
+  (`HubServerConfig::allowed_node_fingerprints` is a `HashSet`) and names a
+  `POST /api/sessions/:id/approval/:req` route that does not exist. Re-verify
+  the plan's claims against the tree.
 
 - **`two_live_tuis_message_each_other` fails intermittently on Windows CI.** The
   receiver is live on the same endpoint and never makes its wake request; not
@@ -847,14 +861,21 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   source-inspected; and choose a channel for the discarded OAuth refresh-save
   error (`coordinated_oauth_access` drops it). `valid_access_token` remains an
   unused public re-export.
-- **A shell timeout test fails its `TimedOut` kind assertion:**
+- **A shell timeout test fails its `TimedOut` kind assertion or its
+  descendant-kill marker assertion:**
   `proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
   (`proc.rs`). Seen 2026-12-21 under the leak guard's workspace run as
   `SpawnFailed` with no status or output, so the script it had just written
   never started; the same test passed in that gate's nextest run. Suspected, not
   confirmed: `ETXTBSY`, a sibling test's fork still holding the script open for
   writing when it is executed. Fix to try: write the script, then retry the
-  spawn on `ETXTBSY`, or create it before any test forks.
+  spawn on `ETXTBSY`, or create it before any test forks. It failed a second way
+  on macOS (the v0.33.0 tag run's leak guard, 2026-12-22): kind was `TimedOut`
+  but "the descendant holding the pipes was not killed" — the background
+  subshell wrote its marker after the deadline, so it escaped the kill. The same
+  commit's main run passed. Find whether the runner's process-group kill misses
+  a subshell that re-parented, or the kill races the subshell's `sleep 1` before
+  it writes the marker under load.
 
 ## Owed right now
 
@@ -1538,6 +1559,17 @@ What the redesign taught is in
   and accept the rare flake, or have it hold the env lock (a public guard over
   `with_test_env`'s lock in `hrdr-test-support`), which weakens its "asks for
   nothing" claim.
+
+- **`hrdr-agent` tests serialise env mutation on several separate locks.**
+  `config::ENV_LOCK` (`config/mod.rs`), `HRDR_MODEL_ENV_LOCK`
+  (`config/tests.rs`, `auto_compact_size_tests`), module-local `ENV_LOCK`s in
+  `trust.rs`, `skills.rs` and `session/tests.rs`, and
+  `hrdr_test_support::with_test_env`'s own lock are separate, so tests on
+  different locks can interleave on shared variables. Fix: one shared lock for
+  every env-mutating test — a public guard in `hrdr-test-support` over
+  `with_test_env`'s lock (the only lock every crate can share), as the nearby
+  `a_test_that_asks_for_nothing_still_cannot_write_the_real_last_model_store`
+  entry suggests; that test itself takes no lock at all.
 
 - **Empty `hrdr-scratch-<pid>-*` dirs are left in the temp dir.** One appeared
   in TMPDIR after runs of the hrdr-app lib tests (seen 2026-12-21 in private
