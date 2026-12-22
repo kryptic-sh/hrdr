@@ -166,8 +166,9 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   client's protocol types in `acp/protocol.rs`. `hrdr run` (one-shot, `--json`
   stream) stays as is. Open design points to settle in its plan: whether file
   reads and writes go through the client's `fs/*` when it offers them or stay
-  local, how the sandbox and `max_cost` apply, and how sub-agents surface. Lands
-  with the post-release ACP work, ahead of the provider-seam review.
+  local, how the sandbox and `max_cost` apply, and how sub-agents surface. Not
+  yet (owner, 2026-12-22): it is not needed for using hrdr as a coder and
+  reviewer, where the plain `hrdr run` CLI fits better.
 
 - **Grok (xAI) provider and CLI support.** Requested 2026-12-20: add Grok
   support to hrdr. Verified: no sanctioned third-party OAuth found for xAI
@@ -1325,6 +1326,16 @@ backlog (owner, 2026-12-21: log each, discuss later).
   fail on its lock; a coder worked around it with `--no-fetch` and a temp copy.
   Add `~/.cargo/advisory-db` (and `$CARGO_HOME/advisory-db*`) to the writable
   package-cache roots, with a test.
+
+- **The model miscopies saved-output file names** (2026-12-22). `output.rs`
+  names a spilled result `<tool>-<nanosecond stamp>-<seq>.txt`, and in 4 of
+  about 40 headless runs that day (`go://deepseek-v4.1-flash`) a `read` failed
+  with "No such file" on a name no tool result had given: twice a real stamp
+  joined to another file's sequence number, once a stamp with digits dropped,
+  once one with digits changed. The model recovers, at the cost of a call. The
+  directory is already per session, so a short name such as `<tool>-<seq>.txt`
+  may be enough; check first what the stamp protects (a resumed session, a
+  second process in the same directory).
 
 ## Behaviour decisions waiting on the owner
 
