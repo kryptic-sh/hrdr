@@ -37,7 +37,7 @@ available on demand.
   `BackgroundKind::Command` entry **before** spawning the tokio task, streams
   bounded output into `log` through `append_background_log` (a ring capped by
   `COMMAND_LOG_MAX_BYTES`, 64 KiB), and sets `done` / `result` on completion.
-  Cancellation is a `tokio::sync::Notify` in `cancel_notify`; `task_cancel`
+  Cancellation is a `tokio::sync::Notify` in `cancel_notify`; `agent_cancel`
   notifies it.
 - **Panels.** `live_panel_chunks` (`crates/hrdr-tui/src/ui/panels.rs`) stacks
   the loader, the TODO/goal panel (`todo_lines`) and the sub-agent switcher
@@ -124,7 +124,7 @@ row/popup helpers), `crates/hrdr-tui/src/ui/{mod,modals,panels,status}.rs`, and
 
 - `BackgroundTask::finished_at: Option<SystemTime>` is set when an entry becomes
   finished — `None` while it runs. Every producer stamps it: the `ShellTool`
-  background completion path, the cancel paths (`task_cancel`, the cron fire
+  background completion path, the cancel paths (`agent_cancel`, the cron fire
   `cron_cancel` discards), sub-agent completion, and cron delivery. Only
   `BackgroundKind::Command` reads it.
 - `drain_background` still delivers a finished command, so the model learns it

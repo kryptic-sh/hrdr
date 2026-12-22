@@ -1047,8 +1047,9 @@ mod tests {
     /// This exercises the primitive directly (spawn a shell that backgrounds
     /// a sleep, then kill the group) rather than going through a `Tool`, to
     /// keep the unit test fast and independent of any particular call site's
-    /// plumbing. The end-to-end version (via the `bash` tool's timeout path)
-    /// lives in `tools/shell.rs`.
+    /// plumbing. The end-to-end version (via the `shell` tool's timeout path)
+    /// lives in `tools/shell/tests.rs`
+    /// (`timeout_kills_the_whole_process_tree_not_just_the_leader`).
     /// On Windows a configured child does not run until `attach` has put it in
     /// its job: it is spawned suspended, so nothing it starts can be created
     /// before the job exists to hold it. Once attached it runs normally.
