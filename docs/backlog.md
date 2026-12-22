@@ -893,19 +893,27 @@ README's vim section (under Keybindings) describes the behaviour as it is,
     `rust-checks` v0.8.1. Left: a double review of its last wording round, a
     `gh workflow run ci.yml --ref ci/per-os` run with every per-OS job green,
     then fast-forward main and delete the branch.
-- **Man page and completions in every package** (owner via dotfiles,
-  2026-12-22): every kryptic-sh CLI ships its man page and bash/zsh/fish
-  completions in each format that supports them (.deb, .rpm, AUR, Homebrew,
-  Alpine; Scoop gets PowerShell completions at most). hrdr has one binary,
-  `hrdr`, which generates both (`hrdr --completions <shell>`, `hrdr --man`). Its
-  config already asks for them everywhere: `[package.metadata.kryptic]` sets
-  `completions` and `man` (aur-bin, alpine-apk, brew-tap), the
-  `[package.metadata.deb]` and `[package.metadata.generate-rpm]` `assets` list
-  the CI-generated `pkgext/` files, and the Scoop notes give the PowerShell
-  line. Not verified: that the v0.33.0 artifacts actually contain them. Open
-  each package (`dpkg -c`, `rpm -qlp`, the .apk, the AUR and Homebrew installs)
-  and fix any channel that drops a file. The dotfiles session's cross-repo audit
-  is to send hrdr's rows; fold them in here.
+- **One man page per subcommand in every package** (owner via dotfiles,
+  2026-12-22). Every channel already ships the completions and the root man page
+  (v0.33.0 checked 2026-12-22: file lists of the .deb, .rpm and .apk; the AUR
+  PKGBUILD and Homebrew formula generate them at install; Scoop has the
+  PowerShell `$PROFILE` note and stays that way). But `hrdr --man` renders the
+  root command only (`clap_mangen::Man::new(Cli::command()).render` in
+  `apps/hrdr/src/main.rs`), and that page refers to `hrdr-<sub>(1)` pages nobody
+  writes. The owner chose one page per subcommand:
+  - Add `--man-dir <DIR>`, writing every page with `clap_mangen::generate_to`;
+    keep `--man` for the root page.
+  - `ci.yml` generates into `pkgext/man/` (and the `completions-man` archive
+    gets the same pages); the deb and generate-rpm `assets` glob
+    `pkgext/man/*.1`.
+  - aur-bin, alpine-apk and brew-tap install every page once a
+    kryptic-sh/actions release teaches them to; the dotfiles session sends the
+    tag. Until then those channels keep the root page.
+  - Expect 4 pages (`hrdr`, `hrdr-run`, `hrdr-models`, `hrdr-hub`), read from
+    the source, not run. The audit counted 9 by including `__peer` and its 4
+    subcommands, but `__peer` is `hide = true` and `generate_to` in the locked
+    clap_mangen skips hidden subcommands. Leave it out unless the owner wants
+    internal commands documented.
 - **`hrdr --help` prints a maintainer note.** The `--sandbox-writable-root` doc
   comment in `apps/hrdr/src/main.rs` (clap long help) includes "The 'repeat' is
   load-bearing documentation, not a stylistic note: …" and the "…would silently
