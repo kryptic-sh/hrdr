@@ -1,0 +1,400 @@
+//! Recording what an agent emits: each event into its log, its counters and its
+//! durable transcript, and reading the log back.
+
+use std::sync::{Arc, Mutex};
+
+use super::{AgentEntry, AgentRegistry};
+
+type TranscriptWriter = Arc<Mutex<crate::transcript_log::TranscriptLog>>;
+
+/// Record one event on an entry while the registry's entries lock is already
+/// held, returning the transcript writer and copied events when the entry has
+/// one so the caller can flush outside the lock.
+pub(crate) fn record_event_on_entry(
+    e: &mut AgentEntry,
+    ev: &crate::AgentEvent,
+) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
+    e.usage.record_event(ev);
+    e.turn.record(ev);
+    let aside = matches!(
+        ev,
+        crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
+    );
+    log_event_on_entry(e, ev, aside)
+}
+
+/// Close the entry's thinking stream and release the asides held behind it,
+/// returning them for the caller to write ahead of whatever closes it — `None`
+/// when nothing was open or held.
+fn take_held_asides(e: &mut AgentEntry) -> Option<Vec<crate::AgentEvent>> {
+    if !e.reasoning_open && e.pending_notices.is_empty() {
+        return None;
+    }
+    e.reasoning_open = false;
+    Some(std::mem::take(&mut e.pending_notices))
+}
+
+/// Append `ev` to the entry's event log (and hand back what the durable
+/// transcript still has to write), without touching its usage or turn clock.
+///
+/// An `aside` is an event that does not belong to the model's stream — a
+/// notice, or a tool call that finished after its turn was interrupted — so
+/// landing mid-thought must not split the thinking block: it is held and
+/// written when the stream ends, just before whatever closes it, so the record
+/// reads `[reasoning][aside][closing]` and the fold shows one complete thought
+/// with the aside below it.
+fn log_event_on_entry(
+    e: &mut AgentEntry,
+    ev: &crate::AgentEvent,
+    aside: bool,
+) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
+    let mut to_write: Vec<crate::AgentEvent> = Vec::new();
+    match ev {
+        // A reasoning delta opens — or continues — the model's thinking stream.
+        crate::AgentEvent::Reasoning(_) => {
+            e.reasoning_open = true;
+            to_write.push(ev.clone());
+        }
+        _ if aside && e.reasoning_open => {
+            e.pending_notices.push(ev.clone());
+        }
+        _ => {
+            // The stream is over: flush any held notices ahead of the event that
+            // closed it.
+            if let Some(mut held) = take_held_asides(e) {
+                to_write.append(&mut held);
+            }
+            to_write.push(ev.clone());
+        }
+    }
+    let to_write = e
+        .events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push_releasing(to_write);
+    e.transcript.clone().map(|t| (t, to_write))
+}
+
+/// Close the entry's thinking stream where nothing else will — its turn
+/// ended, or its log is being re-pointed — and write the asides held behind it
+/// (a notice, a parked call's end) to the event log and the durable
+/// transcript, so they are neither lost nor left to hold the next aside too.
+pub(super) fn close_reasoning_stream(e: &mut AgentEntry) {
+    let Some(held) = take_held_asides(e) else {
+        return;
+    };
+    let written = e
+        .events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push_releasing(held);
+    if let Some(ts) = &e.transcript {
+        flush_transcript_events(ts, &written);
+    }
+}
+
+pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
+    let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    for ev in to_write {
+        match crate::transcript_log::Record::from_event(ev) {
+            Some(rec) => w.write(&rec),
+            None => w.flush(),
+        }
+    }
+}
+
+impl AgentRegistry {
+    /// Record one of sub-agent `key`'s events against it: append it to the agent's
+    /// event log, and fold it into the agent's usage counters.
+    ///
+    /// Every path a sub-agent's events travel calls this — its delegated run
+    /// (blocking or background) and any later turn the user drives on it — so what
+    /// the agent did and what it spent are recorded in one place, by the agent,
+    /// with nothing required to be watching.
+    pub fn record(&self, key: u64, ev: &crate::AgentEvent) {
+        let is_usage = matches!(ev, crate::AgentEvent::Usage { .. });
+        // Record usage/turn/events under the registry lock; the transcript
+        // writers are cloned out so the file I/O below runs outside it.
+        let (out, cost) = self.with(|v| {
+            let spend = |v: &[AgentEntry]| {
+                v.iter()
+                    .find(|e| e.owns_session())
+                    .map(|e| (e.usage.cost_usd, e.usage.cost_partial))
+            };
+            // Read before the event lands: the session's own `Usage` event moves
+            // the figure itself.
+            let before = if is_usage { spend(v) } else { None };
+            let out = v
+                .iter_mut()
+                .find(|e| e.key == key)
+                .and_then(|e| record_event_on_entry(e, ev));
+            let mut cost = None;
+            if is_usage && let Some(main) = v.iter_mut().find(|e| e.owns_session()) {
+                self.fold_session_spend(&mut main.usage);
+                // A call by ANY agent moves the session's total, so it is written
+                // to the session's own transcript here, whichever agent called.
+                // Only a change is written: a run of unpriced calls on a local
+                // model adds nothing worth a line.
+                if before != Some((main.usage.cost_usd, main.usage.cost_partial)) {
+                    cost = main.transcript.clone();
+                }
+            }
+            (out, cost)
+        });
+        if let Some((ts, to_write)) = out {
+            flush_transcript_events(&ts, &to_write);
+        }
+        if let Some(ts) = cost {
+            // The counter is read under the writer's lock, so two agents' calls
+            // landing together write their lines in counter order and the last
+            // line in the file is the total.
+            let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (usd, partial) = self.session_spend_now();
+            w.write(&crate::transcript_log::Record::Cost(
+                crate::transcript_log::TranscriptCost::from_usd(usd, partial),
+            ));
+        }
+    }
+
+    /// Record a notice on agent `key`'s live entry only, without writing it to
+    /// its durable transcript. For a failure the transcript already carries as
+    /// its own `Record::Error` (which replays as a notice), so writing this one
+    /// too would show the error twice after a resume.
+    pub(crate) fn record_live_notice(&self, key: u64, text: &str) {
+        let ev = crate::AgentEvent::Notice(text.to_string());
+        let out = self.with(|v| {
+            let e = v.iter_mut().find(|e| e.key == key)?;
+            e.usage.record_event(&ev);
+            e.turn.record(&ev);
+            // Close any open reasoning stream first: asides held behind it go
+            // to the event log and the transcript as usual, while the notice
+            // itself lands only on the event log.
+            let held = take_held_asides(e).unwrap_or_default();
+            let to_write = {
+                let mut log = e
+                    .events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let to_write = log.push_releasing(held);
+                log.push(ev);
+                to_write
+            };
+            e.transcript.clone().map(|t| (t, to_write))
+        });
+        if let Some((ts, to_write)) = out {
+            flush_transcript_events(&ts, &to_write);
+        }
+    }
+
+    /// Record the `ToolEnd` of a call an interrupted turn moved out of itself
+    /// (parked in the background, or waited out) against agent `key`, once the
+    /// call finishes.
+    ///
+    /// The turn that started the call is gone, so this is not one of a turn's
+    /// events: it skips the usage counters and the turn clock — a turn running
+    /// now would otherwise count a tool it never started as returned and
+    /// restart its clock while its own tool is still running — and it is held
+    /// like a notice while the model is mid-thought, so it never splits the
+    /// thinking block. It still reaches the event log every frontend replays and
+    /// the durable transcript, so the call's block shows what it returned, live
+    /// and after a resume.
+    ///
+    /// When a later call with the same id is in flight, the end is held until
+    /// that call's own `ToolEnd` is written (see `Events::held_parked_ends`), so
+    /// it cannot settle the wrong block. Every call gets one: a call killed by
+    /// an interrupt is ended by [`Self::end_open_tools`]. Held ends live only in
+    /// memory — `docs/sessions.md` says what a resume shows for them.
+    pub(crate) fn record_parked_tool_end(&self, key: u64, ev: &crate::AgentEvent) {
+        let out = self.with(|v| {
+            let e = v.iter_mut().find(|e| e.key == key)?;
+            if let crate::AgentEvent::ToolEnd { id, .. } = ev {
+                let mut log = e
+                    .events
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if log.open_tools().iter().any(|t| &t.id == id) {
+                    log.held_parked_ends.push(ev.clone());
+                    return None;
+                }
+            }
+            log_event_on_entry(e, ev, true)
+        });
+        if let Some((ts, to_write)) = out {
+            flush_transcript_events(&ts, &to_write);
+        }
+    }
+
+    /// End every call agent `key`'s interrupted turn left in flight, with a
+    /// failed `ToolEnd` saying it never returned (`reason`), and return those
+    /// events so a frontend can pass them on.
+    ///
+    /// A call the interrupt moved out of the turn is not among them: it left
+    /// the open-tools index when it was parked or waited out
+    /// (`AgentRegistry::detach_open_tool`) and is ended by its own result. What
+    /// is left was killed, and recording its end is what settles its block
+    /// durably in the jsonl and releases a parked end held behind its id.
+    ///
+    /// Logged without touching the turn clock, like a parked end: the turn is
+    /// over, and a `ToolEnd` counted against it would start its clock again.
+    pub fn end_open_tools(&self, key: u64, reason: &str) -> Vec<crate::AgentEvent> {
+        let ends = self.open_tool_ends(key, reason);
+        for ev in &ends {
+            let out = self.with(|v| {
+                v.iter_mut()
+                    .find(|e| e.key == key)
+                    .and_then(|e| log_event_on_entry(e, ev, false))
+            });
+            if let Some((ts, to_write)) = out {
+                flush_transcript_events(&ts, &to_write);
+            }
+        }
+        ends
+    }
+
+    /// Mark call `id` of agent `key` as moved out of its turn (parked or waited
+    /// out): it is no longer in flight there, so a later call reusing the id is
+    /// told apart from it when its end is recorded
+    /// ([`Self::record_parked_tool_end`]).
+    pub(crate) fn detach_open_tool(&self, key: u64, id: &str) {
+        self.update(key, |e| {
+            e.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .detach_open_tool(id);
+        });
+    }
+
+    /// The failed `ToolEnd` every tool call still open on agent `key` never got,
+    /// explained by `reason` — empty when the agent has nothing in flight.
+    ///
+    /// A turn that crashes unwinds between a call's `ToolStart` and the
+    /// `ToolEnd` its completion would have emitted, so every view of that agent
+    /// is left painting the call as still running: a spinner that never stops.
+    /// That is the same shape [`crate::transcript::settle_restored_entries`]
+    /// repairs for a session read back from disk, but it cannot be the same
+    /// repair: that one edits already-folded [`crate::Entry`]s, and a *live*
+    /// crash has to settle the thing the entries are folded FROM. So this hands
+    /// back events. Emitted the way the turn's own events are emitted, they
+    /// reach the TUI and the durable jsonl through the one
+    /// fold ([`crate::transcript::apply_event`]) they already share, rather
+    /// than being patched into one renderer and missing in the others.
+    ///
+    /// The caller emits them rather than this recording them itself, because the
+    /// two crash paths hand their events on differently — a driven turn wraps
+    /// [`Self::record`] in the watcher's callback, a delegated run calls it
+    /// directly — and only the caller knows which.
+    pub fn open_tool_ends(&self, key: u64, reason: &str) -> Vec<crate::AgentEvent> {
+        self.with(|v| {
+            let Some(e) = v.iter().find(|e| e.key == key) else {
+                return Vec::new();
+            };
+            let log = e
+                .events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            log.open_tools()
+                .iter()
+                .map(|t| crate::AgentEvent::ToolEnd {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                    result: format!("(this call never returned — {reason})"),
+                    ok: false,
+                })
+                .collect()
+        })
+    }
+
+    /// Attach a durable transcript writer to agent `key` at `path`, if it does not
+    /// already have one. Opens the file in **append** mode
+    /// (`crate::transcript_log::TranscriptLog::append`): the main
+    /// agent's id is stable across resumes, so a resumed session continues its
+    /// existing jsonl rather than starting a second one.
+    ///
+    /// This is how the main agent joins the sub-agents' durable-transcript path:
+    /// once attached, every event `record`ed against it appends to the jsonl, so
+    /// its on-disk transcript is written incrementally instead of the whole
+    /// `Vec<Entry>` being re-serialized into the session `.json` on every round.
+    ///
+    /// Best-effort and idempotent: a failed open leaves the agent without a writer
+    /// (recording still works, just not to disk) rather than breaking the turn, and
+    /// a second call while one is attached is a no-op — [`Self::detach_transcript`]
+    /// is what a session switch uses to point it at the next file.
+    pub fn attach_transcript(&self, key: u64, path: &std::path::Path) {
+        // Opening the file is done outside the registry lock; the has/​set checks
+        // are only ever driven from the single UI thread, so the window between
+        // them cannot race a second attach.
+        if self.with(|v| v.iter().any(|e| e.key == key && e.transcript.is_some())) {
+            return;
+        }
+        let Ok(writer) = crate::transcript_log::TranscriptLog::append(path) else {
+            return;
+        };
+        let writer = Arc::new(Mutex::new(writer));
+        self.update(key, |e| {
+            if e.transcript.is_none() {
+                e.transcript = Some(writer);
+            }
+        });
+    }
+
+    /// Drop agent `key`'s transcript writer, so the next
+    /// [`Self::attach_transcript`] opens a different session's file. A session
+    /// switch (`/new`, `/resume`) uses this: without it, the new session's events
+    /// would append onto the one we just left.
+    ///
+    /// The log is being re-pointed at another conversation, so nothing held
+    /// for the old one may be released into the next: asides waiting on an
+    /// open thought are written to the old one now, as the end of that thought,
+    /// and parked ends waiting on a reused id are dropped.
+    pub fn detach_transcript(&self, key: u64) {
+        self.update(key, |e| {
+            close_reasoning_stream(e);
+            e.transcript = None;
+            e.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .held_parked_ends
+                .clear();
+        });
+    }
+
+    /// Agent `key`'s events from `from` onwards, and the new cursor.
+    ///
+    /// A frontend keeps a cursor per pane and folds what it hasn't seen yet, so a
+    /// pane opened long after the agent started still shows the whole run — and one
+    /// that was never opened costs nothing to keep up to date.
+    pub fn events_since(&self, key: u64, from: usize) -> Option<(Vec<crate::AgentEvent>, usize)> {
+        let (timed, next) = self.timed_events_since(key, from)?;
+        Some((timed.into_iter().map(|(ev, _)| ev).collect(), next))
+    }
+
+    /// [`Self::events_since`], each event with when the agent recorded it.
+    pub fn timed_events_since(
+        &self,
+        key: u64,
+        from: usize,
+    ) -> Option<(Vec<(crate::AgentEvent, std::time::Instant)>, usize)> {
+        self.with(|v| {
+            let e = v.iter().find(|e| e.key == key)?;
+            let log = e
+                .events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Some(log.since_timed(from))
+        })
+    }
+
+    /// Release agent `key`'s events before `upto` — its reader has folded them
+    /// into its view and will never ask for them again.
+    ///
+    /// Without this the record is an ever-growing second copy of the transcript:
+    /// one entry per streamed token delta, for the life of the session.
+    pub fn compact(&self, key: u64, upto: usize) {
+        self.update(key, |e| {
+            e.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .compact(upto);
+        });
+    }
+}

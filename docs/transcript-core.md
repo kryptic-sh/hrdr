@@ -66,8 +66,8 @@ stays with each renderer. "Hub-only" is network-stack state.
 ### Elsewhere in `hrdr-agent`
 
 - **Core:** the aside ordering in `log_event_on_entry` and
-  `close_reasoning_stream` (`registry.rs`): a `Notice` or `PeerRelayed` that
-  lands mid-thought is held and written before the event that closes the
+  `close_reasoning_stream` (`registry/record.rs`): a `Notice` or `PeerRelayed`
+  that lands mid-thought is held and written before the event that closes the
   thought, so the thought is not split. Only the registry log and the `.jsonl`
   see that order today; the hub forwarding gets the raw order. The delegation
   rule in `apply_replayed` (`pane.rs`): a `task` call's streamed output is not

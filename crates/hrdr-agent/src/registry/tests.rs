@@ -1,5 +1,8 @@
+use super::events::{Events, OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES, OpenTool};
 use super::*;
 use crate::AgentConfig;
+use crate::messaging::SendStatus;
+use crate::{Envelope, Origin};
 
 /// An open call fed `chunks` of streamed output, as `Events` feeds it.
 fn open_tool_after(chunks: &[&str]) -> OpenTool {

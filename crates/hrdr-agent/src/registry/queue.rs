@@ -1,0 +1,189 @@
+//! Input for an agent: the messages waiting on its mailbox, and how a user's
+//! prompt is delivered to it.
+
+use super::AgentRegistry;
+#[cfg(doc)]
+use crate::Mailbox;
+use crate::messaging::SendStatus;
+use crate::router::Refused;
+use crate::{Envelope, Origin};
+
+/// Queue presentation preserves peer provenance without exposing terminal
+/// controls. A harness note (`/goal <text>`'s, [`Origin::System`]) is not
+/// listed: it is not a message anyone typed or sent, so it does not show among
+/// the queued ones (`None`).
+pub(crate) fn pending_display(envelope: &Envelope) -> Option<String> {
+    match &envelope.from {
+        Origin::Peer(sender, kind) => Some(sender.presentation(&envelope.body.display, *kind)),
+        Origin::System => None,
+        _ => Some(envelope.body.display.clone()),
+    }
+}
+
+/// What happened to a prompt handed to an agent — see [`AgentRegistry::send_prompt`].
+#[derive(Debug)]
+pub enum PromptDelivery {
+    /// The message was queued on the agent's mailbox: a turn in flight takes it
+    /// at its next round boundary, and an agent that had finished and is still
+    /// retained starts another turn over it with its context intact.
+    Delivered,
+    /// The message did not reach the agent: it was idle or gone (released,
+    /// cancelled, never started), so **nothing was delivered** and no turn was
+    /// started.
+    Declined,
+    /// The agent was live but its mailbox refused the message at one of its
+    /// bounds, so **nothing was delivered** and no turn was started.
+    QueueFull,
+    /// The message is larger than the agent's whole queue budget, so it could
+    /// never be delivered — not even to an empty queue. **Nothing was queued.**
+    TooLarge,
+}
+
+impl AgentRegistry {
+    /// Queue a message for agent `key`, to reach it before its next request.
+    ///
+    /// The queue is the agent's, not a frontend's: what is waiting to be said to an
+    /// agent is a fact about that agent. A frontend reads it back with
+    /// [`Self::pending`] to show it, and does not keep a copy.
+    ///
+    /// The merge rule and the bounds both live on the [`Mailbox`], so an envelope
+    /// is refused rather than silently dropped when the mailbox is full
+    /// ([`SendStatus::QueueFull`]) or when no live entry holds `key`
+    /// ([`SendStatus::Unavailable`]): a caller that cannot lose the message must
+    /// handle the status.
+    pub fn enqueue(&self, key: u64, envelope: Envelope) -> SendStatus {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .map_or(SendStatus::Unavailable, |e| e.mailbox.send(envelope))
+        })
+    }
+
+    /// How many **user** messages are waiting on agent `key`'s queue. Peer,
+    /// tool and system deliveries are excluded: the Ctrl+Enter flush delivers
+    /// what the user queued and leaves everything else to the normal queue.
+    pub fn pending_humans(&self, key: u64) -> usize {
+        self.with(|v| {
+            v.iter().find(|e| e.key == key).map_or(0, |e| {
+                e.mailbox
+                    .snapshot()
+                    .iter()
+                    .filter(|envelope| matches!(envelope.from, Origin::User))
+                    .count()
+            })
+        })
+    }
+
+    /// How many peer messages are waiting on the agent's queue.
+    pub fn pending_peers(&self, key: u64) -> usize {
+        self.with(|v| {
+            v.iter().find(|e| e.key == key).map_or(0, |e| {
+                e.mailbox
+                    .snapshot()
+                    .iter()
+                    .filter(|envelope| envelope.from.is_peer())
+                    .count()
+            })
+        })
+    }
+
+    /// What is still waiting to reach agent `key`, with peers attributed and
+    /// terminal-safe rather than presented as human input. Input held behind a
+    /// queued command is included, after the rest ([`Mailbox::waiting`]).
+    pub fn pending(&self, key: u64) -> Vec<String> {
+        self.with(|v| {
+            v.iter().find(|e| e.key == key).map_or_else(Vec::new, |e| {
+                e.mailbox
+                    .waiting()
+                    .iter()
+                    .filter_map(pending_display)
+                    .collect()
+            })
+        })
+    }
+
+    /// Take the message at the head of agent `key`'s queue, provenance and all.
+    pub fn take_pending(&self, key: u64) -> Option<Envelope> {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .and_then(|e| e.mailbox.try_recv())
+        })
+    }
+
+    /// Take the newest user message for editing, leaving every peer, tool and
+    /// system envelope queued. Unlike [`Self::take_pending`], this skips
+    /// anything that is not the user's rather than converting an agent's words
+    /// or a report into a human draft.
+    pub fn take_newest_human_pending(&self, key: u64) -> Option<Envelope> {
+        self.with(|v| {
+            v.iter().find(|e| e.key == key).and_then(|e| {
+                e.mailbox
+                    .take_newest(|envelope| matches!(envelope.from, Origin::User))
+            })
+        })
+    }
+
+    /// Atomically take all queued messages, retaining provenance for the caller
+    /// to distinguish user drafts from peer, tool and system deliveries. Input
+    /// held behind a queued command comes last, and the queued commands are
+    /// dropped ([`Mailbox::drain_all`]).
+    pub fn drain_pending(&self, key: u64) -> Vec<Envelope> {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .map(|e| e.mailbox.drain_all())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Drop everything queued for agent `key`, returning how many were discarded
+    /// (a cancelled turn must not leak them into the next one).
+    pub fn clear_pending(&self, key: u64) -> usize {
+        self.drain_pending(key).len()
+    }
+
+    /// Send a user prompt to sub-agent `key`.
+    ///
+    /// **Every message a sub-agent receives comes through here** — the user's,
+    /// typed into its pane, and the main agent's `session_message`, which is a message
+    /// from the user in lieu of the user. The whole decision is the router's
+    /// (`Router::deliver_prompt`), not a frontend's or a tool's,
+    /// because it is the same rule for any agent, driven by anything; this
+    /// answers it as a [`PromptDelivery`].
+    ///
+    /// * a turn is **in flight** → the prompt is *steering*. It goes into the very
+    ///   queue that agent's `run` is draining, so the model reads it before its next
+    ///   request. Identical to steering the main agent.
+    /// * the agent is **finished but retained** — its report delivered or still
+    ///   owed, its own task still waiting inside the configured sub-agent
+    ///   retention window (`retention_subagent_purge_after`) counted from the
+    ///   settle → the prompt is `Delivered` too: it lands on that agent's queue and
+    ///   the waiting task runs it as another turn **on the same agent**, with its
+    ///   context intact, waking over the marker [`Self::continue_or_finish`]
+    ///   installed.
+    /// * the agent is **released** — expired, cancelled, never started — the prompt
+    ///   is **refused** ([`PromptDelivery::Declined`]) and nothing is queued.
+    /// * the message alone is **larger than the whole queue** — refused
+    ///   ([`PromptDelivery::TooLarge`]), because no amount of draining will fit it.
+    /// * its **mailbox is full** — the prompt is refused
+    ///   ([`PromptDelivery::QueueFull`]) and nothing is queued.
+    ///
+    /// A run restored from a saved session is refused here too: it is registered
+    /// idle and has no `Agent` to run, which is what keeps a restore view-only
+    /// until a rebuilt scope gives it one.
+    ///
+    /// `None` when the sub-agent has already been released (finished, delivered and
+    /// pruned), so a caller can say so rather than swallow the prompt.
+    pub fn send_prompt(&self, key: u64, envelope: Envelope) -> Option<PromptDelivery> {
+        match self.router().deliver_prompt(key, envelope) {
+            Err(Refused::Unregistered) => None,
+            Err(Refused::TooLarge) => Some(PromptDelivery::TooLarge),
+            Err(_) => Some(PromptDelivery::Declined),
+            Ok(SendStatus::Accepted) => Some(PromptDelivery::Delivered),
+            Ok(SendStatus::QueueFull) => Some(PromptDelivery::QueueFull),
+            // Anything else means nothing was delivered.
+            Ok(_) => Some(PromptDelivery::Declined),
+        }
+    }
+}

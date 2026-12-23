@@ -106,10 +106,10 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
 - **The 08-30 "not settled" event-retention question resolves as bounded.**
   `PaneSet::sync` (`hrdr-agent/src/pane.rs`) drains AND compacts every live
   agent's event deque per tick (`AgentRegistry::events_since` → replay →
-  `AgentRegistry::compact`, in `registry.rs`), and a finished, delivered,
+  `AgentRegistry::compact`, in `registry/record.rs`), and a finished, delivered,
   unpinned sub-agent's pane + deque are reaped by `AgentRegistry::prune`
-  (`registry.rs`) — a pane nobody renders does not retain deltas. Per-tick sync
-  cost is O(agents + events-since-tick).
+  (`registry/retention.rs`) — a pane nobody renders does not retain deltas.
+  Per-tick sync cost is O(agents + events-since-tick).
 
 - cron scheduler: one long-sleeping tokio task per cron, wait computed once per
   fire; per-fire work is two small `crons.iter().find` scans + one
@@ -130,9 +130,9 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   copies: `drain_stream` (`turn_loop/request.rs`) calls `Accumulator::absorb`
   and moves the reasoning and text deltas into the events. What remains per
   chunk: `record` clones the event into the log (`AgentRegistry::record` in
-  `registry.rs`), `Record::from_event` clones every string field again
+  `registry/record.rs`), `Record::from_event` clones every string field again
   (`transcript_log.rs`), and the pane drain clones once more (`Events::since` in
-  `registry.rs`). Fix: `Record::from_event` takes the event by value (the
+  `registry/events.rs`). Fix: `Record::from_event` takes the event by value (the
   `on_event` closure in `AgentRegistry::start_turn` owns it and drops it
   immediately), moving the strings.
 
@@ -199,12 +199,12 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   `MAX_READ_BYTES`.
 
 - **Declined 2026-10-14 — per-chunk event clones on the streamed-delta path**
-  (`registry.rs` `record`). Each event is copied into `to_write` and again into
-  the event log, because `to_write` also feeds the transcript write that runs
-  after the registry lock is released. Every way to drop a copy costs more than
-  it saves: writing the transcript from the log entry holds the log's lock
-  across file I/O; building the `Record`s under the registry lock lengthens a
-  lock every UI frame takes; storing `Arc<AgentEvent>` in the log changes its
+  (`registry/record.rs` `record`). Each event is copied into `to_write` and
+  again into the event log, because `to_write` also feeds the transcript write
+  that runs after the registry lock is released. Every way to drop a copy costs
+  more than it saves: writing the transcript from the log entry holds the log's
+  lock across file I/O; building the `Record`s under the registry lock lengthens
+  a lock every UI frame takes; storing `Arc<AgentEvent>` in the log changes its
   type for every pane that reads it. One small allocation per token does not
   justify any of those.
 
