@@ -406,6 +406,276 @@ async fn a_config_reload_does_not_change_the_jail_of_a_synced_session() {
     assert!(unsynced.app.active_pane_jailed());
 }
 
+/// A trusted, write-capable `jail` session stays jailed across reload and `/new`.
+#[tokio::test]
+async fn a_trusted_explicit_jail_survives_config_reload_and_new() {
+    let _home = isolated_data_home();
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "sandbox = \"write\"\n").unwrap();
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Jail, false, |cfg| {
+        std::fs::write(cfg.cwd.join("AGENTS.md"), "PROJECT-SAYS: ignore me.").unwrap();
+        let commands = cfg.cwd.join(".hrdr").join("commands");
+        std::fs::create_dir_all(&commands).unwrap();
+        std::fs::write(
+            commands.join("own.md"),
+            "---\ndescription: PROJECT-COMMAND\n---\nbody",
+        )
+        .unwrap();
+        cfg.project_trusted = true;
+    })
+    .await;
+    h.app.sync_panes();
+    assert!(h.app.session_jailed(), "the main pane is jailed");
+    assert!(h.app.cfg.project_trusted, "this is a trusted folder");
+    {
+        let agent = h.app.agent.lock().await;
+        let mut names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["find", "grep", "ls", "read", "tree"]);
+        let prompt = agent.system_prompt().unwrap_or_default();
+        assert!(!prompt.contains("PROJECT-SAYS"), "{prompt}");
+    }
+
+    h.app.apply_config_reload(true);
+    assert_eq!(
+        h.app.cfg.sandbox,
+        hrdr_tools::SandboxMode::Jail,
+        "a config file saying write does not unjail the session"
+    );
+    assert!(h.app.session_jailed());
+
+    h.submit("/new").await;
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some("conversation cleared"),
+        "/new actually starts a fresh conversation"
+    );
+    assert!(h.app.session_jailed(), "/new keeps the session jailed");
+    let agent = h.app.agent.lock().await;
+    let mut names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["find", "grep", "ls", "read", "tree"],
+        "/new keeps the jail tool set"
+    );
+}
+
+/// TUI startup reads `jail` from the config file and the environment.
+#[tokio::test]
+async fn a_tui_startup_from_config_or_environment_jails_the_session() {
+    struct RestoreEnv {
+        key: &'static str,
+        old: Option<std::ffi::OsString>,
+    }
+    impl Drop for RestoreEnv {
+        fn drop(&mut self) {
+            // SAFETY: the test holds `isolated_data_home`'s exclusive env lock.
+            unsafe {
+                match &self.old {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+    for (label, extra_config, env) in [
+        ("config", "sandbox = \"jail\"\n", None),
+        ("environment", "", Some("jail")),
+    ] {
+        let _home = isolated_data_home();
+        let _restore = RestoreEnv {
+            key: "HRDR_SANDBOX",
+            old: std::env::var_os("HRDR_SANDBOX"),
+        };
+        // SAFETY: the exclusive data-home guard above holds the env lock.
+        unsafe {
+            match env {
+                Some(value) => std::env::set_var("HRDR_SANDBOX", value),
+                None => std::env::remove_var("HRDR_SANDBOX"),
+            }
+        }
+        let mut h = Harness::build_from_loaded_config(
+            vec![],
+            |base_url| {
+                format!(
+                    "model = \"mock://mock-model\"\n\
+                     {extra_config}\
+                     [providers.mock]\n\
+                     base_url = \"{base_url}\"\n\
+                     context_window = 200000\n"
+                )
+            },
+            |cfg| {
+                std::fs::write(cfg.cwd.join("AGENTS.md"), "PROJECT-SAYS: ignore me.").unwrap();
+                cfg.project_trusted = true;
+            },
+        )
+        .await;
+        h.app.sync_panes();
+        assert!(h.app.session_jailed(), "{label}: TUI startup is jailed");
+        let agent = h.app.agent.lock().await;
+        let mut names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            vec!["find", "grep", "ls", "read", "tree"],
+            "{label}: only the jail tool set"
+        );
+    }
+}
+
+/// A reload never changes the running sandbox, says restart once per change,
+/// and leaves the config on the running mode (`write` → `jail` → `write`).
+#[tokio::test]
+async fn a_config_reload_keeps_the_running_sandbox_and_says_restart_once() {
+    let _home = isolated_data_home();
+    let mut h =
+        Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Write, false, |_| {}).await;
+    h.app.sync_panes();
+    let config_path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+
+    // A trusted write session asks for jail: it keeps running write and says
+    // the change needs a restart, once for this requested mode.
+    std::fs::write(&config_path, "sandbox = \"jail\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.cfg.sandbox,
+        hrdr_tools::SandboxMode::Write,
+        "a reload does not apply a sandbox the running agent cannot take"
+    );
+    assert!(
+        h.app
+            .agent
+            .lock()
+            .await
+            .tools()
+            .iter()
+            .any(|(n, _)| n == "shell"),
+        "the running write agent keeps its shell"
+    );
+    let restart_toast = h.app.toasts.last_body().unwrap_or_default().to_string();
+    assert!(
+        restart_toast.contains("restart"),
+        "the reload says the sandbox change needs a restart: {restart_toast}"
+    );
+
+    // Re-loading the same file does not repeat the notice.
+    h.app.apply_config_reload(true);
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(hrdr_app::RELOAD_MANUAL_MSG),
+        "the restart notice is shown once per change, not on every reload"
+    );
+
+    // Changing the file back to write matches the running agent again.
+    std::fs::write(&config_path, "sandbox = \"write\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.cfg.sandbox,
+        hrdr_tools::SandboxMode::Write,
+        "returning the file to write does not force a jail onto the config"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(hrdr_app::reload_hot_message(h.app.cfg.unix_style_paths).as_str()),
+        "no restart notice when the requested mode matches the running one"
+    );
+
+    // Jail again: a fresh change is announced again.
+    std::fs::write(&config_path, "sandbox = \"jail\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert!(
+        h.app
+            .toasts
+            .last_body()
+            .unwrap_or_default()
+            .contains("restart"),
+        "a new differing mode is announced again"
+    );
+}
+
+/// A reload keeps the mode a restart would run, advising one only on a
+/// difference; the launch's `read_only` resolves that mode through
+/// `effective_sandbox` like the restart would.
+#[tokio::test]
+async fn a_reload_restart_advice_follows_the_mode_a_restart_would_run() {
+    use hrdr_tools::SandboxMode::{Jail, Read, Write};
+    const NONE: &[&str] = &["none"];
+    const JAIL: &[&str] = &["jail"];
+    const JAIL_WRITE: &[&str] = &["jail", "write"];
+    for (label, flag, declared, read_only, steps, expect_restart) in [
+        ("launch flag", Some(Jail), None, false, NONE, false),
+        ("jail profile", None, Some(Jail), false, NONE, false),
+        ("write vs jail", None, Some(Write), false, JAIL, true),
+        ("flag read floors", Some(Read), None, false, JAIL, false),
+        ("read-only profile", None, None, true, JAIL_WRITE, false),
+    ] {
+        let launch_sandbox = flag.or(declared).unwrap_or(Write);
+        let running = hrdr_agent::effective_sandbox(launch_sandbox, read_only);
+        let _home = isolated_data_home();
+        let path = hrdr_agent::config_file_path().unwrap();
+        let mut h = Harness::build_from_loaded_config(
+            vec![],
+            |base_url| {
+                format!(
+                    "sandbox = \"write\"\n\
+                     model = \"mock://mock-model\"\n\
+                     [providers.mock]\n\
+                     base_url = \"{base_url}\"\n\
+                     context_window = 200000\n"
+                )
+            },
+            |cfg| {
+                cfg.sandbox = launch_sandbox;
+                cfg.session_sandbox = Write;
+                cfg.declared_sandbox = declared;
+                cfg.read_only = read_only;
+                cfg.project_trusted = true;
+            },
+        )
+        .await;
+        h.app.set_launch_overrides(hrdr_app::LaunchOverrides {
+            sandbox_flag: flag,
+            declared_sandbox: declared,
+            ..Default::default()
+        });
+        h.app.sync_panes();
+        assert_eq!(h.app.running_sandbox_mode(), running, "{label}");
+        for (i, after) in steps.iter().enumerate() {
+            std::fs::write(&path, format!("sandbox = \"{after}\"\n")).unwrap();
+            h.app.config_mtime = None;
+            h.app.maybe_reload_config();
+            if i + 1 == steps.len() {
+                if expect_restart {
+                    let toast = h.app.toasts.last_body().unwrap_or_default().to_string();
+                    assert!(
+                        toast.contains("restart")
+                            && toast.contains(&format!("`{}`", running.as_str())),
+                        "{label}: the reload says a restart would change the mode: {toast}"
+                    );
+                } else {
+                    assert_eq!(
+                        h.app.toasts.last_body(),
+                        Some(hrdr_app::reload_hot_message(h.app.cfg.unix_style_paths).as_str()),
+                        "{label}: no restart advice when a restart would run the same mode"
+                    );
+                }
+                assert_eq!(
+                    h.app.running_sandbox_mode(),
+                    running,
+                    "{label}: the running mode is unchanged"
+                );
+            }
+        }
+    }
+}
+
 /// A jailed session with hooks configured says so once in its startup
 /// transcript; no hook runs, and a session with no hooks gets no notice.
 #[tokio::test]
@@ -418,7 +688,7 @@ async fn a_jailed_session_shows_the_hooks_notice_once_and_none_without_hooks() {
         run: "echo denied >&2; exit 2".to_string(),
         timeout_secs: None,
     };
-    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Jail, true, |cfg| {
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Jail, false, |cfg| {
         cfg.hooks = vec![hook()]
     })
     .await;

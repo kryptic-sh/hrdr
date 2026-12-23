@@ -8,7 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **`--sandbox jail` jails every agent, the write-capable main agent included.**
+  A trusted folder's `jail` — flag, config, environment or a profile declaring
+  it — is jailed read-only with the fixed jail tool set and no project
+  instructions, language servers, MCP servers or hooks; a jailed session never
+  uses a project's agent files. A jailed session starts only jailed read-only
+  sub-agents. A profile declaring `jail` runs read-only without `read_only`; a
+  project file never replaces a user-level profile declaring `jail`; a broken
+  user-level agent file that could not be read whole or whose text contains
+  `sandbox` keeps the session off project-scope agent profiles; a project-scope
+  profile cannot jail the main session. `jail` from config or environment holds
+  against a profile declaration unless a command-line sandbox flag replaces it
+  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`)
+
 - **`hrdr_tools::save_overflow` is no longer exported** (`crates/hrdr-tools`).
+
+- **`hrdr_agent::discover_agent_profiles` is no longer exported**
+  (`crates/hrdr-agent`).
 
 - **`hrdr_tools::resolve_program` is replaced by `hrdr_tools::find_program`,
   which returns `None` when no searched directory provides a bare name; a value
@@ -155,6 +171,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   servers still connecting, the move is spawned and `cwd →` reported only after
   `Agent::set_cwd` has run. (`crates/hrdr-app`)
 
+- **Agent-file frontmatter is read more strictly.** An agent file whose fence is
+  never closed, or whose first line starts with `---` but is not a bare fence,
+  is now skipped with a warning instead of loading with the YAML as its body;
+  frontmatter after leading blank lines is now read. (`crates/hrdr-agent`)
+
 ### Security
 
 - **A jailed session starts no language server, MCP server or ACP agent, runs no
@@ -183,11 +204,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A profile's declared sandbox mode keeps the more confined of itself and a
   command-line sandbox flag.** Without a flag, the declaration beats config and
-  environment; an untrusted directory's forced jail comes last. `jail` and
-  `read` need a read-only agent: a write-capable profile declaring one floors at
-  `write`, and the notice names the effective mode and each applied step.
-  Delegated sub-agents' modes are unchanged (no flag to meet); their notices
-  never claim a parent's declaration. (`apps/hrdr`, `crates/hrdr-agent`).
+  environment (a `jail` from config or environment holds); an untrusted
+  directory's forced jail comes last. A write-capable profile declaring `read`
+  floors at `write`, and the notice names the effective mode and each applied
+  step. Delegated sub-agents have no flag to meet; a jailed session starts only
+  jailed read-only sub-agents, and their notices never claim a parent's
+  declaration. (`apps/hrdr`, `crates/hrdr-agent`).
 
 ## [0.33.0] - 2026-12-22
 

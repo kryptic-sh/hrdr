@@ -51,7 +51,7 @@ pub(crate) use peer_access::TaskPeerAccessTool;
 use peer_access::register_subagent_peer_tools;
 #[cfg(test)]
 pub(crate) use profiles::REVIEW_PROMPT;
-pub use profiles::{builtin_subagent_profiles, resolve_agent_profiles};
+pub use profiles::{builtin_subagent_profiles, resolve_agent_profiles, resolve_main_agent_profile};
 pub(crate) use release::TaskReleaseTool;
 pub use restore::rebuild_restored_agent;
 use slots::acquire_waiting;

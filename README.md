@@ -175,10 +175,8 @@ the store unchanged. On `hrdr run` put every flag before the prompt — trailing
 words are the prompt, `--sandbox jail` included. An explicit `jail` sandbox
 (`--sandbox jail`, `sandbox = "jail"`, or `HRDR_SANDBOX=jail`) is the documented
 way to audit code you do not trust: while the directory is untrusted, `hrdr run`
-proceeds jailed instead of refusing. `jail` needs a read-only session; an
-untrusted directory makes any session read-only, so the jailed audit holds
-there, while in a trusted directory use `--sandbox jail --agent explore` or
-`--agent prisoner` (which declares `jail` itself).
+proceeds jailed instead of refusing. `jail` applies to every agent; see
+[docs/sandbox.md](docs/sandbox.md#jail).
 
 For debugging harness ⇄ server disagreements, `HRDR_LOG_REQUESTS=<path>` appends
 every chat request body, raw SSE line, and non-2xx response to the file as
@@ -894,9 +892,8 @@ SSE responses and carries the server's session id.)
 When the effective sandbox mode is `jail`, no MCP server is started or
 connected, even when `[[mcp]]` entries are configured; one notice says so when
 an enabled server is configured (a `disabled = true` entry alone prints
-nothing). This holds for every route to a jailed agent; an ACP provider cannot
-run in jail at all (see ACP providers). A write-capable agent asked for `jail`
-runs under `write` (see Sandbox) and keeps its MCP servers.
+nothing). A jailed session also refuses an ACP provider (see ACP providers); the
+full jail rule is in [docs/sandbox.md](docs/sandbox.md#jail).
 
 ### Sub-agents
 
@@ -964,27 +961,14 @@ Each runs on the main provider (respecting `subagent_model`) with a specialized
 system prompt and a scoped tool set — `explore`/`review`/`plan`/`prisoner` are
 read-only, `coder`/`general` get everything.
 
-`prisoner` is also the one built-in that **declares its own sandbox mode**
-(`jail`), which beats the session's config and environment. The two routes
-handle a command-line sandbox flag differently:
-
-- **`--agent <name>`** runs the main loop as that profile, so a command-line
-  sandbox flag (`--sandbox X`, `--no-sandbox`, `--yolo`) meets the declared mode
-  by keeping the more confined of the two (`jail`, `read`, `write`, `none` from
-  most to least) — a profile cannot loosen what the user typed on the command
-  line. Without a flag the declaration stands.
-- **A delegated sub-agent** has no command-line flag to meet: its profile's
-  declared mode applies as it is, so a profile declaring `sandbox: none` runs
-  unconfined even under a `--sandbox write` session.
-
-An untrusted directory's forced jail still comes last. Every other agent
-declares nothing and derives its mode from the session as usual. An agent file
-can declare one too (`sandbox: jail` in frontmatter), and the advice is to do
-that only when containment is part of what the agent _is_: `jail` and `read`
-need a read-only agent, so a profile declaring either needs `read_only: true` (a
-write-capable one floors at `write`, and its notice names the mode in effect).
-Without an explicit `subagent_model`, later delegations inherit the main agent's
-current provider, model, and effort, including changes made through `/model` or
+`prisoner` is the one built-in that **declares its own sandbox mode** (`jail`).
+An agent file can declare one too (`sandbox: jail` in frontmatter), only when
+containment is part of what the agent _is_. A jailed session starts only jailed
+read-only sub-agents: a profile that needs more is refused with a message naming
+the cause. Precedence between a declared mode, a command-line sandbox flag and
+config or environment is in [docs/sandbox.md](docs/sandbox.md#jail). Without an
+explicit `subagent_model`, later delegations inherit the main agent's current
+provider, model, and effort, including changes made through `/model` or
 `/effort`.
 
 The read-only `models` tool lets an agent inspect its current provider, model,
@@ -1131,8 +1115,11 @@ The same agent found in more than one location is **registered once**: the first
 match in precedence order wins — project before user, and `hrdr` → `claude` →
 `opencode` within a scope. Overall precedence is `[[subagent]]` config > project
 files > user files > built-ins, so any layer overrides a same-named agent from
-the one below it. (opencode's boolean `tools:` map is ignored — only an
-allow-list `tools` is honored.)
+the one below it — except that a project file never replaces a user-level
+profile declaring `jail`, and a broken user-level agent file that could not be
+read whole or whose text contains `sandbox` keeps the session off project-scope
+agent profiles (see [docs/sandbox.md](docs/sandbox.md#jail)). (opencode's
+boolean `tools:` map is ignored — only an allow-list `tools` is honored.)
 
 #### Running as an agent (`--agent`)
 
@@ -1148,10 +1135,9 @@ hrdr --agent plan "design the migration"   # investigate, return a plan
 
 Unlike a delegated sub-agent, a primary agent keeps delegation (the `agent`
 tool) and its MCP servers — it's a full session, just wearing the agent's
-persona and scope. Neither holds when its effective mode is `jail`
-(`--agent prisoner`, or a jail sandbox with a read-only agent): a jailed agent
-has no `agent` tool, no MCP, and no language servers. An unknown name lists the
-available agents.
+persona and scope. Neither holds when its effective mode is `jail`; see
+[docs/sandbox.md](docs/sandbox.md#jail). An unknown name lists the available
+agents.
 
 ### Memory
 
@@ -1791,34 +1777,14 @@ own permissions:
   formatter) live outside the workspace — under `~/.cargo/bin`, a
   version-managed node, a Homebrew or Nix prefix.
 - **`jail`** — opt-in, the strongest confinement hrdr has, for **auditing code
-  you do not trust**. Writes nothing, reads only its own working directory and
-  its own output dir, and holds **only the read-only tools**: `read`, `grep`,
-  `find`, `ls`, `tree`. No shell, no `verify`, no LSP, no `web_fetch`/
-  `web_search`, no MCP, no `agent`, no memory tools. _You read, you do not run._
-  Configured language servers and MCP servers are off in jail: no language
-  server is built or started (even with `[lsp] mode = "on"` and a manifest
-  present), no MCP server is started or connected (one notice says so when an
-  enabled server is configured), and an ACP provider is refused because it runs
-  its own agent outside hrdr's jail. No `[[hooks]]` hook runs in jail either —
-  neither a lifecycle event nor a post-edit file hook — because a hook runs
-  outside the sandbox with the open folder as its working directory; one notice
-  when a hook is configured says so (for the session's agent at the start, and a
-  jailed sub-agent in its own transcript), and a configured `pre_tool` or
-  `user_prompt` guard neither runs nor blocks. The registry is built without a
-  shell tool, so no shell probe runs at construction or on the first turn. A
-  configured `statusline_command` still runs, from the user's home directory (an
-  absolute existing directory; not at all without one), and `$EDITOR`/`$VISUAL`
-  starts in the edited file's own directory. Only absolute `PATH` entries are
-  searched for a bare program name in every mode, so a program found only
-  through a relative or empty entry is not found; if a configured language
-  server, MCP server or ACP agent lives there, give its full path in the config.
-  An editor's is given in `$EDITOR`/`$VISUAL`; the shell has no setting. The
-  `PATH` a child process receives stays unchanged. The tools the model holds
-  spawn no subprocess, so their confinement is entirely in-process and needs no
-  OS backend — it works identically on every platform. hrdr's own network use
-  (the model catalog, provider requests, the hub) is not affected by jail. The
-  session-messaging connection still runs, but a jailed model has no message
-  tools (`Agent::new`; see [docs/messaging.md](docs/messaging.md)).
+  you do not trust**. It applies to every agent (the write-capable main agent
+  included), makes it read-only, holds only the fixed read-only tool set, and
+  loads no project instructions, language servers, MCP servers or hooks; a
+  jailed session never uses a project's agent files. Writes nothing, holds only
+  `read`, `grep`, `find`, `ls` and `tree`, and reads only the folder it works
+  in, this run's scratch directory and tool-output directory, and your user
+  skill folders. hrdr enforces this itself, so it is the same on every platform.
+  See [docs/sandbox.md](docs/sandbox.md#jail) for the full rule.
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
 
@@ -1827,10 +1793,8 @@ The directory trust gate sits above the sandbox: without `--trust` or
 proceeding (it runs no agent, and its agent files are not read), and makes
 `hrdr run` refuse with exit 6, except when the session sandbox was explicitly
 `jail`; the trust flags, the refusal and the jailed-audit rule are described
-under **Directory trust** above. The sandbox mode itself still comes from
-`--sandbox`/config/environment and any declared profile mode: with a sandbox
-flag on the command line, the more confined of the flag and the declared mode
-wins; without one the declared mode beats config and environment.
+under **Directory trust** above. Precedence is in
+[docs/sandbox.md](docs/sandbox.md#jail).
 
 Two layers enforce it. The file tools check every path the model hands them —
 symlinks and `..` resolved first — and refuse with
@@ -2056,11 +2020,8 @@ and `$HRDR_LSP_IDLE_SECS` are the new env spellings.
 
 When the effective sandbox mode is `jail`, no language server is built or
 started, whatever `mode` says: `on` does not pre-warm, and `auto` could not
-start one anyway because a jailed agent holds only read-only tools. A language
-server runs outside the in-process read guard (rust-analyzer executes build
-scripts and proc macros), which is why jail excludes it. A write-capable agent
-asked for `jail` runs under `write` (see Sandbox) and keeps its language
-servers.
+start one anyway because a jailed agent holds only read-only tools. See
+[docs/sandbox.md](docs/sandbox.md#jail).
 
 After `edit`/`write`/`replace` mutate a file, its language server checks the
 result and any **errors** ride back to the model appended to the tool result — a

@@ -36,6 +36,9 @@ impl Agent {
         // tool set, the working tree's own instruction files, hooks, and whether
         // anything that spawns outside the sandbox (LSP, MCP) is allowed.
         let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
+        // Jail is a read-only posture for every agent, whatever its profile said:
+        // one condition (`sandbox_mode`) decides every jailed gate below.
+        let read_only = config.read_only || sandbox_mode == hrdr_tools::SandboxMode::Jail;
         let mut tools = ToolRegistry::with_defaults_for(sandbox_mode);
         // The identity's endpoint is ADOPTED from the config, not re-derived: those
         // fields are what an earlier `resolve()` produced for this identity — at the
@@ -290,7 +293,7 @@ impl Agent {
             // never add a write tool to it: `memory_write` writes outside every
             // sandbox root by design, so naming it on a read-only profile would
             // have been a write the "read-only" promise does not allow.
-            let allow: Vec<String> = if config.read_only {
+            let allow: Vec<String> = if read_only {
                 let mut permitted = tools.read_only_names();
                 permitted.extend(shell_tool_names(&tools));
                 allow
@@ -302,7 +305,7 @@ impl Agent {
                 allow.clone()
             };
             tools.retain_only(&allow);
-        } else if config.read_only {
+        } else if read_only {
             let mut keep = tools.read_only_names();
             // …plus a SHELL. A read-only agent is confined by
             // `effective_sandbox` (`SandboxMode::Read`), not by the absence of a
@@ -587,7 +590,7 @@ impl Agent {
             config.session_sandbox,
             config.declared_sandbox,
             config.sandbox,
-            config.read_only,
+            read_only,
             config.delegated,
             sandbox_mode,
         ) {
@@ -631,7 +634,7 @@ impl Agent {
             registry,
             live_home: None,
             delegated: config.delegated,
-            read_only: config.read_only,
+            read_only,
             allowed_tools: config.allowed_tools.clone(),
             sandbox_mode,
             subagent_limits,

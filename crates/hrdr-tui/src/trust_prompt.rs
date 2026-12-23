@@ -50,14 +50,24 @@ const MARGIN: u16 = 2;
 const LABEL_GAP: usize = 3;
 
 /// The question's options, in order. Cancel is last, and is the default.
-const ASK: &[(&str, &str)] = &[
-    ("trust", "load this directory's instructions, full tool set"),
-    (
-        "untrusted",
-        "open jailed: read the tree, run nothing from it",
-    ),
-    ("cancel", "quit without opening"),
-];
+/// In a session whose sandbox is already `jail`, trust changes nothing about
+/// this session — no instructions are loaded and the tool set stays jailed — so
+/// the blurbs say only what it records for later sessions.
+fn ask_items(session_jail: bool) -> [(&'static str, &'static str); 3] {
+    let trust_blurb = if session_jail {
+        "record this directory for future sessions (this session stays jailed)"
+    } else {
+        "load this directory's instructions, full tool set"
+    };
+    [
+        ("trust", trust_blurb),
+        (
+            "untrusted",
+            "open jailed: read the tree, run nothing from it",
+        ),
+        ("cancel", "quit without opening"),
+    ]
+}
 
 /// The confirmation's options. "No" is last, and is the default.
 const CONFIRM: &[(&str, &str)] = &[
@@ -76,6 +86,7 @@ pub fn ask_trust(
     logo: &str,
     ui: &hrdr_app::UiConfig,
     unix_style_paths: bool,
+    session_jail: bool,
 ) -> TrustChoice {
     let glyphs = ui.glyphs();
     let depth = ui.color_depth();
@@ -91,15 +102,15 @@ pub fn ask_trust(
     // for.
     crate::apply_color_policy(depth);
     let theme = Theme::load(ui.theme.as_deref());
-    let choice = run_menus(
-        &mut screen.terminal,
-        cwd,
+    let menus = PromptMenus {
         logo,
-        &theme,
+        theme: &theme,
         glyphs,
         depth,
         unix_style_paths,
-    );
+        session_jail,
+    };
+    let choice = run_menus(&mut screen.terminal, cwd, &menus);
     // `screen` drops here: alternate screen left, raw mode off, cursor back —
     // on every path out, including a panic in the loop.
     choice
@@ -135,8 +146,13 @@ impl Drop for AskScreen {
     }
 }
 
-fn trust_header(cwd: &Path, theme: &Theme, unix_style_paths: bool) -> Vec<Line<'static>> {
-    vec![
+fn trust_header(
+    cwd: &Path,
+    theme: &Theme,
+    unix_style_paths: bool,
+    session_jail: bool,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![
         Line::raw(""),
         Line::styled(
             "hrdr has not been opened in this directory before:",
@@ -154,69 +170,93 @@ fn trust_header(cwd: &Path, theme: &Theme, unix_style_paths: bool) -> Vec<Line<'
             Style::default().fg(theme.accent),
         ),
         Line::raw(""),
-        Line::styled(
+    ];
+    if session_jail {
+        for line in [
+            "This session is already jailed: it loads none of this directory's",
+            "instructions, and the agent runs none of its code. Trusting only",
+            "records the directory for future, unjailed sessions.",
+        ] {
+            lines.push(Line::styled(line, Style::default().fg(theme.dim)));
+        }
+    } else {
+        for line in [
             "Its AGENTS.md and command files are instructions that reach the model,",
-            Style::default().fg(theme.dim),
-        ),
-        Line::styled(
             "and its code is what any command you approve will run. Trust it only",
-            Style::default().fg(theme.dim),
-        ),
-        Line::styled(
             "if you know where it came from.",
-            Style::default().fg(theme.dim),
-        ),
-        Line::raw(""),
-    ]
+        ] {
+            lines.push(Line::styled(line, Style::default().fg(theme.dim)));
+        }
+    }
+    lines.push(Line::raw(""));
+    lines
+}
+
+/// The confirmation screen's head: what trusting a directory remembers. In a
+/// jailed session trusting records the directory for future unjailed sessions.
+fn confirm_header(theme: &Theme, session_jail: bool) -> Vec<Line<'static>> {
+    let lines = if session_jail {
+        [
+            "Trusting is remembered — every future unjailed session here loads this",
+            "directory's instructions without asking again.",
+        ]
+    } else {
+        [
+            "Trusting is remembered — every future session here loads this",
+            "directory's instructions without asking again.",
+        ]
+    };
+    let mut out = vec![Line::raw("")];
+    for line in lines {
+        out.push(Line::styled(line, Style::default().fg(theme.assistant)));
+    }
+    out.push(Line::raw(""));
+    out
+}
+
+/// What the question needs that does not change between its screens: the logo
+/// and the resolved display choices, the path style, and whether the session is
+/// already jailed.
+struct PromptMenus<'a> {
+    logo: &'a str,
+    theme: &'a Theme,
+    glyphs: hrdr_app::Glyphs,
+    depth: hrdr_app::ColorDepth,
+    unix_style_paths: bool,
+    session_jail: bool,
 }
 
 /// The question, then the confirmation, until one of them settles it.
 fn run_menus(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     cwd: &Path,
-    logo: &str,
-    theme: &Theme,
-    glyphs: hrdr_app::Glyphs,
-    depth: hrdr_app::ColorDepth,
-    unix_style_paths: bool,
+    menus: &PromptMenus<'_>,
 ) -> TrustChoice {
-    let head = trust_header(cwd, theme, unix_style_paths);
-    let confirm_head = |theme: &Theme| {
-        vec![
-            Line::raw(""),
-            Line::styled(
-                "Trusting is remembered — every future session here loads this",
-                Style::default().fg(theme.assistant),
-            ),
-            Line::styled(
-                "directory's instructions without asking again.",
-                Style::default().fg(theme.assistant),
-            ),
-            Line::raw(""),
-        ]
-    };
+    let head = trust_header(cwd, menus.theme, menus.unix_style_paths, menus.session_jail);
+    let ask = ask_items(menus.session_jail);
+    let confirm = confirm_header(menus.theme, menus.session_jail);
 
     loop {
         // Default: cancel, the last entry.
         match menu(
             terminal,
-            logo,
-            theme,
+            menus.logo,
+            menus.theme,
             &head,
-            ASK,
-            ASK.len() - 1,
-            glyphs,
-            depth,
+            &ask,
+            ask.len() - 1,
+            menus.glyphs,
+            menus.depth,
         ) {
             Some(0) => match menu(
                 terminal,
-                logo,
-                theme,
-                &confirm_head(theme),
+                menus.logo,
+                menus.theme,
+                &confirm,
                 CONFIRM,
                 1,
-                glyphs,
-                depth,
+                menus.glyphs,
+                menus.depth,
             ) {
                 Some(0) => return TrustChoice::Trusted,
                 // "no, go back" and Esc both return to the first question.
@@ -336,7 +376,7 @@ mod tests {
             (true, "C:/work/mixed/name·[2J··"),
             (false, "C:\\work\\mixed\\name·[2J··"),
         ] {
-            let head = trust_header(Path::new(raw), &Theme::default(), style);
+            let head = trust_header(Path::new(raw), &Theme::default(), style, false);
             let label = if cfg!(windows) {
                 windows_label
             } else {
@@ -355,5 +395,54 @@ mod tests {
                 .collect();
             assert_eq!(row.trim_end(), format!("  {label}"));
         }
+    }
+
+    /// The trust prompt in an already-jailed session does not promise what jail
+    /// turns off: trust only records the directory for future sessions.
+    #[test]
+    fn a_jailed_trust_prompt_says_the_session_stays_jailed() {
+        let items = ask_items(true);
+        assert!(
+            !items[0].1.contains("full tool set")
+                && items[0].1.contains("stays jailed")
+                && items[0].1.contains("record"),
+            "jailed trust blurb records only: {:?}",
+            items[0]
+        );
+        let joined = |lines: Vec<Line<'static>>| {
+            lines
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = joined(trust_header(
+            Path::new("/plain/dir"),
+            &Theme::default(),
+            true,
+            true,
+        ));
+        assert!(
+            text.contains("already jailed")
+                && !text.contains("instructions that reach the model")
+                && text.contains("records"),
+            "jailed header does not claim instructions load: {text}"
+        );
+        let open = joined(trust_header(
+            Path::new("/plain/dir"),
+            &Theme::default(),
+            true,
+            false,
+        ));
+        assert!(
+            open.contains("instructions that reach the model"),
+            "non-jailed header keeps its warning: {open}"
+        );
+        let jailed_confirm = joined(confirm_header(&Theme::default(), true));
+        assert!(
+            jailed_confirm.contains("future unjailed session")
+                && !jailed_confirm.contains("future session here"),
+            "the jailed confirmation does not promise future sessions load it: {jailed_confirm}"
+        );
     }
 }

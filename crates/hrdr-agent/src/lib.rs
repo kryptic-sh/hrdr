@@ -20,7 +20,7 @@ mod prompt;
 mod store_lock;
 mod system_prompt;
 
-pub use agents_dir::{discover_agent_profiles, split_fence};
+pub use agents_dir::split_fence;
 
 pub use auth::{
     auth_file_path, auth_key, auth_token, load_auth_tokens, save_auth_token, write_atomic,
@@ -139,7 +139,7 @@ pub(crate) use delegation::{
 };
 pub use delegation::{
     builtin_subagent_profiles, config_for_agent_profile, rebuild_restored_agent,
-    resolve_agent_profiles,
+    resolve_agent_profiles, resolve_main_agent_profile,
 };
 mod provider_usage;
 mod usage;
@@ -224,6 +224,7 @@ pub use config::{
     resolve_cache_mode,
     // Functions
     resolve_provider_in,
+    session_sandbox_after_profile,
 };
 pub use models::{
     AvailableModel, LastModels, ModelChoice, ModelSource, acp_model_choices, available_models,

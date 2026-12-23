@@ -1,51 +1,35 @@
 use super::*;
 
-/// **`--sandbox jail` on a write-capable session floors at `write` — and says
-/// so.** The floor is deliberate: jail has no shell and no writers, so an agent
-/// that must write could not run at all under it.
-///
-/// The notice is the part under test, because the failure without it is silent
-/// and inverted: somebody typed the word that means "contain me" and got a
-/// session with full project write, the package caches and a network, with
-/// nothing on screen to say the request had been declined.
+/// **`--sandbox jail` on a write-capable session is jailed like every agent —
+/// tool set, read-only posture, no floor notice.** There is no write floor and
+/// no notice declining the request.
 #[tokio::test]
-async fn a_write_capable_session_cannot_be_jailed_and_is_told_why() {
+async fn a_write_capable_session_asked_for_jail_is_jailed() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
+        session_sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: false,
         ..Default::default()
     })
     .unwrap();
-    assert_eq!(agent.ctx.sandbox.mode, hrdr_tools::SandboxMode::Write);
-
-    let notice = agent
-        .take_pending_notices()
-        .into_iter()
-        .find(|n| n.starts_with("sandbox:"))
-        .expect("the declined request is announced");
-    assert!(notice.contains("needs a read-only agent"), "{notice}");
-    assert!(notice.contains("runs under `write`"), "{notice}");
-    // …and names both ways to actually get jail.
-    assert!(notice.contains("prisoner"), "{notice}");
-    assert!(notice.contains("--agent explore"), "{notice}");
-
-    // A read-only agent in the same session gets what was asked for, silently —
-    // nothing was declined, so there is nothing to announce.
-    let mut reader = Agent::new(AgentConfig {
-        cwd: dir.path().to_path_buf(),
-        sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
-        ..Default::default()
-    })
-    .unwrap();
-    assert_eq!(reader.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
+    assert_eq!(agent.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
+    assert!(agent.read_only(), "jail is a read-only posture");
+    let mut names: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+    names.sort_unstable();
+    let mut expected: Vec<String> = hrdr_tools::JAIL_TOOLS
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "jail holds exactly the fixed set");
     assert!(
-        !reader
+        !agent
             .take_pending_notices()
             .iter()
-            .any(|n| n.contains("needs a read-only agent")),
-        "nothing was declined for a read-only agent"
+            .any(|n| n.starts_with("sandbox:")),
+        "nothing was declined, so no sandbox floor notice appears"
     );
 }
 
@@ -67,7 +51,7 @@ async fn a_jailed_agent_may_read_the_user_skill_roots() {
     let jailed = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
+        read_only: false,
         ..Default::default()
     })
     .unwrap();
@@ -161,7 +145,7 @@ async fn a_declared_sandbox_mode_beats_the_session_including_yolo() {
     let mut overridden = Agent::new(AgentConfig {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
+        read_only: false,
         session_sandbox: hrdr_tools::SandboxMode::Jail,
         declared_sandbox: Some(hrdr_tools::SandboxMode::None),
         ..Default::default()
@@ -236,6 +220,7 @@ async fn a_jailed_agent_loads_no_instruction_from_the_working_tree() {
 
     let mut jailed = Agent::new(AgentConfig {
         sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: false,
         ..base
     })
     .unwrap();
@@ -299,7 +284,7 @@ async fn jail_caps_the_tool_set_and_a_profile_cannot_widen_it() {
     let dir = tempfile::tempdir().unwrap();
     let base = AgentConfig {
         cwd: dir.path().to_path_buf(),
-        read_only: true,
+        read_only: false,
         memory: true,
         sandbox: hrdr_tools::SandboxMode::Jail,
         ..Default::default()
@@ -553,7 +538,7 @@ async fn a_jailed_agent_builds_no_language_server_and_connects_no_mcp() {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
         session_sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
+        read_only: false,
         lsp,
         lsp_servers: vec![lsp_server()],
         mcp: vec![mcp()],
@@ -616,7 +601,7 @@ async fn a_jailed_agent_with_no_enabled_mcp_configured_returns_no_notice() {
             cwd: dir.path().to_path_buf(),
             sandbox: hrdr_tools::SandboxMode::Jail,
             session_sandbox: hrdr_tools::SandboxMode::Jail,
-            read_only: true,
+            read_only: false,
             mcp,
             ..Default::default()
         })
@@ -643,7 +628,7 @@ async fn a_jailed_subagent_queues_the_hooks_notice_in_its_own_pending_notices() 
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
         session_sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
+        read_only: false,
         delegated: true,
         hooks: vec![hook()],
         ..Default::default()
@@ -664,6 +649,69 @@ async fn a_jailed_subagent_queues_the_hooks_notice_in_its_own_pending_notices() 
     );
 }
 
+/// A jailed session loads no project agent files even when its folder is
+/// trusted; the same folder outside jail still contributes them.
+#[test]
+fn a_jailed_session_reads_no_project_agent_files_even_when_trusted() {
+    use super::resolve_agent_profiles;
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join(".claude").join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("helper.md"),
+        "---\nname: helper\n---\nHelp out.\n",
+    )
+    .unwrap();
+    let open = AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        project_trusted: true,
+        ..Default::default()
+    };
+    let has_helper = |cfg| {
+        resolve_agent_profiles(cfg)
+            .unwrap()
+            .iter()
+            .any(|p| p.name == "helper")
+    };
+    assert!(
+        has_helper(&open),
+        "control: a trusted session reads project agents"
+    );
+    let jailed = AgentConfig {
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        ..open.clone()
+    };
+    assert!(
+        !has_helper(&jailed),
+        "a jailed session reads no project agent files even when trusted"
+    );
+}
+
+/// A jailed session whose profile declares a writer persona still says the jail
+/// wins over anything the role asks it to write or run.
+#[tokio::test]
+async fn a_jailed_writer_profile_prompt_says_the_jail_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let coder = crate::builtin_subagent_profiles()
+        .into_iter()
+        .find(|p| p.name == "coder")
+        .expect("the coder built-in");
+    let mut cfg = crate::config_for_agent_profile(&base, &coder).unwrap();
+    cfg.sandbox = hrdr_tools::SandboxMode::Jail;
+    let agent = Agent::new(cfg).unwrap();
+    assert!(
+        agent
+            .system_prompt()
+            .unwrap_or_default()
+            .contains("this jail wins"),
+        "the jail prompt overrides a writer persona"
+    );
+}
+
 /// A jailed agent with hooks configured says once that hooks are off; one with
 /// no hooks says nothing, and a non-jailed agent with hooks is not disabled.
 #[tokio::test]
@@ -681,7 +729,7 @@ async fn a_jailed_agent_notices_hooks_are_off_once_and_only_when_configured() {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
         session_sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
+        read_only: false,
         hooks: vec![hook()],
         ..Default::default()
     })
@@ -708,7 +756,7 @@ async fn a_jailed_agent_notices_hooks_are_off_once_and_only_when_configured() {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::Jail,
         session_sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: true,
+        read_only: false,
         ..Default::default()
     })
     .unwrap();

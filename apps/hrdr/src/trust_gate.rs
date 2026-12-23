@@ -19,15 +19,61 @@ pub(crate) enum TrustGate {
 
 /// Which command is asking the trust gate, which decides what an untrusted
 /// directory does when nobody is at the keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TrustGateMode {
-    /// Bare `hrdr`: ask the user.
-    Tui,
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TrustGateMode<'a> {
+    /// Bare `hrdr`: ask the user. Whether the session is jailed is computed from
+    /// these inputs only when the question is actually asked, so a trusted
+    /// folder runs no profile discovery for it.
+    Tui {
+        config: &'a hrdr_agent::AgentConfig,
+        agent: Option<&'a str>,
+        sandbox_flag: Option<hrdr_tools::SandboxMode>,
+    },
     /// `hrdr run`: refuse unless the session sandbox was explicitly `jail`.
     Run { explicit_jail: bool },
     /// `hrdr models`: runs no agent, so it returns `Jail` (nothing runs, and
     /// the untrusted directory contributes no agent files).
     Models,
+}
+
+/// The trust mode for a command, and the inputs to compute a bare `hrdr`
+/// session's jail answer from when its trust question is asked.
+pub(crate) fn trust_gate_mode<'a>(
+    command: Option<&'a Command>,
+    explicit_jail: bool,
+    config: &'a hrdr_agent::AgentConfig,
+    agent: Option<&'a str>,
+    sandbox_flag: Option<hrdr_tools::SandboxMode>,
+) -> TrustGateMode<'a> {
+    match command {
+        Some(Command::Run { .. }) => TrustGateMode::Run { explicit_jail },
+        Some(Command::Models) => TrustGateMode::Models,
+        Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
+            unreachable!("handled before provider setup")
+        }
+        None => TrustGateMode::Tui {
+            config,
+            agent,
+            sandbox_flag,
+        },
+    }
+}
+
+/// The trust mode for a parsed CLI: the call-site argument assembly for
+/// [`trust_gate_mode`], carrying the `--agent` flag into the TUI question.
+pub(crate) fn trust_gate_mode_for_cli<'a>(
+    cli: &'a Cli,
+    explicit_jail: bool,
+    config: &'a hrdr_agent::AgentConfig,
+    sandbox_flag: Option<hrdr_tools::SandboxMode>,
+) -> TrustGateMode<'a> {
+    trust_gate_mode(
+        cli.command.as_ref(),
+        explicit_jail,
+        config,
+        cli.agent.as_deref(),
+        sandbox_flag,
+    )
 }
 
 /// What the CLI asked the trust gate to do for this process.
@@ -88,7 +134,7 @@ pub(crate) fn trust_flag_usage_error(cli: &Cli) -> Option<clap::Error> {
 /// trust; the run proceeds jailed as before.
 pub(crate) fn trust_gate(
     cwd: &std::path::Path,
-    mode: TrustGateMode,
+    mode: TrustGateMode<'_>,
     flag: TrustFlag,
     ui: &hrdr_app::UiConfig,
     unix_style_paths: bool,
@@ -100,8 +146,33 @@ pub(crate) fn trust_gate(
         hrdr_agent::trust::is_trusted(cwd),
         unix_style_paths,
         |c| hrdr_agent::trust::trust(c, unix_style_paths),
-        |c| ask_to_trust(c, ui, unix_style_paths),
+        |c, session_jail| ask_to_trust(c, ui, unix_style_paths, session_jail),
     )
+}
+
+/// Whether the TUI session whose trust question is about to be asked will
+/// actually be jailed: `jail` from the config/flag plus the `--agent` profile's
+/// declaration and the same precedence `main` applies. The question is asked
+/// only for an untrusted directory, so project agent files are not part of the
+/// resolution; a profile that exists only in the project is resolved after trust.
+pub(crate) fn tui_session_jail(
+    config: &hrdr_agent::AgentConfig,
+    agent: Option<&str>,
+    sandbox_flag: Option<hrdr_tools::SandboxMode>,
+) -> bool {
+    let baseline = sandbox_flag.unwrap_or(config.sandbox);
+    let Some(agent) = agent else {
+        return baseline == hrdr_tools::SandboxMode::Jail;
+    };
+    let mut probe = config.clone();
+    probe.project_trusted = false;
+    probe.sandbox = baseline;
+    probe.session_sandbox = baseline;
+    let Ok(profile) = hrdr_agent::resolve_main_agent_profile(&probe, agent) else {
+        return baseline == hrdr_tools::SandboxMode::Jail;
+    };
+    hrdr_agent::session_sandbox_after_profile(baseline, profile.sandbox, sandbox_flag.is_some())
+        == hrdr_tools::SandboxMode::Jail
 }
 
 /// The decision itself, with the store read, the recorder and the question
@@ -109,12 +180,12 @@ pub(crate) fn trust_gate(
 /// process's XDG roots or finding a terminal to answer on.
 fn trust_gate_with(
     cwd: &std::path::Path,
-    mode: TrustGateMode,
+    mode: TrustGateMode<'_>,
     flag: TrustFlag,
     trusted: bool,
     unix_style_paths: bool,
     mut record: impl FnMut(&std::path::Path) -> anyhow::Result<()>,
-    ask: impl FnOnce(&std::path::Path) -> hrdr_agent::trust::TrustChoice,
+    ask: impl FnOnce(&std::path::Path, bool) -> hrdr_agent::trust::TrustChoice,
 ) -> TrustGate {
     use hrdr_agent::trust;
 
@@ -141,21 +212,28 @@ fn trust_gate_with(
         TrustFlag::None => {}
     }
     match mode {
-        TrustGateMode::Tui => match ask(cwd) {
-            trust::TrustChoice::Trusted => {
-                record_trust(cwd, &mut record);
-                TrustGate::Proceed
+        TrustGateMode::Tui {
+            config,
+            agent,
+            sandbox_flag,
+        } => {
+            let session_jail = tui_session_jail(config, agent, sandbox_flag);
+            match ask(cwd, session_jail) {
+                trust::TrustChoice::Trusted => {
+                    record_trust(cwd, &mut record);
+                    TrustGate::Proceed
+                }
+                trust::TrustChoice::Untrusted => {
+                    // The menu's screen is gone by now, so say what was chosen — a
+                    // session that is quietly missing its shell reads as a bug.
+                    eprintln!(
+                        "hrdr: opening jailed — read-only tools, no shell, no project instructions."
+                    );
+                    TrustGate::Jail
+                }
+                trust::TrustChoice::Cancel => TrustGate::Stop,
             }
-            trust::TrustChoice::Untrusted => {
-                // The menu's screen is gone by now, so say what was chosen — a
-                // session that is quietly missing its shell reads as a bug.
-                eprintln!(
-                    "hrdr: opening jailed — read-only tools, no shell, no project instructions."
-                );
-                TrustGate::Jail
-            }
-            trust::TrustChoice::Cancel => TrustGate::Stop,
-        },
+        }
         TrustGateMode::Models => {
             let notice = models_jail_notice(cwd, unix_style_paths);
             eprintln!("{notice}");
@@ -199,7 +277,7 @@ fn jail_notice(cwd: &std::path::Path, unix_style_paths: bool) -> String {
     untrusted_jail_notice(
         cwd,
         unix_style_paths,
-        "hrdr: to keep a jailed audit, leave this directory untrusted — or once trusted, use --sandbox jail with --agent explore, or --agent prisoner.",
+        "hrdr: --sandbox jail stays jailed whether or not this directory is trusted.",
     )
 }
 
@@ -248,8 +326,9 @@ fn ask_to_trust(
     cwd: &std::path::Path,
     ui: &hrdr_app::UiConfig,
     unix_style_paths: bool,
+    session_jail: bool,
 ) -> hrdr_agent::trust::TrustChoice {
-    hrdr_tui::ask_trust(cwd, crate::LOGO_ART, ui, unix_style_paths)
+    hrdr_tui::ask_trust(cwd, crate::LOGO_ART, ui, unix_style_paths, session_jail)
 }
 
 #[cfg(test)]
@@ -258,7 +337,17 @@ mod tests {
     use clap::Parser;
     use hrdr_agent::trust::TrustChoice;
 
-    fn never_asked(_: &std::path::Path) -> TrustChoice {
+    fn tui_mode() -> TrustGateMode<'static> {
+        static CFG: std::sync::LazyLock<hrdr_agent::AgentConfig> =
+            std::sync::LazyLock::new(hrdr_agent::AgentConfig::default);
+        TrustGateMode::Tui {
+            config: &CFG,
+            agent: None,
+            sandbox_flag: None,
+        }
+    }
+
+    fn never_asked(_: &std::path::Path, _: bool) -> TrustChoice {
         panic!("this decision must not ask the user")
     }
 
@@ -270,7 +359,7 @@ mod tests {
     fn a_trusted_directory_is_never_asked_about() {
         let g = trust_gate_with(
             std::path::Path::new("/x"),
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustFlag::None,
             true,
             true,
@@ -288,7 +377,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let g = trust_gate_with(
                 dir.path(),
-                TrustGateMode::Tui,
+                tui_mode(),
                 flag,
                 true,
                 true,
@@ -309,7 +398,7 @@ mod tests {
     fn a_trusted_directory_with_trust_always_records_nothing() {
         let g = trust_gate_with(
             std::path::Path::new("/x"),
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustFlag::Always,
             true,
             true,
@@ -324,7 +413,7 @@ mod tests {
     #[test]
     fn the_trust_flag_proceeds_without_asking_or_recording_in_every_mode() {
         for mode in [
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustGateMode::Run {
                 explicit_jail: false,
             },
@@ -352,7 +441,7 @@ mod tests {
     #[test]
     fn the_trust_always_flag_records_once_and_never_asks_in_every_mode() {
         for mode in [
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustGateMode::Run {
                 explicit_jail: false,
             },
@@ -383,7 +472,7 @@ mod tests {
         let mut calls = 0;
         let g = trust_gate_with(
             std::path::Path::new("/x"),
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustFlag::None,
             false,
             true,
@@ -391,7 +480,7 @@ mod tests {
                 calls += 1;
                 Ok(())
             },
-            |_| TrustChoice::Trusted,
+            |_, _| TrustChoice::Trusted,
         );
         assert!(matches!(g, TrustGate::Proceed));
         assert_eq!(calls, 1);
@@ -404,12 +493,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = trust_gate_with(
             dir.path(),
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustFlag::None,
             false,
             true,
             |_| Err(anyhow::anyhow!("store unavailable")),
-            |_| TrustChoice::Trusted,
+            |_, _| TrustChoice::Trusted,
         );
         assert!(matches!(g, TrustGate::Proceed));
         assert!(
@@ -580,7 +669,7 @@ mod tests {
             assert_eq!(
                 jail_notice(cwd, style),
                 format!(
-                    "hrdr: {label} is not a trusted directory — running in jail mode (read-only, no shell).\nhrdr: to keep a jailed audit, leave this directory untrusted — or once trusted, use --sandbox jail with --agent explore, or --agent prisoner."
+                    "hrdr: {label} is not a trusted directory — running in jail mode (read-only, no shell).\nhrdr: --sandbox jail stays jailed whether or not this directory is trusted."
                 )
             );
         }
@@ -671,12 +760,12 @@ mod tests {
         assert!(matches!(
             trust_gate_with(
                 &sandbox,
-                TrustGateMode::Tui,
+                tui_mode(),
                 TrustFlag::None,
                 false,
                 style,
                 |c| hrdr_agent::trust::trust(c, style),
-                |cwd| {
+                |cwd, _| {
                     assert_eq!(cwd, sandbox);
                     asked = true;
                     TrustChoice::Trusted
@@ -700,12 +789,12 @@ mod tests {
                 let mut asked = false;
                 let gate = trust_gate_with(
                     cwd,
-                    TrustGateMode::Tui,
+                    tui_mode(),
                     TrustFlag::None,
                     false,
                     style,
                     never_recorded,
-                    |actual| {
+                    |actual, _| {
                         asked = true;
                         assert_eq!(actual.as_os_str(), cwd.as_os_str());
                         choice
@@ -725,24 +814,127 @@ mod tests {
     fn declining_jails_and_cancelling_starts_nothing() {
         let jailed = trust_gate_with(
             std::path::Path::new("/x"),
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustFlag::None,
             false,
             true,
             never_recorded,
-            |_| TrustChoice::Untrusted,
+            |_, _| TrustChoice::Untrusted,
         );
         assert!(matches!(jailed, TrustGate::Jail));
         let stopped = trust_gate_with(
             std::path::Path::new("/x"),
-            TrustGateMode::Tui,
+            tui_mode(),
             TrustFlag::None,
             false,
             true,
             never_recorded,
-            |_| TrustChoice::Cancel,
+            |_, _| TrustChoice::Cancel,
         );
         assert!(matches!(stopped, TrustGate::Stop));
+    }
+
+    /// The bare-TUI trust question takes the session's jail answer from config,
+    /// a flag and `--agent` under the same precedence `main` applies, computed
+    /// only when the question is asked.
+    #[test]
+    fn the_tui_trust_mode_computes_the_sessions_jail_when_asked() {
+        use hrdr_tools::SandboxMode;
+        let ask =
+            |config: &hrdr_agent::AgentConfig, agent: Option<&str>, flag: Option<SandboxMode>| {
+                let mode = trust_gate_mode(None, false, config, agent, flag);
+                let mut seen = None;
+                let gate = trust_gate_with(
+                    std::path::Path::new("/x"),
+                    mode,
+                    TrustFlag::None,
+                    false,
+                    true,
+                    never_recorded,
+                    |_, jailed| {
+                        seen = Some(jailed);
+                        TrustChoice::Cancel
+                    },
+                );
+                assert!(matches!(gate, TrustGate::Stop));
+                seen.expect("the question was asked")
+            };
+        let jail = hrdr_agent::AgentConfig {
+            sandbox: SandboxMode::Jail,
+            ..Default::default()
+        };
+        let open = hrdr_agent::AgentConfig {
+            sandbox: SandboxMode::Write,
+            ..Default::default()
+        };
+        assert!(ask(&jail, None, None));
+        assert!(
+            ask(&jail, Some("coder"), None),
+            "config jail holds over a profile declaring nothing"
+        );
+        assert!(
+            !ask(&jail, Some("coder"), Some(SandboxMode::None)),
+            "a command-line sandbox flag replaces config jail"
+        );
+        assert!(ask(&open, Some("prisoner"), None), "prisoner is jailed");
+        assert!(
+            ask(&open, Some("prisoner"), Some(SandboxMode::None)),
+            "the declared jail meets --yolo by keeping the more confined"
+        );
+        assert!(!ask(&open, Some("coder"), None));
+        hrdr_test_support::with_test_env(|tmp| {
+            let agents = tmp.path().join("config").join("hrdr").join("agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            for (name, declared) in [("builder", "write"), ("loose", "none"), ("warden", "jail")] {
+                std::fs::write(
+                    agents.join(format!("{name}.md")),
+                    format!("---\nname: {name}\nsandbox: {declared}\n---\nbody\n"),
+                )
+                .unwrap();
+            }
+            for name in ["builder", "loose"] {
+                assert!(
+                    ask(&jail, Some(name), None),
+                    "config jail holds over {name} declaring less"
+                );
+            }
+            assert!(
+                ask(&open, Some("warden"), None),
+                "a user profile declaring jail says jailed"
+            );
+            assert!(
+                ask(&open, Some("warden"), Some(SandboxMode::None)),
+                "a user jail profile beats a looser flag"
+            );
+        });
+    }
+
+    /// The CLI call-site assembly carries `--agent` into the bare-TUI trust
+    /// question, so a profile declaring `jail` decides its wording.
+    #[test]
+    fn the_cli_trust_mode_carries_the_agent_flag() {
+        let cli = Cli::parse_from(["hrdr", "--agent", "prisoner"]);
+        let config = hrdr_agent::AgentConfig::default();
+        let mode = trust_gate_mode_for_cli(&cli, false, &config, None);
+        let mut seen = None;
+        let gate = trust_gate_with(
+            std::path::Path::new("/x"),
+            mode,
+            TrustFlag::None,
+            false,
+            true,
+            never_recorded,
+            |_, jailed| {
+                seen = Some(jailed);
+                TrustChoice::Cancel
+            },
+        );
+        assert!(matches!(gate, TrustGate::Stop));
+        assert_eq!(
+            seen,
+            Some(true),
+            "--agent prisoner's declared jail reaches the trust question through the CLI's agent flag"
+        );
     }
 
     /// Cross-level conflicts and flags on commands that ignore them become

@@ -22,15 +22,15 @@ mod sandbox_tests {
         assert_eq!(effective_sandbox(cfg.sandbox, false), SandboxMode::Write);
         assert_eq!(effective_sandbox(cfg.sandbox, true), SandboxMode::Read);
         // A `strict` session hands its read-only agents the strict mode, and
-        // still floors write-capable ones at `write` — otherwise a strict
-        // session could not run a coder at all.
+        // keeps every agent jailed — the write-capable main agent included —
+        // with the effective mode alone deciding it.
         assert_eq!(
             effective_sandbox(SandboxMode::Jail, true),
             SandboxMode::Jail
         );
         assert_eq!(
             effective_sandbox(SandboxMode::Jail, false),
-            SandboxMode::Write
+            SandboxMode::Jail
         );
         // `none`/`yolo` is the global opt-out and wins for every agent.
         assert_eq!(
@@ -450,8 +450,8 @@ mod sandbox_tests {
             SandboxMode::Read
         );
 
-        // Session `read`: a write-capable agent floors at `write` (it cannot
-        // function under `read`, and its writable roots confine it anyway).
+        // Session `read`: a write-capable agent floors at `write` (its
+        // writable roots confine it anyway); a read-only agent gets read.
         assert_eq!(
             effective_sandbox(SandboxMode::Read, false),
             SandboxMode::Write
@@ -493,7 +493,9 @@ mod sandbox_tests {
     }
 
     /// The untrusted jail sets every field it owns and clears any profile
-    /// declaration, so nothing announces a mode that is not governing.
+    /// declaration, so nothing announces a mode that is not governing. It
+    /// leaves `read_only` alone: the effective mode alone decides the jailed
+    /// read-only posture.
     #[test]
     fn applying_the_untrusted_jail_sets_every_field_and_clears_a_declaration() {
         let mut cfg = AgentConfig {
@@ -506,7 +508,11 @@ mod sandbox_tests {
         };
         cfg.apply_untrusted_jail();
         assert_eq!(cfg.sandbox, SandboxMode::Jail);
-        assert!(cfg.read_only);
+        assert!(!cfg.read_only, "jail does not need read_only to hold");
+        assert_eq!(
+            effective_sandbox(cfg.sandbox, cfg.read_only),
+            SandboxMode::Jail
+        );
         assert_eq!(cfg.session_sandbox, SandboxMode::Jail);
         assert_eq!(cfg.declared_sandbox, None);
         assert!(!cfg.project_trusted);

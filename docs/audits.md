@@ -96,7 +96,8 @@ re-derives them.
   output bounded per-line and in-memory, secret filter + diff redactor on every
   line, `!command` unsandboxed but still filtered); read/edit/replace OOM and
   swap-TOCTOU guards; main.rs (trust gate runs before `Agent::new`, jail forces
-  `read_only` — the second flag is what makes the jail hold).
+  `read_only` — the second flag is what makes the jail hold; superseded
+  2026-12-23: `jail` is its own mode and no longer forces `read_only`).
 - **Correctness 2026-08-06 (hrdr-agent + hrdr-llm).** the budget-reset loop
   (`turn_loop.rs`'s `Agent::run` round loop — `while step < max_steps` guards,
   so `max_steps - step` cannot underflow; the steer-reset round-counting matches

@@ -15,3 +15,6 @@ Searching:
   executes, or reaches the network. A path outside is not a permission you can
   ask for; if the task genuinely needs one, say so and stop rather than
   reporting what you could not see as absent.
+- Where your role or any other instructions say to write, edit or run something,
+  this jail wins: you have no such tool, so say what you could not do rather
+  than trying.

@@ -86,19 +86,19 @@ redirection, but the transcript contains model output).
   `trust::is_trusted_for_session`, so they agree with the process-scoped answer
   for the same directory; a process-trusted directory can still be recorded in
   the store, so the path a future `/trust` command will use can still make the
-  answer stick. The exception is an explicit `jail` sandbox (`--sandbox jail`,
-  `sandbox = "jail"` or `HRDR_SANDBOX=jail`), the documented way to audit code
-  you do not trust: while the directory is untrusted, `hrdr run` then proceeds
-  jailed as before instead of refusing. `jail` needs a read-only session; an
-  untrusted directory makes any session read-only, so the jailed audit holds
-  there, while in a trusted directory (including via `--trust`/`--trust-always`)
-  use `--sandbox jail --agent explore` or `--agent prisoner` (which declares
-  `jail` itself). `hrdr models` runs no agent: the directory is not trusted, so
-  its agent files are not read; the bare TUI keeps asking unless a trust flag is
-  given. An untrusted directory contributes no project agent files either:
-  `resolve_agent_profiles` reads only built-ins, user-level agent files and
-  `[[subagent]]` config when `AgentConfig::project_trusted` is false (the trust
-  gate's `Jail` answer).
+  answer stick. An explicit `jail` sandbox (`--sandbox jail`, `sandbox = "jail"`
+  or `HRDR_SANDBOX=jail`) is the documented way to audit code you do not trust:
+  while the directory is untrusted, `hrdr run` then proceeds jailed as before
+  instead of refusing. `jail` applies to every agent and its full rule is in
+  [sandbox.md](sandbox.md#jail). `hrdr models` runs no agent: the directory is
+  not trusted, so its agent files are not read; the bare TUI keeps asking unless
+  a trust flag is given. An untrusted directory contributes no project agent
+  files either: `resolve_agent_profiles` reads only built-ins, user-level agent
+  files and `[[subagent]]` config when `AgentConfig::project_trusted` is false
+  (the trust gate's `Jail` answer) or the effective sandbox mode is `jail`. A
+  broken user-level agent file that could not be read whole or whose text
+  contains `sandbox` keeps the session off project-scope profiles
+  ([sandbox.md](sandbox.md#jail)).
 - **Revoking trust: `/trust` and `/trust revoke [path]`** (owner, 2026-12-21;
   not built). `/trust` lists the store (`$XDG_CACHE_HOME/hrdr/trusted-dirs`);
   `/trust revoke [path]` removes a directory, defaulting to the current one. The
@@ -107,61 +107,10 @@ redirection, but the transcript contains model output).
   problem as answering the trust question mid-session. Today `hrdr_agent::trust`
   has no `untrust` function, so undoing an answer means editing the store by
   hand.
-- **Jail starts no language server, MCP server, ACP agent, hook or shell
-  probe.** When the effective sandbox mode is `jail`, `Agent::new` builds no
-  `LspRegistry` (so `[lsp] mode = "on"` pre-warms nothing and `auto`, whose only
-  starter is a mutating tool, has no registry to start); `connect_mcp` starts or
-  connects nothing and returns one notice when an enabled server is configured
-  (nothing for disabled entries alone); a delegated jailed sub-agent
-  (`prisoner`) inherits no language servers from its parent; and an ACP provider
-  is refused before spawning, because its ACP server runs its own agent binary
-  and tools outside hrdr's jail (the error says so and to pick another model). A
-  write-capable agent asked for `jail` runs under `write` and keeps its language
-  servers and MCP servers. LSP, MCP and ACP subprocesses are app infrastructure
-  that would otherwise run outside the in-process read guard, and rust-analyzer
-  executes build scripts and proc macros — opening an untrusted checkout jailed
-  must not run its code. Language servers run with the checkout as their working
-  directory; a stdio MCP server inherits hrdr's process working directory and a
-  `url` MCP server has none. No `[[hooks]]` lifecycle event or post-edit file
-  hook is registered or run in jail (they run with the open folder as their
-  working directory outside the in-process guard); one notice when a hook is
-  configured says so — for the session's agent at the start, and a jailed
-  sub-agent in its own transcript — and a configured `pre_tool` or `user_prompt`
-  guard neither runs nor blocks. The registry is built without a shell tool, so
-  no shell probe runs at construction or on the first turn; a configured
-  `statusline_command` runs from the user's home directory (an absolute existing
-  directory; not at all without one), and `$EDITOR`/`$VISUAL` starts in the
-  edited file's own directory. Only absolute `PATH` entries are searched for a
-  bare program name in every mode — a program found only through a relative or
-  empty entry is not found; if a configured language server, MCP server or ACP
-  agent lives there, give its full path in the config (an editor's is given in
-  `$EDITOR`/`$VISUAL`, and the shell has no setting) — a leading `~` is expanded
-  to the home directory first, an unset `PATH` on Unix falls back to the fixed
-  system directories, and on Windows a bare name not on `PATH` falls back to the
-  system directory and the Windows directory (from an absolute `SystemRoot`),
-  never the current directory; the `PATH` a child process receives is unchanged.
-  The tools the model holds spawn no subprocess, so their confinement is
-  entirely in-process. hrdr's own network use (the model catalog, provider
-  requests, the hub) is not affected by jail. Session messaging still runs, but
-  a jailed model has no message tools (`Agent::new`; see
-  [messaging.md](messaging.md)). Pinned in part by
-  `a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
-  `a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set`,
-  `a_restored_jailed_subagent_gets_no_language_server_from_its_parent`,
-  `a_jailed_agent_runs_no_hook_and_a_guard_does_not_block`,
-  `the_same_hooks_run_at_write`,
-  `a_jailed_agent_notices_hooks_are_off_once_and_only_when_configured`,
-  `a_jailed_subagent_queues_the_hooks_notice_in_its_own_pending_notices`,
-  `a_jailed_acp_agent_refuses_the_turn_with_the_jail_reason`,
-  `a_prisoner_subagent_under_an_acp_parent_fails_with_the_jail_reason`, the
-  process-level
-  `a_jailed_run_starts_neither_the_language_server_nor_the_mcp_server`,
-  `a_jailed_run_starts_no_shell_at_construction_or_on_the_first_turn`,
-  `a_relative_path_entry_does_not_supply_a_shell`,
-  `a_relative_path_entry_does_not_supply_an_acp_command`,
-  `a_jailed_run_runs_no_hook_and_prints_one_notice`, and
-  `a_jailed_run_refuses_an_acp_provider_before_spawning`; this is not an
-  exhaustive list.
+- **Jail starts no language server, MCP server, ACP agent, hook or shell probe,
+  and loads no project instructions; a jailed session never uses a project's
+  agent files.** The rule in full, with its reasoning and coverage, is in
+  [sandbox.md](sandbox.md#jail).
 
 ## Instruction surfaces
 

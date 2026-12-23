@@ -2,9 +2,8 @@
 
 Status: **in progress** — slice 1 (the docs layout conversion) is half done: the
 backlog conversion is done, and the `docs/plan/README.md` rename and the
-deletion of plans 04 and 05 remain. The rest starts after the jail work
-(`Session jail means jail` in the [backlog](../backlog/README.md)), in the order
-within it.
+deletion of plans 04 and 05 remain. The rest starts after the jail work, in the
+order within it.
 
 **Direction (owner, 2026-12-23):** hrdr takes the shared kryptic-sh rules in the
 marked block of [AGENTS.md](../../AGENTS.md). This plan is the refactor work

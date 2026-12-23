@@ -111,9 +111,9 @@ pub(super) struct Cli {
     /// tool output and the package-manager caches), `read` (what read-only
     /// agents get: reads unrestricted, writes refused everywhere), `jail`
     /// (read-only tools only — no shell, no network, reads confined to the
-    /// working directory; for auditing code you do not trust, and only a
-    /// read-only agent can run under it, so a write-capable session floors at
-    /// `write` and says so), or `none`, also spelled `yolo` (no confinement).
+    /// working directory; applies to every agent, write-capable included, for
+    /// auditing code you do not trust), or `none`, also spelled `yolo` (no
+    /// confinement).
     #[arg(long, global = true, value_name = "write|read|jail|none")]
     pub(super) sandbox: Option<String>,
 

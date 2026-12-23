@@ -19,9 +19,11 @@
 //! [`parse_agent_file`]), which still hard-errors the whole discovery.
 //!
 //! Files are collected across all locations and **deduped by name** (case
-//! -insensitive): the first source in precedence order wins (project before
-//! user; hrdr → claude → opencode). The caller layers these over the built-in
-//! agents, and `[[subagent]]` config over these.
+//! -insensitive). The caller resolves user-level files before project files so a
+//! broken user-level file can keep the session off every project-scope profile
+//! and a user profile declaring `jail` cannot be shadowed by a checkout; a project
+//! file replaces a same-named user file whole. The caller layers these over the
+//! built-in agents, and `[[subagent]]` config over these.
 
 use std::path::{Path, PathBuf};
 
@@ -42,27 +44,58 @@ const MAX_AGENTS_FILE_BYTES: u64 = 64 * 1024;
 const MAX_AGENT_PROFILES: usize = 256;
 const MAX_AGENT_PROFILES_TOTAL_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Discover agent-definition files across the Claude/opencode/hrdr locations,
-/// relative to `cwd` for project scopes and the home/XDG dirs for user scopes.
-/// Returns one profile per unique name (first source in precedence order wins).
-///
-/// Errors when a file still spells the identity as the old `provider:` +  `model:`
-/// pair. An agent file is **configuration**, and the two keys could always
-/// disagree — so, like config.toml, a stale one is refused rather than guessed at.
-pub fn discover_agent_profiles(cwd: &Path, unix_style_paths: bool) -> Result<Vec<SubagentProfile>> {
-    Ok(discover_agent_profiles_with_source(cwd, unix_style_paths)?
-        .into_iter()
-        .map(|(_, profile)| profile)
-        .collect())
+/// One discovery level's result: the profiles it found, the names of every
+/// loaded profile that declared `jail` (even one later dropped as a duplicate),
+/// and the files it could not load (each with its file and why).
+pub(crate) struct DiscoveredProfiles {
+    pub profiles: Vec<(PathBuf, SubagentProfile)>,
+    pub jail_declared_names: Vec<String>,
+    pub unloadable: Vec<UnloadableAgentFile>,
 }
 
-/// As [`discover_agent_profiles`], pairing each profile with the agent
-/// directory it was read from so a diagnostic can name the source.
-pub(crate) fn discover_agent_profiles_with_source(
+/// A file (or directory) that could not be loaded as written, with its path and
+/// why. Only entries that keep the session off project-scope profiles are
+/// recorded; see [`blocks_project_profiles`].
+pub(crate) struct UnloadableAgentFile {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+/// Whether a user-level file that could not be loaded as written keeps the
+/// session off every project-scope profile: only if it was not read whole
+/// (`text` is `None`) or its text says `sandbox` in any case, since a fully read
+/// file without that word cannot have asked for jail.
+fn blocks_project_profiles(text: Option<&str>) -> bool {
+    let Some(text) = text else {
+        return true;
+    };
+    text.as_bytes()
+        .windows("sandbox".len())
+        .any(|w| w.eq_ignore_ascii_case(b"sandbox"))
+}
+
+fn record_unloadable(
+    unloadable: &mut Vec<UnloadableAgentFile>,
+    path: impl Into<PathBuf>,
+    reason: impl Into<String>,
+    text: Option<&str>,
+) {
+    if blocks_project_profiles(text) {
+        unloadable.push(UnloadableAgentFile {
+            path: path.into(),
+            reason: reason.into(),
+        });
+    }
+}
+
+/// Discover only the project-scope agent files under `cwd`: what a trusted
+/// directory contributes. Each profile is paired with the directory it was
+/// read from.
+pub(crate) fn discover_project_agent_profiles_with_source(
     cwd: &Path,
     unix_style_paths: bool,
-) -> Result<Vec<(PathBuf, SubagentProfile)>> {
-    discover_from_dirs(agent_dirs(cwd), unix_style_paths)
+) -> Result<DiscoveredProfiles> {
+    discover_from_dirs(project_agent_dirs(cwd), unix_style_paths)
 }
 
 /// Discover only the user-level agent files (`$XDG_CONFIG_HOME/hrdr/agents`,
@@ -71,35 +104,68 @@ pub(crate) fn discover_agent_profiles_with_source(
 /// is paired with the directory it was read from.
 pub(crate) fn discover_user_agent_profiles_with_source(
     unix_style_paths: bool,
-) -> Result<Vec<(PathBuf, SubagentProfile)>> {
+) -> Result<DiscoveredProfiles> {
     discover_from_dirs(user_agent_dirs(), unix_style_paths)
 }
 
-fn discover_from_dirs(
-    dirs: Vec<PathBuf>,
-    unix_style_paths: bool,
-) -> Result<Vec<(PathBuf, SubagentProfile)>> {
-    let mut out: Vec<(PathBuf, SubagentProfile)> = Vec::new();
+fn discover_from_dirs(dirs: Vec<PathBuf>, unix_style_paths: bool) -> Result<DiscoveredProfiles> {
+    let mut profiles: Vec<(PathBuf, SubagentProfile)> = Vec::new();
+    let mut jail_declared_names: Vec<String> = Vec::new();
+    let mut unloadable = Vec::new();
     for dir in dirs {
-        for profile in read_dir_profiles(&dir, unix_style_paths)? {
+        let found = read_dir_profiles(&dir, unix_style_paths)?;
+        for profile in found.profiles {
+            if profile.sandbox == Some(hrdr_tools::SandboxMode::Jail) {
+                jail_declared_names.push(profile.name.clone());
+            }
             // First source wins: skip a name already registered.
-            if out
+            if profiles
                 .iter()
                 .any(|(_, p)| p.name.eq_ignore_ascii_case(&profile.name))
             {
                 continue;
             }
-            out.push((dir.clone(), profile));
+            profiles.push((dir.clone(), profile));
         }
+        unloadable.extend(found.unloadable);
     }
-    Ok(out)
+    Ok(DiscoveredProfiles {
+        profiles,
+        jail_declared_names,
+        unloadable,
+    })
 }
 
-/// The agent directories to scan, in precedence order (highest first).
-fn agent_dirs(cwd: &Path) -> Vec<PathBuf> {
-    let mut dirs = project_agent_dirs(cwd);
-    dirs.extend(user_agent_dirs());
-    dirs
+/// Whether any project-scope agent directory under `cwd` holds a `*.md` file,
+/// without reading it: the blocked-profiles notice prints only then. A read or
+/// listing error other than not-found / not-a-directory counts as having files,
+/// so an unreadable directory does not silence the notice.
+pub(crate) fn project_has_agent_files(cwd: &Path) -> bool {
+    project_agent_dirs(cwd).iter().any(|dir| {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return false;
+            }
+            Err(_) => return true,
+        };
+        for entry in entries {
+            match entry {
+                Ok(entry) => {
+                    if entry.path().extension().and_then(|e| e.to_str()) == Some("md") {
+                        return true;
+                    }
+                }
+                Err(_) => return true,
+            }
+        }
+        false
+    })
 }
 
 /// Project-scope agent directories (nearest / most specific first).
@@ -134,8 +200,9 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .filter(|p| !p.as_os_str().is_empty())
 }
 
-/// Parse every `*.md` file in `dir` (non-recursive) into a profile. Missing or
-/// unreadable directories yield nothing; a file with no usable content is skipped.
+/// Parse every `*.md` file in `dir` (non-recursive) into a profile. A missing or
+/// non-directory path yields nothing. Any other error reading the directory
+/// warns and records one unloadable entry for it; it never fails discovery.
 ///
 /// Two kinds of per-file parse failure are handled differently:
 /// - Invalid/non-mapping YAML frontmatter ([`InvalidYamlFrontmatter`]) fails
@@ -146,52 +213,138 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 ///   named by path, that fails the whole directory — that behavior is
 ///   intentional and covered by
 ///   [`a_provider_key_in_an_agent_file_is_an_error_naming_the_fix`](tests::a_provider_key_in_an_agent_file_is_an_error_naming_the_fix).
-fn read_dir_profiles(dir: &Path, unix_style_paths: bool) -> Result<Vec<SubagentProfile>> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(Vec::new());
+///
+/// Every file whose profile could not be loaded as written (unreadable, not
+/// UTF-8, too large, skipped by the cap, invalid frontmatter including an
+/// unclosed fence, no usable content, or an unknown `sandbox:` value) is
+/// reported in [`DirProfiles::unloadable`] only when it blocks project profiles.
+fn read_dir_profiles(dir: &Path, unix_style_paths: bool) -> Result<DirProfiles> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(DirProfiles::default());
+        }
+        Err(e) => {
+            eprintln!(
+                "hrdr: skipping agent directory {} — could not read it: {e}",
+                hrdr_tools::display_path(dir, unix_style_paths)
+            );
+            let mut out = DirProfiles::default();
+            record_unloadable(
+                &mut out.unloadable,
+                dir,
+                format!("could not read the agent directory: {e}"),
+                None,
+            );
+            return Ok(out);
+        }
     };
     let mut profiles = Vec::new();
+    let mut unloadable = Vec::new();
     let mut count: usize = 0;
     let mut total_bytes: u64 = 0;
     let mut truncated = false;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                eprintln!(
+                    "hrdr: skipping agent directory {} — could not list it: {e}",
+                    hrdr_tools::display_path(dir, unix_style_paths)
+                );
+                record_unloadable(
+                    &mut unloadable,
+                    dir,
+                    format!("could not list the agent directory: {e}"),
+                    None,
+                );
+                break;
+            }
+        };
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
         let len = path.metadata().map(|m| m.len()).unwrap_or(0);
         if len > MAX_AGENTS_FILE_BYTES {
             eprintln!(
                 "hrdr: skipping agent file {} (too large)",
                 hrdr_tools::display_path(&path, unix_style_paths)
             );
+            record_unloadable(&mut unloadable, &path, "the file is too large", None);
             continue;
         }
-        // Aggregate ceiling across the directory: stop once this dir has read
-        // its file-count or total-byte budget, so a directory stuffed with
+        // Aggregate ceiling across the directory: stop reading once this dir has
+        // spent its file-count or total-byte budget, so a directory stuffed with
         // files can't read unbounded bytes.
         if count >= MAX_AGENT_PROFILES
             || total_bytes.saturating_add(len) > MAX_AGENT_PROFILES_TOTAL_BYTES
         {
             truncated = true;
+            record_unloadable(
+                &mut unloadable,
+                dir,
+                "agent-profile discovery reached the aggregate cap",
+                None,
+            );
             break;
         }
         count += 1;
         total_bytes = total_bytes.saturating_add(len);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!(
+                    "hrdr: skipping agent file {} — could not read it: {e}",
+                    hrdr_tools::display_path(&path, unix_style_paths)
+                );
+                record_unloadable(
+                    &mut unloadable,
+                    &path,
+                    format!("could not read it: {e}"),
+                    None,
+                );
+                continue;
+            }
         };
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        match parse_agent_file(&text, stem) {
-            Ok(Some(p)) => profiles.push(p),
-            Ok(None) => {}
+        match parse_agent_file(&text, &stem) {
+            Ok((Some(p), bad_sandbox)) => {
+                if let Some(reason) = bad_sandbox {
+                    eprintln!(
+                        "warning: agent `{}` in {}: {reason} — deriving from the session instead",
+                        p.name,
+                        hrdr_tools::display_path(&path, unix_style_paths)
+                    );
+                    record_unloadable(&mut unloadable, &path, reason, Some(&text));
+                }
+                profiles.push(p);
+            }
+            Ok((None, _)) => record_unloadable(
+                &mut unloadable,
+                &path,
+                "no usable name or prompt",
+                Some(&text),
+            ),
             Err(e) if e.is::<InvalidYamlFrontmatter>() => {
                 eprintln!(
                     "hrdr: skipping agent file {} — invalid frontmatter: {e:#}",
                     hrdr_tools::display_path(&path, unix_style_paths)
+                );
+                record_unloadable(
+                    &mut unloadable,
+                    &path,
+                    format!("invalid frontmatter: {e:#}"),
+                    Some(&text),
                 );
             }
             Err(e) => return Err(legacy_error(&path, &e, unix_style_paths)),
@@ -207,7 +360,16 @@ fn read_dir_profiles(dir: &Path, unix_style_paths: bool) -> Result<Vec<SubagentP
     }
     // Stable order within a directory (read_dir order is unspecified).
     profiles.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(profiles)
+    Ok(DirProfiles {
+        profiles,
+        unloadable,
+    })
+}
+
+#[derive(Default)]
+struct DirProfiles {
+    profiles: Vec<SubagentProfile>,
+    unloadable: Vec<UnloadableAgentFile>,
 }
 
 /// An agent file's parse error, named by the file it came from.
@@ -220,12 +382,16 @@ fn legacy_error(path: &Path, err: &anyhow::Error, unix_style_paths: bool) -> any
 
 /// Parse one agent file (`text`) into a profile, using `filename_stem` as the
 /// fallback name. `Ok(None)` if there's no usable content (no name and no
-/// body/prompt).
+/// body/prompt). Also returns the reason when a `sandbox:` value could not be
+/// parsed, so discovery can report the file.
 ///
 /// Errors on the old `provider:` key: the identity is ONE key now
 /// (`model: provider://model`), and a file naming a provider beside a model can
 /// name a pair that never agreed. The message says exactly what to write instead.
-pub fn parse_agent_file(text: &str, filename_stem: &str) -> Result<Option<SubagentProfile>> {
+fn parse_agent_file(
+    text: &str,
+    filename_stem: &str,
+) -> Result<(Option<SubagentProfile>, Option<String>)> {
     let (fm, body) = split_frontmatter(text)?;
     let body = body.trim();
 
@@ -235,7 +401,7 @@ pub fn parse_agent_file(text: &str, filename_stem: &str) -> Result<Option<Subage
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| filename_stem.to_string());
     if name.is_empty() {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     // System prompt: the body, else an inline `prompt:` frontmatter value.
@@ -299,35 +465,39 @@ pub fn parse_agent_file(text: &str, filename_stem: &str) -> Result<Option<Subage
     // `sandbox: jail` in an agent file, same vocabulary as the config key and the
     // flag. An unrecognised value is `None` rather than an error — the same lenient
     // posture as the rest of frontmatter — so a typo derives from the session
-    // instead of failing the file. It is worth a notice, hence the warning.
-    let sandbox = fm.get("sandbox").and_then(|v| {
-        let raw = v.scalar();
-        match raw.parse::<hrdr_tools::SandboxMode>() {
-            Ok(mode) => Some(mode),
-            Err(reason) => {
-                eprintln!("warning: agent `{name}`: {reason} — deriving from the session instead");
-                None
-            }
-        }
-    });
+    // instead of failing the file. Discovery reports it as unloadable and warns;
+    // a present `sandbox` key that yields no mode is bad whatever its YAML type.
+    let mut bad_sandbox = None;
+    let sandbox =
+        fm.get("sandbox")
+            .and_then(|v| match v.scalar().parse::<hrdr_tools::SandboxMode>() {
+                Ok(mode) => Some(mode),
+                Err(reason) => {
+                    bad_sandbox = Some(reason);
+                    None
+                }
+            });
     // Only an allow-list form is honored (Claude/hrdr). opencode's boolean
     // `tools:` map is nested, so it parses to an empty list here and is ignored.
     let tools = fm.get("tools").map(|v| v.list()).filter(|l| !l.is_empty());
     let proactive = fm.get("proactive").map(is_true);
 
-    Ok(Some(SubagentProfile {
-        name,
-        model,
-        description,
-        prompt,
-        read_only,
-        sandbox,
-        tools,
-        temperature,
-        effort,
-        max_steps,
-        proactive,
-    }))
+    Ok((
+        Some(SubagentProfile {
+            name,
+            model,
+            description,
+            prompt,
+            read_only,
+            sandbox,
+            tools,
+            temperature,
+            effort,
+            max_steps,
+            proactive,
+        }),
+        bad_sandbox,
+    ))
 }
 
 /// A frontmatter value, converted from a parsed [`serde_json::Value`]: a
@@ -383,39 +553,35 @@ fn agent_model_spec(raw: &str) -> Result<crate::ModelSpec, crate::ModelRefError>
 }
 
 /// Split a leading `---` … `---` frontmatter fence off `text`, returning
-/// `(frontmatter_text, body)`. Strips an optional leading BOM before looking
-/// for the opening fence, and tolerates a CRLF line ending (`---\r\n`) or
-/// trailing whitespace (`--- `) on the opening fence as well as a closing
-/// fence with trailing whitespace (`--- `) and/or a CRLF ending. Returns
-/// `None` when there's no (properly opened and terminated) fence — the caller
-/// then treats the *original* input as the whole body.
+/// `(frontmatter_text, body)`. Tolerates a BOM, a CRLF ending and trailing
+/// whitespace on either fence line. Returns `None` when there is no properly
+/// opened and terminated fence.
 ///
-/// Shared by `hrdr-agent`'s agent-file frontmatter (which further parses the
-/// returned frontmatter text as YAML via `split_frontmatter`) and
-/// `hrdr-agent`'s command files (which parse it as YAML too, via its own
-/// `serde-saphyr` call) — the fence-splitting itself, including two
-/// independently-fixed CRLF bugs, used to be duplicated between the two.
+/// Shared by `hrdr-agent`'s agent-file frontmatter and command files — the
+/// fence-splitting itself, including two independently-fixed CRLF bugs, used to
+/// be duplicated between the two.
 pub fn split_fence(text: &str) -> Option<(&str, &str)> {
+    split_closed_fence(after_opening_fence(text)?)
+}
+
+fn after_opening_fence(text: &str) -> Option<&str> {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
     let rest = trimmed.strip_prefix("---")?;
-    // The opening fence must be its own line. Tolerate a CRLF line ending
-    // (`---\r\n`) and trailing whitespace on the fence line (`--- `, `---\t`):
-    // without this, such a file fails the `\n` match and the ENTIRE file —
-    // including a `read_only: true` / `tools:` allow-list — is returned as the
-    // body, loading the agent with no restrictions and the raw YAML as its
-    // system prompt.
+    // The opening fence must be its own line; tolerating `---\r\n`, `--- ` and
+    // `---\t` keeps the whole file from falling through as an unrestricted body.
     let rest = rest.trim_start_matches([' ', '\t']);
     let rest = rest.strip_prefix('\r').unwrap_or(rest);
-    let rest = rest.strip_prefix('\n')?;
+    rest.strip_prefix('\n')
+}
+
+fn split_closed_fence(rest: &str) -> Option<(&str, &str)> {
     // Find the closing fence line (`---` on its own line).
     let end = find_closing_fence(rest)?;
     let (fm_text, after) = rest.split_at(end);
-    // Skip past the END of the closing fence LINE, not a literal `---\n`
-    // prefix: a fence with trailing whitespace (`--- `) or a `\r` (`---\r\n`)
-    // doesn't match `trim_start_matches("---").strip_prefix('\n')` exactly,
-    // which silently discarded the whole body. `find_closing_fence` already
-    // matched this line via `trim_end() == "---"`, so anything up to and
-    // including its newline is the fence; everything after is the body.
+    // Skip past the END of the closing fence LINE, not a literal `---\n` prefix:
+    // `find_closing_fence` matched via `trim_end() == "---"`, so trailing
+    // whitespace or `\r` is part of the fence and everything after its newline
+    // is the body.
     let body = match after.find('\n') {
         Some(nl) => &after[nl + 1..],
         None => "",
@@ -437,22 +603,29 @@ fn find_closing_fence(s: &str) -> Option<usize> {
 }
 
 /// Split `text` into (frontmatter map, body). A leading `---` … `---` fence is
-/// the frontmatter, parsed as real YAML via `serde-saphyr`; without a fence
-/// at all, the whole text is the body and the frontmatter is empty — that's
-/// `split_fence` returning `None`, not a YAML error, so a plain prompt file
-/// with no frontmatter still loads exactly as before.
+/// the frontmatter, parsed as real YAML via `serde-saphyr`; without a fence the
+/// whole text is the body and the frontmatter is empty.
 ///
-/// Fails CLOSED on a fence that's present but broken: if the fence text isn't
-/// valid YAML, or parses to something other than a mapping (a bare scalar or
-/// list frontmatter isn't sensible either), this returns
-/// `Err(InvalidYamlFrontmatter)` instead of silently treating the file as
-/// having no frontmatter — a frontmatter we can't read might carry
-/// `read_only: true` or a `tools:` allow-list, and loading with defaults
-/// would drop those restrictions. Callers decide what "closed" means (see
-/// [`read_dir_profiles`], which skips just this one file).
+/// Fails CLOSED on a fence that's present but broken: an opened fence that is
+/// never closed, invalid YAML, or frontmatter that parses to something other
+/// than a mapping returns `Err(InvalidYamlFrontmatter)` instead of silently
+/// treating the file as having no frontmatter — it might carry `read_only: true`
+/// or a `tools:` allow-list, and loading with defaults would drop those
+/// restrictions. [`read_dir_profiles`] skips just this one file.
 fn split_frontmatter(text: &str) -> Result<(std::collections::HashMap<String, FmValue>, &str)> {
-    let Some((fm_text, body)) = split_fence(text) else {
+    // Agent files only: leading blank lines before the fence are skipped, and a
+    // first line that starts with `---` but is not a clean fence is invalid
+    // frontmatter, so `--- # comment` cannot silently turn the YAML into body.
+    let start = skip_leading_blank_lines(text);
+    let Some(rest) = after_opening_fence(start) else {
+        if start.starts_with("---") {
+            let reason = "the opening `---` line is not a bare fence";
+            return Err(InvalidYamlFrontmatter(reason.to_string()).into());
+        }
         return Ok((std::collections::HashMap::new(), text));
+    };
+    let Some((fm_text, body)) = split_closed_fence(rest) else {
+        return Err(InvalidYamlFrontmatter("frontmatter fence is never closed".to_string()).into());
     };
     let options = serde_saphyr::options! {
         strict_booleans: true,
@@ -465,11 +638,31 @@ fn split_frontmatter(text: &str) -> Result<(std::collections::HashMap<String, Fm
     };
     let mut map = std::collections::HashMap::new();
     for (key, v) in mapping {
-        if let Some(value) = fm_value_from_yaml(v) {
-            map.insert(key, value);
+        match fm_value_from_yaml(v) {
+            Some(value) => {
+                map.insert(key, value);
+            }
+            // A mapping has no `FmValue`; `sandbox` must still reach its parser
+            // as a bad value, not an absent key that would use the session mode.
+            None if key == "sandbox" => {
+                map.insert(key, FmValue::Scalar(String::new()));
+            }
+            None => {}
         }
     }
     Ok((map, body))
+}
+
+/// `text` with a leading BOM and leading blank lines skipped (agent files only).
+fn skip_leading_blank_lines(text: &str) -> &str {
+    let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
+    while let Some(nl) = rest.find('\n') {
+        if !rest[..nl].trim().is_empty() {
+            break;
+        }
+        rest = &rest[nl + 1..];
+    }
+    rest
 }
 
 /// The fence's text parsed as something other than valid YAML, or valid YAML
@@ -527,7 +720,17 @@ mod tests {
     fn parse(text: &str, stem: &str) -> SubagentProfile {
         parse_agent_file(text, stem)
             .expect("parses")
+            .0
             .expect("a profile")
+    }
+
+    /// Discover a directory's project agent files as bare profiles.
+    fn discover(cwd: &Path, style: bool) -> Result<Vec<SubagentProfile>> {
+        Ok(discover_project_agent_profiles_with_source(cwd, style)?
+            .profiles
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect())
     }
 
     /// An opencode agent file spells its model `provider/model`. That is a valid
@@ -683,7 +886,7 @@ mod tests {
         )
         .unwrap();
 
-        let found = discover_agent_profiles(cwd, false).unwrap();
+        let found = discover(cwd, false).unwrap();
         let revs: Vec<&SubagentProfile> = found.iter().filter(|p| p.name == "reviewer").collect();
         assert_eq!(revs.len(), 1, "same name registered once");
         // .claude precedes .opencode in the precedence order → it wins.
@@ -713,7 +916,7 @@ mod tests {
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(agents.join("builder.md"), text).unwrap();
         for style in [false, true] {
-            let err = discover_agent_profiles(dir.path(), style)
+            let err = discover(dir.path(), style)
                 .expect_err("discovery refuses it too")
                 .to_string();
             let reason = parse_agent_file(text, "builder").unwrap_err();
@@ -907,7 +1110,7 @@ mod tests {
         )
         .unwrap();
 
-        let found = discover_agent_profiles(dir.path(), false).unwrap();
+        let found = discover(dir.path(), false).unwrap();
         assert!(
             !found.iter().any(|p| p.name == "broken"),
             "invalid YAML frontmatter must not produce a profile, even with read_only/tools set"
@@ -993,7 +1196,7 @@ mod tests {
         assert_eq!(profiles.iter().filter(|p| p.name == "explore").count(), 1);
         let cap = PathBuf::from(std::env::var_os("HRDR_PRESENTATION_CAP").unwrap());
         assert_eq!(
-            read_dir_profiles(&cap, style).unwrap().len(),
+            read_dir_profiles(&cap, style).unwrap().profiles.len(),
             MAX_AGENT_PROFILES
         );
     }
@@ -1113,11 +1316,69 @@ mod tests {
             )
             .unwrap();
         }
-        let profiles = read_dir_profiles(dir.path(), false).unwrap();
+        let found = read_dir_profiles(dir.path(), false).unwrap();
+        let profiles = found.profiles;
         assert_eq!(
             profiles.len(),
             MAX_AGENT_PROFILES,
             "profile ingestion must stop at the aggregate file-count cap"
         );
+        assert_eq!(
+            found.unloadable.len(),
+            1,
+            "the cap records one entry for the directory, not one per unread file"
+        );
+        assert_eq!(found.unloadable[0].path, dir.path());
+    }
+
+    /// An agent directory that exists but cannot be read counts as having
+    /// files, so the blocked-profiles notice is not silenced; missing,
+    /// non-directory and empty directories hold none.
+    #[test]
+    fn project_has_agent_files_counts_an_unreadable_directory_as_having_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        assert!(!project_has_agent_files(cwd), "no agent directories yet");
+        let agents = cwd.join(".hrdr").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        assert!(!project_has_agent_files(cwd), "an empty directory has none");
+        std::fs::write(agents.join("notes.txt"), "x").unwrap();
+        assert!(!project_has_agent_files(cwd), "only markdown counts");
+        std::fs::write(agents.join("a.md"), "body").unwrap();
+        assert!(project_has_agent_files(cwd), "a markdown file counts");
+        std::fs::remove_file(agents.join("a.md")).unwrap();
+        std::fs::remove_file(agents.join("notes.txt")).unwrap();
+        std::fs::remove_dir(&agents).unwrap();
+        if !hrdr_test_support::symlink_or_skip(&agents, &agents) {
+            return;
+        }
+        assert!(
+            project_has_agent_files(cwd),
+            "an unreadable agent directory counts as having files"
+        );
+    }
+
+    /// Missing or non-directory is empty; any other error records one
+    /// entry naming the directory and yields no profiles, without failing
+    /// discovery.
+    #[test]
+    fn a_directory_read_error_is_empty_or_unloadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let not_a_dir = dir.path().join("agents");
+        std::fs::write(&not_a_dir, "not a directory").unwrap();
+        for path in [&missing, &not_a_dir] {
+            let found = read_dir_profiles(path, false).unwrap();
+            assert!(found.profiles.is_empty() && found.unloadable.is_empty());
+        }
+        let loop_link = dir.path().join("loop");
+        if !hrdr_test_support::symlink_or_skip(&loop_link, &loop_link) {
+            return;
+        }
+        let found = read_dir_profiles(&loop_link, false).unwrap();
+        assert!(found.profiles.is_empty());
+        assert_eq!(found.unloadable.len(), 1, "the directory is unloadable");
+        assert_eq!(found.unloadable[0].path, loop_link);
+        assert!(found.unloadable[0].reason.contains("could not read"));
     }
 }

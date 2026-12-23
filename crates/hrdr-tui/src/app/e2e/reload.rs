@@ -50,13 +50,61 @@ async fn a_config_reload_keeps_the_trust_gate_answer_and_its_jail() {
         "the jail the gate applied survives the reload"
     );
     assert!(
-        h.app.cfg.read_only,
-        "the read-only jail posture survives the reload"
+        !h.app.cfg.read_only,
+        "jail holds without read_only, so the mode alone decides it"
+    );
+    assert_eq!(
+        hrdr_agent::effective_sandbox(h.app.cfg.sandbox, h.app.cfg.read_only),
+        hrdr_tools::SandboxMode::Jail,
+        "the effective jail survives the reload"
     );
     assert_eq!(
         h.app.cfg.session_sandbox,
         hrdr_tools::SandboxMode::Jail,
         "the session sandbox the jail displaced survives the reload"
+    );
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(hrdr_app::reload_hot_message(false).as_str()),
+        "an untrusted folder's forced jail never announces a restart"
+    );
+}
+
+/// A reload whose file and environment sandbox value did not change says nothing
+/// about a restart, even when launch flags put the running session elsewhere.
+#[tokio::test]
+async fn a_reload_without_a_file_sandbox_change_says_nothing_about_a_restart() {
+    let _home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    h.app.sync_panes();
+    std::fs::write(&path, "theme = \"light\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(hrdr_app::reload_hot_message(h.app.cfg.unix_style_paths).as_str()),
+        "an unrelated edit is not reported as a sandbox change"
+    );
+}
+
+/// A read-only session keeps its `read` mode across a reload that requested
+/// another sandbox: the config is left on the mode the agent really has.
+#[tokio::test]
+async fn a_reload_keeps_a_read_only_sessions_read_mode() {
+    let _home = isolated_data_home();
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Read, true, |_| {}).await;
+    h.app.sync_panes();
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "sandbox = \"jail\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(
+        hrdr_agent::effective_sandbox(h.app.cfg.sandbox, h.app.cfg.read_only),
+        hrdr_tools::SandboxMode::Read,
+        "the reloaded config represents the running read mode"
     );
 }
 

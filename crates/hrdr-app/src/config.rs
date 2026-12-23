@@ -200,6 +200,13 @@ impl UiLaunchOverrides {
 pub struct LaunchOverrides {
     pub agent: hrdr_agent::LaunchOverrides,
     pub ui: UiLaunchOverrides,
+    /// The `--sandbox`-family flag in force at launch, if any: a config reload
+    /// does not advise a restart while this flag decides the mode.
+    pub sandbox_flag: Option<hrdr_tools::SandboxMode>,
+    /// The mode an `--agent` profile declared at launch, if any: a config
+    /// reload does not advise a restart while that declaration decides the
+    /// mode.
+    pub declared_sandbox: Option<hrdr_tools::SandboxMode>,
 }
 
 /// Subset of config.toml the UI layer parses; all fields optional. Unknown

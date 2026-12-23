@@ -76,7 +76,7 @@ fn blocking_marker_cmd(shell: hrdr_tools::Shell, marker: &std::path::Path) -> St
     }
 }
 
-/// A jailed config: effective mode `jail` needs a read-only agent.
+/// A jailed config for the mock server: effective mode `jail`.
 fn jailed_cfg(base_url: String, cwd: &std::path::Path) -> crate::AgentConfig {
     let mut cfg = test_cfg(base_url, cwd);
     cfg.sandbox = hrdr_tools::SandboxMode::Jail;

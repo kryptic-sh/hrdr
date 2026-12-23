@@ -268,9 +268,25 @@ beyond it.
 /// built-ins < discovered files (`.claude`/`.opencode`/`.hrdr`) < `[[subagent]]`
 /// config. Used both to populate the `task` tool and to resolve `--agent`.
 ///
-/// An untrusted working directory (`config.project_trusted == false`) contributes
-/// no project-scope agent files: only built-ins, user-level agent files and
-/// `[[subagent]]` config exist for the session.
+/// An untrusted working directory (`config.project_trusted == false`) — and
+/// any jailed session, even in a trusted directory — contributes no
+/// project-scope agent files: only built-ins, user-level agent files and
+/// `[[subagent]]` config exist for the session. A profile declaring `jail` —
+/// built-in, user-level file (even one dropped as a duplicate name) or
+/// `[[subagent]]` entry — is never replaced or merged with a project file of
+/// the same name (the project file is ignored with a notice), and a
+/// project-scope profile that would put the main session in jail is refused by
+/// [`resolve_main_agent_profile`].
+///
+/// One rule covers broken user-level files: a file that could not be read whole
+/// (unreadable, not UTF-8, too large, past the cap, or a directory that could
+/// not be listed to its end), or whose text contains `sandbox` in any letter
+/// case (unloadable, invalid frontmatter including an unclosed fence, a
+/// `sandbox:` value that is not a mode, or no usable content), keeps the session
+/// off every project-scope agent profile. Any other broken user-level file is
+/// skipped with its usual warning and project profiles stay in use. One notice
+/// names each blocking file and its reason, and says the project's agents are
+/// back once fixed; it prints only when the project has agent files.
 ///
 /// Discovered profiles are **untrusted, repo-local** content — arbitrary
 /// `.claude`/`.opencode`/`.hrdr` Markdown files that ship inside a cloned repo,
@@ -287,6 +303,52 @@ beyond it.
 ///   a non-colliding name, since prompting the model to reach for
 ///   attacker-controlled instructions without being asked is itself the risk.
 pub fn resolve_agent_profiles(config: &AgentConfig) -> Result<Vec<SubagentProfile>> {
+    Ok(resolve_profile_set(config)?.profiles)
+}
+
+/// Resolve one `--agent` name for the main session, refusing a project-scope
+/// profile that would put the main session in jail (a checkout's agent file may
+/// not do that, as `--sandbox jail --agent <project profile>` ignores it).
+pub fn resolve_main_agent_profile(config: &AgentConfig, name: &str) -> Result<SubagentProfile> {
+    let set = resolve_profile_set(config)?;
+    let name = name.trim();
+    let Some(profile) = set
+        .profiles
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .cloned()
+    else {
+        let names: Vec<&str> = set.profiles.iter().map(|p| p.name.as_str()).collect();
+        bail!(
+            "unknown --agent '{}' (available: {})",
+            name,
+            names.join(", ")
+        );
+    };
+    let project_scope = set
+        .project_names
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(&profile.name));
+    if project_scope && profile.sandbox == Some(hrdr_tools::SandboxMode::Jail) {
+        bail!(
+            "refusing --agent '{}' — project agent profile '{}' declares `jail`, and a \
+             checkout's agent files cannot put the main session in jail",
+            name,
+            profile.name
+        );
+    }
+    Ok(profile)
+}
+
+/// The resolved profile set plus the names whose final profile came from a
+/// project-scope file, so `--agent` can refuse a project profile that would
+/// jail the main session.
+struct ResolvedProfileSet {
+    profiles: Vec<SubagentProfile>,
+    project_names: Vec<String>,
+}
+
+fn resolve_profile_set(config: &AgentConfig) -> Result<ResolvedProfileSet> {
     // Field-level merge: when `incoming` names an existing profile, each field it
     // leaves unset (`None`) inherits the one already in the slot, so pinning e.g.
     // just `model` on a built-in doesn't blow away its prompt/read_only/description.
@@ -345,21 +407,20 @@ pub fn resolve_agent_profiles(config: &AgentConfig) -> Result<Vec<SubagentProfil
             None => profiles.push(incoming),
         }
     }
-    let mut profiles = builtin_subagent_profiles();
-    let builtin_names: Vec<String> = profiles.iter().map(|p| p.name.clone()).collect();
-    let discovered = if config.project_trusted {
-        crate::agents_dir::discover_agent_profiles_with_source(
-            &config.cwd,
-            config.unix_style_paths,
-        )?
-    } else {
-        crate::agents_dir::discover_user_agent_profiles_with_source(config.unix_style_paths)?
-    };
-    for (source_dir, mut p) in discovered {
-        if builtin_names
+    let builtin_names: Vec<String> = builtin_subagent_profiles()
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    let collides_with_builtin = |p: &SubagentProfile| {
+        builtin_names
             .iter()
             .any(|n| n.eq_ignore_ascii_case(&p.name))
-        {
+    };
+    let mut accepted_user = Vec::new();
+    let user_discovery =
+        crate::agents_dir::discover_user_agent_profiles_with_source(config.unix_style_paths)?;
+    for (source_dir, mut p) in user_discovery.profiles {
+        if collides_with_builtin(&p) {
             eprintln!(
                 "hrdr: ignoring discovered agent profile '{}' from \"{}\" — it collides with a \
                  built-in agent name; built-ins cannot be overridden by discovered files",
@@ -369,10 +430,109 @@ pub fn resolve_agent_profiles(config: &AgentConfig) -> Result<Vec<SubagentProfil
             continue;
         }
         p.proactive = Some(false);
-        overlay(&mut profiles, p);
+        accepted_user.push(p);
+    }
+    // Protect every profile name declared as `jail` by its own source, before
+    // any overlay: a `[[subagent]]` entry loosening a user profile's mode still
+    // leaves the checkout unable to supply that profile's prompt. A user-level
+    // file dropped as a duplicate still declares `jail` for the name.
+    // Built-ins are refused earlier by `collides_with_builtin`; `accepted_user` is covered.
+    let mut protected_jail = user_discovery.jail_declared_names;
+    protected_jail.extend(
+        config
+            .subagent_profiles
+            .iter()
+            .filter(|p| p.sandbox == Some(hrdr_tools::SandboxMode::Jail))
+            .map(|p| p.name.clone()),
+    );
+
+    let mut profiles = builtin_subagent_profiles();
+    let mut project_names = Vec::new();
+    if config.project_trusted && !config.is_jailed() {
+        if !user_discovery.unloadable.is_empty() {
+            if crate::agents_dir::project_has_agent_files(&config.cwd) {
+                print_user_agent_files_notice(&user_discovery.unloadable, config.unix_style_paths);
+            }
+        } else {
+            for (source_dir, mut p) in
+                crate::agents_dir::discover_project_agent_profiles_with_source(
+                    &config.cwd,
+                    config.unix_style_paths,
+                )?
+                .profiles
+            {
+                if collides_with_builtin(&p) {
+                    eprintln!(
+                        "hrdr: ignoring discovered agent profile '{}' from \"{}\" — it collides with a \
+                         built-in agent name; built-ins cannot be overridden by discovered files",
+                        p.name,
+                        hrdr_tools::display_path(&source_dir, config.unix_style_paths)
+                    );
+                    continue;
+                }
+                if protected_jail
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&p.name))
+                {
+                    eprintln!(
+                        "hrdr: ignoring project agent profile '{}' from \"{}\" — one of your \
+                         own agent definitions of that name declares `jail`",
+                        p.name,
+                        hrdr_tools::display_path(&source_dir, config.unix_style_paths)
+                    );
+                    continue;
+                }
+                p.proactive = Some(false);
+                project_names.push(p.name.clone());
+                profiles.push(p);
+            }
+        }
+    }
+    // Outside jail a same-named project file already replaced the user file whole.
+    for p in accepted_user {
+        if !profiles
+            .iter()
+            .any(|slot| slot.name.eq_ignore_ascii_case(&p.name))
+        {
+            overlay(&mut profiles, p);
+        }
     }
     for up in config.subagent_profiles.clone() {
         overlay(&mut profiles, up);
     }
-    Ok(profiles)
+    Ok(ResolvedProfileSet {
+        profiles,
+        project_names,
+    })
+}
+
+/// One notice for the user-level agent files that could not be loaded as
+/// written and block project profiles, naming each path and reason, printing
+/// once per process start.
+fn print_user_agent_files_notice(
+    unloadable: &[crate::agents_dir::UnloadableAgentFile],
+    unix_style_paths: bool,
+) {
+    static SHOWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::LazyLock::new(Default::default);
+    use std::fmt::Write;
+    let mut notice = String::from(
+        "hrdr: ignoring the project's agent profiles — these user-level agent files could not be \
+         loaded as written:",
+    );
+    for file in unloadable {
+        let _ = write!(
+            notice,
+            "\n  {}: {}",
+            hrdr_tools::display_path(&file.path, unix_style_paths),
+            file.reason
+        );
+    }
+    notice.push_str("\n  Once fixed, the project's agents are back.");
+    let mut shown = SHOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if shown.insert(notice.clone()) {
+        eprintln!("{notice}");
+    }
 }

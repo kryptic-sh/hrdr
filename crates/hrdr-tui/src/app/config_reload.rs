@@ -183,13 +183,55 @@ impl App {
                 // A CLI flag is an explicit choice for this run: a config edit
                 // reloads the file's values but must not replace one.
                 self.launch_overrides.agent.apply(&mut cfg);
+                let running = self.running_sandbox_mode();
+                let requested = hrdr_agent::effective_sandbox(cfg.sandbox, cfg.read_only);
+                let sandbox_config_changed = self.cfg.config_sandbox != requested;
                 // The trust gate's answer — and, when it jailed the session,
                 // the jail it applied — belongs to this session, not the file:
                 // a reload must not turn an untrusted directory trusted or
-                // unjail the session.
+                // unjail the session. A running agent keeps the sandbox it has
+                // until restart; the config is left on that mode so the rest
+                // of the app agrees with the agent.
                 if !self.cfg.project_trusted {
                     cfg.apply_untrusted_jail();
+                } else if self.session_jailed() || requested != running {
+                    match running {
+                        hrdr_tools::SandboxMode::Jail => cfg.apply_jail(),
+                        hrdr_tools::SandboxMode::Read => {
+                            cfg.sandbox = hrdr_tools::SandboxMode::Write;
+                            cfg.session_sandbox = hrdr_tools::SandboxMode::Write;
+                            cfg.declared_sandbox = None;
+                            cfg.read_only = true;
+                        }
+                        mode => {
+                            cfg.sandbox = mode;
+                            cfg.session_sandbox = mode;
+                            cfg.declared_sandbox = None;
+                            cfg.read_only = false;
+                        }
+                    }
                 }
+                let restart_requested = hrdr_agent::effective_sandbox(
+                    hrdr_agent::session_sandbox_after_profile(
+                        self.launch_overrides.sandbox_flag.unwrap_or(requested),
+                        self.launch_overrides.declared_sandbox,
+                        self.launch_overrides.sandbox_flag.is_some(),
+                    ),
+                    self.launch_read_only,
+                );
+                let restart_notice = if self.cfg.project_trusted
+                    && sandbox_config_changed
+                    && restart_requested != running
+                {
+                    Some(format!(
+                        "sandbox mode `{}` in the config needs a restart — this session \
+                         stays under `{}`",
+                        restart_requested.as_str(),
+                        running.as_str()
+                    ))
+                } else {
+                    None
+                };
                 self.apply_runtime_config(&cfg, &hrdr_app::UiConfig::load());
                 self.cfg = cfg;
                 self.acp_model_cache.clear();
@@ -198,6 +240,9 @@ impl App {
                 } else {
                     hrdr_app::reload_hot_message(self.unix_style_paths())
                 });
+                if let Some(notice) = restart_notice {
+                    self.system(notice);
+                }
             }
             Err(e) => self.system(hrdr_app::reload_invalid_message(&e)),
         }

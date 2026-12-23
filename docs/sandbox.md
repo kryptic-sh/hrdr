@@ -69,11 +69,62 @@ macOS CI — `shell_write_outside_roots_is_denied_under_seatbelt` runs a real
 
 ## Jail
 
-Today `--sandbox jail` binds only agents that cannot write: `effective_sandbox`
-floors a write-capable agent at `write` (a `jail` session means "jail for the
-agents that can be, `write` for the ones that must write"), and `Agent::new`
-emits a notice pointing at the `prisoner` agent when the floor bites
-(`a_write_capable_session_cannot_be_jailed_and_is_told_why`).
+### What jail does
+
+**`--sandbox jail` means jail for every agent, the write-capable main agent
+included.** `effective_sandbox` returns `jail` whatever the agent's `read_only`
+permission, and `Agent::new` derives every jailed gate from that one effective
+mode: the fixed jail tool set (`JAIL_TOOLS`, no shell and no writers), a
+read-only posture, no project instructions, commands or skills even when the
+folder is trusted (a jailed session never uses a project's agent files), and no
+language servers, MCP clients, ACP provider or hooks.
+
+A jailed agent writes nothing, holds only the tools of `JAIL_TOOLS`, and reads
+only its working directory, this run's scratch directory and tool-output
+directory, and the user skill roots. `SandboxPolicy::check_read` enforces this
+in-process on canonical paths, so it is the same on every platform, with no OS
+backend.
+
+### Precedence (most confined first)
+
+- A command-line sandbox flag meets a profile's declared mode by keeping the
+  more confined (`jail`, `read`, `write`, `none`), and an untrusted directory's
+  forced jail comes last.
+- Without a flag, `jail` from config or environment holds against any
+  declaration (the profile runs jailed, with one notice saying why and naming
+  the replacing flag); otherwise any other session mode's declaration beats
+  config and environment.
+
+A profile declaring `jail` runs jailed read-only without `read_only: true`; a
+write-capable profile declaring `read` without it still floors at `write` (the
+notice names the mode in effect). A delegated sub-agent has no flag to meet, so
+outside a jailed session its declared mode applies as it is: `sandbox: none`
+runs unconfined even under a `--sandbox write` session.
+
+### Profiles and project files
+
+A project file never replaces or merges a same-named user-level profile
+declaring `jail` (it is ignored with a notice). A broken user-level agent file
+keeps the session off every project-scope agent profile only when it could not
+be read whole — unreadable, not UTF-8, too large, past the cap, or an agent
+directory that could not be listed to its end — or its text contains `sandbox`
+in any letter case. Any other broken file is skipped with a warning, and project
+profiles stay in use. A file with a bad `sandbox:` value still loads, using the
+session's mode, but blocks them. A file with no frontmatter is not broken, and a
+blocking file under a name an earlier user directory supplied still counts. One
+notice names each blocking file and its reason and says the project's agents are
+back once fixed, printed only when the project has agent files. An unreadable
+directory at either scope warns and contributes no profiles; at the user level
+it blocks project profiles like a file that could not be read whole. A
+project-scope profile that would put the main session in jail is refused, and
+the `agent` tool uses the same resolution.
+
+A jailed session starts only jailed read-only sub-agents: a profile needing
+write capability or a looser sandbox is refused, naming the cause, and so is a
+restored write-capable sub-agent. Jail survives a config reload and `/new`; a
+reload that changes the configured sandbox such that a restart would run a
+different mode says it needs a restart, taking any launch flag, the launch's
+`read_only` and the `--agent` declaration into account.
 
 A jailed agent starts neither a language server nor an MCP server, refuses an
 ACP provider, runs no hook and probes no shell, whatever the config says: when
@@ -84,15 +135,13 @@ enabled server is configured (a disabled entry alone prints nothing), a
 delegated jailed sub-agent (`prisoner`) inherits no language servers from its
 parent, and an ACP spawn is refused before it starts because the ACP provider
 runs its own agent binary and tools outside hrdr's jail (the error says so and
-tells you to pick another model). A write-capable agent asked for `jail` runs
-under `write` and keeps its language servers and MCP servers. The reason is the
-sandbox's contract: LSP, MCP and ACP subprocesses are app infrastructure that
-run outside the in-process guard, and rust-analyzer executes build scripts and
-proc macros — so opening an untrusted checkout jailed must not start any of
-them. Language servers run with the checkout as their working directory; a stdio
-MCP server inherits hrdr's process working directory and a `url` MCP server has
-none. The tools the model holds spawn no subprocess, so their confinement is
-entirely in-process.
+tells you to pick another model). The reason is the sandbox's contract: LSP, MCP
+and ACP subprocesses are app infrastructure that run outside the in-process
+guard, and rust-analyzer executes build scripts and proc macros — so opening an
+untrusted checkout jailed must not start any of them. Language servers run with
+the checkout as their working directory; a stdio MCP server inherits hrdr's
+process working directory and a `url` MCP server has none. The tools the model
+holds spawn no subprocess, so their confinement is entirely in-process.
 
 No `[[hooks]]` hook runs in jail — neither a lifecycle event nor a post-edit
 file hook — because a hook runs outside the sandbox with the open folder as its
@@ -109,20 +158,21 @@ home directory: an absolute existing directory); if the open folder is the home
 directory itself, it starts there too. The status-line JSON still carries the
 real cwd. The editor (`$EDITOR`/`$VISUAL`) starts in the edited file's own
 directory instead of hrdr's working directory, so a Ctrl+G draft opens from its
-temporary file's directory. Only absolute `PATH` entries are searched for a bare
-program name in every mode, so a program found only through a relative or empty
-entry (`.`, `node_modules/.bin`, an empty item) is not found; if a configured
-language server, MCP server or ACP agent lives there, give its full path in the
-config. An editor's is given in `$EDITOR`/`$VISUAL`; the shell has no setting. A
-leading `~` is expanded to the home directory first; an unset `PATH` on Unix
-falls back to the fixed system directories, and on Windows a bare name not on
-`PATH` falls back to the system directory and the Windows directory (from an
-absolute `SystemRoot`), never the current directory. The `PATH` a child process
-receives is unchanged. hrdr's own network use (the model catalog, provider
-requests, the hub) is not affected by jail. Session messaging still runs, but a
-jailed model has no message tools (`Agent::new`; see
-[messaging.md](messaging.md)). Coverage includes
-`a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
+temporary file's directory. The user's own `!command` shell runs unsandboxed in
+the open folder, like the status line and editor: it is the user's shell, not
+the agent's. Only absolute `PATH` entries are searched for a bare program name
+in every mode, so a program found only through a relative or empty entry (`.`,
+`node_modules/.bin`, an empty item) is not found; if a configured language
+server, MCP server or ACP agent lives there, give its full path in the config.
+An editor's is given in `$EDITOR`/`$VISUAL`; the shell has no setting. A leading
+`~` is expanded to the home directory first; an unset `PATH` on Unix falls back
+to the fixed system directories, and on Windows a bare name not on `PATH` falls
+back to the system directory and the Windows directory (from an absolute
+`SystemRoot`), never the current directory. The `PATH` a child process receives
+is unchanged. hrdr's own network use (the model catalog, provider requests, the
+hub) is not affected by jail. Session messaging still runs, but a jailed model
+has no message tools (`Agent::new`; see [messaging.md](messaging.md)). Coverage
+includes `a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
 `a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set`,
 `a_restored_jailed_subagent_gets_no_language_server_from_its_parent`,
 `a_jailed_agent_runs_no_hook_and_a_guard_does_not_block`,
@@ -136,13 +186,6 @@ process-level
 `a_relative_path_entry_does_not_supply_an_acp_command`,
 `a_jailed_run_runs_no_hook_and_prints_one_notice`, and the ACP refusal tests in
 `crates/hrdr-agent` and `apps/hrdr/tests/headless.rs` (not an exhaustive list).
-
-**Decided, not built (owner, 2026-12-21): `--sandbox jail` means jail.** The
-main agent gets the jail tool set (`JAIL_TOOLS`, no shell, no writers), and a
-jailed session can start only jailed sub-agents, never write-capable ones. The
-write floor and its notice go. A jailed main agent is coherent as an audit
-session; the floor answered a word that means "contain me" with a full-write
-session.
 
 ## Where shell runs unconfined
 

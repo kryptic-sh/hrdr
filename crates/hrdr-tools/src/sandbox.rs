@@ -90,8 +90,9 @@ pub enum SandboxMode {
     /// is what makes it work on every platform with no OS backend at all: with
     /// nothing the model can call that spawns a subprocess, [`check_read`](SandboxPolicy::check_read)
     /// on the canonical path is the whole boundary. That is about the model's
-    /// tools, and the commands that still run are local: the user's own hooks
-    /// and a configured status-line command. hrdr's own network use (the model
+    /// tools, and the commands that still run are local: a configured
+    /// status-line command (starting in the home directory) and the user's
+    /// editor. No hook runs in jail. hrdr's own network use (the model
     /// catalog, provider requests, the hub) is not affected by jail. The
     /// session-messaging connection still runs, but a jailed model has no
     /// message tools (`Agent::new`; see `docs/messaging.md`). The in-process

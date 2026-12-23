@@ -147,30 +147,19 @@ pub struct SubagentProfile {
     pub read_only: Option<bool>,
     /// Filesystem confinement this agent runs under.
     ///
-    /// **A declared mode beats the session's config and environment**, because
-    /// an agent that exists to be contained must not be uncontained by a
-    /// session setting. A declared mode also beats a command-line sandbox flag
-    /// only when it is at least as confined: between a flag (`--sandbox X`,
-    /// `--no-sandbox`, `--yolo`) and a declared mode, the more confined one
-    /// wins (`jail`, `read`, `write`, `none` from most to least), so a profile
-    /// cannot loosen what the user typed on the command line. Without a flag the
-    /// declaration stands, as before; an untrusted directory's forced jail still
-    /// comes last. Delegated sub-agents have no command-line flags, so a
-    /// declared mode keeps winning over the session there.
+    /// The full precedence rule is in `docs/sandbox.md#jail`. Delegated
+    /// sub-agents have no command-line flags, and a jailed session starts only
+    /// jailed read-only sub-agents — a profile that needs more is refused.
     ///
-    /// `jail` and `read` need a read-only agent: a profile declaring one without
-    /// `read_only: true` floors at `write`, and the notice names the mode in
-    /// effect. Not "strictest of both" or "loosest of both": a write-capable
-    /// agent cannot run under `jail` or `read` (the write floor in
-    /// [`effective_sandbox`] exists for good reason), and a session flag must
-    /// not undo containment an agent was spawned for — `--agent prisoner` keeps
-    /// its declared `jail`, and the override is announced with a notice naming
-    /// both modes.
+    /// `jail` is a read-only posture for every agent: a profile declaring `jail`
+    /// runs jailed and read-only without `read_only: true`. A profile declaring
+    /// `read` without `read_only: true` is still write-capable and floors at
+    /// `write`, and the notice names the mode in effect.
     ///
     /// Therefore: **declare a mode only when containment is part of the agent's
-    /// identity.** `prisoner` declares `jail`. `coder`, `explore`, `review`, `plan`
-    /// and `general` declare nothing and keep deriving, so `--yolo` still means yolo
-    /// for them.
+    /// identity.** `prisoner` declares `jail`. `coder`, `explore`, `review`,
+    /// `plan` and `general` declare nothing and keep deriving, so `--yolo` still
+    /// means yolo for them.
     #[serde(default)]
     pub sandbox: Option<SandboxMode>,
     /// Explicit tool allow-list for this sub-agent (overrides `read_only`).
@@ -198,9 +187,10 @@ pub struct SubagentProfile {
 }
 
 impl SubagentProfile {
-    /// The effective read-only-ness: unset (`None`) means not restricted.
+    /// The effective read-only-ness: unset (`None`) means not restricted, and a
+    /// profile declaring `jail` is read-only whatever `read_only` says.
     pub fn is_read_only(&self) -> bool {
-        self.read_only.unwrap_or(false)
+        self.read_only.unwrap_or(false) || self.sandbox == Some(hrdr_tools::SandboxMode::Jail)
     }
     /// The effective proactive-ness: unset (`None`) means opt-in only.
     pub fn is_proactive(&self) -> bool {

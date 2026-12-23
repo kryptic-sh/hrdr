@@ -47,7 +47,9 @@ use run_exit::{RunExitClass, emit_run_json_error, setup_failure};
 #[cfg(windows)]
 use sandbox_exec::run_sandbox_exec_wrapper;
 use startup::{StartupPlan, plan_startup_failure, settle_identity, startup_checks};
-use trust_gate::{TrustFlag, TrustGate, TrustGateMode, trust_flag_usage_error, trust_gate};
+use trust_gate::{
+    TrustFlag, TrustGate, trust_flag_usage_error, trust_gate, trust_gate_mode_for_cli,
+};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -199,7 +201,8 @@ async fn run_main() -> u8 {
     // Parse `--sandbox` before the trust decision so a mistyped value's warning
     // precedes a refusal, and `explicit_jail` sees the parsed mode. Its valid
     // value is applied before `--agent`; a profile's declared mode meets it
-    // after `--agent` by keeping the more confined of the two.
+    // after `--agent` by keeping the more confined of the two, while without a
+    // flag `jail` from config or environment holds against the declaration.
     let cli_sandbox = match cli.sandbox.as_deref() {
         Some(s) => match s.parse::<hrdr_tools::SandboxMode>() {
             Ok(m) => Some(m),
@@ -242,14 +245,9 @@ async fn run_main() -> u8 {
         Some(mode) => mode == hrdr_tools::SandboxMode::Jail,
         None => config.sandbox == hrdr_tools::SandboxMode::Jail,
     };
-    let trust_mode = match &cli.command {
-        Some(Command::Run { .. }) => TrustGateMode::Run { explicit_jail },
-        Some(Command::Models) => TrustGateMode::Models,
-        Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
-            unreachable!("handled before provider setup")
-        }
-        None => TrustGateMode::Tui,
-    };
+    // The question's wording follows the mode the session will really have,
+    // `--agent` included; whether it is jailed is computed only when asked.
+    let trust_mode = trust_gate_mode_for_cli(&cli, explicit_jail, &config, sandbox_flag);
     let trust_jail = match trust_gate(
         &config.cwd,
         trust_mode,
@@ -389,8 +387,8 @@ async fn run_main() -> u8 {
     // A mistyped sandbox mode is never dropped silently: quietly running
     // unconfined is the failure this flag exists to prevent. Parsed before the
     // trust gate so its warning precedes a refusal; the valid mode is applied
-    // here, before `--agent`, and the more confined of it and a profile's
-    // declared mode is kept after `--agent`.
+    // here, before `--agent`, and meets a profile's declared mode after
+    // `--agent` by keeping the more confined of the two.
     if let Some(m) = cli_sandbox {
         config.sandbox = m;
     }
@@ -412,31 +410,26 @@ async fn run_main() -> u8 {
     // `--model` does: a deliberate choice, never recovered from.
     let mut agent_pins_model = false;
     if let Some(name) = cli.agent.as_deref() {
-        let profiles = match hrdr_agent::resolve_agent_profiles(&config) {
-            Ok(profiles) => profiles,
+        let profile = match hrdr_agent::resolve_main_agent_profile(&config, name) {
+            Ok(profile) => profile,
             Err(error) => return setup_failure(error, is_run, run_json),
         };
-        let Some(profile) = profiles
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
-        else {
-            let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
-            let error =
-                anyhow::anyhow!("unknown --agent '{name}' (available: {})", names.join(", "));
-            return setup_failure(error, is_run, run_json);
-        };
         agent_pins_model = profile.model.is_some();
-        config = match hrdr_agent::config_for_agent_profile(&config, profile) {
+        config = match hrdr_agent::config_for_agent_profile(&config, &profile) {
             Ok(config) => config,
             Err(error) => return setup_failure(error, is_run, run_json),
         };
+        // A sandbox flag on the command line meets the declaration by keeping
+        // the more confined; without one, `jail` in config or environment holds
+        // against the declaration and every other mode's declaration stands.
+        config.sandbox = hrdr_agent::session_sandbox_after_profile(
+            config.session_sandbox,
+            config.declared_sandbox,
+            sandbox_flag.is_some(),
+        );
     }
-    // Between a sandbox flag on the command line and a profile's declared mode,
-    // the more confined wins (`SandboxMode::more_confined`); without a flag the
-    // declaration stands, as before.
-    if let (Some(flag), Some(declared)) = (sandbox_flag, config.declared_sandbox) {
-        config.sandbox = flag.more_confined(declared);
-    }
+    launch_overrides.sandbox_flag = sandbox_flag;
+    launch_overrides.declared_sandbox = config.declared_sandbox;
     if let Some(b) = cli.auto_compact.as_deref() {
         match hrdr_agent::parse_toggle_or_num(b) {
             Some(b) => {

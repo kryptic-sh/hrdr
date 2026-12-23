@@ -338,6 +338,8 @@ impl hrdr_tools::Tool for SubagentTool {
 
         let mut cfg = self.base.clone();
         cfg.unix_style_paths = ctx.unix_style_paths;
+        let parent_jailed = self.base.is_jailed();
+        let mut profile_name: Option<&str> = None;
         let runtime = self
             .runtime
             .lock()
@@ -401,8 +403,29 @@ impl hrdr_tools::Tool for SubagentTool {
             // Confinement is applied by MODE below, not per profile — except for a
             // profile that declares its own (`sandbox:`), which is absolute; see
             // `SubagentProfile::sandbox`.
+            profile_name = Some(profile.name.as_str());
             cfg = config_for_agent_profile(&cfg, profile)
                 .map_err(|e| anyhow::anyhow!("subagent '{}': {e:#}", profile.name))?;
+        }
+        // A jailed session starts only jailed read-only sub-agents: a profile
+        // that asks for write capability or a looser sandbox is refused here,
+        // naming the cause, before anything is scoped or spawned.
+        if parent_jailed {
+            let who = profile_name.unwrap_or("the default sub-agent");
+            if !cfg.read_only {
+                bail!(
+                    "this session is jailed, so it can start only jailed read-only sub-agents — \
+                     {who} is write-capable (set `read_only: true` on the profile, or use a \
+                     read-only profile such as `explore`)"
+                );
+            }
+            if !cfg.is_jailed() {
+                bail!(
+                    "this session is jailed, so it can start only jailed read-only sub-agents — \
+                     {who} declares `sandbox: {}`, which is not `jail`",
+                    cfg.sandbox.as_str()
+                );
+            }
         }
         // The sub-agent's working directory, which is also its BOUNDARY: for a
         // jailed agent it is everything it may read, and for a write agent

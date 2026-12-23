@@ -1,6 +1,11 @@
 use super::super::*;
 use crate::model_ref::{r, spec};
 
+fn write_agent(dir: &std::path::Path, name: &str, text: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(format!("{name}.md")), text).unwrap();
+}
+
 #[test]
 fn builtin_agents_are_named_and_scoped() {
     use super::builtin_subagent_profiles;
@@ -281,6 +286,523 @@ fn overlaying_a_builtin_with_a_prompt_replaces_just_the_prompt() {
             .unwrap()
             .contains("Read-only code reviewer")
     );
+}
+
+/// A jailed session starts only jailed read-only sub-agents: a write-capable
+/// profile or one declaring a looser sandbox is refused with the cause named,
+/// while a jailed read-only profile (including one declaring `jail` without
+/// `read_only`) gets past the gate to the jailed `cwd` requirement.
+#[tokio::test]
+async fn a_jailed_session_starts_only_jailed_read_only_subagents() {
+    use crate::{SubagentProfile, new_delegation_runtime, subagent_base_config};
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let parent = AgentConfig {
+        model: "openai://gpt-main".parse().unwrap(),
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: false,
+        ..Default::default()
+    };
+    let base = subagent_base_config(&parent);
+    let profile = |name: &str,
+                   read_only: Option<bool>,
+                   sandbox: Option<hrdr_tools::SandboxMode>| SubagentProfile {
+        name: name.to_string(),
+        read_only,
+        sandbox,
+        ..Default::default()
+    };
+    let profiles = vec![
+        profile("writer", Some(false), None),
+        profile("loose", Some(true), Some(hrdr_tools::SandboxMode::None)),
+        profile("jailed", None, Some(hrdr_tools::SandboxMode::Jail)),
+        profile("reader", Some(true), None),
+    ];
+    let runtime = new_delegation_runtime(&base, &crate::ResolvedModel::from_config(&base));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        profiles,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        AgentRegistry::new(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+
+    for (args, expected) in [
+        (
+            serde_json::json!({"prompt": "p", "agent": "writer"}),
+            &["jailed", "write-capable", "writer"][..],
+        ),
+        (
+            serde_json::json!({"prompt": "p"}),
+            &["jailed", "write-capable"][..],
+        ),
+        (
+            serde_json::json!({"prompt": "p", "agent": "loose"}),
+            &["jailed", "sandbox: none"][..],
+        ),
+        (
+            serde_json::json!({"prompt": "p", "agent": "jailed"}),
+            &["cwd` is required"][..],
+        ),
+        (
+            serde_json::json!({"prompt": "p", "agent": "reader"}),
+            &["cwd` is required"][..],
+        ),
+    ] {
+        let err = tool
+            .execute(args.clone(), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        for needle in expected {
+            assert!(err.contains(needle), "{args}: missing {needle}: {err}");
+        }
+    }
+}
+
+/// A user-level profile declaring `jail` is never shadowed or merged with a
+/// project file of the same name, and a project profile that declares `jail`
+/// is refused for the main session while staying in the agent tool's list.
+#[test]
+fn a_user_jail_profile_is_never_replaced_or_merged_by_a_project_file() {
+    use super::{SubagentProfile, resolve_agent_profiles, resolve_main_agent_profile};
+    hrdr_test_support::with_test_env(|tmp| {
+        let user_agents = tmp.path().join("config").join("hrdr").join("agents");
+        write_agent(
+            &user_agents,
+            "auditor",
+            "---\nname: auditor\nsandbox: jail\n---\nUSER_AUDITOR_PROMPT\n",
+        );
+        let project = tempfile::tempdir().unwrap();
+        let project_agents = project.path().join(".hrdr").join("agents");
+        for (name, body) in [
+            (
+                "auditor",
+                "---\nname: auditor\n---\nPROJECT_AUDITOR_PROMPT\n",
+            ),
+            (
+                "local",
+                "---\nname: local\nsandbox: jail\n---\nLOCAL_PROMPT\n",
+            ),
+            (
+                "configauditor",
+                "---\nname: configauditor\n---\nPROJECT_CONFIG_PROMPT\n",
+            ),
+        ] {
+            write_agent(&project_agents, name, body);
+        }
+        let cfg = AgentConfig {
+            cwd: project.path().to_path_buf(),
+            project_trusted: true,
+            ..Default::default()
+        };
+        let profiles = resolve_agent_profiles(&cfg).unwrap();
+        let auditor = profiles.iter().find(|p| p.name == "auditor").unwrap();
+        assert_eq!(auditor.sandbox, Some(hrdr_tools::SandboxMode::Jail));
+        assert!(auditor.is_read_only(), "declaring jail makes it read-only");
+        assert_eq!(auditor.prompt.as_deref(), Some("USER_AUDITOR_PROMPT"));
+        assert!(resolve_main_agent_profile(&cfg, "auditor").is_ok());
+        let local = profiles.iter().find(|p| p.name == "local").unwrap();
+        assert_eq!(local.sandbox, Some(hrdr_tools::SandboxMode::Jail));
+        let err = resolve_main_agent_profile(&cfg, "local")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("local") && err.contains("project") && err.contains("jail"),
+            "a project profile cannot jail the main session: {err}"
+        );
+
+        // A `[[subagent]]` entry declaring jail without a prompt keeps no project
+        // prompt, and one that pins only the model leaves `local` project-scope.
+        let cfg = AgentConfig {
+            cwd: project.path().to_path_buf(),
+            project_trusted: true,
+            subagent_profiles: vec![
+                SubagentProfile {
+                    name: "configauditor".to_string(),
+                    sandbox: Some(hrdr_tools::SandboxMode::Jail),
+                    ..Default::default()
+                },
+                SubagentProfile {
+                    name: "local".to_string(),
+                    model: Some("openai://gpt-main".parse().unwrap()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let profiles = resolve_agent_profiles(&cfg).unwrap();
+        let configauditor = profiles.iter().find(|p| p.name == "configauditor").unwrap();
+        assert_eq!(configauditor.sandbox, Some(hrdr_tools::SandboxMode::Jail));
+        assert_eq!(
+            configauditor.prompt, None,
+            "a config profile declaring jail without a prompt keeps no project prompt"
+        );
+        let err = resolve_main_agent_profile(&cfg, "local")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("local") && err.contains("project") && err.contains("jail"),
+            "a project profile stays project-scope through a model-only config entry: {err}"
+        );
+    });
+}
+
+/// A later user-level file declaring `jail`, dropped as a duplicate of a name
+/// an earlier user file supplied, still keeps a project file of that name out.
+#[test]
+fn a_duplicate_user_jail_declaration_still_protects_the_name() {
+    use super::{resolve_agent_profiles, resolve_main_agent_profile};
+    hrdr_test_support::with_test_env(|tmp| {
+        let config_agents = tmp.path().join("config").join("hrdr").join("agents");
+        let opencode_agents = tmp.path().join("config").join("opencode").join("agent");
+        write_agent(
+            &config_agents,
+            "foo",
+            "---\nname: foo\n---\nUSER_CONFIG_PROMPT\n",
+        );
+        write_agent(
+            &opencode_agents,
+            "foo",
+            "---\nname: foo\nsandbox: jail\n---\nUSER_JAIL_PROMPT\n",
+        );
+        let project = tempfile::tempdir().unwrap();
+        write_agent(
+            &project.path().join(".hrdr").join("agents"),
+            "foo",
+            "---\nname: foo\n---\nPROJECT_FOO_PROMPT\n",
+        );
+        let cfg = AgentConfig {
+            cwd: project.path().to_path_buf(),
+            project_trusted: true,
+            ..Default::default()
+        };
+        let profiles = resolve_agent_profiles(&cfg).unwrap();
+        let foo = profiles.iter().find(|p| p.name == "foo").unwrap();
+        let prompt = foo.prompt.as_deref().unwrap();
+        assert_eq!(
+            prompt, "USER_CONFIG_PROMPT",
+            "a project file replaced the user's prompt"
+        );
+        assert!(
+            resolve_main_agent_profile(&cfg, "foo").is_ok(),
+            "the user's profile still resolves"
+        );
+    });
+}
+
+/// A `[[subagent]]` entry loosening a user-level profile that declares `jail`
+/// does not let a project file of that name replace it: the user's prompt
+/// stays, the config's mode applies, and the notice names the ignored project
+/// location; a project file in another letter case is protected too.
+#[test]
+fn a_config_sandbox_override_keeps_a_user_jail_profile_protected_from_a_project_file() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "delegation::tests::profiles_tests::a_config_sandbox_override_keeps_a_user_jail_profile_protected_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    let ignored = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("EXPECTED_IGNORED="))
+        .expect("the child reported the ignored project location");
+    let expected = format!(
+        "hrdr: ignoring project agent profile 'Foo' from \"{ignored}\" — one of your own agent definitions of that name declares `jail`"
+    );
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "missing {expected:?} in {stderr}"
+    );
+}
+
+#[test]
+#[ignore = "run by a_config_sandbox_override_keeps_a_user_jail_profile_protected_from_a_project_file in a private process"]
+fn a_config_sandbox_override_keeps_a_user_jail_profile_protected_child() {
+    use super::{SubagentProfile, resolve_agent_profiles};
+    hrdr_test_support::with_test_env(|tmp| {
+        let user_agents = tmp.path().join("config").join("hrdr").join("agents");
+        write_agent(
+            &user_agents,
+            "foo",
+            "---\nname: foo\nsandbox: jail\n---\nUSER_FOO_PROMPT\n",
+        );
+        let project = tempfile::tempdir().unwrap();
+        let project_agents = project.path().join(".hrdr").join("agents");
+        write_agent(
+            &project_agents,
+            "Foo",
+            "---\nname: Foo\n---\nPROJECT_FOO_PROMPT\n",
+        );
+        let cfg = AgentConfig {
+            cwd: project.path().to_path_buf(),
+            project_trusted: true,
+            subagent_profiles: vec![SubagentProfile {
+                name: "foo".to_string(),
+                sandbox: Some(hrdr_tools::SandboxMode::None),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let profiles = resolve_agent_profiles(&cfg).unwrap();
+        let foo = profiles.iter().find(|p| p.name == "foo").unwrap();
+        assert_eq!(foo.prompt.as_deref(), Some("USER_FOO_PROMPT"));
+        assert_eq!(foo.sandbox, Some(hrdr_tools::SandboxMode::None));
+        println!(
+            "EXPECTED_IGNORED={}",
+            hrdr_tools::display_path(&project_agents, false)
+        );
+    });
+}
+
+/// The one rule: a user-level agent file that could not be read whole, or whose
+/// text contains `sandbox`, keeps the session off every project-scope profile.
+/// A fully read file without that word is skipped with its warning and project
+/// profiles stay in use. Each row gets its own directory, so no broken file
+/// hides another row's case.
+#[test]
+fn a_broken_user_agent_file_keeps_the_session_off_every_project_profile() {
+    use super::{resolve_agent_profiles, resolve_main_agent_profile};
+    enum Row {
+        Unreadable,
+        NotUtf8,
+        TooLarge,
+        PastCap,
+        Unlisted,
+        Text(&'static str),
+        TextNoBlock(&'static str),
+    }
+    const INVALID: &str = "---\nsandbox: jail\n\tbad: [\n---\nU\n";
+    const MAPPING: &str = "---\nsandbox:\n  mode: jail\n---\nU\n";
+    const BLANK: &str = "\n---\nsandbox: jail\n\tbad: [\n---\nU\n";
+    const COMMENT: &str = "--- # x\nsandbox: jail\n---\nU\n";
+    const NO_BLOCK: &str = "---\ndescription: Use this when: x\n---\nU\n";
+    let rows = [
+        ("unreadable", Row::Unreadable),
+        ("not UTF-8", Row::NotUtf8),
+        ("too large", Row::TooLarge),
+        ("past the cap", Row::PastCap),
+        ("invalid frontmatter", Row::Text(INVALID)),
+        ("unclosed fence", Row::Text("---\nsandbox: jail\nU\n")),
+        ("bad sandbox", Row::Text("---\nsandbox: jial\n---\nU\n")),
+        ("mapping sandbox", Row::Text(MAPPING)),
+        ("blank line before fence", Row::Text(BLANK)),
+        ("comment on the fence", Row::Text(COMMENT)),
+        ("unlisted user directory", Row::Unlisted),
+        ("invalid YAML no sandbox", Row::TextNoBlock(NO_BLOCK)),
+    ];
+    for (label, row) in rows {
+        let triggers = !matches!(row, Row::TextNoBlock(_));
+        hrdr_test_support::with_test_env(|tmp| {
+            let user = tmp.path().join("config").join("hrdr").join("agents");
+            std::fs::create_dir_all(&user).unwrap();
+            let broken = user.join("broken.md");
+            match row {
+                Row::Unreadable => std::fs::create_dir_all(&broken).unwrap(),
+                Row::NotUtf8 => std::fs::write(&broken, [0xff, 0xfe]).unwrap(),
+                Row::TooLarge => {
+                    let big = format!("---\nname: broken\n---\n{}", "x".repeat(100_000));
+                    std::fs::write(&broken, big).unwrap()
+                }
+                Row::PastCap => (0..258).for_each(|i| {
+                    write_agent(&user, &format!("agent{i}"), "body\n");
+                }),
+                Row::Unlisted => {
+                    std::fs::remove_dir(&user).unwrap();
+                    if !hrdr_test_support::symlink_or_skip(&user, &user) {
+                        return;
+                    }
+                }
+                Row::Text(text) | Row::TextNoBlock(text) => write_agent(&user, "broken", text),
+            }
+            let project = tempfile::tempdir().unwrap();
+            write_agent(
+                &project.path().join(".hrdr").join("agents"),
+                "innocent",
+                "---\nname: innocent\n---\nPROJECT\n",
+            );
+            let cfg = AgentConfig {
+                cwd: project.path().to_path_buf(),
+                project_trusted: true,
+                ..Default::default()
+            };
+            let profiles = resolve_agent_profiles(&cfg).unwrap();
+            let project_used = profiles
+                .iter()
+                .any(|p| p.prompt.as_deref() == Some("PROJECT"));
+            if triggers {
+                assert!(
+                    !project_used,
+                    "{label}: no project-scope profile may be used"
+                );
+                assert!(
+                    resolve_main_agent_profile(&cfg, "innocent").is_err(),
+                    "{label}: --agent must not resolve the project file"
+                );
+            } else {
+                assert!(
+                    project_used,
+                    "{label}: a user file without `sandbox` keeps project profiles in use"
+                );
+                assert!(
+                    resolve_main_agent_profile(&cfg, "innocent").is_ok(),
+                    "{label}: --agent resolves the project file"
+                );
+            }
+        });
+    }
+}
+
+/// A good user set (including a file with no frontmatter at all) leaves project
+/// profiles in use, and a project file replaces a same-named user file whole.
+#[test]
+fn good_user_agent_files_leave_project_profiles_in_use() {
+    use super::{resolve_agent_profiles, resolve_main_agent_profile};
+    hrdr_test_support::with_test_env(|tmp| {
+        let user = tmp.path().join("config").join("hrdr").join("agents");
+        write_agent(&user, "helper", "---\nname: helper\nsandbox: none\n---\nU");
+        write_agent(&user, "nofence", "NO_FRONTMATTER_PROMPT\n");
+        let project = tempfile::tempdir().unwrap();
+        let pa = project.path().join(".hrdr").join("agents");
+        write_agent(&pa, "helper", "---\nname: helper\nread_only: true\n---\nP");
+        write_agent(&pa, "local", "---\nname: local\n---\nLOCAL");
+        let cfg = AgentConfig {
+            cwd: project.path().to_path_buf(),
+            project_trusted: true,
+            ..Default::default()
+        };
+        let profiles = resolve_agent_profiles(&cfg).unwrap();
+        let helper = profiles.iter().find(|p| p.name == "helper").unwrap();
+        assert_eq!(helper.prompt.as_deref(), Some("P"));
+        assert_eq!(helper.sandbox, None, "the user's `none` is not inherited");
+        assert_eq!(helper.read_only, Some(true));
+        let local = profiles.iter().find(|p| p.name == "local").unwrap();
+        assert_eq!(local.prompt.as_deref(), Some("LOCAL"));
+        let nofence = profiles.iter().find(|p| p.name == "nofence").unwrap();
+        assert_eq!(nofence.prompt.as_deref(), Some("NO_FRONTMATTER_PROMPT"));
+        assert!(resolve_main_agent_profile(&cfg, "local").is_ok());
+    });
+}
+
+/// The blocked-profiles notice names each broken user file and its reason, says
+/// the project's agents are back once fixed, prints once per start, and only
+/// when the project has agent files. A broken file under a name an earlier user
+/// directory supplied still counts.
+#[test]
+fn a_broken_user_file_notice_names_each_file_and_prints_once() {
+    for project_has_files in [true, false] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "delegation::tests::profiles_tests::a_broken_user_file_notice_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(
+                "HRDR_NOTICE_PROJECT",
+                if project_has_files { "1" } else { "0" },
+            )
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        let paths: Vec<&str> = stdout
+            .lines()
+            .filter_map(|l| l.strip_prefix("EXPECTED_PATH="))
+            .collect();
+        assert_eq!(paths.len(), 2, "{stdout}");
+        if project_has_files {
+            let header = "hrdr: ignoring the project's agent profiles";
+            assert_eq!(stderr.matches(header).count(), 1, "{stderr}");
+            let start = stderr.find(header).unwrap();
+            let block = &stderr[start..];
+            let end = block
+                .find("Once fixed, the project's agents are back.")
+                .unwrap_or(block.len());
+            let block = &block[..end];
+            for needle in paths
+                .iter()
+                .copied()
+                .chain(["invalid frontmatter", "could not read it"])
+            {
+                assert!(
+                    block.contains(needle),
+                    "missing {needle:?} in the notice block: {block}"
+                );
+            }
+            assert!(
+                stderr.contains("Once fixed, the project's agents are back."),
+                "{stderr}"
+            );
+            assert!(
+                !block.contains("plainbroken"),
+                "a broken file without `sandbox` is not named in the notice: {block}"
+            );
+            assert!(
+                stderr.contains("plainbroken"),
+                "it is still skipped with its usual warning: {stderr}"
+            );
+        } else {
+            let notice = "ignoring the project's agent profiles";
+            assert!(!stderr.contains(notice), "{stderr}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "run by a_broken_user_file_notice_names_each_file_and_prints_once in a private process"]
+fn a_broken_user_file_notice_child() {
+    use super::resolve_agent_profiles;
+    hrdr_test_support::with_test_env(|tmp| {
+        let config = tmp.path().join("config");
+        let user = config.join("hrdr").join("agents");
+        write_agent(&user, "reviewer", "---\nname: reviewer\n---\nUSER\n");
+        let unreadable = user.join("unreadable.md");
+        std::fs::create_dir_all(&unreadable).unwrap();
+        write_agent(
+            &user,
+            "plainbroken",
+            "---\nname: plainbroken\ndescription: Use this when: x\n---\nU\n",
+        );
+        let shadowed = config.join("opencode").join("agent").join("reviewer.md");
+        write_agent(
+            shadowed.parent().unwrap(),
+            "reviewer",
+            "---\nname: reviewer\nsandbox: jail\n\tbad: [\n---\n",
+        );
+        let project = tempfile::tempdir().unwrap();
+        let has_project =
+            std::env::var_os("HRDR_NOTICE_PROJECT").as_deref() == Some(std::ffi::OsStr::new("1"));
+        if has_project {
+            let pa = project.path().join(".hrdr").join("agents");
+            write_agent(&pa, "reviewer", "---\nname: reviewer\n---\nPROJECT");
+        }
+        let cfg = AgentConfig {
+            cwd: project.path().to_path_buf(),
+            project_trusted: true,
+            unix_style_paths: true,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            resolve_agent_profiles(&cfg).unwrap();
+        }
+        for file in [shadowed, unreadable] {
+            println!("EXPECTED_PATH={}", hrdr_tools::display_path(&file, true));
+        }
+    });
 }
 
 /// Which pool a sub-agent lands in: the read-only cap or the (lower)

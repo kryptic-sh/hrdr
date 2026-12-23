@@ -215,6 +215,10 @@ pub(crate) struct App {
     pub(crate) repaint: bool,
     /// Config kept for mid-session provider resolution (the `/model` picker).
     cfg: AgentConfig,
+    /// The launch's `read_only` (a profile may set it): a reloaded config file
+    /// does not carry it, and restart advice resolves the mode a restart would
+    /// run through `effective_sandbox` with this value.
+    launch_read_only: bool,
     /// CLI values that outrank a config reload — see [`hrdr_app::LaunchOverrides`].
     launch_overrides: hrdr_app::LaunchOverrides,
     /// Whether the user explicitly passed `--model` on the CLI. When `true`,

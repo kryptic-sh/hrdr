@@ -88,6 +88,7 @@ impl App {
         // The user's TODO-lifetime preference lives in the UI config, but the
         // ageing itself is the agent's — hand the preference over.
         config.todo_ttl = todo_ttl;
+        let launch_read_only = config.read_only;
         let cfg = config.clone();
         let messaging = messaging::MessagingState::new(cfg.session_messaging)
             .with_peers(cfg.peers.clone(), &cfg.cwd)
@@ -249,6 +250,7 @@ impl App {
             // The first frame is drawn from scratch, so nothing needs clearing.
             repaint: false,
             cfg,
+            launch_read_only,
             launch_overrides: hrdr_app::LaunchOverrides::default(),
             explicit_model,
             defer_startup_io,
@@ -580,10 +582,7 @@ impl App {
     /// connecting for, since `connect_mcp` still carries the jailed-hooks notice
     /// to the session's agent.
     pub(crate) fn spawn_connect_mcp(&self) {
-        let jailed_hooks = hrdr_agent::hooks_off_in_jail(
-            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only),
-            &self.cfg.hooks,
-        );
+        let jailed_hooks = self.cfg.is_jailed() && !self.cfg.hooks.is_empty();
         if self.cfg.mcp.iter().all(|c| c.disabled) && !jailed_hooks {
             return;
         }

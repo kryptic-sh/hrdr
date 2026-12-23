@@ -46,12 +46,11 @@ impl Harness {
         Self::build(vec![], 50, hrdr_tools::SandboxMode::Read, true).await
     }
 
-    /// A session opened the way a **declined** directory opens: jailed. Both
-    /// arguments are needed — `effective_sandbox` floors a write-capable agent at
-    /// `write`, so `Jail` only survives on a read-only agent, which is exactly
-    /// what `main`'s `TrustGate::Jail` arm sets.
+    /// A session opened the way a **declined** directory opens: jailed. The
+    /// effective sandbox mode is `jail` for every agent, so no `read_only` is
+    /// needed; pass `true` only for a test that wants a read-only profile too.
     pub(super) async fn jailed(replies: Vec<MockReply>) -> Self {
-        Self::build(replies, 50, hrdr_tools::SandboxMode::Jail, true).await
+        Self::build(replies, 50, hrdr_tools::SandboxMode::Jail, false).await
     }
 
     pub(super) async fn build(
@@ -131,6 +130,42 @@ impl Harness {
             ..Default::default()
         };
         configure_ui(&mut ui);
+        let env = shared_data_home();
+        let mut app = App::new(config, ui, TEST_LOGO).unwrap();
+        let rx = app.rx.take().expect("fresh app has its receiver");
+        Self {
+            app,
+            rx,
+            _mock: mock,
+            _tmp: tmp,
+            _env: env,
+        }
+    }
+
+    /// Build an [`App`] from the real config file and environment, as the TUI
+    /// does at startup, instead of from a hand-built config. `config_text`
+    /// receives the mock server's base URL and returns `config.toml`.
+    pub(super) async fn build_from_loaded_config(
+        replies: Vec<MockReply>,
+        config_text: impl FnOnce(&str) -> String,
+        configure: impl FnOnce(&mut AgentConfig),
+    ) -> Self {
+        let mock = MockServer::start(replies).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = hrdr_agent::config_file_path().expect("config path");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, config_text(&mock.base_url)).unwrap();
+        let (mut config, _diags) = AgentConfig::load_diagnosed();
+        config.cwd = tmp.path().to_path_buf();
+        config.max_steps = 50;
+        config.context_window = Some(1000);
+        configure(&mut config);
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            glyph_mode: Some("unicode".to_string()),
+            color: Some("always".to_string()),
+            ..Default::default()
+        };
         let env = shared_data_home();
         let mut app = App::new(config, ui, TEST_LOGO).unwrap();
         let rx = app.rx.take().expect("fresh app has its receiver");

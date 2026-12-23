@@ -47,9 +47,9 @@ pub(crate) fn subagent_base_config(config: &AgentConfig) -> AgentConfig {
     base.read_only = false;
     // The child inherits the parent's chosen mode (`base.sandbox`) as its
     // session mode, not its effective one (the write floor and read-only
-    // lowering are re-derived per agent) and not the parent's own profile
-    // declaration: its declaration stays empty until its own profile makes one
-    // (`config_for_agent_profile`).
+    // lowering are re-derived per agent, and jail wins for every agent) and not
+    // the parent's own profile declaration: its declaration stays empty until
+    // its own profile makes one (`config_for_agent_profile`).
     base.session_sandbox = base.sandbox;
     base.declared_sandbox = None;
     // Sub-agents never spawn sub-agents, so they never write transcripts.
@@ -308,6 +308,9 @@ pub fn config_for_agent_profile(
     }
     // Persona + tool scope: an explicit `tools` list wins; otherwise `read_only`
     // (resolved to the read-only tool set in `Agent::new`, which has the registry).
+    // A profile declaring `jail` is read-only whatever its `read_only` says; a
+    // profile declaring `read` without `read_only: true` stays write-capable and
+    // floors at `write` (its notice names what `read` resolved to).
     cfg.agent_prompt = profile.prompt.clone();
     cfg.allowed_tools = profile.tools.clone();
     cfg.read_only = profile.is_read_only();

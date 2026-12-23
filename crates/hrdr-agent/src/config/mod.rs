@@ -646,6 +646,10 @@ pub struct AgentConfig {
     /// (`--sandbox`/`--no-sandbox`/`--yolo`), before a profile's declaration
     /// displaced it — see [`declared_sandbox`](Self::declared_sandbox).
     pub session_sandbox: SandboxMode,
+    /// The effective sandbox mode the config file and environment asked for,
+    /// before any command-line flag or profile declaration. Kept so a reload can
+    /// tell a change in the file or environment from a launch-only override.
+    pub config_sandbox: SandboxMode,
     /// Whether the working directory's project agent files may be discovered:
     /// the trust gate's answer. Only `resolve_agent_profiles` reads it; when
     /// `false`, that function reads user-level agent files instead of the
@@ -768,6 +772,7 @@ impl Default for AgentConfig {
             sandbox: SandboxMode::Write,
             declared_sandbox: None,
             session_sandbox: SandboxMode::Write,
+            config_sandbox: SandboxMode::Write,
             project_trusted: true,
             sandbox_writable_roots: Vec::new(),
             wrap_tool_results: false,
@@ -890,22 +895,32 @@ impl AgentConfig {
 // ── Sandbox mode derivation ─────────────────────────────────────────────────
 
 impl AgentConfig {
-    /// Apply the untrusted-directory jail to this config: the checkout may not
-    /// steer the session, and the session is made read-only so the jail holds
-    /// for a write-capable main agent (which `jail` alone would floor to
-    /// `write`). Keeps the declared/session pair consistent so `Agent::new`
-    /// announces no override that did not happen.
-    pub fn apply_untrusted_jail(&mut self) {
-        self.project_trusted = false;
+    /// Force this session's sandbox to `jail`, keeping the trust answer: the
+    /// session mode and any profile declaration are replaced by `jail` itself,
+    /// so no notice names an override that did not happen. Used for an
+    /// untrusted directory and to keep a session jailed across a config reload.
+    pub fn apply_jail(&mut self) {
         self.sandbox = SandboxMode::Jail;
-        self.read_only = true;
         self.session_sandbox = SandboxMode::Jail;
         self.declared_sandbox = None;
+    }
+
+    /// Apply the untrusted-directory jail to this config: the checkout may not
+    /// steer the session, so its project agent files are not read either.
+    pub fn apply_untrusted_jail(&mut self) {
+        self.project_trusted = false;
+        self.apply_jail();
+    }
+
+    /// Whether this config's effective sandbox mode is `jail`: the one answer
+    /// for every jailed gate that asks about a config.
+    pub fn is_jailed(&self) -> bool {
+        effective_sandbox(self.sandbox, self.read_only) == SandboxMode::Jail
     }
 }
 
 /// The mode this agent actually runs under: the session default
-/// ([`AgentConfig::sandbox`]), floored/capped by what the agent *is*.
+/// ([`AgentConfig::sandbox`]), resolved by what the agent *is*.
 ///
 /// Called ONCE, in `Agent::new`, for every agent — main or sub, since both come
 /// through the same constructor and a sub-agent's config is a clone of the base
@@ -915,28 +930,39 @@ impl AgentConfig {
 ///
 /// - Session `none` (aka `yolo`) is an explicit global opt-out and wins
 ///   everywhere.
+/// - Session `jail` wins for every agent, write-capable or not: jail's whole
+///   boundary is its read-only tool set and confined reads, so it cannot rely on
+///   the agent being read-only. A jailed agent gets the jail posture even when
+///   the profile did not say `read_only: true`.
 /// - A read-only agent takes `read`: broad reads, no writable root anywhere.
 ///   That is what makes it read-only now that it has a shell — the tool set no
 ///   longer does it.
-/// - …unless the session asked for `jail`, which adds confined reads AND a
-///   read-only tool set with no shell. Only a read-only agent can honour it; see
-///   the next rule.
-/// - A write-capable agent must be able to write, so it floors at `write` even
-///   when the session default is `read` or `jail` — its writable roots are what
-///   confine it. A `jail` session therefore means "jail for the agents that can
-///   be, `write` for the ones that must write", not "nothing can run".
-///
-///   That floor is a real footgun for `jail` specifically, since somebody typing
-///   it is asking to be contained and would otherwise be handed a full-write
-///   session without being told. `Agent::new` emits a notice when it bites, and
-///   points at the `prisoner` agent — whose own declared mode is absolute and
-///   therefore never floored.
+/// - A write-capable agent still floors at `write` when it asks for `read` — its
+///   writable roots are what confine it. That floor is announced by
+///   `Agent::new`; a profile declaring `read` without `read_only: true` runs
+///   under `write` and is told so.
 pub fn effective_sandbox(session: SandboxMode, read_only: bool) -> SandboxMode {
     match (session, read_only) {
+        (SandboxMode::Jail, _) => SandboxMode::Jail,
         (SandboxMode::None, _) => SandboxMode::None,
-        (SandboxMode::Jail, true) => SandboxMode::Jail,
         (_, true) => SandboxMode::Read,
         (_, false) => SandboxMode::Write,
+    }
+}
+
+/// The sandbox a profile's declared mode leaves in effect for the main
+/// session; full precedence is in `docs/sandbox.md#jail`.
+pub fn session_sandbox_after_profile(
+    session: SandboxMode,
+    declared: Option<SandboxMode>,
+    flag_given: bool,
+) -> SandboxMode {
+    match (flag_given, declared) {
+        (true, Some(declared)) => session.more_confined(declared),
+        (true, None) => session,
+        (false, Some(_)) if session == SandboxMode::Jail => SandboxMode::Jail,
+        (false, Some(declared)) => declared,
+        (false, None) => session,
     }
 }
 

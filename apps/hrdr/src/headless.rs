@@ -78,8 +78,7 @@ pub(crate) async fn run_headless(
     // agent binary and tools outside hrdr's jail. Refuse before any spawn and
     // before the turn, with the config class, so `--json` scripts see the same
     // reason the agent-level gate produces.
-    if hrdr_agent::effective_sandbox(config.sandbox, config.read_only)
-        == hrdr_tools::SandboxMode::Jail
+    if config.is_jailed()
         && let Some(spec) = config.resolve_acp_provider(config.model.provider().as_str())
     {
         let error = anyhow::Error::new(hrdr_agent::acp::jail_refusal(&spec.name));

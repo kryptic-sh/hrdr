@@ -8,20 +8,23 @@ use hrdr_tools::SandboxMode;
 /// `session` is the session's mode ([`AgentConfig::session_sandbox`]), including
 /// a command-line sandbox flag when one was given; `declared` is the profile's
 /// own declared mode; `chosen` is the mode selected between them
-/// (`AgentConfig::sandbox` after `--agent` and the flag/declaration merge); and
+/// (`AgentConfig::sandbox` after `--agent` and
+/// [`session_sandbox_after_profile`](super::session_sandbox_after_profile)); and
 /// `effective` is what [`effective_sandbox`](super::effective_sandbox)
 /// resolved from `chosen` and `read_only`. `delegated` says the agent is a
 /// delegated sub-agent, which has no command-line flags.
 ///
 /// Each step that changed the outcome is named, and nothing else: which of the
-/// session and the declaration was chosen, then either the write floor raising
-/// `read`/`jail` to `write` for a write-capable agent (naming how to get a
-/// read-only agent, except for a delegated agent that declared nothing — it has
-/// no command-line flags and no profile to edit, so no route is named) or a
-/// read-only agent lowering `write` to `read` when a mode was declared. The
-/// text always names the effective mode. A read-only agent's ordinary
-/// `write`-to-`read` derivation with no declaration is the default and prints
-/// nothing.
+/// session and the declaration was chosen, then either the write floor raising a
+/// write-capable agent's `read` to `write` (naming how to get a read-only agent,
+/// except for a delegated agent that declared nothing — it has no command-line
+/// flags and no profile to edit, so no route is named) or a read-only agent
+/// lowering `write` to `read` when a mode was declared. The text always names
+/// the effective mode. A read-only agent's ordinary `write`-to-`read` derivation
+/// with no declaration is the default and prints nothing; `jail` never changes
+/// effective mode, so it never produces a floor notice. When `jail` is kept over
+/// a profile's declaration, the notice names the command-line flag that replaces
+/// it.
 pub(crate) fn sandbox_notice(
     session: SandboxMode,
     declared: Option<SandboxMode>,
@@ -47,9 +50,18 @@ pub(crate) fn sandbox_notice(
                 "it declares `{declared}`, overriding the session's `{session}`"
             ));
         } else if chosen == session {
-            clauses.push(format!(
-                "it declares `{declared}`, but the session's `{session}` was kept"
-            ));
+            let mut clause =
+                format!("it declares `{declared}`, but the session's `{session}` was kept");
+            if session == SandboxMode::Jail && declared != SandboxMode::Jail && !delegated {
+                let flag = match declared {
+                    SandboxMode::None => "`--no-sandbox` (or `--yolo`)",
+                    SandboxMode::Write => "`--sandbox write`",
+                    SandboxMode::Read => "`--sandbox read`",
+                    SandboxMode::Jail => "",
+                };
+                clause.push_str(&format!(" — pass {flag} to replace it"));
+            }
+            clauses.push(clause);
         } else {
             clauses.push(format!(
                 "it declares `{declared}` against the session's `{session}`, but runs under `{chosen}`"
@@ -57,33 +69,19 @@ pub(crate) fn sandbox_notice(
         }
     }
     if effective != chosen {
-        if !read_only
-            && matches!(chosen, SandboxMode::Read | SandboxMode::Jail)
-            && effective == SandboxMode::Write
-        {
-            let how = match (chosen, declared.is_some(), delegated) {
-                (SandboxMode::Jail, true, false) => Some(
-                    "set `read_only: true` on the profile, or use `--sandbox jail` with a \
-                     read-only agent such as `--agent explore`, or `--agent prisoner`"
-                        .to_string(),
-                ),
-                (SandboxMode::Jail, false, false) => Some(
-                    "use `--sandbox jail` with a read-only agent such as `--agent explore`, or \
-                     `--agent prisoner`"
-                        .to_string(),
-                ),
-                (SandboxMode::Read, true, false) => Some(
+        if !read_only && chosen == SandboxMode::Read && effective == SandboxMode::Write {
+            let how = match (declared.is_some(), delegated) {
+                (true, false) => Some(
                     "set `read_only: true` on the profile, or use `--sandbox read` with a \
                      read-only agent such as `--agent explore`"
                         .to_string(),
                 ),
-                (SandboxMode::Read, false, false) => Some(
+                (false, false) => Some(
                     "use `--sandbox read` with a read-only agent such as `--agent explore`"
                         .to_string(),
                 ),
-                (_, true, true) => Some("set `read_only: true` on the profile".to_string()),
-                (_, false, true) => None,
-                _ => unreachable!("the guard limits chosen to `read` or `jail`"),
+                (true, true) => Some("set `read_only: true` on the profile".to_string()),
+                (false, true) => None,
             };
             match how {
                 Some(how) => clauses.push(format!(
@@ -136,19 +134,21 @@ mod tests {
         // merge `main.rs` applies.
         let route = |session: SandboxMode, flag: Option<SandboxMode>, agent: &str| -> SandboxMode {
             let mut base = crate::AgentConfig::default();
-            base.sandbox = flag.unwrap_or(session);
-            base.session_sandbox = base.sandbox;
+            let baseline = flag.unwrap_or(session);
+            base.sandbox = baseline;
+            base.session_sandbox = baseline;
             let profile = crate::builtin_subagent_profiles()
                 .into_iter()
                 .find(|p| p.name == agent)
                 .expect("named a built-in profile");
-            let cfg = crate::config_for_agent_profile(&base, &profile)
+            let mut cfg = crate::config_for_agent_profile(&base, &profile)
                 .expect("a built-in profile applies");
-            let chosen = match (flag, cfg.declared_sandbox) {
-                (Some(flag), Some(declared)) => flag.more_confined(declared),
-                _ => cfg.sandbox,
-            };
-            effective_sandbox(chosen, cfg.read_only)
+            cfg.sandbox = crate::config::session_sandbox_after_profile(
+                baseline,
+                cfg.declared_sandbox,
+                flag.is_some(),
+            );
+            effective_sandbox(cfg.sandbox, cfg.read_only)
         };
         for delegated in [false, true] {
             for session in modes {
@@ -165,11 +165,12 @@ mod tests {
                             if delegated && flag_given {
                                 continue;
                             }
-                            let chosen = match (flag_given, declared) {
-                                (true, Some(declared)) => session.more_confined(declared),
-                                (true, None) => session,
-                                (false, Some(declared)) => declared,
-                                (false, None) => session,
+                            let chosen = if delegated {
+                                declared.unwrap_or(session)
+                            } else {
+                                crate::config::session_sandbox_after_profile(
+                                    session, declared, flag_given,
+                                )
                             };
                             let effective = effective_sandbox(chosen, read_only);
                             let notice = sandbox_notice(
@@ -214,6 +215,24 @@ mod tests {
                                         .contains("containment is part of what this agent is"),
                                 "{row}: no non-step rationale: {notice}"
                             );
+                            let held_over_jail = !delegated
+                                && chosen == session
+                                && session == SandboxMode::Jail
+                                && declared.is_some_and(|d| d != SandboxMode::Jail);
+                            assert_eq!(
+                                notice.contains("to replace it"),
+                                held_over_jail,
+                                "{row}: the flag that replaces jail is named only when jail held: {notice}"
+                            );
+                            if held_over_jail {
+                                let flag = match declared {
+                                    Some(SandboxMode::None) => "--no-sandbox",
+                                    Some(SandboxMode::Write) => "--sandbox write",
+                                    Some(SandboxMode::Read) => "--sandbox read",
+                                    _ => "",
+                                };
+                                assert!(notice.contains(flag), "{row}: names {flag}: {notice}");
+                            }
 
                             if let Some(declared) = declared.filter(|&declared| declared != session)
                             {
@@ -238,7 +257,7 @@ mod tests {
                             }
 
                             let floor = !read_only
-                                && matches!(chosen, SandboxMode::Read | SandboxMode::Jail)
+                                && chosen == SandboxMode::Read
                                 && effective == SandboxMode::Write;
                             assert_eq!(
                                 notice.contains("needs a read-only agent"),
@@ -249,6 +268,10 @@ mod tests {
                                 notice.contains("floors at `write`"),
                                 floor,
                                 "{row}: the write-capable floor is named only when it applied: {notice}"
+                            );
+                            assert!(
+                                !notice.contains("prisoner"),
+                                "{row}: jail never points at another profile: {notice}"
                             );
                             if floor {
                                 assert!(!notice.contains("more confined"), "{row}: {notice}");
@@ -278,60 +301,23 @@ mod tests {
                                         );
                                     }
                                 } else {
-                                    match chosen {
-                                        SandboxMode::Jail => {
-                                            for expected in [
-                                                "--sandbox jail",
-                                                "--agent explore",
-                                                "--agent prisoner",
-                                            ] {
-                                                assert!(
-                                                    notice.contains(expected),
-                                                    "{row}: jail advice should name {expected:?}: {notice}"
-                                                );
-                                            }
-                                            assert!(
-                                                !notice.contains("alone gives `read`"),
-                                                "{row}: jail advice must not claim `--agent explore` alone gives `read`: {notice}"
-                                            );
-                                            // The routes the text names, applied to this
-                                            // row's own session mode: `--sandbox jail` with
-                                            // `--agent explore`, and `--agent prisoner`
-                                            // (which declares `jail`).
-                                            assert_eq!(
-                                                route(session, Some(SandboxMode::Jail), "explore"),
-                                                SandboxMode::Jail,
-                                                "{row}: --sandbox jail with --agent explore is jail"
-                                            );
-                                            assert_eq!(
-                                                route(session, None, "prisoner"),
-                                                SandboxMode::Jail,
-                                                "{row}: --agent prisoner is jail"
-                                            );
-                                        }
-                                        SandboxMode::Read => {
-                                            for expected in ["--sandbox read", "--agent explore"] {
-                                                assert!(
-                                                    notice.contains(expected),
-                                                    "{row}: read advice should name {expected:?}: {notice}"
-                                                );
-                                            }
-                                            assert!(
-                                                !notice.contains("--sandbox jail")
-                                                    && !notice.contains("--agent prisoner")
-                                                    && !notice.contains("alone gives `read`"),
-                                                "{row}: read advice names only routes that give read: {notice}"
-                                            );
-                                            assert_eq!(
-                                                route(session, Some(SandboxMode::Read), "explore"),
-                                                SandboxMode::Read,
-                                                "{row}: --sandbox read with --agent explore is read"
-                                            );
-                                        }
-                                        other => panic!(
-                                            "{row}: unexpected floor mode {other:?}: {notice}"
-                                        ),
+                                    for expected in ["--sandbox read", "--agent explore"] {
+                                        assert!(
+                                            notice.contains(expected),
+                                            "{row}: read advice should name {expected:?}: {notice}"
+                                        );
                                     }
+                                    assert!(
+                                        !notice.contains("--sandbox jail")
+                                            && !notice.contains("--agent prisoner")
+                                            && !notice.contains("alone gives `read`"),
+                                        "{row}: read advice names only routes that give read: {notice}"
+                                    );
+                                    assert_eq!(
+                                        route(session, Some(SandboxMode::Read), "explore"),
+                                        SandboxMode::Read,
+                                        "{row}: --sandbox read with --agent explore is read"
+                                    );
                                 }
                             } else {
                                 assert!(!notice.contains("--agent "), "{row}: {notice}");

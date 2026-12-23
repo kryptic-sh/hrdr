@@ -160,10 +160,10 @@ dependency direction — already recorded), the `now_ms` one-line delegations in
 differs in fields/dimensions; extraction speculative).
 
 **Dropped as not-tidy:** `confirm_identity_with`/`Entitlements` re-export
-(deliberate DI seam, same shape as `ask_to_trust`); `split_fence`/
-`discover_agent_profiles` `pub`→`pub(crate)` (marginal, lib.rs is the intended
-surface); `account_digest` thin wrapper (names a domain concept, many call sites
-— DRY not indirection); O_EXCL lock-create loop duplication across
+(deliberate DI seam, same shape as `ask_to_trust`); `split_fence`
+`pub`→`pub(crate)` (marginal, lib.rs is the intended surface); `account_digest`
+thin wrapper (names a domain concept, many call sites — DRY not indirection);
+O_EXCL lock-create loop duplication across
 `try_reserve`/`acquire_open_lock`/`StoreLock::acquire` (already declined —
 different contention/error policies); `digest_hex` (hrdr-agent) vs
 `Attachment::sha256` (hrdr-llm) (different crates); `active_completions` cloning

@@ -308,18 +308,24 @@ impl App {
         view.draft = draft;
     }
 
+    /// The sandbox mode the running **main agent** actually has: its pane's
+    /// mode, or the config's effective mode only before the first pane sync. A
+    /// config reload does not move a running agent's sandbox.
+    pub(crate) fn running_sandbox_mode(&self) -> hrdr_tools::SandboxMode {
+        if self.panes_synced {
+            self.panes.main().sandbox
+        } else {
+            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
+        }
+    }
+
     /// Whether the session's **main** pane is jailed: its effective mode, or
     /// the config's effective mode only before the first pane sync. A framed
     /// sub-agent in a trusted session does not jail the session, and a config
     /// reload does not move a running agent's jail, so this is what the status
     /// line and the editor follow.
     pub(crate) fn session_jailed(&self) -> bool {
-        if self.panes_synced {
-            self.panes.main().sandbox == hrdr_tools::SandboxMode::Jail
-        } else {
-            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
-                == hrdr_tools::SandboxMode::Jail
-        }
+        self.running_sandbox_mode() == hrdr_tools::SandboxMode::Jail
     }
 
     /// Whether the **active** pane (the one being viewed) is jailed — its own
@@ -330,8 +336,7 @@ impl App {
         if self.panes_synced {
             self.panes.active_pane().sandbox == hrdr_tools::SandboxMode::Jail
         } else {
-            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
-                == hrdr_tools::SandboxMode::Jail
+            self.cfg.is_jailed()
         }
     }
 

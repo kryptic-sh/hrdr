@@ -29,14 +29,21 @@ pub fn rebuild_restored_agent(
     if record.base_url.trim().is_empty() {
         return Err("recorded endpoint base_url is empty".to_string());
     }
+    let parent_effective =
+        crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
+    if parent_effective == hrdr_tools::SandboxMode::Jail && !record.read_only {
+        return Err(format!(
+            "recorded sandbox {:?} is write-capable under a jailed parent — a jailed session \
+             starts only jailed read-only sub-agents",
+            record.sandbox
+        ));
+    }
     if parent_cfg.read_only && !record.read_only {
         return Err(
             "cannot rebuild a write-capable sub-agent under a read-only parent".to_string(),
         );
     }
 
-    let parent_effective =
-        crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
     let parent_rank = parent_cfg
         .sandbox
         .confinement_rank()

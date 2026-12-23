@@ -179,6 +179,7 @@ impl AgentConfig {
         // Env overrides are warnings: an invalid one is reported and the current
         // value kept.
         diags.warnings.extend(cfg.apply_env());
+        cfg.config_sandbox = effective_sandbox(cfg.sandbox, cfg.read_only);
         // ONE key, layered by precedence: `$HRDR_MODEL` over config.toml's `model`.
         // A `provider://model` names the whole identity; a bare id is that model on
         // the provider in effect — which, here, is whatever the layer below settled

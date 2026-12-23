@@ -526,6 +526,16 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
         err.contains("sandbox"),
         "sandbox weakening reason should name sandbox: {err}"
     );
+    let mut weak_jail = record.clone();
+    weak_jail.read_only = false;
+    weak_jail.sandbox = hrdr_tools::SandboxMode::Jail;
+    let err = rebuild_restored_agent(&parent_cfg, &weak_jail, &saved)
+        .err()
+        .expect("write-capable record under jailed parent must fail closed");
+    assert!(
+        err.contains("write-capable") && err.contains("jailed"),
+        "write-capable rejection under a jailed parent should name the cause: {err}"
+    );
 
     // 3b. Read-only parent with SandboxMode::None refuses a write-capable restored run.
     let mut ro_parent_cfg = parent_cfg.clone();
