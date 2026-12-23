@@ -172,7 +172,7 @@ watch.rs, `deliver` in cron.rs) differs in every field; a 10-arg factory is not
 a win. The todo/goal turn-end nudge blocks (in turn_loop.rs's `Agent::run`, the
 ones rendering `render_unfinished_todos` vs `render_pending_goal`) are
 documented sister backstops with divergent messages and the todo watch. The
-session-id threading that mirrors `prompt_cache_key` (agent_impl.rs:
+session-id threading that mirrors `prompt_cache_key` (`agent_impl/`:
 `Agent::new_inner`, `clear`, `set_session_id`, `adopt_resolved`) is explicitly
 documented parallel state — same class as 08-30 #5; left alone.
 

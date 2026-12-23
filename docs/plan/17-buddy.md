@@ -55,10 +55,11 @@ box can occupy the whole TUI.
   through `TurnMsg::Event`; an idle/timed ticker in `tui.rs` redrives the loop
   for animations and debounced work. `App` already knows when a turn is running,
   when the model selector/modal is open, and the active theme/width.
-- **Agent tools:** `hrdr-agent` registers tools on an agent in `agent_impl.rs`
-  (e.g. `models`, delegation tools, memory, ask) and exposes pure formatting
-  helpers in `hrdr-app`. Tool output is returned to the model as a string;
-  writing tools live in `hrdr-tools` / `hrdr-agent` and must confine paths.
+- **Agent tools:** `hrdr-agent` registers tools on an agent in
+  `agent_impl/construction.rs` (e.g. `models`, delegation tools, memory, ask)
+  and exposes pure formatting helpers in `hrdr-app`. Tool output is returned to
+  the model as a string; writing tools live in `hrdr-tools` / `hrdr-agent` and
+  must confine paths.
 - **Local dependencies:** `hrdr-agent` already depends on `sha2` and `rand`
   (workspace crates); hrdr has no account identity and is multi-provider/local,
   so buddy definitions are local files/constants rather than account-derived.
