@@ -51,7 +51,7 @@ available on demand.
 - **Detail view.** `NoticePopup` is a snapshot (an owned `String`), not a live
   view: `RowHit::ShowGoal` routes to `hrdr_app::CommandHost::show_goal`, which
   builds the text and calls the host's `popup`. Esc / Ctrl+C close it
-  (`App::popup_key` in `crates/hrdr-tui/src/app/commands.rs`).
+  (`App::popup_key` in `crates/hrdr-tui/src/app/commands/popup.rs`).
 - **Status bar.** `StatusInputs` / `status_sections` / `StatusRole`
   (`crates/hrdr-app/src/status.rs`) build the bar; before slice 1 there was no
   background indicator, and `draw_statusbar` published only the whole bar's rect

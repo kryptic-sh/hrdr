@@ -1563,15 +1563,15 @@ What the redesign taught is in
 
 - **An ACP quota push that arrives mid-turn shows only after the turn.** The
   status bar reads a pane's live ACP snapshot through `Agent::acp_quota` with
-  `try_lock` (`focused_quota_billing` in `crates/hrdr-tui/src/app/commands.rs`),
-  and a running turn holds the agent's lock, so a `quota/status_update` that
-  lands mid-turn reaches the bar when the turn ends. For the same reason a busy
-  pane contributes no ACP source to a `/usage` refresh
-  (`collect_live_acp_quota`): its card falls back to the provider's ledger
-  totals. Fix: hold each pane's `AcpQuota` handle (the tier and the connection)
-  outside the agent lock — for example taken when the ACP session starts and
-  kept by the TUI per pane — so reading and refreshing quota never waits on the
-  turn. Topic doc: [usage.md](usage.md#acp-agents).
+  `try_lock` (`focused_quota_billing` in
+  `crates/hrdr-tui/src/app/commands/usage_view.rs`), and a running turn holds
+  the agent's lock, so a `quota/status_update` that lands mid-turn reaches the
+  bar when the turn ends. For the same reason a busy pane contributes no ACP
+  source to a `/usage` refresh (`collect_live_acp_quota`): its card falls back
+  to the provider's ledger totals. Fix: hold each pane's `AcpQuota` handle (the
+  tier and the connection) outside the agent lock — for example taken when the
+  ACP session starts and kept by the TUI per pane — so reading and refreshing
+  quota never waits on the turn. Topic doc: [usage.md](usage.md#acp-agents).
 
 - **A parked call's cancelled end can land in the next session's log (low
   impact).** `/clear` cancels the parked calls (`Agent::clear` →
@@ -1631,22 +1631,25 @@ What the redesign taught is in
   `AgentEvent::Notice`; the diff needs a new `AgentEvent` variant plus a
   `transcript_log.rs` record type for it.
 - **`CommandHost`'s default bodies are test-only.** **[Deferred — question for
-  the owner; see the index at the top]** In `commands/host.rs`, `begin_login`
-  and `begin_model_selector` (and `begin_model_selector_for` through it) print
-  "isn't available in this frontend", and `begin_session_selector`,
-  `begin_command_selector`, `begin_effort_selector` and `begin_theme_selector`
-  list the choices as text. `TuiHost` (`hrdr-tui/src/app/commands.rs`) overrides
-  every one, so only the test hosts `TestHost` (`commands/dispatch.rs`) and
-  `RouteTestHost` (`login.rs`) reach them. `supports_command` defaults to `true`
-  and `TuiHost` returns `true`, so `help_body_for`'s `show` closure never
-  filters anything, in production or in tests. **Question:** delete the defaults
-  (the test hosts then spell out the no-ops), or keep them as a documented seam?
+  the owner; see the index at the top]** In `hrdr-app/src/commands/host.rs`,
+  `begin_login` and `begin_model_selector` (and `begin_model_selector_for`
+  through it) print "isn't available in this frontend", and
+  `begin_session_selector`, `begin_command_selector`, `begin_effort_selector`
+  and `begin_theme_selector` list the choices as text. `TuiHost`
+  (`hrdr-tui/src/app/commands/host.rs`) overrides every one, so only the test
+  hosts `TestHost` (`hrdr-app/src/commands/dispatch.rs`), `RouteTestHost`
+  (`hrdr-app/src/login.rs`) and `AcpTestHost` (`hrdr-app/src/commands/model.rs`)
+  reach them. `supports_command` defaults to `true` and `TuiHost` returns
+  `true`, so `help_body_for`'s `show` closure never filters anything, in
+  production or in tests. **Question:** delete the defaults (the test hosts then
+  spell out the no-ops), or keep them as a documented seam?
 
 - **A failed ACP model probe is cached as "no models".** `spawn_acp_model_probe`
-  (`crates/hrdr-tui/src/app/commands.rs`) turns every error into an empty list,
-  and a provider in `acp_model_cache` is never probed again until a config
-  reload or restart, so an ACP agent that was missing or slow once stays hidden
-  from `/model`. Cache successes only, or retry a failure when the picker opens.
+  (`crates/hrdr-tui/src/app/commands/model_catalog.rs`) turns every error into
+  an empty list, and a provider in `acp_model_cache` is never probed again until
+  a config reload or restart, so an ACP agent that was missing or slow once
+  stays hidden from `/model`. Cache successes only, or retry a failure when the
+  picker opens.
 
 ## Test coverage gaps
 

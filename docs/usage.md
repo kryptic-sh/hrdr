@@ -117,8 +117,8 @@ Verified against the tree on 2026-12-21.
   the next refresh, while the bar reads the pane at once. `hrdr run --json`
   leaves it out, as it leaves out `Usage`'s `quota`. The mapping is under
   [OpenCode Go](#opencode-go).
-- **The TUI** (`crates/hrdr-tui/src/app/commands.rs`): `usage_cmd` opens the
-  page at once and starts `spawn_provider_usage_refresh`; `r` calls
+- **The TUI** (`crates/hrdr-tui/src/app/commands/usage_view.rs`): `usage_cmd`
+  opens the page at once and starts `spawn_provider_usage_refresh`; `r` calls
   `refresh_provider_usage`. `live_oauth_quota` takes `quota` from a
   ChatGPT-OAuth pane, preferring the active pane, then the main pane, then the
   sub-agents in order, and `collect_live_acp_quota` takes `Agent::acp_quota` per

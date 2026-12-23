@@ -20,7 +20,7 @@ record/replay test transport — each one more adapter.
 - **The TUI drives the agent directly:** it holds the session agent as
   `Arc<Mutex<Agent>>` (`App::agent`, `crates/hrdr-tui/src/app.rs`), receives
   work results as `TurnMsg`, and runs commands through `CommandHost`
-  (`hrdr-app`; impls in `crates/hrdr-tui/src/app/commands.rs` and
+  (`hrdr-app`; impls in `crates/hrdr-tui/src/app/commands/host.rs` and
   `crates/hrdr-app/src/commands/host.rs`).
 - **The hub reaches the agent only through the TUI:**
   `App::forward_agent_event_to_hub` maps a subset of `AgentEvent` kinds and

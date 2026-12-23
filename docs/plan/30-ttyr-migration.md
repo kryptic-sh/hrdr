@@ -79,7 +79,7 @@ Every crossterm use, by symbol. `ratatui 0.30.2` / `ratatui-core 0.1.2` and
 - `app.rs`: `App::on_key`, `App::on_mouse` take crossterm `KeyEvent` /
   `MouseEvent`, drop `KeyEventKind::Release`, and match `key.code` with
   `key.modifiers` (Ctrl+Enter is `Action::Flush`). The same types run through
-  `app/commands.rs` (`popup_key`, `model_selector_key`, `session_selector_key`,
+  `app/commands/` (`popup_key`, `model_selector_key`, `session_selector_key`,
   `theme_selector_key`, `command_selector_key`, `login_modal_key`,
   `effort_selector_key`), `app/selector.rs`, `app/ask.rs` and `trust_prompt.rs`,
   which reads its own events (`event::poll` / `event::read`). `app.rs` also
@@ -277,7 +277,7 @@ runners.
    `the_terminal_title_names_the_status_and_directory`,
    `the_tui_starts_paints_and_exits_cleanly`.
 3. **Key and mouse types.** `App::on_key` / `on_mouse`, every handler in
-   `app/commands.rs`, `selector.rs`, `ask.rs` and the trust prompt take ttyr's
+   `app/commands/`, `selector.rs`, `ask.rs` and the trust prompt take ttyr's
    `KeyEvent` / `MouseEvent` and match on `chord()`; lone modifier and lock keys
    are dropped before `on_key`. crossterm's readers stay the source for this
    slice: `EventStream` and, on Windows, `VtInput` are converted at
