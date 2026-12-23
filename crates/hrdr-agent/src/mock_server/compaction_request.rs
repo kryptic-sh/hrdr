@@ -377,6 +377,116 @@ async fn compaction_announces_a_file_that_crossed_the_cap_mid_session() {
     );
 }
 
+/// Minimal stdio MCP server for the notice-repeat test: initializes, lists no
+/// tools, and stays up for the session.
+const MCP_STUB: &str = r#"
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    i = m.get("id")
+    method = m.get("method")
+    if method == "initialize":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "stub", "version": "0"},
+        }}
+    elif method == "tools/list":
+        r = {"jsonrpc": "2.0", "id": i, "result": {"tools": []}}
+    elif i is None:
+        continue
+    else:
+        r = {"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "not found"}}
+    sys.stdout.write(json.dumps(r) + "\n")
+    sys.stdout.flush()
+"#;
+
+/// The over-size `AGENTS.md` notice is shown once across an MCP server that
+/// connects (which rebuilds the prompt), the first turn (which shows the
+/// notice), and a resume (which rebuilds the prompt again). The announced set
+/// remembers what was shown after the queue has been drained.
+#[tokio::test]
+async fn a_doc_notice_is_not_repeated_after_mcp_connect_a_turn_and_a_resume() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            text_chunk("c1", "ok"),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "ok"),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("AGENTS.md"), "x".repeat(140 * 1024)).unwrap();
+    let script = dir.path().join("mcp_stub.py");
+    std::fs::write(&script, MCP_STUB).unwrap();
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.mcp.push(crate::McpServerConfig {
+        name: "stub".to_string(),
+        command: Some(py.to_string()),
+        args: vec!["-u".to_string(), script.display().to_string()],
+        env: std::collections::HashMap::new(),
+        url: None,
+        transport: None,
+        headers: std::collections::HashMap::new(),
+        disabled: false,
+    });
+    let mut agent = Agent::new(cfg).unwrap();
+
+    let mcp_notices = agent.connect_mcp().await;
+    assert!(
+        mcp_notices
+            .iter()
+            .any(|n| n.contains("MCP 'stub': connected")),
+        "control: the MCP server really connects: {mcp_notices:?}"
+    );
+
+    let mut first = Vec::new();
+    agent
+        .run_input("first turn", |ev| {
+            if let AgentEvent::Notice(n) = ev {
+                first.push(n);
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        first.iter().filter(|n| n.contains("AGENTS.md")).count(),
+        1,
+        "the over-size notice is shown on the first turn: {first:?}"
+    );
+
+    agent.set_messages(vec![
+        ChatMessage::system("sys"),
+        ChatMessage::user("earlier question"),
+        ChatMessage::assistant("earlier reply"),
+    ]);
+    let mut resumed = Vec::new();
+    agent
+        .run_input("after resume", |ev| {
+            if let AgentEvent::Notice(n) = ev {
+                resumed.push(n);
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed.iter().filter(|n| n.contains("AGENTS.md")).count(),
+        0,
+        "a resume must not repeat the notice: {resumed:?}"
+    );
+}
+
 // ── compaction refreshes OAuth before its first request ───────────────
 
 /// REGRESSION: a resumed ChatGPT OAuth session can compact before any

@@ -578,6 +578,39 @@ pub fn skip_for_want_of(what: &str, present: bool) -> bool {
     true
 }
 
+/// A relative path from directory `from_dir` to `target` — a `PATH` entry
+/// spelled relative to `from_dir` — or `None` when the two share no common root
+/// (a different Windows drive). Both must be absolute.
+pub fn relative_path(from_dir: &Path, target: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !from_dir.is_absolute() || !target.is_absolute() {
+        return None;
+    }
+    let from: Vec<Component<'_>> = from_dir.components().collect();
+    let to: Vec<Component<'_>> = target.components().collect();
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if common == 0 {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    for component in &from[common..] {
+        match component {
+            Component::Normal(_) => relative.push(".."),
+            _ => return None,
+        }
+    }
+    for component in &to[common..] {
+        match component {
+            Component::Normal(part) => relative.push(part),
+            _ => return None,
+        }
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    Some(relative)
+}
+
 /// A working Python 3 interpreter, probed by running it (on Windows `python3`
 /// can resolve to a Store alias that runs nothing). Skips locally, fails on CI.
 ///

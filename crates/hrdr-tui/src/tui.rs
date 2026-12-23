@@ -507,8 +507,9 @@ fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
     named.flush()?;
     let path = named.path().to_path_buf();
 
+    let jailed = app.session_jailed();
     suspend_terminal(terminal)?;
-    let status = run_editor(&path);
+    let status = run_editor(&path, jailed);
     resume_terminal(terminal)?;
     terminal.clear()?;
 
@@ -528,8 +529,9 @@ fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
 /// Open an arbitrary file in `$EDITOR` (from `/edit <file>`), suspending the TUI
 /// for the duration. The file may not exist yet — the editor creates it.
 fn open_file_in_editor(app: &mut App, terminal: &mut Tui, path: &std::path::Path) -> Result<()> {
+    let jailed = app.session_jailed();
     suspend_terminal(terminal)?;
-    let status = run_editor(path);
+    let status = run_editor(path, jailed);
     resume_terminal(terminal)?;
     terminal.clear()?;
     match status {

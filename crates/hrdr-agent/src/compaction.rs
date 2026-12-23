@@ -1382,12 +1382,12 @@ impl Agent {
         // never re-seeds a running session from `AGENTS.md`; compaction and a
         // `/cwd` switch are what do — see `refresh_system`'s callers.)
         //
-        // `false`: a fresh-session boundary announces every file it could not
-        // load; compaction repeats on one session, so it raises only the ones that
-        // were not skipped in the snapshot it replaces. The docs-changed flag
-        // belongs to `/clear`, so it is kept rather than raised here.
+        // Compaction repeats on one session; `refresh_system` announces only a
+        // skipped-doc notice whose text has not been announced before. The
+        // docs-changed flag belongs to `/clear`, so it is kept rather than raised
+        // here.
         let docs_changed = self.project_docs_changed;
-        self.refresh_system(false);
+        self.refresh_system();
         self.project_docs_changed = docs_changed;
         let system = self.messages[0].clone();
         let tail: Vec<ChatMessage> = self.messages[tail_start..].to_vec();

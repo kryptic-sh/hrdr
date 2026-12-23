@@ -2172,6 +2172,80 @@ fn the_unconfined_notice_says_exactly_what_is_not_confined() {
     );
 }
 
+/// The directory a command may start in is `$HOME`, then `%USERPROFILE%`, then
+/// `std::env::home_dir()`: the first that is an absolute existing directory; a
+/// missing, relative, nonexistent or non-directory value falls through or is
+/// refused.
+#[test]
+fn program_start_dir_requires_an_absolute_existing_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::program_start_dir_from(Some(dir.path().as_os_str().to_os_string()), None, None),
+        Some(dir.path().to_path_buf())
+    );
+    assert_eq!(
+        super::program_start_dir_from(Some(std::ffi::OsString::from("relative-home")), None, None),
+        None,
+        "a relative home would resolve against the current directory"
+    );
+    let missing = dir.path().join("does-not-exist");
+    assert_eq!(
+        super::program_start_dir_from(Some(missing.clone().into_os_string()), None, None),
+        None,
+        "a missing home directory cannot be a working directory"
+    );
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    assert_eq!(
+        super::program_start_dir_from(Some(file.into_os_string()), None, None),
+        None,
+        "a file is not a directory"
+    );
+    assert_eq!(super::program_start_dir_from(None, None, None), None);
+    // A relative or missing HOME falls through to a valid USERPROFILE.
+    let other = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::program_start_dir_from(
+            Some(std::ffi::OsString::from("relative-home")),
+            Some(other.path().as_os_str().to_os_string()),
+            None,
+        ),
+        Some(other.path().to_path_buf()),
+        "an unusable HOME falls through to USERPROFILE"
+    );
+    assert_eq!(
+        super::program_start_dir_from(
+            Some(dir.path().as_os_str().to_os_string()),
+            Some(other.path().as_os_str().to_os_string()),
+            None,
+        ),
+        Some(dir.path().to_path_buf()),
+        "an absolute existing HOME wins over USERPROFILE"
+    );
+    // Without a usable HOME or USERPROFILE, the standard home directory is the
+    // last source, and still has to be an absolute existing directory.
+    let std_home = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::program_start_dir_from(None, None, Some(std_home.path().to_path_buf())),
+        Some(std_home.path().to_path_buf()),
+        "the standard home directory is used when HOME and USERPROFILE are unusable"
+    );
+    assert_eq!(
+        super::program_start_dir_from(
+            Some(std::ffi::OsString::from("relative-home")),
+            None,
+            Some(std_home.path().to_path_buf()),
+        ),
+        Some(std_home.path().to_path_buf()),
+        "an unusable HOME falls through to the standard home directory"
+    );
+    assert_eq!(
+        super::program_start_dir_from(None, None, Some(missing)),
+        None,
+        "a missing standard home directory cannot be a working directory"
+    );
+}
+
 /// `more_confined` orders the modes `jail` > `read` > `write` > `none` and is
 /// symmetric: the more confined of either order wins.
 #[test]

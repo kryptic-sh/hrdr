@@ -633,13 +633,6 @@ only the list. Delete a line when its question is answered.
     `fuzz.yml` on its branch, or leave them. A dispatch does not reach the
     release job, the only user of #30, and #34 goes away if `fuzz.yml` moves to
     the shared `rust-setup`. Working assumption: leave them until answered.
-  - **Do the user's own hooks run in a jailed session?** They do today, from
-    inside the untrusted directory, so a hook such as `make lint` runs that
-    directory's code. Options: none run in jail (recommended: a hook can run the
-    untrusted directory's code), or keep them as documented now. The configured
-    status-line command also still runs; its options: keep it, but start it
-    outside the untrusted directory (recommended), or turn it off too. Working
-    assumption: no change until answered.
   - **Do the memory rules in [prompt.md](prompt.md#memory-placement) apply to
     our own agent sessions on hrdr too?** That is, a "Lessons learned" section
     in `AGENTS.md` for what holds on any machine. Working assumption: no change

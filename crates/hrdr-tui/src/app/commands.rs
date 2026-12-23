@@ -2436,10 +2436,7 @@ impl super::App {
         // catalog would hide the ACP models from an unjailed session sharing this
         // process until a config reload or restart.
         let pane_sandbox = self.panes.active_pane().sandbox;
-        if pane_sandbox == hrdr_tools::SandboxMode::Jail
-            || hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
-                == hrdr_tools::SandboxMode::Jail
-        {
+        if self.active_pane_jailed() {
             self.acp_model_loading = false;
             return;
         }

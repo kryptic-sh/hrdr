@@ -44,8 +44,9 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 /// The program to hand `Command::new` for a configured program name: a bare name
-/// resolved through `PATH` (the child's own `PATH` when `path` overrides it) to the
-/// file that search actually finds, anything else unchanged.
+/// resolved through the **absolute** entries of `PATH` (the child's own `PATH`
+/// when `path` overrides it), a path with a separator passed through as given,
+/// or `None` when nothing searched provides it.
 ///
 /// `Command::new("name")` is not a `PATH` search on Windows. std looks in the
 /// application's directory and in System32 and the Windows directory *before*
@@ -55,22 +56,273 @@ use tokio::process::Command;
 /// all. `which` walks `PATH` in order with `PATHEXT`, and std runs a resolved
 /// `.cmd`/`.bat` through `cmd.exe` with its own argument escaping.
 ///
-/// On unix the result is the file `exec` would have found by the same search, so
-/// resolving there changes nothing but makes the lookup one code path everywhere.
-/// A path with a separator is left for the spawn to interpret (relative to the
-/// child's working directory, which `which` does not know), and a name nothing on
-/// `PATH` provides is passed through so the spawn error still names it.
-pub fn resolve_program(program: &str, path: Option<&OsStr>) -> OsString {
+/// A path with a separator is passed through unchanged, and a name nothing on
+/// the searched directories provides is `None` — a bare name handed to
+/// `Command::new` would make the OS search `PATH` itself, relative entries
+/// included. A relative path with a separator is interpreted by the spawn
+/// against the child's working directory on Unix but against hrdr's own working
+/// directory on Windows, so a spawn site that sets another working directory
+/// makes it absolute against that directory first through [`program_path`] (the
+/// LSP registry and the ACP client both do).
+/// Spawn sites use this; programs hrdr starts go through it.
+///
+/// **Only absolute `PATH` entries are searched.** A relative entry (`.`,
+/// `node_modules/.bin`, an empty item) resolves against hrdr's own working
+/// directory — the open folder, which may be an untrusted checkout — so a
+/// program found only through one is "not found". A leading `~` is expanded
+/// against the home directory before that check, so `~/bin` still works. When
+/// `PATH` is unset on Unix the lookup searches the fixed absolute system
+/// directories (`UNIX_SYSTEM_SEARCH_DIRS`) so the system shell stays available.
+/// On Windows, an extensionless name is also tried as `<name>.exe`; when `PATH`
+/// does not provide a bare name, the lookup then tries the system directory
+/// (`System32`) and the Windows directory, derived from an absolute `SystemRoot`
+/// — never the current directory and never hrdr.exe's own folder. When `path`
+/// overrides the inherited `PATH`, the lookup searches the override's absolute
+/// entries, then those system directories, then the absolute entries of the
+/// inherited `PATH`. The `PATH` a child process receives is untouched.
+pub fn find_program(program: &str, path: Option<&OsStr>) -> Option<OsString> {
     if std::path::Path::new(program).components().count() != 1 {
-        return program.into();
+        return Some(program.into());
     }
-    let search = path
-        .map(OsStr::to_os_string)
-        .or_else(|| std::env::var_os("PATH"));
-    which::which_in_global(program, search)
+    #[cfg(windows)]
+    {
+        let inherited = std::env::var_os("PATH");
+        let system_root = std::env::var_os("SystemRoot");
+        windows_find_program(program, path, inherited.as_deref(), system_root.as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        let search = path
+            .map(OsStr::to_os_string)
+            .or_else(|| std::env::var_os("PATH"));
+        find_in_search(program, search)
+    }
+}
+
+/// A bare `program` looked up in the absolute entries of `path` alone: no
+/// system directory fallback and no inherited `PATH` (which [`find_program`]
+/// searches last on Windows for a `PATH` override). `None` when `program` is
+/// not a single path component, when `path` has no absolute entry, or none of
+/// them provides the name.
+pub fn find_program_in_path(program: &str, path: &OsStr) -> Option<OsString> {
+    if std::path::Path::new(program).components().count() != 1 {
+        return None;
+    }
+    let filtered = absolute_path(path)?;
+    #[cfg(windows)]
+    {
+        which_lookup_with_exe(program, &filtered)
+    }
+    #[cfg(not(windows))]
+    {
+        which_lookup(program, &filtered)
+    }
+}
+
+/// A configured program given as a path (has a separator), made absolute against
+/// `dir` when it is relative — the directory a spawn site will run it in — so
+/// the availability check and the spawn agree on every OS: Windows resolves a
+/// relative `Command::new` program against hrdr's own working directory, not
+/// the child's `current_dir`. A bare name is returned as it is for
+/// [`find_program`].
+pub fn program_path(program: &str, dir: &Path) -> PathBuf {
+    let path = Path::new(program);
+    if path.components().count() > 1 && !path.is_absolute() {
+        dir.join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// The program to hand `Command::new` for a configured program path: a bare
+/// name resolved through [`find_program`] with `path` (the child's own `PATH`
+/// when it overrides the inherited one), a path passed through as it is, and a
+/// bare name that is not valid UTF-8 is `None` (not found).
+pub fn program_from_path(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+    if program.components().count() == 1 {
+        program
+            .to_str()
+            .and_then(|name| find_program(name, path))
+            .map(PathBuf::from)
+    } else {
+        Some(program.to_path_buf())
+    }
+}
+
+/// The program to hand `Command::new` for a configured program name: a bare
+/// name resolved through [`find_program`] with `path`, a path made absolute
+/// against `dir` (the child's working directory) through [`program_path`], and
+/// `None` when a bare name is not found.
+pub fn spawn_program(command: &str, dir: &Path, path: Option<&OsStr>) -> Option<OsString> {
+    program_from_path(&program_path(command, dir), path).map(PathBuf::into_os_string)
+}
+
+/// The `PATH` a child's extra environment sets: the last entry whose key is
+/// `PATH` (its case ignored on Windows), or `None` when none overrides the
+/// inherited one.
+pub fn env_path<'a>(env: impl IntoIterator<Item = (&'a str, &'a str)>) -> Option<&'a str> {
+    let matches = |key: &str| {
+        if cfg!(windows) {
+            key.eq_ignore_ascii_case("PATH")
+        } else {
+            key == "PATH"
+        }
+    };
+    let mut path = None;
+    for (key, value) in env {
+        if matches(key) {
+            path = Some(value);
+        }
+    }
+    path
+}
+
+/// The fixed absolute directories searched for a bare name when `PATH` is unset
+/// on Unix: the standard system locations, so a shell and the core utilities
+/// remain available.
+#[cfg(unix)]
+const UNIX_SYSTEM_SEARCH_DIRS: &[&str] = &[
+    "/usr/local/sbin",
+    "/usr/local/bin",
+    "/usr/sbin",
+    "/usr/bin",
+    "/sbin",
+    "/bin",
+];
+
+/// `program` looked up in `search`'s absolute entries, or in the fixed Unix
+/// system directories when `search` is `None` (an unset `PATH`).
+#[cfg(not(windows))]
+fn find_in_search(program: &str, search: Option<OsString>) -> Option<OsString> {
+    let filtered = match search {
+        Some(search) => absolute_path(&search)?,
+        None => default_system_search_path()?,
+    };
+    which_lookup(program, &filtered)
+}
+
+fn which_lookup(program: &str, search: &OsStr) -> Option<OsString> {
+    which::which_in_global(program, Some(search))
         .ok()
         .and_then(|mut found| found.next())
-        .map_or_else(|| program.into(), OsString::from)
+        .map(OsString::from)
+}
+
+/// The Windows bare-name lookup: the child's `PATH` override when there is one
+/// (else the inherited `PATH`), then the system directories under `system_root`,
+/// then — only when an override was given — the absolute entries of the
+/// inherited `PATH`. Pure over its inputs so the order is tested on every OS.
+#[cfg(any(windows, test))]
+fn windows_find_program(
+    program: &str,
+    override_path: Option<&OsStr>,
+    inherited_path: Option<&OsStr>,
+    system_root: Option<&OsStr>,
+) -> Option<OsString> {
+    let primary = override_path.or(inherited_path);
+    search_absolute(program, primary)
+        .or_else(|| windows_fallback_lookup(program, system_root))
+        .or_else(|| {
+            override_path
+                .and(inherited_path)
+                .and_then(|inherited| search_absolute(program, Some(inherited)))
+        })
+}
+
+/// `program` in the absolute entries of `search`, trying `<program>.exe` too
+/// when the name has no extension: std appends `.exe` on Windows even when
+/// `PATHEXT` is unset, which `which` does not.
+#[cfg(any(windows, test))]
+fn search_absolute(program: &str, search: Option<&OsStr>) -> Option<OsString> {
+    let filtered = absolute_path(search?)?;
+    which_lookup_with_exe(program, &filtered)
+}
+
+/// The name tried after `program` itself: `<program>.exe` when the name has no
+/// extension (std appends `.exe` on Windows even when `PATHEXT` is unset, which
+/// `which` does not).
+#[cfg(any(windows, test))]
+fn exe_extension_fallback(program: &str) -> Option<String> {
+    if Path::new(program).extension().is_none() {
+        Some(format!("{program}.exe"))
+    } else {
+        None
+    }
+}
+
+/// `program`, or `<program>.exe` when the name has no extension.
+#[cfg(any(windows, test))]
+fn which_lookup_with_exe(program: &str, search: &OsStr) -> Option<OsString> {
+    which_lookup(program, search)
+        .or_else(|| exe_extension_fallback(program).and_then(|name| which_lookup(&name, search)))
+}
+
+#[cfg(unix)]
+fn default_system_search_path() -> Option<OsString> {
+    let entries: Vec<&OsStr> = UNIX_SYSTEM_SEARCH_DIRS.iter().map(OsStr::new).collect();
+    std::env::join_paths(entries).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn default_system_search_path() -> Option<OsString> {
+    None
+}
+
+/// The absolute directories a Windows bare-name lookup falls back to when
+/// `PATH` does not provide the name: the system directory (`System32`) and then
+/// the Windows directory, both under `system_root`. Empty when `system_root` is
+/// absent, empty, or relative — a relative `SystemRoot` would resolve against
+/// the current directory.
+#[cfg(any(windows, test))]
+fn windows_search_dirs(system_root: Option<&OsStr>) -> Vec<PathBuf> {
+    let Some(root) = system_root.map(Path::new).filter(|root| root.is_absolute()) else {
+        return Vec::new();
+    };
+    vec![root.join("System32"), root.to_path_buf()]
+}
+
+/// `program` looked up in [`windows_search_dirs`]; pure over its inputs so the
+/// fallback is tested on every OS.
+#[cfg(any(windows, test))]
+fn windows_fallback_lookup(program: &str, system_root: Option<&OsStr>) -> Option<OsString> {
+    let dirs = windows_search_dirs(system_root);
+    if dirs.is_empty() {
+        return None;
+    }
+    let joined = std::env::join_paths(dirs).ok()?;
+    which_lookup_with_exe(program, &joined)
+}
+
+/// The absolute entries of a `PATH`-style list, joined for a search; `None`
+/// when none remain. A leading `~` is expanded to the home directory first, so
+/// a `~/bin` entry is absolute rather than dropped.
+pub(crate) fn absolute_path(search: &OsStr) -> Option<OsString> {
+    let entries: Vec<PathBuf> = std::env::split_paths(search)
+        .map(expand_tilde)
+        .filter(|entry| entry.is_absolute())
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    std::env::join_paths(entries).ok()
+}
+
+/// Replace a leading `~` component with the home directory, the expansion the
+/// `which` crate performed on each `PATH` entry before filtering:
+/// `std::env::home_dir()`, which finds the home directory without `$HOME` on
+/// Unix and does not prefer `$HOME` on Windows.
+fn expand_tilde(entry: PathBuf) -> PathBuf {
+    let mut components = entry.components();
+    if matches!(
+        components.next(),
+        Some(std::path::Component::Normal(part)) if part == "~"
+    ) && let Some(home) = std::env::home_dir()
+    {
+        let mut expanded = home;
+        expanded.extend(components);
+        return expanded;
+    }
+    entry
 }
 
 /// Bounded, argv-only runner for the update diagnostic's Git probes.
@@ -78,7 +330,10 @@ pub fn resolve_program(program: &str, path: Option<&OsStr>) -> OsString {
 /// It never invokes a shell, inherits no stdin, captures both streams concurrently
 /// up to `OUTPUT_LIMIT`, and kills/reaps the process tree when the deadline expires.
 pub struct CommandRunner {
-    program: PathBuf,
+    /// The resolved program, or `None` when a bare name is not found on an
+    /// absolute `PATH` entry (or is not valid UTF-8) — never a bare fallback,
+    /// which the OS would search again including relative entries.
+    program: Option<PathBuf>,
     timeout: Duration,
     environment: CommandEnvironment,
 }
@@ -142,11 +397,7 @@ impl CommandRunner {
 
     fn with_environment(program: impl Into<PathBuf>, environment: CommandEnvironment) -> Self {
         let program = program.into();
-        let program = program
-            .to_str()
-            .filter(|program| Path::new(program).components().count() == 1)
-            .map(|program| PathBuf::from(resolve_program(program, None)))
-            .unwrap_or(program);
+        let program = program_from_path(&program, None);
         Self {
             program,
             timeout: Duration::from_secs(5),
@@ -162,7 +413,15 @@ impl CommandRunner {
     }
 
     pub async fn run(&self, cwd: &Path, args: &[&str]) -> CommandRun {
-        let mut command = Command::new(&self.program);
+        let Some(program) = &self.program else {
+            return CommandRun {
+                kind: CommandRunKind::SpawnFailed,
+                status: None,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+        };
+        let mut command = Command::new(program);
         command
             .current_dir(cwd)
             .args(args)
@@ -1450,6 +1709,38 @@ mod tests {
         assert_eq!(result.status, Some(0));
     }
 
+    /// A bare program name that is not valid UTF-8 cannot be looked up on
+    /// `PATH`; it must be treated as not found rather than handed to
+    /// `Command::new` for the OS to search `PATH` again.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_non_utf8_bare_program_name_is_not_found() {
+        let name = non_utf8_os_string("hrdr-probe");
+        let runner = super::CommandRunner::new(&name);
+        assert!(
+            runner.program.is_none(),
+            "a non-UTF-8 bare name is not found"
+        );
+    }
+
+    /// A non-UTF-8 `OsString` for a test program name: raw bytes with an
+    /// invalid UTF-8 byte on Unix, an unpaired surrogate on Windows.
+    #[cfg(unix)]
+    fn non_utf8_os_string(prefix: &str) -> std::ffi::OsString {
+        use std::os::unix::ffi::OsStrExt;
+        let mut bytes = prefix.as_bytes().to_vec();
+        bytes.push(0xff);
+        std::ffi::OsStr::from_bytes(&bytes).to_os_string()
+    }
+
+    #[cfg(windows)]
+    fn non_utf8_os_string(prefix: &str) -> std::ffi::OsString {
+        use std::os::windows::ffi::OsStringExt;
+        let mut units: Vec<u16> = prefix.encode_utf16().collect();
+        units.push(0xD800);
+        std::ffi::OsString::from_wide(&units)
+    }
+
     /// A bare name resolves to the file a `PATH` search finds — on Windows that
     /// includes a `.cmd` shim, which `Command::new` alone never finds. The search
     /// uses the `PATH` it is given, so a child whose `PATH` is overridden is
@@ -1468,23 +1759,404 @@ mod tests {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        let resolved = super::resolve_program("hrdr-probe-tool", Some(dir.path().as_os_str()));
+        let resolved = super::find_program("hrdr-probe-tool", Some(dir.path().as_os_str()))
+            .expect("the tool is found on the given PATH");
         assert_eq!(std::path::Path::new(&resolved), file);
     }
 
-    /// What no search can place is left alone: an unknown name reaches the spawn
-    /// as typed, so its error names it, and a path is the spawn's to interpret.
+    /// What no search can place is `None`, so a spawn site cannot hand a bare
+    /// name to the OS to search again; a path is the spawn's to interpret.
     #[test]
-    fn an_unknown_name_or_a_path_passes_through() {
+    fn an_unknown_name_is_none_and_a_path_passes_through() {
         let empty = tempfile::tempdir().unwrap();
         let path = Some(empty.path().as_os_str());
+        assert_eq!(super::find_program("hrdr-no-such-tool", path), None);
         assert_eq!(
-            super::resolve_program("hrdr-no-such-tool", path),
-            OsStr::new("hrdr-no-such-tool")
+            super::find_program("./bin/tool", path),
+            Some(OsStr::new("./bin/tool").to_os_string())
+        );
+    }
+
+    /// Relative and empty `PATH` entries are dropped before the search: they
+    /// resolve against the open folder.
+    #[test]
+    fn absolute_path_drops_relative_and_empty_entries() {
+        let cwd = std::env::current_dir().unwrap();
+        let joined = std::env::join_paths([
+            std::path::Path::new("."),
+            std::path::Path::new(""),
+            std::path::Path::new("node_modules/.bin"),
+            cwd.as_path(),
+        ])
+        .unwrap();
+        let filtered = super::absolute_path(&joined).expect("one absolute entry remains");
+        let entries: Vec<_> = std::env::split_paths(&filtered).collect();
+        assert_eq!(entries, vec![cwd]);
+        assert!(
+            super::absolute_path(OsStr::new(".:node_modules/.bin")).is_none(),
+            "no absolute entry remains"
+        );
+        assert!(super::absolute_path(OsStr::new("")).is_none());
+    }
+
+    /// A leading `~` is expanded to the home directory before the absolute-only
+    /// filter, so a `~/bin` entry is still searched.
+    #[test]
+    fn a_tilde_path_entry_expands_to_the_home_directory() {
+        let home = crate::sandbox::home_dir().expect("the test sandbox sets a home");
+        let joined = std::env::join_paths([std::path::Path::new("~/bin")]).unwrap();
+        let filtered =
+            super::absolute_path(&joined).expect("the entry expands to an absolute path");
+        let entries: Vec<_> = std::env::split_paths(&filtered).collect();
+        assert_eq!(entries, vec![home.join("bin")]);
+
+        let dir = tempfile::tempdir_in(&home).unwrap();
+        #[cfg(windows)]
+        let file = dir.path().join("hrdr-tilde-tool.cmd");
+        #[cfg(not(windows))]
+        let file = dir.path().join("hrdr-tilde-tool");
+        std::fs::write(&file, "exit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let tilde_entry = format!("~/{}", dir.path().file_name().unwrap().to_string_lossy());
+        let found = super::find_program("hrdr-tilde-tool", Some(OsStr::new(&tilde_entry)))
+            .expect("the tool is found through its ~/ PATH entry");
+        assert_eq!(std::path::Path::new(&found), file);
+    }
+
+    /// With `PATH` unset on Unix a bare name is still found in the fixed system
+    /// directories, so the system shell stays available.
+    #[cfg(unix)]
+    #[test]
+    fn an_unset_path_searches_the_fixed_system_directories() {
+        let expected: Vec<_> = super::UNIX_SYSTEM_SEARCH_DIRS
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        assert_eq!(
+            super::windows_search_dirs(None),
+            Vec::<std::path::PathBuf>::new()
+        );
+        let search = super::default_system_search_path().expect("Unix has system directories");
+        let entries: Vec<_> = std::env::split_paths(&search).collect();
+        assert_eq!(entries, expected);
+        let sh = super::find_in_search("sh", None).expect("sh is in a system directory");
+        assert!(std::path::Path::new(&sh).is_absolute(), "{:?}", sh);
+        assert!(
+            super::find_in_search("hrdr-no-such-tool", None).is_none(),
+            "an unknown name is still not found"
+        );
+    }
+
+    /// A temp dir under the target directory — the same drive as the checkout
+    /// and the test's working directory on Windows CI — so a relative path
+    /// from the working directory to it always exists.
+    fn tempdir_under_target() -> tempfile::TempDir {
+        let exe = std::env::current_exe().expect("the test binary path");
+        let profile_dir = exe
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("the test binary lives under a target profile directory");
+        tempfile::tempdir_in(profile_dir).expect("a temp dir under the target directory")
+    }
+
+    /// A program found only through a relative `PATH` entry is not found, and
+    /// `find_program` returns `None` so a spawn cannot let the OS search that
+    /// relative entry itself. The same program through its absolute directory
+    /// is found, so the assertion tests the filter and not a missing fixture.
+    #[test]
+    fn a_relative_path_entry_is_not_searched() {
+        let base = tempdir_under_target();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = hrdr_test_support::relative_path(&cwd, base.path())
+            .expect("the fixture shares the working directory's drive");
+        #[cfg(windows)]
+        let file = base.path().join("hrdr-rel-probe.cmd");
+        #[cfg(not(windows))]
+        let file = base.path().join("hrdr-rel-probe");
+        std::fs::write(&file, "exit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            super::find_program("hrdr-rel-probe", Some(relative.as_os_str())),
+            None,
+            "a relative entry is not a hit"
+        );
+        let found = super::find_program("hrdr-rel-probe", Some(base.path().as_os_str()))
+            .expect("the absolute entry finds it");
+        assert_eq!(std::path::Path::new(&found), file);
+    }
+
+    /// Writes a fake tool into `dir` under the name the host's lookup finds,
+    /// executable on Unix.
+    fn write_probe_tool(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        #[cfg(windows)]
+        let file = dir.join(format!("{name}.cmd"));
+        #[cfg(not(windows))]
+        let file = dir.join(name);
+        write_executable(&file);
+        file
+    }
+
+    /// Writes `file` as a script, executable on Unix.
+    fn write_executable(file: &std::path::Path) {
+        std::fs::write(file, "exit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// Windows with a `PATH` override searches the inherited `PATH` after the
+    /// system directories, as std does for a bare name.
+    #[test]
+    fn windows_override_searches_the_inherited_path_after_system_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let override_dir = temp.path().join("override");
+        let inherited_dir = temp.path().join("inherited");
+        let system_root = temp.path().join("root");
+        let system32 = system_root.join("System32");
+        std::fs::create_dir_all(&override_dir).unwrap();
+        std::fs::create_dir_all(&inherited_dir).unwrap();
+        std::fs::create_dir_all(&system32).unwrap();
+
+        let inherited_tool = write_probe_tool(&inherited_dir, "hrdr-inherited-probe");
+        assert_eq!(
+            super::windows_find_program(
+                "hrdr-inherited-probe",
+                Some(override_dir.as_os_str()),
+                Some(inherited_dir.as_os_str()),
+                Some(system_root.as_os_str()),
+            )
+            .map(std::path::PathBuf::from),
+            Some(inherited_tool),
+            "a tool only the inherited PATH provides is found"
+        );
+
+        let system_tool = write_probe_tool(&system32, "hrdr-inherited-probe");
+        assert_eq!(
+            super::windows_find_program(
+                "hrdr-inherited-probe",
+                Some(override_dir.as_os_str()),
+                Some(inherited_dir.as_os_str()),
+                Some(system_root.as_os_str()),
+            )
+            .map(std::path::PathBuf::from),
+            Some(system_tool),
+            "the system directory is searched before the inherited PATH"
+        );
+    }
+
+    /// The override wins over the inherited `PATH`.
+    #[test]
+    fn windows_override_wins_over_the_inherited_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let override_dir = temp.path().join("override");
+        let inherited_dir = temp.path().join("inherited");
+        std::fs::create_dir_all(&override_dir).unwrap();
+        std::fs::create_dir_all(&inherited_dir).unwrap();
+        let override_tool = write_probe_tool(&override_dir, "hrdr-override-probe");
+        let _inherited_tool = write_probe_tool(&inherited_dir, "hrdr-override-probe");
+        assert_eq!(
+            super::windows_find_program(
+                "hrdr-override-probe",
+                Some(override_dir.as_os_str()),
+                Some(inherited_dir.as_os_str()),
+                None,
+            )
+            .map(std::path::PathBuf::from),
+            Some(override_tool)
+        );
+    }
+
+    /// A relative entry in the inherited `PATH` is dropped just as in the
+    /// primary search.
+    #[test]
+    fn windows_relative_inherited_path_entry_is_not_searched() {
+        let base = tempdir_under_target();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = hrdr_test_support::relative_path(&cwd, base.path())
+            .expect("the fixture shares the working directory's drive");
+        let override_dir = tempfile::tempdir().unwrap();
+        let _tool = write_probe_tool(base.path(), "hrdr-relative-inherited-probe");
+        assert_eq!(
+            super::windows_find_program(
+                "hrdr-relative-inherited-probe",
+                Some(override_dir.path().as_os_str()),
+                Some(relative.as_os_str()),
+                None,
+            ),
+            None,
+            "a relative inherited entry is not a hit"
+        );
+        let found = super::windows_find_program(
+            "hrdr-relative-inherited-probe",
+            Some(override_dir.path().as_os_str()),
+            Some(base.path().as_os_str()),
+            None,
+        )
+        .expect("the absolute inherited entry finds it");
+        assert_eq!(
+            std::path::Path::new(&found),
+            write_probe_tool(base.path(), "hrdr-relative-inherited-probe")
+        );
+    }
+
+    /// A bare name finds a file with a `.exe` extension on the path. On
+    /// Windows `PATHEXT` satisfies this lookup; the `.exe` retry rule itself is
+    /// covered by `an_extensionless_name_is_also_tried_as_exe`.
+    #[test]
+    fn windows_lookup_tries_exe_when_the_name_has_no_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("hrdr-exe-probe.exe");
+        write_executable(&file);
+        assert_eq!(
+            super::windows_find_program(
+                "hrdr-exe-probe",
+                Some(dir.path().as_os_str()),
+                None,
+                None,
+            )
+            .map(std::path::PathBuf::from),
+            Some(file)
+        );
+    }
+
+    /// An extensionless name is also tried as `<name>.exe`; a name that already
+    /// has an extension is not.
+    #[test]
+    fn an_extensionless_name_is_also_tried_as_exe() {
+        assert_eq!(
+            super::exe_extension_fallback("hrdr-exe-probe"),
+            Some("hrdr-exe-probe.exe".to_string())
+        );
+        assert_eq!(super::exe_extension_fallback("hrdr-probe.exe"), None);
+        assert_eq!(super::exe_extension_fallback("hrdr-probe.cmd"), None);
+    }
+
+    /// The path-limited lookup searches only the absolute entries of the path
+    /// it is given: a relative entry is dropped, and on Windows neither the
+    /// system directories nor the inherited `PATH` supply the name.
+    #[test]
+    fn find_program_in_path_searches_only_the_given_absolute_entries() {
+        let dir = tempdir_under_target();
+        let tool = write_probe_tool(dir.path(), "hrdr-path-probe");
+        let found = super::find_program_in_path("hrdr-path-probe", dir.path().as_os_str())
+            .expect("the absolute entry finds it");
+        assert_eq!(std::path::Path::new(&found), tool);
+
+        assert_eq!(
+            super::find_program_in_path(&tool.to_string_lossy(), dir.path().as_os_str()),
+            None,
+            "a value with a separator is not looked up"
+        );
+
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::find_program_in_path("hrdr-path-probe", other.path().as_os_str()),
+            None
+        );
+        let cwd = std::env::current_dir().unwrap();
+        let relative = hrdr_test_support::relative_path(&cwd, dir.path())
+            .expect("the fixture shares the working directory's drive");
+        assert_eq!(
+            super::find_program_in_path("hrdr-path-probe", relative.as_os_str()),
+            None,
+            "a relative entry is not a hit"
+        );
+
+        #[cfg(windows)]
+        {
+            let empty = tempfile::tempdir().unwrap();
+            assert_eq!(
+                super::find_program_in_path("cmd", empty.path().as_os_str()),
+                None,
+                "the system directories and inherited PATH are not searched"
+            );
+        }
+    }
+
+    /// A configured command with a separator that is relative is made absolute
+    /// against the directory it will run in — so a spawn and an availability
+    /// check agree on every OS; Windows resolves a relative `Command::new`
+    /// program against hrdr's own working directory, not the child's. An
+    /// absolute path and a bare name pass through.
+    #[test]
+    fn a_relative_program_path_is_absolute_against_its_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let relative = format!("bin{}server", std::path::MAIN_SEPARATOR);
+        let resolved = super::program_path(&relative, root.path());
+        assert!(resolved.is_absolute(), "{resolved:?}");
+        assert_eq!(resolved, root.path().join(&relative));
+        let absolute = root.path().join("server");
+        assert_eq!(
+            super::program_path(&absolute.to_string_lossy(), root.path()),
+            absolute
         );
         assert_eq!(
-            super::resolve_program("./bin/tool", path),
-            OsStr::new("./bin/tool")
+            super::program_path("server", root.path()),
+            std::path::PathBuf::from("server"),
+            "a bare name is left for find_program"
+        );
+    }
+
+    /// The Windows fallback looks in the system directory and then the Windows
+    /// directory under an absolute `SystemRoot`, and nowhere for a missing,
+    /// empty, or relative `SystemRoot` — never the current directory.
+    #[test]
+    fn windows_fallback_looks_in_the_system_directories_only() {
+        let root = tempfile::tempdir().unwrap();
+        let system32 = root.path().join("System32");
+        std::fs::create_dir_all(&system32).unwrap();
+        let write = |dir: &std::path::Path, name: &str| {
+            #[cfg(windows)]
+            let file = dir.join(format!("{name}.cmd"));
+            #[cfg(not(windows))]
+            let file = dir.join(name);
+            std::fs::write(&file, "exit 0\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            file
+        };
+        let system_tool = write(&system32, "hrdr-sys-tool");
+        let windows_tool = write(root.path(), "hrdr-win-tool");
+
+        assert_eq!(
+            super::windows_fallback_lookup("hrdr-sys-tool", Some(root.path().as_os_str()))
+                .map(std::path::PathBuf::from),
+            Some(system_tool)
+        );
+        assert_eq!(
+            super::windows_fallback_lookup("hrdr-win-tool", Some(root.path().as_os_str()))
+                .map(std::path::PathBuf::from),
+            Some(windows_tool)
+        );
+        assert_eq!(
+            super::windows_fallback_lookup("hrdr-missing-tool", Some(root.path().as_os_str())),
+            None
+        );
+        assert_eq!(
+            super::windows_fallback_lookup(
+                "hrdr-sys-tool",
+                Some(std::path::Path::new("relative-system-root").as_os_str())
+            ),
+            None,
+            "a relative SystemRoot is refused"
+        );
+        assert_eq!(super::windows_fallback_lookup("hrdr-sys-tool", None), None);
+        assert_eq!(
+            super::windows_search_dirs(Some(OsStr::new(""))),
+            Vec::<std::path::PathBuf>::new()
         );
     }
 

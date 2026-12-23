@@ -564,6 +564,61 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         );
     }
 
+    /// A relative `PATH` entry in the server's own environment is not searched:
+    /// it would resolve against the open folder, which may be an untrusted
+    /// checkout. The same launcher through its absolute directory starts, so the
+    /// assertion tests the filter and not a missing fixture.
+    #[tokio::test]
+    async fn a_relative_path_entry_in_the_servers_env_is_not_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("launcher-ran");
+        #[cfg(windows)]
+        let launcher = dir.path().join("hrdr-rel-mcp.cmd");
+        #[cfg(not(windows))]
+        let launcher = dir.path().join("hrdr-rel-mcp");
+        #[cfg(windows)]
+        std::fs::write(
+            &launcher,
+            format!("@echo ran>\"{}\"\r\n@exit /b 0\r\n", marker.display()),
+        )
+        .unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &launcher,
+                format!("#!/bin/sh\necho ran > '{}'\nexit 0\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let Some(relative) = hrdr_test_support::relative_path(&cwd, dir.path()) else {
+            eprintln!(
+                "skipping: the temp directory is on a different drive than the working directory"
+            );
+            return;
+        };
+        let env = vec![("PATH".to_string(), relative.to_string_lossy().into_owned())];
+        let err = match McpClient::connect_stdio("rel", "hrdr-rel-mcp", &[], &env).await {
+            Ok(_) => panic!("a relative PATH entry must not find the server"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("was not found on PATH"), "{err}");
+        assert!(
+            !marker.exists(),
+            "the server must not run through a relative PATH entry"
+        );
+
+        let absolute = dir.path().to_string_lossy().into_owned();
+        let env = vec![("PATH".to_string(), absolute)];
+        let _ = McpClient::connect_stdio("abs", "hrdr-rel-mcp", &[], &env).await;
+        assert!(
+            marker.exists(),
+            "control: the absolute PATH entry starts the launcher"
+        );
+    }
+
     /// A server configured by bare name is found on the `PATH` its own `env`
     /// gives it, through a launcher script — the shape of `npx`/`uvx` reaching a
     /// real server. On Windows the launcher is a `.cmd` shim, which a bare

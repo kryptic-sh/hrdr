@@ -322,6 +322,156 @@ fn an_oversized_agents_md_queues_a_notice_at_construction() {
     );
 }
 
+/// Writing `size` bytes of `AGENTS.md` under `dir`.
+fn write_agents_md(dir: &std::path::Path, size: usize) {
+    std::fs::write(dir.join("AGENTS.md"), "x".repeat(size)).unwrap();
+}
+
+/// A `/new` or `/clear` — even before the first turn has drained the queue —
+/// starts a fresh conversation that has not seen the skipped-doc notice, so it
+/// announces once; the same conversation's re-gather does not.
+#[test]
+fn clear_starts_the_announced_notices_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    write_agents_md(dir.path(), 140 * 1024);
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        agent
+            .pending_notices
+            .iter()
+            .filter(|n| n.contains("AGENTS.md"))
+            .count(),
+        1,
+        "the skipped doc is announced at construction: {:?}",
+        agent.pending_notices
+    );
+    // Do not drain the queue first: the construction notice is still queued.
+    agent.clear();
+    let pending = agent.take_pending_notices();
+    assert_eq!(
+        pending.iter().filter(|n| n.contains("AGENTS.md")).count(),
+        1,
+        "a cleared conversation announces its skipped doc once: {pending:?}"
+    );
+    agent.refresh_system();
+    assert!(
+        agent
+            .take_pending_notices()
+            .iter()
+            .all(|n| !n.contains("AGENTS.md")),
+        "a re-gather of the same conversation does not repeat it"
+    );
+}
+
+/// Moving to another folder forgets the skipped-doc notices of the old one —
+/// including any still queued — so returning to it announces them again
+/// (A, B, A) and no stale line about the folder left is shown.
+#[test]
+fn moving_projects_forgets_the_old_skipped_doc_notices() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a");
+    let b = root.path().join("b");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    write_agents_md(&a, 140 * 1024);
+    write_agents_md(&b, 141 * 1024);
+    let mut agent = Agent::new(AgentConfig {
+        cwd: a.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    let style = agent.unix_style_paths();
+    let a_path = hrdr_tools::display_path(&a.join("AGENTS.md"), style);
+    let b_path = hrdr_tools::display_path(&b.join("AGENTS.md"), style);
+    assert_eq!(
+        agent
+            .pending_notices
+            .iter()
+            .filter(|n| n.contains("AGENTS.md"))
+            .count(),
+        1,
+        "A's skipped doc is announced at construction"
+    );
+    // Move without draining: A's queued notice leaves with the folder.
+    agent.set_cwd(b.clone());
+    assert!(
+        agent.pending_notices.iter().all(|n| !n.contains(&a_path)),
+        "no stale notice about the folder left: {:?}",
+        agent.pending_notices
+    );
+    assert_eq!(
+        agent
+            .pending_notices
+            .iter()
+            .filter(|n| n.contains(&b_path))
+            .count(),
+        1,
+        "B's skipped doc is announced: {:?}",
+        agent.pending_notices
+    );
+    // And back to A without draining B's: only A's notice remains.
+    agent.set_cwd(a.clone());
+    let back = agent.take_pending_notices();
+    let notices: Vec<&String> = back.iter().filter(|n| n.contains("AGENTS.md")).collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "returning to A announces its skipped doc once: {back:?}"
+    );
+    assert!(
+        notices[0].contains(&a_path),
+        "the notice names A's file: {:?}",
+        notices[0]
+    );
+    assert!(
+        back.iter().all(|n| !n.contains(&b_path)),
+        "none for the folder left: {back:?}"
+    );
+}
+
+/// A skipped doc that is fixed is forgotten — and its queued notice dropped —
+/// so breaking it again with no turn in between announces it once.
+#[test]
+fn a_doc_no_longer_skipped_is_announced_again_when_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    write_agents_md(dir.path(), 140 * 1024);
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        agent
+            .pending_notices
+            .iter()
+            .filter(|n| n.contains("AGENTS.md"))
+            .count(),
+        1
+    );
+    write_agents_md(dir.path(), 16);
+    agent.refresh_system();
+    assert!(
+        agent
+            .pending_notices
+            .iter()
+            .all(|n| !n.contains("AGENTS.md")),
+        "a fixed file is skipped no longer, so its stale notice is gone: {:?}",
+        agent.pending_notices
+    );
+    write_agents_md(dir.path(), 140 * 1024);
+    agent.refresh_system();
+    let again = agent.take_pending_notices();
+    assert_eq!(
+        again.iter().filter(|n| n.contains("AGENTS.md")).count(),
+        1,
+        "a file broken again is announced once: {again:?}"
+    );
+}
+
 /// Explicit `memory_roots` override the cwd-derived scope — a delegated
 /// sub-agent inherits the parent's roots, so it shares the repo's project
 /// memory instead of keying the project scope by its own cwd.

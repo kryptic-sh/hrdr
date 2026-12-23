@@ -762,36 +762,73 @@ async fn lsp_status_text(agent: &std::sync::Arc<tokio::sync::Mutex<hrdr_agent::A
 
 /// Launch the OS default handler for `path` (`xdg-open` on Linux/BSD, `open`
 /// on macOS, `start` on Windows), detached — the child outlives the call.
+///
+/// `path` is an absolute URL or a filesystem path (made absolute first). The
+/// handler starts in the user's home directory in every sandbox mode — the open
+/// folder when the open folder is the home directory itself — and does not start
+/// without a usable home directory.
 pub fn open_system_handler(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("open");
-        c.arg(path);
-        c
+    let program_name = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "cmd.exe"
+    } else {
+        "xdg-open"
     };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
+    let program = hrdr_tools::find_program(program_name, None).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("`{program_name}` was not found on PATH"),
+        )
+    })?;
+    let home = hrdr_tools::program_start_dir().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no usable home directory to start `{program_name}` from"),
+        )
+    })?;
+    let target = absolute_target(path)?;
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
         // `cmd.exe` treats `&` as a command separator regardless of the
         // caller's own argument quoting (`std::process::Command` only quotes
         // for embedded whitespace/quotes, which doesn't help here), so an
         // OAuth authorize URL's `...&state=...` query string would get
         // silently truncated at the first `&` by `start`. Caret-escape it so
         // `cmd` sees a literal character instead of an operator.
-        let target = windows_escape_for_cmd_start(&path.to_string_lossy());
-        c.args(["/C", "start", ""]).arg(target);
-        c
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut cmd = {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(path);
-        c
-    };
-    cmd.stdout(std::process::Stdio::null())
+        let target = windows_escape_for_cmd_start(&target.to_string_lossy());
+        cmd.args(["/C", "start", ""]).arg(target);
+    }
+    #[cfg(not(windows))]
+    cmd.arg(&target);
+    cmd.current_dir(home)
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
+}
+
+/// A handler target is either an absolute URL, passed to the handler as it is,
+/// or a filesystem path made absolute now — so it still names the same file
+/// when the handler starts in the home directory instead of the open folder.
+fn absolute_target(target: &Path) -> std::io::Result<std::path::PathBuf> {
+    if target.is_absolute() || is_url(target) {
+        return Ok(target.to_path_buf());
+    }
+    std::path::absolute(target)
+}
+
+/// Whether `target` spells a URL (an RFC 3986 scheme followed by `://`).
+fn is_url(target: &Path) -> bool {
+    target.to_str().is_some_and(|s| {
+        let Some((scheme, _)) = s.split_once("://") else {
+            return false;
+        };
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 /// Escape a string for use as the target argument to `cmd /C start ""` on
@@ -1751,6 +1788,35 @@ mod tests {
         assert_eq!(
             out.attachments()[0].media_type(),
             hrdr_tools::MediaType::Png
+        );
+    }
+
+    /// A URL reaches the handler unchanged; a relative filesystem path is made
+    /// absolute before the handler starts in the home directory, so it still
+    /// names the same file.
+    #[test]
+    fn system_handler_target_is_left_a_url_and_made_absolute_as_a_path() {
+        let url = Path::new("https://example.com/authorize?client_id=abc&state=xyz");
+        assert_eq!(
+            absolute_target(url).unwrap(),
+            url,
+            "an absolute URL is not resolved as a relative path"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file.txt");
+        assert_eq!(
+            absolute_target(&file).unwrap(),
+            file,
+            "an absolute path passes through"
+        );
+        let relative = Path::new("hrdr-relative-target-does-not-exist.txt");
+        let made = absolute_target(relative).unwrap();
+        assert!(made.is_absolute(), "{:?}", made);
+        assert_eq!(made.file_name(), relative.file_name());
+        assert_eq!(
+            made,
+            std::path::absolute(relative).unwrap(),
+            "made absolute against the current directory"
         );
     }
 

@@ -887,7 +887,10 @@ fn detect_package_manager() -> Option<&'static str> {
             "pkg",
         ]
     };
-    candidates.iter().copied().find(|p| which::which(p).is_ok())
+    candidates
+        .iter()
+        .copied()
+        .find(|p| hrdr_tools::find_program(p, None).is_some())
 }
 
 /// File name for the open-standard project instructions (https://agents.md).

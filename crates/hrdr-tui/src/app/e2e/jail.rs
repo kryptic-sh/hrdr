@@ -87,8 +87,8 @@ async fn acp_probe_harness_with(
     })
 }
 
-/// Register a jailed `prisoner` sub-agent pane and focus it.
-fn focus_jailed_pane(h: &mut Harness) {
+/// Register a sub-agent pane with `sandbox` and focus it.
+fn focus_pane_with_sandbox(h: &mut Harness, sandbox: hrdr_tools::SandboxMode) {
     let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
     h.app.registry.register(hrdr_agent::AgentEntry {
         key: 1,
@@ -102,7 +102,7 @@ fn focus_jailed_pane(h: &mut Harness) {
         auto_compact: true,
         compaction_reserved: 0,
         auto_compact_at: None,
-        sandbox: hrdr_tools::SandboxMode::Jail,
+        sandbox,
         todos: Default::default(),
         goal: Default::default(),
         background_tasks: Default::default(),
@@ -127,6 +127,11 @@ fn focus_jailed_pane(h: &mut Harness) {
     });
     h.app.sync_panes();
     h.app.focus_pane(hrdr_app::PaneId(1));
+}
+
+/// Register a jailed `prisoner` sub-agent pane and focus it.
+fn focus_jailed_pane(h: &mut Harness) {
+    focus_pane_with_sandbox(h, hrdr_tools::SandboxMode::Jail);
 }
 
 /// Drain turn messages until the ACP probe result is cached, and return it.
@@ -316,5 +321,139 @@ async fn a_jailed_pane_keeps_the_acp_models_main_already_cached() {
     assert!(
         !p.marker.exists(),
         "the ACP command did not start from the jailed pane"
+    );
+}
+
+/// The session's jail follows the main pane; the active-pane check follows the
+/// focused pane. Looking at a jailed sub-agent in a trusted session does not
+/// jail the session (and so does not move the status line or the editor), and a
+/// trusted pane focused in a jailed session does not release it.
+#[tokio::test]
+async fn the_session_jail_follows_the_main_pane_and_the_acp_check_the_active_one() {
+    let mut open = Harness::new(vec![]).await;
+    open.app.sync_panes();
+    assert!(!open.app.session_jailed());
+    assert!(!open.app.active_pane_jailed());
+    focus_pane_with_sandbox(&mut open, hrdr_tools::SandboxMode::Jail);
+    assert!(
+        open.app.active_pane_jailed(),
+        "the focused jailed sub-agent's pane is jailed"
+    );
+    assert!(
+        !open.app.session_jailed(),
+        "a jailed sub-agent does not jail a trusted session"
+    );
+
+    let unsynced =
+        Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Jail, true, |_| {}).await;
+    assert!(
+        unsynced.app.session_jailed(),
+        "the config's effective mode is the fallback before the first sync"
+    );
+    assert!(unsynced.app.active_pane_jailed());
+
+    // The other direction: a jailed main pane (synced from the registry) with a
+    // trusted pane focused keeps the session jailed while the active-pane check
+    // follows the focused pane.
+    let mut jailed = Harness::new(vec![]).await;
+    jailed.app.registry.update(hrdr_agent::MAIN_KEY, |entry| {
+        entry.sandbox = hrdr_tools::SandboxMode::Jail;
+    });
+    jailed.app.sync_panes();
+    assert!(jailed.app.session_jailed());
+    assert!(jailed.app.active_pane_jailed());
+    focus_pane_with_sandbox(&mut jailed, hrdr_tools::SandboxMode::None);
+    assert!(
+        !jailed.app.active_pane_jailed(),
+        "the focused trusted pane is not jailed"
+    );
+    assert!(
+        jailed.app.session_jailed(),
+        "a trusted sub-agent does not unjail the session's main pane"
+    );
+}
+
+/// A config reload cannot change the jail of a running agent: after the first
+/// pane sync both checks follow the panes, not the reloaded config; before that
+/// sync the config is the documented fallback.
+#[tokio::test]
+async fn a_config_reload_does_not_change_the_jail_of_a_synced_session() {
+    let mut synced =
+        Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |_| {}).await;
+    synced.app.sync_panes();
+    assert!(!synced.app.session_jailed());
+    assert!(!synced.app.active_pane_jailed());
+    // What a config reload does: replace the stored config with one naming jail.
+    synced.app.cfg.sandbox = hrdr_tools::SandboxMode::Jail;
+    synced.app.cfg.read_only = true;
+    assert!(
+        !synced.app.session_jailed(),
+        "a reload must not jail the running session"
+    );
+    assert!(
+        !synced.app.active_pane_jailed(),
+        "a reload must not jail the focused pane"
+    );
+
+    let mut unsynced =
+        Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |_| {}).await;
+    unsynced.app.cfg.sandbox = hrdr_tools::SandboxMode::Jail;
+    unsynced.app.cfg.read_only = true;
+    assert!(
+        unsynced.app.session_jailed(),
+        "before the first pane sync the config is the fallback"
+    );
+    assert!(unsynced.app.active_pane_jailed());
+}
+
+/// A jailed session with hooks configured says so once in its startup
+/// transcript; no hook runs, and a session with no hooks gets no notice.
+#[tokio::test]
+async fn a_jailed_session_shows_the_hooks_notice_once_and_none_without_hooks() {
+    let hook = || hrdr_agent::HookConfig {
+        timeout_ms: None,
+        event: Some("user_prompt".to_string()),
+        on: "*".to_string(),
+        glob: None,
+        run: "echo denied >&2; exit 2".to_string(),
+        timeout_secs: None,
+    };
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::Jail, true, |cfg| {
+        cfg.hooks = vec![hook()]
+    })
+    .await;
+    h.app.spawn_connect_mcp();
+    h.wait_for("the hooks notice", |msg| {
+        matches!(msg, TurnMsg::McpConnected(_))
+    })
+    .await;
+    let notices: Vec<&str> = h
+        .app
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::System(s) if s == hrdr_agent::HOOKS_OFF_IN_JAIL_NOTICE => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "one startup notice says configured hooks are off in jail"
+    );
+
+    let mut plain = Harness::build(vec![], 50, hrdr_tools::SandboxMode::Jail, true).await;
+    plain.app.spawn_connect_mcp();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    while let Ok(msg) = plain.rx.try_recv() {
+        plain.app.on_turn_msg(msg);
+    }
+    assert!(
+        !plain
+            .app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::System(s) if s.contains("hooks:"))),
+        "no hook configured means no hooks notice"
     );
 }

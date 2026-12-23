@@ -116,7 +116,14 @@ async fn forward_to_codex_with_kind(
             "framed peer message must not be empty",
         ));
     }
-    let mut cmd = tokio::process::Command::new(codex_bin);
+    let codex_name = codex_bin.display();
+    let program = hrdr_tools::program_from_path(codex_bin, None).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("codex binary `{codex_name}` was not found on PATH"),
+        )
+    })?;
+    let mut cmd = tokio::process::Command::new(program);
     cmd.args(["queue", "--thread", thread_id, "--message", &framed])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1108,6 +1115,72 @@ mod tests {
         server_task.await.unwrap().unwrap();
         adapter_messaging.close().await;
         receiver.close().await;
+    }
+
+    #[tokio::test]
+    async fn forward_to_codex_reports_a_missing_bare_binary_by_name() {
+        let message = PeerMessage {
+            sender: PeerIdentity {
+                session_id: "sender-1".into(),
+                session_name: "sender".into(),
+                cwd: "/repo".into(),
+                agent: "main".into(),
+                machine: None,
+                fingerprint: None,
+                harness: Some(Harness::Hrdr),
+            },
+            body: "hello".into(),
+            content_type: DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        };
+        let err = forward_to_codex(
+            Path::new("hrdr-definitely-missing-codex"),
+            "thread-1",
+            &message,
+        )
+        .await
+        .expect_err("a missing codex binary must fail");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound, "{err}");
+        let text = err.to_string();
+        assert!(
+            text.contains("hrdr-definitely-missing-codex") && text.contains("not found on PATH"),
+            "the error names the missing binary: {text}"
+        );
+    }
+
+    /// A `--codex-bin` path that is not valid UTF-8 is passed to the spawn as
+    /// it is, not mangled through a lossy string conversion.
+    ///
+    /// Linux only: APFS on macOS refuses to create a file name that is not
+    /// UTF-8.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_non_utf8_codex_bin_path_is_spawned_as_given() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("codex-ran");
+        let stub = dir.path().join(std::ffi::OsStr::from_bytes(b"codex-\xff"));
+        std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let message = PeerMessage {
+            sender: PeerIdentity {
+                session_id: "sender-1".into(),
+                session_name: "sender".into(),
+                cwd: "/repo".into(),
+                agent: "main".into(),
+                machine: None,
+                fingerprint: None,
+                harness: Some(Harness::Hrdr),
+            },
+            body: "hello".into(),
+            content_type: DEFAULT_CONTENT_TYPE.into(),
+            attachments: Vec::new(),
+        };
+        forward_to_codex(&stub, "thread-1", &message)
+            .await
+            .expect("a non-UTF-8 path is spawned as given");
+        assert!(marker.exists(), "the stub ran");
     }
 
     #[cfg(unix)]

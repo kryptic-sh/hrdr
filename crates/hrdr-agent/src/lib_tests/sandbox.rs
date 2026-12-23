@@ -624,3 +624,118 @@ async fn a_jailed_agent_with_no_enabled_mcp_configured_returns_no_notice() {
         assert!(jailed.connect_mcp().await.is_empty());
     }
 }
+
+/// A delegated jailed sub-agent never calls `connect_mcp` (the session's agent
+/// does), so it queues the hooks-off notice in its own `pending_notices`,
+/// beside its other notices, and reaches its own transcript.
+#[tokio::test]
+async fn a_jailed_subagent_queues_the_hooks_notice_in_its_own_pending_notices() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = || crate::HookConfig {
+        timeout_ms: None,
+        event: Some("pre_tool".to_string()),
+        on: "read".to_string(),
+        glob: None,
+        run: "touch should-not-run".to_string(),
+        timeout_secs: None,
+    };
+    let mut sub = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        session_sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: true,
+        delegated: true,
+        hooks: vec![hook()],
+        ..Default::default()
+    })
+    .unwrap();
+    let notices = sub.take_pending_notices();
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| *n == crate::HOOKS_OFF_IN_JAIL_NOTICE)
+            .count(),
+        1,
+        "the delegated agent's own notice says configured hooks are off in jail: {notices:?}"
+    );
+    assert!(
+        sub.connect_mcp().await.is_empty(),
+        "the delegated agent does not repeat the notice through connect_mcp"
+    );
+}
+
+/// A jailed agent with hooks configured says once that hooks are off; one with
+/// no hooks says nothing, and a non-jailed agent with hooks is not disabled.
+#[tokio::test]
+async fn a_jailed_agent_notices_hooks_are_off_once_and_only_when_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = || crate::HookConfig {
+        timeout_ms: None,
+        event: Some("pre_tool".to_string()),
+        on: "read".to_string(),
+        glob: None,
+        run: "touch should-not-run".to_string(),
+        timeout_secs: None,
+    };
+    let mut jailed = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        session_sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: true,
+        hooks: vec![hook()],
+        ..Default::default()
+    })
+    .unwrap();
+    let notices = jailed.connect_mcp().await;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| *n == crate::HOOKS_OFF_IN_JAIL_NOTICE)
+            .count(),
+        1,
+        "one notice says configured hooks are off in jail: {notices:?}"
+    );
+    assert!(
+        jailed.connect_mcp().await.is_empty(),
+        "the notice is said once"
+    );
+    assert!(
+        jailed.take_pending_notices().is_empty(),
+        "the hooks notice is not queued in pending_notices"
+    );
+
+    let mut plain = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        session_sandbox: hrdr_tools::SandboxMode::Jail,
+        read_only: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        !plain
+            .connect_mcp()
+            .await
+            .iter()
+            .any(|n| n.contains("hooks:")),
+        "no hooks configured means no hooks notice"
+    );
+
+    let mut open = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        session_sandbox: hrdr_tools::SandboxMode::Write,
+        read_only: false,
+        hooks: vec![hook()],
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        !open
+            .connect_mcp()
+            .await
+            .iter()
+            .any(|n| n.contains("hooks:")),
+        "a non-jailed agent keeps its hooks and says nothing about them"
+    );
+}

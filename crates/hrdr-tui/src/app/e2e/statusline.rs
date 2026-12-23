@@ -1302,3 +1302,71 @@ async fn a_go_usage_limit_shows_on_the_bar_and_the_open_go_card() {
     );
     assert!(!card("zen").contains("5 hour"), "{page}");
 }
+
+/// The status-line command starts in the user's home directory in jail, and
+/// outside jail inherits the test process's working directory (the session's
+/// open folder is only the process cwd at launch). The payload's `dir` still
+/// carries the real session cwd in both modes.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_status_line_command_starts_in_home_in_jail_and_inherits_the_process_cwd_outside() {
+    let _data_home = isolated_data_home();
+    let home = hrdr_tools::program_start_dir().expect("the test sandbox sets a home");
+    for (sandbox, read_only, expected) in [
+        (
+            hrdr_tools::SandboxMode::None,
+            false,
+            std::env::current_dir().expect("test cwd"),
+        ),
+        (hrdr_tools::SandboxMode::Jail, true, home.clone()),
+    ] {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let pwd_file = dir.path().join("pwd.txt");
+        let payload_file = dir.path().join("payload.json");
+        let path = script(
+            dir.path(),
+            &format!(
+                "#!/bin/sh\npwd -P > '{}'\ncat > '{}'\nprintf 'dir ok'\n",
+                pwd_file.display(),
+                payload_file.display()
+            ),
+        );
+        let mut h = Harness::build_with_ui(
+            vec![],
+            50,
+            sandbox,
+            read_only,
+            |_| {},
+            move |ui| {
+                ui.statusline_command = Some(path.display().to_string());
+                ui.statusline_interval_secs = 0;
+            },
+        )
+        .await;
+        h.render();
+        h.wait_for("the status line", |msg| {
+            matches!(msg, TurnMsg::StatusLine(..))
+        })
+        .await;
+        let actual = std::fs::canonicalize(
+            std::fs::read_to_string(&pwd_file)
+                .expect("the command recorded its cwd")
+                .trim(),
+        )
+        .expect("the recorded cwd exists");
+        let expected = std::fs::canonicalize(&expected).expect("the expected cwd exists");
+        assert_eq!(
+            actual, expected,
+            "{sandbox:?}: the command starts in the process cwd outside jail and in home inside it"
+        );
+        let payload: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&payload_file).expect("the command read the payload"),
+        )
+        .expect("valid JSON");
+        assert_eq!(
+            payload["dir"],
+            h.app.dir_cwd.display().to_string(),
+            "{sandbox:?}: the payload still carries the real session cwd"
+        );
+    }
+}

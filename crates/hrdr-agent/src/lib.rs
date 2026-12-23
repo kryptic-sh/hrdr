@@ -267,7 +267,7 @@ pub mod fuzz {
     }
 }
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -457,12 +457,31 @@ pub struct Agent {
     /// new identity against the user's config. The only part of [`AgentConfig`] the
     /// agent must be able to re-read; everything else it has already unpacked.
     providers: HashMap<String, ProviderConfig>,
-    /// Out-of-band notices raised at a moment with no turn to carry them — the model
-    /// pre-flight, at construction and on every identity change. Drained by
-    /// [`Agent::run`] into [`AgentEvent::Notice`], the one channel every frontend
-    /// already renders; an interactive switch drains it sooner
-    /// ([`Agent::take_pending_notices`]) so the answer arrives with the keystroke.
+    /// Out-of-band notices raised at a moment with no turn to carry them — the
+    /// model pre-flight, skipped project documents, invalid guardrails, the
+    /// sandbox-mode notice and a jailed sub-agent's hooks notice at construction;
+    /// a pre-flight re-announced on an identity change; a skipped document
+    /// re-gathered by [`Agent::refresh_system`]; and a parameter the endpoint
+    /// refuses mid-turn. Drained by [`Agent::run`] into [`AgentEvent::Notice`],
+    /// the one channel every frontend already renders; an interactive switch
+    /// drains it sooner ([`Agent::take_pending_notices`]) so the answer arrives
+    /// with the keystroke.
     pending_notices: Vec<String>,
+    /// Notices already announced in this conversation, by their exact text.
+    /// Fixes the dedup against the queue after it has been drained — a
+    /// re-gather of the project docs on a server connect, a resume, compaction
+    /// or a switch to another identity must not repeat a notice the user has
+    /// already read; a changed notice text (another folder, another size) is
+    /// announced again. [`Agent::clear`] starts a new conversation with it
+    /// empty, [`Agent::set_cwd`] forgets the old folder's skipped-doc notices,
+    /// [`Agent::refresh_system`] forgets a file that is no longer skipped, and
+    /// an explicit model switch re-announces its pre-flight notices.
+    announced_notices: HashSet<String>,
+    /// Whether `[[hooks]]` are configured but turned off by jail. For the
+    /// session's agent surfaced by [`Agent::connect_mcp`] with the jail notices
+    /// (so the TUI shows it after auto-resume replaces the transcript); a
+    /// delegated agent queues it in its own notices instead.
+    hooks_disabled_in_jail: bool,
     /// `[[guardrails]]` config entries whose regex did not compile, as
     /// `(pattern, error)`. They enforce nothing; kept so [`Agent::guardrail_specs`]
     /// can list them as inactive rather than leave the user reading a
@@ -671,7 +690,9 @@ pub struct Agent {
     allow_unpriced: bool,
     /// Lifecycle hooks from `[[hooks]]` entries with an `event` (the
     /// event-less entries become the post-edit file hooks in `ctx.hooks`).
-    /// Arc: cloned into each tool call's future for the pre/post tool events.
+    /// Both stay empty when the effective sandbox mode is `jail`; see
+    /// `Agent::new`. Arc: cloned into each tool call's future for the pre/post
+    /// tool events.
     event_hooks: Arc<Vec<hrdr_tools::EventHook>>,
     /// Live ACP subprocess session when the active provider is ACP-backed.
     /// Lazily initialized on the first turn and reused while `(spec, cwd)`
@@ -722,6 +743,20 @@ fn preflight_notices(
         }
     }
     notices
+}
+
+/// The notice shown when enabled `[[mcp]]` servers are configured but turned
+/// off because the effective sandbox mode is `jail`.
+pub const MCP_OFF_IN_JAIL_NOTICE: &str = "MCP: configured servers are off in jail";
+
+/// The notice shown when `[[hooks]]` are configured but turned off because the
+/// effective sandbox mode is `jail`.
+pub const HOOKS_OFF_IN_JAIL_NOTICE: &str = "hooks: configured hooks are off in jail";
+
+/// Whether `hooks` are configured and off because `sandbox_mode` is `jail` —
+/// the single source for the hooks notice's condition.
+pub fn hooks_off_in_jail(sandbox_mode: hrdr_tools::SandboxMode, hooks: &[HookConfig]) -> bool {
+    sandbox_mode == hrdr_tools::SandboxMode::Jail && !hooks.is_empty()
 }
 
 /// The initial delegation-runtime projection for `config`. The single place the

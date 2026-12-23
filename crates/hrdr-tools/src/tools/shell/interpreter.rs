@@ -111,9 +111,11 @@ impl Shell {
     }
 
     /// The interpreter as spawned: [`Shell::program`] resolved through `PATH` once
-    /// per process (see [`crate::proc::resolve_program`] for why a bare name is
-    /// not good enough on Windows). Falls back to the bare program name, which
-    /// then fails to spawn, when [`Shell::resolved`] found nothing.
+    /// per process (see [`crate::proc::find_program`] for why a bare name is
+    /// not good enough on Windows). Falls back to the bare program name when
+    /// [`Shell::resolved`] found nothing — on Unix the OS would then search
+    /// `PATH` itself rather than fail to spawn. Callers take a shell from
+    /// [`Shell::available`].
     pub(crate) fn executable(self) -> &'static std::ffi::OsStr {
         self.resolved()
             .unwrap_or_else(|| std::ffi::OsStr::new(self.program()))
@@ -141,7 +143,7 @@ impl Shell {
                 if self == Shell::Bash {
                     return git_bash().map(std::ffi::OsString::from);
                 }
-                Some(crate::proc::resolve_program(self.program(), None))
+                crate::proc::find_program(self.program(), None)
             })
             .as_deref()
     }
@@ -255,13 +257,20 @@ pub(super) fn git_bash() -> Option<std::path::PathBuf> {
     /// Levels above `git --exec-path` that may hold Git's `bin` directory.
     const EXEC_PATH_DEPTH: usize = 4;
 
-    if let Ok(found) = which::which_all_global("bash") {
+    if let Some(search) = crate::proc::absolute_path(&std::env::var_os("PATH").unwrap_or_default())
+        && let Ok(found) = which::which_in_all(
+            "bash",
+            Some(search.as_os_str()),
+            std::env::current_dir().unwrap_or_default(),
+        )
+    {
         let mut found = found;
         if let Some(bash) = found.find(|path| !is_wsl_launcher(path)) {
             return Some(bash);
         }
     }
-    let output = std::process::Command::new(crate::proc::resolve_program("git", None))
+    let git = crate::proc::find_program("git", None)?;
+    let output = std::process::Command::new(git)
         .arg("--exec-path")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

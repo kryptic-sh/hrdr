@@ -1798,14 +1798,26 @@ own permissions:
   server is built or started (even with `[lsp] mode = "on"` and a manifest
   present), no MCP server is started or connected (one notice says so when an
   enabled server is configured), and an ACP provider is refused because it runs
-  its own agent outside hrdr's jail. The tools the model holds spawn no
-  subprocess, so their confinement is entirely in-process and needs no OS
-  backend — it works identically on every platform. That is about the model's
-  tools, and the commands that still run are local: the user's own hooks and a
-  configured status-line command. hrdr's own network use (the model catalog,
-  provider requests, the hub) is not affected by jail. The session-messaging
-  connection still runs, but a jailed model has no message tools (`Agent::new`;
-  see [docs/messaging.md](docs/messaging.md)).
+  its own agent outside hrdr's jail. No `[[hooks]]` hook runs in jail either —
+  neither a lifecycle event nor a post-edit file hook — because a hook runs
+  outside the sandbox with the open folder as its working directory; one notice
+  when a hook is configured says so (for the session's agent at the start, and a
+  jailed sub-agent in its own transcript), and a configured `pre_tool` or
+  `user_prompt` guard neither runs nor blocks. The registry is built without a
+  shell tool, so no shell probe runs at construction or on the first turn. A
+  configured `statusline_command` still runs, from the user's home directory (an
+  absolute existing directory; not at all without one), and `$EDITOR`/`$VISUAL`
+  starts in the edited file's own directory. Only absolute `PATH` entries are
+  searched for a bare program name in every mode, so a program found only
+  through a relative or empty entry is not found; if a configured language
+  server, MCP server or ACP agent lives there, give its full path in the config.
+  An editor's is given in `$EDITOR`/`$VISUAL`; the shell has no setting. The
+  `PATH` a child process receives stays unchanged. The tools the model holds
+  spawn no subprocess, so their confinement is entirely in-process and needs no
+  OS backend — it works identically on every platform. hrdr's own network use
+  (the model catalog, provider requests, the hub) is not affected by jail. The
+  session-messaging connection still runs, but a jailed model has no message
+  tools (`Agent::new`; see [docs/messaging.md](docs/messaging.md)).
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
 
@@ -2010,7 +2022,12 @@ run = "notify-send hrdr 'turn done'"
 ```
 
 Sub-agents inherit the same hooks, so a `pre_tool` policy also governs delegated
-work.
+work — except a jailed sub-agent, which runs no hook. Neither post-edit nor
+lifecycle hooks run when the effective sandbox mode is `jail`: they run outside
+the sandbox with the open folder as their working directory, so a jailed agent
+registers none, one notice when hooks are configured says so (for the session's
+agent at the start, and a jailed sub-agent in its own transcript), and a
+`pre_tool` or `user_prompt` guard neither runs nor blocks.
 
 ### LSP diagnostics
 

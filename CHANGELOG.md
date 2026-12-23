@@ -10,6 +10,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **`hrdr_tools::save_overflow` is no longer exported** (`crates/hrdr-tools`).
 
+- **`hrdr_tools::resolve_program` is replaced by `hrdr_tools::find_program`,
+  which returns `None` when no searched directory provides a bare name; a value
+  with a separator is passed through unchecked** (`crates/hrdr-tools`).
+
 - **`hrdr run` refuses an untrusted directory instead of running jailed.** Put
   `--trust` (this run), `--trust-always` (record it), or `--sandbox jail` (a
   read-only audit) before the prompt, or open hrdr interactively once and trust
@@ -49,6 +53,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   claim by going through every case for one that breaks it, rather than citing
   examples that fit, and to say which cases they could not check.
 
+- **Only absolute `PATH` entries are searched for a bare program name, in every
+  mode.** A relative or empty entry (`.` or `node_modules/.bin`) resolves
+  against the open folder — which may be an untrusted checkout — so a program
+  found only through one is not found. A leading `~` is expanded to the home
+  directory before that check, and an unset `PATH` on Unix falls back to the
+  fixed system directories. On Windows, when `PATH` does not provide a bare
+  name, the lookup falls back to the system directory (`System32`) and the
+  Windows directory, derived from an absolute `SystemRoot` — never the current
+  directory — and hrdr's own installation directory is no longer searched; a
+  bare name with no extension also tries `<name>.exe`. When a child's `PATH`
+  overrides the inherited one on Windows, the lookup searches the override, then
+  the system directories, then the absolute entries of the inherited `PATH`. The
+  `PATH` a child process receives is unchanged. If a configured language server,
+  MCP server or ACP agent lives only through a relative entry, give its full
+  path in the config. An editor's is given in `$EDITOR`/`$VISUAL`; the shell has
+  no setting. (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`,
+  `crates/hrdr-app`).
+
+- **A relative language-server or ACP command with a path separator resolves
+  against the agent's working directory on Windows too** — hrdr's own working
+  directory before. A bare name is still looked up on `PATH`.
+  (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
+- **The OS default handler for links and files starts in the user's home
+  directory, in every sandbox mode — the open folder when it is the home
+  directory itself — and does not run without a usable home directory; a
+  relative filesystem target is made absolute first.** An OAuth URL or a local
+  path opens from the home directory, and a relative path still names the same
+  file. (`crates/hrdr-app`).
+
+- **Startup notices in `hrdr run --json` are `notice` events on stdout.** The
+  per-server MCP status lines, the jail notices (MCP and hooks off in jail) and
+  `session_start` hook failure notes now go to stdout as
+  `{"type":"notice","text":...}` instead of stderr chrome; the non-JSON form is
+  unchanged. (`apps/hrdr`).
+
 - **Saved tool-output files are named `<label>-<n>.txt` instead of
   `<label>-<nanosecond stamp>-<seq>.txt`.** `save_overflow` and the `shell`
   streaming spill share `create_overflow_file`, which names spills with a short
@@ -60,6 +100,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A skipped `AGENTS.md` notice is not repeated for the same session state.** A
+  file over a cap is announced once; compaction, a server connect, a resume,
+  startup and an explicit model switch do not repeat it, while a new
+  conversation (`/new` or `/clear`), another folder, and a file fixed and then
+  broken again announce its notice again. The model pre-flight notice is
+  different: an explicit model switch announces it again (A, B, A), where a
+  resume and a server connect do not. (`crates/hrdr-agent`).
+
 - **`/cwd` moves the agent before it reports.** When the agent lock was free,
   the move was spawned and `cwd →` reported at once, so a prompt sent right
   after could take the lock first and run in the old directory. Now a free lock
@@ -70,13 +118,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- **A jailed session starts no language server, MCP server or ACP agent.** When
-  the effective sandbox mode is `jail`, no `LspRegistry` is built (even with
-  `[lsp] mode = "on"`), `connect_mcp` starts nothing and returns one notice when
-  an enabled `[[mcp]]` server is configured, a jailed sub-agent inherits no
-  language servers, and an ACP provider is refused with a message to pick
-  another model because its own agent runs outside hrdr's jail.
-  (`crates/hrdr-agent`).
+- **A jailed session starts no language server, MCP server or ACP agent, runs no
+  hook and probes no shell.** When the effective sandbox mode is `jail`, no
+  `LspRegistry` is built (even with `[lsp] mode = "on"`), `connect_mcp` starts
+  nothing and returns one notice when an enabled `[[mcp]]` server is configured,
+  a jailed sub-agent inherits no language servers, and an ACP provider is
+  refused with a message to pick another model because its own agent runs
+  outside hrdr's jail. No `[[hooks]]` lifecycle event or file hook runs — one
+  notice when hooks are configured says so (for the session's agent at the
+  start, and a jailed sub-agent in its own transcript), and a configured
+  `pre_tool` or `user_prompt` guard neither runs nor blocks. The tool registry
+  is built without a shell, so no shell probe (`bash -c "exit 0"`) runs at
+  construction or on the first turn. A configured `statusline_command` still
+  runs but starts in the user's home directory (an absolute existing directory;
+  not at all without one), and `$EDITOR`/`$VISUAL` starts in the edited file's
+  own directory. (`crates/hrdr-agent`, `crates/hrdr-tools`, `crates/hrdr-tui`,
+  `crates/hrdr-app`).
 
 - **An untrusted directory's project agent files are no longer read.** An
   untrusted session discovers only built-ins, user-level agent files and

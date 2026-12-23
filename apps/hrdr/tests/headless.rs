@@ -22,7 +22,9 @@
 //!   * exit — `0` on a completed turn.
 //!
 //! `--json`:
-//!   * stdout — one JSON object per line, one per `AgentEvent`. Types seen:
+//!   * stdout — one JSON object per line: one per `AgentEvent`, plus startup
+//!     `notice` events (MCP status, jail notices, `session_start` hook notes)
+//!     before the turn. Types seen:
 //!     `prompt` (the run's first input), `text`, `reasoning`, `tool_start`,
 //!     `tool_output`, `tool_end`, `history`, `notice`, `steer` (later queued
 //!     input), `todo`, `usage`, `done`. A turn ends with exactly one
@@ -2858,6 +2860,94 @@ fn a_prisoner_run_refuses_an_acp_provider_before_spawning() {
     );
 }
 
+/// A configured ACP provider command reachable only through a relative `PATH`
+/// entry in the open folder is not started; the same command through its
+/// absolute directory is, so the assertion tests the filter and not a missing
+/// fixture.
+#[test]
+fn a_relative_path_entry_does_not_supply_an_acp_command() {
+    let Some(py) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let Some(py) = hrdr_tools::find_program(py, None) else {
+        return;
+    };
+    let py = py.to_string_lossy().into_owned();
+    let project = probe_project();
+    let home = tempfile::tempdir().expect("temp home");
+    seed_trusted(home.path(), project.path());
+    let bin = project.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("project bin");
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join("hrdr-rel-acp");
+        std::fs::write(&path, format!("#!{py}\n{}", ACP_PROBE.trim_start()))
+            .expect("write acp launcher");
+        let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).expect("chmod acp launcher");
+    }
+    #[cfg(windows)]
+    {
+        let script = project.path().join("acp_probe.py");
+        std::fs::write(&script, ACP_PROBE).expect("write acp probe");
+        let path = bin.join("hrdr-rel-acp.cmd");
+        std::fs::write(
+            &path,
+            format!("@echo off\r\n\"{py}\" -u \"{}\" %*\r\n", script.display()),
+        )
+        .expect("write acp launcher");
+    }
+    let dir = home.path().join("hrdr");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    std::fs::write(
+        dir.join("config.toml"),
+        "model = \"probe://probe-model\"\n\n[providers.probe]\nkind = \"acp\"\n\
+         command = \"hrdr-rel-acp\"\n",
+    )
+    .expect("write acp config");
+    let marker = project.path().join("acp_ran");
+
+    let out = spawn_hrdr(
+        home.path(),
+        project.path(),
+        &["run", "hi"],
+        &[("PATH", "bin")],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !marker.exists(),
+        "a relative PATH entry must not start the ACP command: {stderr}"
+    );
+    assert!(!out.status.success(), "the command is not found: {stderr}");
+    assert!(stderr.contains("was not found on PATH"), "{stderr}");
+
+    // Control: the same command through its absolute directory starts.
+    let absolute = bin.to_string_lossy().into_owned();
+    let out = spawn_hrdr(
+        home.path(),
+        project.path(),
+        &["run", "hi"],
+        &[("PATH", &absolute)],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "control exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        marker.exists(),
+        "control: the absolute directory starts the ACP command: {stderr}"
+    );
+    assert!(
+        stdout.contains("acp done"),
+        "the ACP agent's reply reaches stdout: {stdout}"
+    );
+}
+
 /// Control for the ACP refusal: the same config outside jail starts the agent
 /// script, which leaves its marker and answers the turn.
 #[test]
@@ -2886,5 +2976,372 @@ fn an_acp_provider_runs_outside_jail() {
     assert!(
         stdout.contains("acp done"),
         "the ACP agent's reply reaches stdout: {stdout}"
+    );
+}
+
+// ── jail starts no process: shell probe, relative PATH, hooks ───────────────
+
+/// An executable named `name` that records it ran into `marker`, for either
+/// platform's executable kind (a `.cmd` shim on Windows).
+fn write_marker_program(dir: &std::path::Path, name: &str, marker: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", marker.display()),
+        )
+        .expect("write marker program");
+        let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).expect("chmod marker program");
+    }
+    #[cfg(windows)]
+    {
+        let path = dir.join(format!("{name}.cmd"));
+        std::fs::write(
+            &path,
+            format!("@echo ran>>\"{}\"\r\n@exit /b 0\r\n", marker.display()),
+        )
+        .expect("write marker program");
+    }
+}
+
+/// `PATH` with `first` ahead of the current environment's entries.
+fn path_with_first(first: &std::path::Path) -> String {
+    let mut entries = vec![first.to_path_buf()];
+    if let Some(old) = std::env::var_os("PATH") {
+        entries.extend(std::env::split_paths(&old));
+    }
+    std::env::join_paths(entries)
+        .expect("join PATH")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// In jail, neither the shell probe at construction nor the first turn starts a
+/// shell named first on `PATH`. The control below shows the same marker does
+/// run outside jail, so "not created" means the probe was skipped.
+#[test]
+fn a_jailed_run_starts_no_shell_at_construction_or_on_the_first_turn() {
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    let trap = tempfile::tempdir().expect("temp trap");
+    let marker = trap.path().join("shell_ran");
+    write_marker_program(trap.path(), "bash", &marker);
+    write_marker_program(trap.path(), "sh", &marker);
+    let path = path_with_first(trap.path());
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "hi"],
+        &[("PATH", &path)],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        !marker.exists(),
+        "a jailed run must not probe a shell: the marker program ran ({stderr})"
+    );
+    assert_eq!(request_tool_names(&server), JAIL_TOOL_NAMES);
+    assert!(
+        !stderr.contains("hooks:"),
+        "no hooks notice without configured hooks: {stderr}"
+    );
+}
+
+/// Control for the probe test: the same marker shell first on `PATH` does run
+/// at construction outside jail.
+#[test]
+fn the_same_shell_marker_runs_outside_jail() {
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    seed_trusted(home.path(), project.path());
+    let trap = tempfile::tempdir().expect("temp trap");
+    let marker = trap.path().join("shell_ran");
+    write_marker_program(trap.path(), "bash", &marker);
+    write_marker_program(trap.path(), "sh", &marker);
+    let path = path_with_first(trap.path());
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "hi"],
+        &[("PATH", &path)],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        marker.exists(),
+        "outside jail the shell probe runs the marker shell: {stderr}"
+    );
+}
+
+/// A fake `bash` reachable only through a relative `PATH` entry in the open
+/// folder is not used by hrdr's own shell probe (`find_program` skips
+/// non-absolute entries).
+#[test]
+fn a_relative_path_entry_does_not_supply_a_shell() {
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    let project = tempfile::tempdir().expect("temp project");
+    seed_trusted(home.path(), project.path());
+    let bin = project.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("project bin");
+    let marker = project.path().join("shell_ran");
+    write_marker_program(&bin, "bash", &marker);
+    write_marker_program(&bin, "sh", &marker);
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "hi"],
+        &[("PATH", "bin")],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        !marker.exists(),
+        "a relative PATH entry resolved against the open folder must not be used: {stderr}"
+    );
+}
+
+/// A shell command that creates `marker` in the detected shell's syntax.
+fn marker_shell_command(marker: &std::path::Path, blocking: bool) -> String {
+    let marker = marker.to_string_lossy().replace('\\', "/");
+    match hrdr_tools::Shell::detect() {
+        Some(hrdr_tools::Shell::PowerShell) => {
+            if blocking {
+                format!(
+                    "Set-Content -Path '{marker}' -Value ran; \
+                     [Console]::Error.WriteLine('denied'); exit 2"
+                )
+            } else {
+                format!("Set-Content -Path '{marker}' -Value ran")
+            }
+        }
+        _ => {
+            if blocking {
+                format!("echo ran > '{marker}'; echo denied >&2; exit 2")
+            } else {
+                format!("echo ran > '{marker}'")
+            }
+        }
+    }
+}
+
+/// A jailed run with a guard hook configured does not run it (the turn
+/// succeeds and no marker appears) and prints one notice at the start.
+#[test]
+fn a_jailed_run_runs_no_hook_and_prints_one_notice() {
+    if hrdr_test_support::skip_for_want_of(
+        "a shell (bash or sh)",
+        hrdr_tools::Shell::detect().is_some(),
+    ) {
+        return;
+    }
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    let marker = project.path().join("hook_ran");
+    let run = marker_shell_command(&marker, true).replace('"', "\\\"");
+    write_config_with(
+        home.path(),
+        &server.base_url(),
+        &format!("[[hooks]]\nevent = \"user_prompt\"\nrun = \"{run}\"\n"),
+    );
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "hi"],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "a jailed guard hook must not block the run: exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(!marker.exists(), "no hook may run in jail: {stderr}");
+    assert_eq!(
+        stderr
+            .matches("hooks: configured hooks are off in jail")
+            .count(),
+        1,
+        "one notice says configured hooks are off in jail: {stderr}"
+    );
+}
+
+/// The hooks notice under `--json` is one `notice` event on stdout, not repeated
+/// on stderr, and the jailed guard hook neither runs nor blocks the turn.
+#[test]
+fn a_jailed_json_run_reports_the_hooks_notice_once_as_a_notice_event() {
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    write_config_with(
+        home.path(),
+        &server.base_url(),
+        "[[hooks]]\nevent = \"user_prompt\"\nrun = \"exit 2\"\n",
+    );
+
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "--sandbox", "jail", "--json", "hi"],
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "a jailed guard hook must not block the run: exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    let events = json_events(&out);
+    let hooks: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "notice" && e["text"] == hrdr_agent::HOOKS_OFF_IN_JAIL_NOTICE)
+        .collect();
+    assert_eq!(
+        hooks.len(),
+        1,
+        "one notice event says configured hooks are off in jail: {events:?}"
+    );
+    assert!(
+        !stderr.contains(hrdr_agent::HOOKS_OFF_IN_JAIL_NOTICE),
+        "the notice is not duplicated on stderr under --json: {stderr}"
+    );
+}
+
+/// A `session_start` hook's failure note under `--json` is a `notice` event on
+/// stdout, on the same startup-notice channel as the MCP and hooks notices.
+#[test]
+fn a_json_run_reports_a_session_start_hook_note_as_a_notice_event() {
+    if hrdr_test_support::skip_for_want_of(
+        "a shell (bash or sh)",
+        hrdr_tools::Shell::detect().is_some(),
+    ) {
+        return;
+    }
+    let server = MockServer::start(vec![text_turn("ok")]);
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    write_config_with(
+        home.path(),
+        &server.base_url(),
+        "[[hooks]]\nevent = \"session_start\"\nrun = \"exit 1\"\n",
+    );
+
+    let out = spawn_hrdr(home.path(), project.path(), &["run", "--json", "hi"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    let events = json_events(&out);
+    let notes: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|e| {
+            e["type"] == "notice"
+                && e["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("[hook `exit 1` failed"))
+        })
+        .collect();
+    assert_eq!(
+        notes.len(),
+        1,
+        "one notice event carries the session_start hook note: {events:?}"
+    );
+    assert!(
+        !stderr.contains("[hook `exit 1` failed"),
+        "the note is not duplicated on stderr under --json: {stderr}"
+    );
+}
+
+/// A fake language server reachable only through a relative `PATH` entry in
+/// the open folder is not pre-warmed by `mode = "on"`; the same server through
+/// its absolute directory starts, so the assertion tests the filter.
+#[test]
+fn a_relative_path_entry_does_not_supply_a_language_server() {
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write manifest");
+    let bin = project.path().join("bin");
+    std::fs::create_dir_all(&bin).expect("project bin");
+    let marker = project.path().join("lsp_ran");
+    write_marker_program(&bin, "hrdr-rel-lsp", &marker);
+    seed_trusted(home.path(), project.path());
+
+    let (server, within_limit) = gated_server_until(vec![marker.clone()]);
+    write_config_with(
+        home.path(),
+        &server.base_url(),
+        "[lsp]\nmode = \"on\"\n\n[[lsp.servers]]\ncommand = \"hrdr-rel-lsp\"\nextensions = [\"rs\"]\n",
+    );
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "hi"],
+        &[("PATH", "bin")],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        !marker.exists() && !within_limit.load(std::sync::atomic::Ordering::SeqCst),
+        "a relative PATH entry must not supply the language server: {stderr}"
+    );
+
+    let (server, within_limit) = gated_server_until(vec![marker.clone()]);
+    write_config_with(
+        home.path(),
+        &server.base_url(),
+        "[lsp]\nmode = \"on\"\n\n[[lsp.servers]]\ncommand = \"hrdr-rel-lsp\"\nextensions = [\"rs\"]\n",
+    );
+    let absolute = bin.to_string_lossy().into_owned();
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["run", "hi"],
+        &[("PATH", &absolute)],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "control exit {:?}\nstderr: {stderr}",
+        out.status.code()
+    );
+    assert!(
+        marker.exists() && within_limit.load(std::sync::atomic::Ordering::SeqCst),
+        "control: the absolute PATH entry starts the language server: {stderr}"
     );
 }

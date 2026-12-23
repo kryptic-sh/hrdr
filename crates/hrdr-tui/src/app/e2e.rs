@@ -26,6 +26,7 @@ use hrdr_agent::AgentConfig;
 mod ask;
 mod jail;
 mod messaging;
+mod notices;
 mod statusline;
 mod title;
 mod usage;

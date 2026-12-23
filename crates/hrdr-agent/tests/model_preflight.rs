@@ -25,8 +25,8 @@ fn cfg(model: &str) -> AgentConfig {
     }
 }
 
-#[test]
-fn the_preflight_flags_a_typod_model_at_construction_and_on_every_switch() {
+#[tokio::test]
+async fn the_preflight_flags_a_typod_model_at_construction_and_on_every_switch() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("api.json");
     std::fs::write(
@@ -115,5 +115,66 @@ fn the_preflight_flags_a_typod_model_at_construction_and_on_every_switch() {
     assert!(
         agent.take_pending_notices().is_empty(),
         "a custom endpoint's model list is nobody's to know"
+    );
+
+    // (5) An explicit model switch announces its pre-flight notice again on a
+    //     switch back (A, B, A), as at HEAD; resume and the administrative
+    //     adoption do not repeat what the conversation already heard.
+    let mut switching = cfg("claude://claude-sonet-4-5");
+    switching.auto_compact = false;
+    let mut agent = Agent::new(switching).unwrap();
+    assert_eq!(agent.take_pending_notices().len(), 1, "startup A");
+    agent
+        .switch_model_ref(
+            "openai://gpt-5-turbonium".parse().unwrap(),
+            None,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    let b = agent.take_pending_notices();
+    assert!(
+        b.iter().any(|n| n.contains("gpt-5-turbonium")),
+        "explicit switch to B: {b:?}"
+    );
+    agent
+        .switch_model_ref(
+            "claude://claude-sonet-4-5".parse().unwrap(),
+            None,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    let a_again = agent.take_pending_notices();
+    assert_eq!(
+        a_again
+            .iter()
+            .filter(|n| n.contains("claude-sonet-4-5"))
+            .count(),
+        1,
+        "explicit switch back to A announces it again: {a_again:?}"
+    );
+    assert_eq!(
+        agent.take_pending_notices().len(),
+        0,
+        "and not twice on one switch"
+    );
+
+    let mut resumed = Agent::new(cfg("claude://claude-sonet-4-5")).unwrap();
+    assert_eq!(resumed.take_pending_notices().len(), 1, "startup A");
+    resumed.set_messages(vec![
+        hrdr_agent::Message::system("sys"),
+        hrdr_agent::Message::user("hi"),
+    ]);
+    assert!(
+        resumed.take_pending_notices().is_empty(),
+        "a resume does not repeat the startup notice"
+    );
+    resumed
+        .set_model_ref("claude://claude-sonet-4-5".parse().unwrap())
+        .unwrap();
+    assert!(
+        resumed.take_pending_notices().is_empty(),
+        "the administrative adoption a resume uses does not repeat it either"
     );
 }

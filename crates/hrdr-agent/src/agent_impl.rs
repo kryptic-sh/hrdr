@@ -1,5 +1,13 @@
 use super::*;
 
+/// Queue `notice` once per conversation: an exact text already announced is not
+/// repeated, while a changed notice (another folder, another size) is new.
+fn queue_notice_once(pending: &mut Vec<String>, announced: &mut HashSet<String>, notice: String) {
+    if announced.insert(notice.clone()) {
+        pending.push(notice);
+    }
+}
+
 fn apply_chatgpt_model_capabilities(client: &mut Client, resolved: &ResolvedModel) {
     let metadata = resolved
         .is_codex_oauth()
@@ -69,7 +77,15 @@ impl Agent {
         {
             bail!("max_cost must be finite and non-negative");
         }
-        let mut tools = ToolRegistry::with_defaults();
+        // Filesystem confinement, derived once here for every agent — main, sub,
+        // and revived alike all come through this constructor, so there is no
+        // second place a mode could be decided (see `effective_sandbox`). Resolved
+        // before the tool set is built so a jailed agent's registry probes for no
+        // shell at all (`ToolRegistry::with_defaults_for`), and used below for the
+        // tool set, the working tree's own instruction files, hooks, and whether
+        // anything that spawns outside the sandbox (LSP, MCP) is allowed.
+        let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
+        let mut tools = ToolRegistry::with_defaults_for(sandbox_mode);
         // The identity's endpoint is ADOPTED from the config, not re-derived: those
         // fields are what an earlier `resolve()` produced for this identity — at the
         // CLI edge, in a `task` override, in a sub-agent's inherited live endpoint —
@@ -117,13 +133,6 @@ impl Agent {
         // registry's pair: a delegated agent is handed its parent's, and the
         // pair on its own (unread) registry stays unused.
         let (cost_total, cost_partial) = registry.session_spend();
-        // Filesystem confinement, derived once here for every agent — main, sub,
-        // and revived alike all come through this constructor, so there is no
-        // second place a mode could be decided (see `effective_sandbox`). Resolved
-        // this early because several things below depend on it: the tool set,
-        // whether the working tree's own instruction files are read at all, and
-        // whether anything that spawns outside the sandbox (LSP, MCP) is allowed.
-        let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
         // Post-edit diagnostics: the session's language servers. Custom
         // `[[lsp.servers]]` are consulted before the built-ins so they win for
         // their extensions. Built before the `task` tool so sub-agents share
@@ -431,10 +440,14 @@ impl Agent {
             ctx.memory_global = Some(glob.clone());
         }
         let mut event_hooks = Vec::new();
-        if !config.hooks.is_empty() {
+        let hooks_disabled_in_jail = crate::hooks_off_in_jail(sandbox_mode, &config.hooks);
+        if !hooks_disabled_in_jail && !config.hooks.is_empty() {
             // Entries with an `event` are lifecycle hooks; the rest are
             // post-edit file hooks. Invalid globs and unknown event names are
-            // skipped (lenient, like the rest of config).
+            // skipped (lenient, like the rest of config). In jail neither family
+            // is registered: hooks run outside the sandbox with the open folder
+            // as their working directory, so an untrusted checkout's Makefile or
+            // script would run.
             let mut file_hooks = Vec::new();
             for h in &config.hooks {
                 if let Some(event) = &h.event {
@@ -588,24 +601,33 @@ impl Agent {
         // catalogs already on disk — see `preflight_notices`. Queued rather than
         // printed: a line on stderr is invisible under a TUI, and a sub-agent has no
         // stderr anyone reads.
-        let mut pending_notices = preflight_notices(&config.providers, &resolved);
+        let mut pending_notices = Vec::new();
+        let mut announced_notices = HashSet::new();
+        for notice in preflight_notices(&config.providers, &resolved) {
+            queue_notice_once(&mut pending_notices, &mut announced_notices, notice);
+        }
         // An `AGENTS.md` hrdr found and did not load is a user instruction silently
         // missing from the prompt — the same channel carries it, for the same reason.
-        pending_notices.extend(
-            project_docs
-                .skipped
-                .iter()
-                .map(|s| s.notice(config.unix_style_paths)),
-        );
+        for skip in &project_docs.skipped {
+            queue_notice_once(
+                &mut pending_notices,
+                &mut announced_notices,
+                skip.notice(config.unix_style_paths),
+            );
+        }
         // A `[[guardrails]]` entry whose regex does not compile blocks nothing,
         // and from the outside that is indistinguishable from a rule that is
         // working — the same channel, for the same reason.
-        pending_notices.extend(invalid_guardrails.iter().map(|(pattern, err)| {
-            format!(
-                "guardrail: `{pattern}` is not a valid regex, so this `[[guardrails]]` rule is \
-                 NOT in effect and the commands you meant it to block are allowed — {err}"
-            )
-        }));
+        for (pattern, err) in &invalid_guardrails {
+            queue_notice_once(
+                &mut pending_notices,
+                &mut announced_notices,
+                format!(
+                    "guardrail: `{pattern}` is not a valid regex, so this `[[guardrails]]` rule is \
+                     NOT in effect and the commands you meant it to block are allowed — {err}"
+                ),
+            );
+        }
         // An agent whose profile declared a mode different from the session's
         // says what actually governs it, and a write-capable or read-only agent
         // says which step raised or lowered the mode after that — one pure
@@ -618,7 +640,17 @@ impl Agent {
             config.delegated,
             sandbox_mode,
         ) {
-            pending_notices.push(notice);
+            queue_notice_once(&mut pending_notices, &mut announced_notices, notice);
+        }
+        // A delegated sub-agent never calls `connect_mcp` (the session's agent
+        // does), so its own notice that configured hooks are off in jail is
+        // queued with its other notices instead, and reaches its transcript.
+        if config.delegated && hooks_disabled_in_jail {
+            queue_notice_once(
+                &mut pending_notices,
+                &mut announced_notices,
+                HOOKS_OFF_IN_JAIL_NOTICE.to_string(),
+            );
         }
 
         // The window this agent works against, decided once, here: a configured
@@ -641,6 +673,8 @@ impl Agent {
             resolved,
             providers: config.providers,
             pending_notices,
+            announced_notices,
+            hooks_disabled_in_jail,
             invalid_guardrails,
             delegation_runtime,
             registry,
@@ -720,10 +754,12 @@ impl Agent {
     /// system prompt so they're listed. Resilient: a server that fails to start
     /// or handshake is skipped. Returns one human-readable status line per
     /// server (for the frontend to surface). In `jail` nothing is started or
-    /// connected; it returns one notice when an enabled server is configured and
-    /// nothing when none is. Call once, after [`Self::new`], before the first
-    /// turn; a second call is a no-op (guarded by `mcp_connected`, while
-    /// `mcp_configs` stays intact for ACP forwarding).
+    /// connected; it returns the jail notices — one when an enabled server is
+    /// configured, and for the session's agent one when hooks are configured
+    /// and turned off (a delegated agent queues that notice in its own
+    /// `pending_notices`) — and nothing when neither applies. Call once, after
+    /// [`Self::new`], before the first turn; a second call is a no-op (guarded
+    /// by `mcp_connected`, while `mcp_configs` stays intact for ACP forwarding).
     pub async fn connect_mcp(&mut self) -> Vec<String> {
         if self.mcp_connected {
             return Vec::new();
@@ -734,13 +770,18 @@ impl Agent {
         // sit outside the jail set. Language servers run with the checkout as
         // their working directory; a stdio MCP server inherits hrdr's process
         // working directory and a `url` server has none. One notice says so when
-        // an enabled server was configured; nothing at all when none was.
+        // an enabled server was configured; nothing at all when none was. The
+        // hooks notice rides back with it (same jail startup channel) and is
+        // produced from the same condition `Agent::new` used to decide hooks.
         if self.sandbox_mode == hrdr_tools::SandboxMode::Jail {
-            return if self.mcp_configs.iter().any(|c| !c.disabled) {
-                vec!["MCP: configured servers are off in jail".to_string()]
-            } else {
-                Vec::new()
-            };
+            let mut notices = Vec::new();
+            if self.mcp_configs.iter().any(|c| !c.disabled) {
+                notices.push(MCP_OFF_IN_JAIL_NOTICE.to_string());
+            }
+            if self.hooks_disabled_in_jail && !self.delegated {
+                notices.push(HOOKS_OFF_IN_JAIL_NOTICE.to_string());
+            }
+            return notices;
         }
         let configs = self.mcp_configs.clone();
         let mut notices = Vec::new();
@@ -810,7 +851,7 @@ impl Agent {
         }
         // New tools changed the set the model is told about — rebuild the prompt.
         if !self.mcp_clients.is_empty() {
-            self.refresh_system(true);
+            self.refresh_system();
         }
         notices
     }
@@ -861,11 +902,15 @@ impl Agent {
     /// a previous session don't land in the new conversation, and removes all
     /// background-registry / background live-subagent entries from the previous
     /// session.
+    ///
+    /// The new conversation starts having announced nothing: its announced
+    /// notices are cleared, so a skipped file is announced to it again.
     pub fn clear(&mut self) {
         self.abort_background_tasks();
         Arc::make_mut(&mut self.messages).clear();
         self.reset_session_cost();
-        self.refresh_system(true);
+        self.announced_notices.clear();
+        self.refresh_system();
         // A fresh conversation deserves a fresh chance at proactive compaction —
         // whatever made the summarizer fail belonged to the old history (or was
         // transient), not to this agent for the rest of the session.
@@ -951,37 +996,41 @@ impl Agent {
     /// session's first post-compaction prompt reflects the project files as they
     /// are now — compaction is a fresh session plus a summary.
     ///
-    /// `announce_skips` re-queues the notices for instruction files that were
-    /// found and not loaded. A fresh session or a project switch must say so for
-    /// every one of them; compaction runs repeatedly on one session, so it
-    /// re-raises only the files that are new since the snapshot it replaces — a
-    /// file that crossed a cap mid-session has never been announced, and losing
-    /// its instructions silently is the failure the notice exists to prevent.
-    pub(crate) fn refresh_system(&mut self, announce_skips: bool) {
+    /// Announces the notices for instruction files that were found and not
+    /// loaded, deduplicated against what this conversation has already
+    /// announced: compaction, a server connect or a resume does not repeat a
+    /// notice already shown. A changed notice — the same file now a different
+    /// size, or another folder — is new and is announced again. A file that is
+    /// no longer skipped is forgotten, so if it is skipped again it is announced
+    /// again.
+    pub(crate) fn refresh_system(&mut self) {
         // Whether the project docs on disk differ from the ones already in the
         // prompt. Content, not just mtime: a `touch` moves the timestamp without
         // changing a word, and re-announcing a reload that changed nothing is a lie.
         let docs = gather_agent_docs(&self.ctx.cwd, self.project_instructions);
         self.project_docs_changed = docs != self.project_docs;
-        // A `set_cwd` into a project whose AGENTS.md is over a cap has to say so
-        // too — the file is missing from the prompt this call just rebuilt. Deduped,
-        // since `/clear` re-runs this against the same tree.
-        //
-        // Compared by path, not by the whole `SkippedAgentDoc`: a file already over
-        // the cap that grows (or was edited) would otherwise look new every time and
-        // re-announce on each compaction.
-        for skip in docs.skipped.iter().filter(|skip| {
-            announce_skips
-                || !self
-                    .project_docs
-                    .skipped
-                    .iter()
-                    .any(|previous| previous.path == skip.path)
-        }) {
-            let notice = skip.notice(self.ctx.unix_style_paths);
-            if !self.pending_notices.contains(&notice) {
-                self.pending_notices.push(notice);
+        let previous_skipped: Vec<String> = self
+            .project_docs
+            .skipped
+            .iter()
+            .map(|skip| skip.notice(self.ctx.unix_style_paths))
+            .collect();
+        let skipped: Vec<String> = docs
+            .skipped
+            .iter()
+            .map(|skip| skip.notice(self.ctx.unix_style_paths))
+            .collect();
+        // A file that is no longer skipped is forgotten, so fixing it and
+        // breaking it again announces it again. Its stale queued line goes too,
+        // so a notice about a file already fixed is not shown.
+        for notice in &previous_skipped {
+            if !skipped.contains(notice) {
+                self.announced_notices.remove(notice);
+                self.pending_notices.retain(|queued| queued != notice);
             }
+        }
+        for notice in skipped {
+            self.announce(notice);
         }
         self.project_docs = docs;
         // Re-resolve memory roots for the (possibly changed) cwd and reload the
@@ -1092,7 +1141,7 @@ impl Agent {
         // picked up an edited file, tell the user" — a resume is not that event
         // and must not raise the notice, so restore whatever it was.
         let docs_changed = self.project_docs_changed;
-        self.refresh_system(true);
+        self.refresh_system();
         self.project_docs_changed = docs_changed;
     }
 
@@ -1205,7 +1254,7 @@ impl Agent {
     pub fn set_model_ref(&mut self, reference: ModelRef) -> Result<()> {
         let resolved = oauth_derived(resolve_in(&self.providers, &reference, None)?);
         preflight_unnamed_model(&resolved)?;
-        self.adopt_resolved(resolved);
+        self.adopt_resolved(resolved, false);
         Ok(())
     }
 
@@ -1284,7 +1333,7 @@ impl Agent {
             }
         }
 
-        self.adopt_resolved(resolved);
+        self.adopt_resolved(resolved, true);
         self.set_context_window(target_window);
         Ok(report)
     }
@@ -1329,14 +1378,25 @@ impl Agent {
 
     /// Apply an already OAuth-derived identity to the client and runtime,
     /// atomically. The single writer of `self.resolved`.
-    fn adopt_resolved(&mut self, resolved: ResolvedModel) {
+    ///
+    /// `reannounce_preflight` is set by an explicit interactive model switch: a
+    /// switch back to a model announces its pre-flight notice again (A, B, A), as
+    /// before the announced set existed. Resume and the administrative
+    /// [`Self::set_model_ref`] deduplicate against what was already announced.
+    fn adopt_resolved(&mut self, resolved: ResolvedModel, reannounce_preflight: bool) {
         // Pre-flight the identity actually being adopted (post auth-switch), here in
         // the single writer — so every path that changes what this agent runs on gets
-        // the check, not just the ones that remembered to ask for it. Deduped: bouncing
-        // between two models must not stack the same notice twice.
+        // the check, not just the ones that remembered to ask for it.
         for notice in preflight_notices(&self.providers, &resolved) {
-            if !self.pending_notices.contains(&notice) {
-                self.pending_notices.push(notice);
+            if reannounce_preflight {
+                // An explicit switch re-announces its notice even after it was
+                // shown (A, B, A); only the current queue dedupes it, as at HEAD.
+                if !self.pending_notices.contains(&notice) {
+                    self.announced_notices.insert(notice.clone());
+                    self.pending_notices.push(notice);
+                }
+            } else {
+                self.announce(notice);
             }
         }
         let cache = resolve_cache_mode(self.prompt_cache.as_deref(), resolved.base_url());
@@ -1382,13 +1442,28 @@ impl Agent {
         self.publish_delegation_runtime();
     }
 
-    /// Take the notices queued outside a turn (see the `pending_notices` field) —
-    /// currently the model pre-flight's. [`Agent::run`] drains this at the top of a
-    /// turn into [`AgentEvent::Notice`]; a frontend that just applied a `/model`
-    /// switch drains it there instead, so the notice lands with the switch rather
-    /// than one turn later.
+    /// Take the notices queued outside a turn (see the `pending_notices` field).
+    /// [`Agent::run`] drains this at the top of a turn into
+    /// [`AgentEvent::Notice`]; a frontend that just applied a `/model` switch
+    /// drains it there instead, so the notice lands with the switch rather than
+    /// one turn later.
     pub fn take_pending_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_notices)
+    }
+
+    /// Queue `notice` unless this exact text is already queued or has already
+    /// been announced in this conversation. The set survives draining the queue, so
+    /// a re-gather after a server connect, a resume or a switch to another identity
+    /// cannot repeat a notice the user has already read. It is emptied by
+    /// [`Self::clear`], and entries for a skipped doc are forgotten when that doc
+    /// is no longer skipped or the cwd moves, taking any stale queued line with
+    /// them; an explicit model switch re-announces its pre-flight notices instead
+    /// of going through here. A changed text is a new notice.
+    fn announce(&mut self, notice: String) {
+        let fresh = self.announced_notices.insert(notice.clone());
+        if fresh && !self.pending_notices.contains(&notice) {
+            self.pending_notices.push(notice);
+        }
     }
 
     /// What this agent is running on: provider AND model, as one value.
@@ -1522,7 +1597,9 @@ impl Agent {
     }
 
     /// Change the tools' working directory. Reloads `AGENTS.md` for the new
-    /// directory and refreshes the system prompt in place.
+    /// directory and refreshes the system prompt in place. Moving to another
+    /// folder forgets the old one's skipped-document notices through
+    /// `refresh_system`, so returning to it announces them again.
     pub fn set_cwd(&mut self, cwd: std::path::PathBuf) {
         if self.ctx.cwd != cwd {
             self.pending_acp_resume = None;
@@ -1531,7 +1608,7 @@ impl Agent {
             self.acp_session = None;
         }
         self.ctx.cwd = cwd;
-        self.refresh_system(true);
+        self.refresh_system();
     }
 
     /// The rendered system prompt currently in effect (message 0).

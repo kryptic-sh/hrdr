@@ -39,6 +39,60 @@ fn event_hook_cfg(event: &str, on: &str, run: &str) -> crate::HookConfig {
     }
 }
 
+/// A post-edit file hook entry for the jail tests.
+fn file_hook_cfg(on: &str, run: &str) -> crate::HookConfig {
+    crate::HookConfig {
+        timeout_ms: None,
+        event: None,
+        on: on.to_string(),
+        glob: None,
+        run: run.to_string(),
+        timeout_secs: None,
+    }
+}
+
+/// A shell command that creates `marker`, portable across the detected shell.
+fn marker_cmd(shell: hrdr_tools::Shell, marker: &std::path::Path) -> String {
+    let quoted = shell.quote(&marker.to_string_lossy());
+    match shell {
+        hrdr_tools::Shell::Bash | hrdr_tools::Shell::Posix => format!("touch {quoted}"),
+        hrdr_tools::Shell::PowerShell => {
+            format!("New-Item -ItemType File -Path {quoted} -Force | Out-Null")
+        }
+    }
+}
+
+/// A blocking (`exit 2`) hook command that also creates `marker`.
+fn blocking_marker_cmd(shell: hrdr_tools::Shell, marker: &std::path::Path) -> String {
+    let quoted = shell.quote(&marker.to_string_lossy());
+    match shell {
+        hrdr_tools::Shell::Bash | hrdr_tools::Shell::Posix => {
+            format!("touch {quoted}; echo denied >&2; exit 2")
+        }
+        hrdr_tools::Shell::PowerShell => format!(
+            "New-Item -ItemType File -Path {quoted} -Force | Out-Null; \
+             [Console]::Error.WriteLine('denied'); exit 2"
+        ),
+    }
+}
+
+/// A jailed config: effective mode `jail` needs a read-only agent.
+fn jailed_cfg(base_url: String, cwd: &std::path::Path) -> crate::AgentConfig {
+    let mut cfg = test_cfg(base_url, cwd);
+    cfg.sandbox = hrdr_tools::SandboxMode::Jail;
+    cfg.session_sandbox = hrdr_tools::SandboxMode::Jail;
+    cfg.read_only = true;
+    cfg
+}
+
+/// A write-mode config for the control tests.
+fn write_cfg(base_url: String, cwd: &std::path::Path) -> crate::AgentConfig {
+    let mut cfg = test_cfg(base_url, cwd);
+    cfg.sandbox = hrdr_tools::SandboxMode::Write;
+    cfg.read_only = false;
+    cfg
+}
+
 /// A `pre_tool` hook exiting 2 vetoes the call: the tool never runs and
 /// the model sees the hook's stderr as the tool error. A `post_tool`
 /// hook's failure rides back appended to the (successful) result.
@@ -300,4 +354,198 @@ async fn turn_end_and_session_hooks_fire() {
         .await;
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains("bye-failed"), "{}", notes[0]);
+}
+
+/// A jailed agent registers neither lifecycle nor file hooks — for every event
+/// — and a configured guard hook does not block a prompt or a tool call.
+#[tokio::test]
+async fn a_jailed_agent_runs_no_hook_and_a_guard_does_not_block() {
+    if no_hook_shell() {
+        return;
+    }
+    let shell = hrdr_tools::Shell::detect().expect("a shell to run hooks with");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("data.txt");
+    std::fs::write(&file, "file content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": file.to_string_lossy()})).unwrap();
+    let marker = |name: &str| dir.path().join(name);
+
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_c1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done"),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let mut cfg = jailed_cfg(server.base_url(), dir.path());
+    cfg.hooks = vec![
+        event_hook_cfg(
+            "pre_tool",
+            "read",
+            &blocking_marker_cmd(shell, &marker("pre-tool-ran")),
+        ),
+        event_hook_cfg(
+            "post_tool",
+            "read",
+            &marker_cmd(shell, &marker("post-tool-ran")),
+        ),
+        event_hook_cfg(
+            "user_prompt",
+            "*",
+            &blocking_marker_cmd(shell, &marker("user-prompt-ran")),
+        ),
+        event_hook_cfg("turn_end", "*", &marker_cmd(shell, &marker("turn-end-ran"))),
+        event_hook_cfg(
+            "session_start",
+            "*",
+            &marker_cmd(shell, &marker("session-start-ran")),
+        ),
+        event_hook_cfg(
+            "session_end",
+            "*",
+            &marker_cmd(shell, &marker("session-end-ran")),
+        ),
+        file_hook_cfg("edit", &marker_cmd(shell, &marker("file-hook-ran"))),
+    ];
+    let mut agent = Agent::new(cfg).unwrap();
+    assert!(agent.event_hooks.is_empty(), "no lifecycle hook is kept");
+    assert!(agent.ctx.hooks.is_empty(), "no file hook is kept");
+    for event in [
+        hrdr_tools::HookEvent::PreTool,
+        hrdr_tools::HookEvent::PostTool,
+        hrdr_tools::HookEvent::UserPrompt,
+        hrdr_tools::HookEvent::TurnEnd,
+        hrdr_tools::HookEvent::SessionStart,
+        hrdr_tools::HookEvent::SessionEnd,
+    ] {
+        assert!(!agent.has_event_hooks(event), "{event:?} must have no hook");
+    }
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("read the file", |ev| events.push(ev))
+        .await
+        .expect("a jailed guard hook must not block the prompt or the turn");
+    assert!(
+        events.iter().any(|e| {
+            matches!(e, AgentEvent::ToolEnd { name, ok: true, result, .. }
+                if name == "read" && result.contains("file content"))
+        }),
+        "a jailed pre_tool hook must not veto the tool call: {events:?}"
+    );
+    let start = agent
+        .run_session_hooks(hrdr_tools::HookEvent::SessionStart)
+        .await;
+    let end = agent
+        .run_session_hooks(hrdr_tools::HookEvent::SessionEnd)
+        .await;
+    assert!(start.is_empty() && end.is_empty(), "{start:?} {end:?}");
+    for name in [
+        "pre-tool-ran",
+        "post-tool-ran",
+        "user-prompt-ran",
+        "turn-end-ran",
+        "session-start-ran",
+        "session-end-ran",
+        "file-hook-ran",
+    ] {
+        assert!(
+            !marker(name).exists(),
+            "hook marker {name} must not exist in jail"
+        );
+    }
+}
+
+/// The same hooks run at `write`: every lifecycle event and the post-edit file
+/// hook fire — the control that the jail assertions test the gate, not an inert
+/// hook configuration.
+#[tokio::test]
+async fn the_same_hooks_run_at_write() {
+    if no_hook_shell() {
+        return;
+    }
+    let shell = hrdr_tools::Shell::detect().expect("a shell to run hooks with");
+    let dir = tempfile::tempdir().unwrap();
+    let marker = |name: &str| dir.path().join(name);
+    let new_file = dir.path().join("written.txt");
+    let args_json = serde_json::to_string(&json!({
+        "path": new_file.to_string_lossy(),
+        "content": "x",
+    }))
+    .unwrap();
+
+    let server = MockServer::start(vec![
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_c1", "write"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        MockResp::Sse(vec![
+            text_chunk("c2", "Done"),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let mut cfg = write_cfg(server.base_url(), dir.path());
+    cfg.hooks = vec![
+        event_hook_cfg(
+            "pre_tool",
+            "write",
+            &marker_cmd(shell, &marker("pre-tool-ran")),
+        ),
+        event_hook_cfg(
+            "post_tool",
+            "write",
+            &marker_cmd(shell, &marker("post-tool-ran")),
+        ),
+        event_hook_cfg(
+            "user_prompt",
+            "*",
+            &marker_cmd(shell, &marker("user-prompt-ran")),
+        ),
+        event_hook_cfg("turn_end", "*", &marker_cmd(shell, &marker("turn-end-ran"))),
+        event_hook_cfg(
+            "session_start",
+            "*",
+            &marker_cmd(shell, &marker("session-start-ran")),
+        ),
+        event_hook_cfg(
+            "session_end",
+            "*",
+            &marker_cmd(shell, &marker("session-end-ran")),
+        ),
+        file_hook_cfg("write", &marker_cmd(shell, &marker("file-hook-ran"))),
+    ];
+    let mut agent = Agent::new(cfg).unwrap();
+    agent.run_input("write the file", |_| {}).await.unwrap();
+    let start = agent
+        .run_session_hooks(hrdr_tools::HookEvent::SessionStart)
+        .await;
+    let end = agent
+        .run_session_hooks(hrdr_tools::HookEvent::SessionEnd)
+        .await;
+    assert!(start.is_empty() && end.is_empty(), "{start:?} {end:?}");
+    for name in [
+        "pre-tool-ran",
+        "post-tool-ran",
+        "user-prompt-ran",
+        "turn-end-ran",
+        "session-start-ran",
+        "session-end-ran",
+        "file-hook-ran",
+    ] {
+        assert!(
+            marker(name).exists(),
+            "hook marker {name} must exist at write"
+        );
+    }
 }

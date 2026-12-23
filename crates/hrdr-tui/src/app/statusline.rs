@@ -14,6 +14,7 @@
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
@@ -32,6 +33,17 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 /// full pipe until the timeout — and its child is killed; whatever a line longer
 /// than the terminal would draw is truncated on the way to the row.
 const MAX_OUTPUT: u64 = 64 * 1024;
+
+/// Where the status-line command starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StatusLineDir {
+    /// Inherit hrdr's working directory — the open folder outside jail.
+    #[default]
+    Inherit,
+    /// Start in the user's home directory. `None` means there is no home
+    /// directory, so the command does not run.
+    Home(Option<PathBuf>),
+}
 
 /// The custom status-line command: what to run, how often, and what the last run
 /// produced.
@@ -182,9 +194,28 @@ impl StatusLine {
     /// Spawn the command if the line it would draw has moved, or the interval is
     /// due while a turn runs. Never waits on the child and never runs two at
     /// once.
+    #[cfg(test)]
     fn refresh(&mut self, payload: String, running: bool, tx: &mpsc::Sender<TurnMsg>) {
+        self.refresh_in(payload, running, StatusLineDir::Inherit, tx);
+    }
+
+    /// The same as `refresh`, with the working directory the command starts in.
+    /// In jail that is the user's home directory instead of the open folder;
+    /// with no home directory the command does not run at all.
+    pub(crate) fn refresh_in(
+        &mut self,
+        payload: String,
+        running: bool,
+        dir: StatusLineDir,
+        tx: &mpsc::Sender<TurnMsg>,
+    ) {
         let Some(command) = self.command.as_deref() else {
             return;
+        };
+        let cwd = match dir {
+            StatusLineDir::Inherit => None,
+            StatusLineDir::Home(Some(home)) => Some(home),
+            StatusLineDir::Home(None) => return,
         };
         if self.in_flight {
             // The next frame sees the still-changed payload and spawns again.
@@ -204,7 +235,7 @@ impl StatusLine {
         self.last_payload = Some(payload.clone());
         self.last_started = Some(Instant::now());
         self.in_flight = true;
-        spawn(generation, command.to_string(), payload, tx.clone());
+        spawn(generation, command.to_string(), payload, cwd, tx.clone());
     }
 }
 
@@ -231,7 +262,12 @@ impl App {
         // The spinner's own predicate: a sub-agent still working under an idle
         // main keeps an animating renderer ticking.
         let running = self.any_pane_running();
-        self.status_line.refresh(payload, running, &self.tx);
+        let dir = if self.session_jailed() {
+            StatusLineDir::Home(hrdr_tools::program_start_dir())
+        } else {
+            StatusLineDir::Inherit
+        };
+        self.status_line.refresh_in(payload, running, dir, &self.tx);
     }
 }
 
@@ -396,9 +432,15 @@ impl HudrBar {
 }
 
 /// Run the command off-thread and post its parsed line back to the UI loop.
-fn spawn(generation: u64, command: String, payload: String, tx: mpsc::Sender<TurnMsg>) {
+fn spawn(
+    generation: u64,
+    command: String,
+    payload: String,
+    dir: Option<PathBuf>,
+    tx: mpsc::Sender<TurnMsg>,
+) {
     tokio::spawn(async move {
-        let result = caught(run(&command, &payload)).await;
+        let result = caught(run_in(&command, &payload, dir.as_deref())).await;
         let _ = tx.send(TurnMsg::StatusLine(generation, result)).await;
     });
 }
@@ -420,8 +462,12 @@ async fn caught(
 /// prints. Any failure — it would not start, exited non-zero, said nothing,
 /// flooded [`MAX_OUTPUT`], or outlived [`TIMEOUT`] — comes back as the reason
 /// the previous line is kept.
-async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String> {
-    let (mut child, mut group) = shell(command)?;
+async fn run_in(
+    command: &str,
+    payload: &str,
+    cwd: Option<&Path>,
+) -> Result<Vec<Span<'static>>, String> {
+    let (mut child, mut group) = shell(command, cwd)?;
     let exchange = async {
         if let Some(mut stdin) = child.stdin.take() {
             match stdin.write_all(payload.as_bytes()).await {
@@ -492,8 +538,14 @@ async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String>
 /// The child, wired to the payload on stdin and the line on stdout, and the
 /// handle that kills everything it starts (its own process group on Unix, a Job
 /// Object on Windows). stderr is the command's own business and is dropped.
-fn shell(command: &str) -> Result<(tokio::process::Child, hrdr_tools::GroupKill), String> {
-    let mut cmd = shell_command(command);
+fn shell(
+    command: &str,
+    cwd: Option<&Path>,
+) -> Result<(tokio::process::Child, hrdr_tools::GroupKill), String> {
+    let mut cmd = shell_command(command)?;
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -502,19 +554,23 @@ fn shell(command: &str) -> Result<(tokio::process::Child, hrdr_tools::GroupKill)
 }
 
 #[cfg(unix)]
-fn shell_command(command: &str) -> Command {
+fn shell_command(command: &str) -> Result<Command, String> {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c").arg(command);
-    cmd
+    Ok(cmd)
 }
 
 /// Windows runs the command through `cmd /C`. The quoting below is `cmd`'s, and
-/// is exercised only by CI's Windows runners.
+/// is exercised only by CI's Windows runners. `cmd` is resolved through the
+/// absolute `PATH` entries, so a relative entry in the open folder cannot
+/// supply it.
 #[cfg(windows)]
-fn shell_command(command: &str) -> Command {
-    let mut cmd = Command::new("cmd");
+fn shell_command(command: &str) -> Result<Command, String> {
+    let program = hrdr_tools::find_program("cmd.exe", None)
+        .ok_or_else(|| "could not start: cmd.exe not found on PATH".to_string())?;
+    let mut cmd = Command::new(program);
     cmd.arg("/C").arg(command);
-    cmd
+    Ok(cmd)
 }
 
 #[cfg(test)]
@@ -775,12 +831,35 @@ mod tests {
         assert!(!line.in_flight);
         assert!(line.line().is_none());
     }
+
+    /// In jail with no home directory there is nowhere safe to start the
+    /// command, so it does not run at all.
+    #[tokio::test]
+    async fn a_jailed_status_line_with_no_home_does_not_run() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("true".to_string()), 0);
+        line.refresh_in(
+            "anything".to_string(),
+            false,
+            StatusLineDir::Home(None),
+            &tx,
+        );
+        assert!(!line.in_flight, "no home directory means no run");
+        assert!(line.line().is_none());
+        assert!(rx.try_recv().is_err(), "and no result was posted");
+    }
 }
 
 /// The command exchange itself, through the real shell.
 #[cfg(all(test, unix))]
 mod unix_tests {
     use super::*;
+
+    /// The exchanges below pass no explicit directory, inheriting the test
+    /// process's working directory.
+    async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String> {
+        run_in(command, payload, None).await
+    }
 
     #[tokio::test]
     async fn the_stdout_line_is_parsed_into_spans() {

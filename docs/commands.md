@@ -119,5 +119,5 @@ was judged only at its `begin_*` entry points. `login.rs`,
 `commands/prompt_commands.rs`, `completion.rs` and `sessions.rs` were reviewed
 in full 2026-10-20 (one read-only pass, findings re-traced): `login.rs`'s four
 findings shipped; the other three had one cosmetic finding, since fixed.
-`open_system_handler`'s macOS arm is `#[cfg]`-gated and compiled only on CI; the
-Windows arm compiles locally now.
+`open_system_handler`'s macOS arm compiles locally; only its Windows arguments
+are `#[cfg]`-gated and compiled only on CI.

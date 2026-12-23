@@ -709,6 +709,11 @@ pub(crate) struct App {
     /// sub-agent. The main agent's transcript lives in its pane — `state`'s copy
     /// is a serialization shape, refreshed from the pane at save time.
     pub(crate) panes: hrdr_app::PaneSet,
+    /// Whether `panes` has been synced from the registry at least once. Until
+    /// then [`Self::session_jailed`] and [`Self::active_pane_jailed`] fall back
+    /// to the config's effective mode; after it they follow the panes, so a
+    /// config reload cannot change a running agent's jail.
+    panes_synced: bool,
     /// The agent's live sub-agent registry — the source the pane list is
     /// reconciled against, and where a pane's steering queue and `Agent` come from.
     pub(crate) registry: hrdr_agent::AgentRegistry,
@@ -1254,6 +1259,11 @@ pub(crate) struct App {
     hub_synced_registration: Option<hrdr_agent::hub::HubSessionRegistration>,
     /// True when a hub connect was deferred until startup auto-resume settles.
     deferred_hub_connect: bool,
+    /// Notices from the startup MCP connect held while startup auto-resume is
+    /// pending or in flight, or an adoption switch runs, so they land after the
+    /// resumed transcript instead of being replaced by it. Flushed once by
+    /// [`Self::run_deferred_startup_work`].
+    deferred_mcp_notices: Vec<String>,
     pub(crate) should_quit: bool,
     /// Set by a turn task that *caught* a tool panic: the process-global panic
     /// hook already tore the terminal down (left the alt screen, dropped raw
@@ -1480,6 +1490,7 @@ impl App {
                 *panes.main_mut().state_mut() = state;
                 panes
             },
+            panes_synced: false,
             session_notice_pending: false,
             session_save_error: None,
             pending_save: None,
@@ -1648,6 +1659,7 @@ impl App {
             pending_hub_disconnect: None,
             hub_synced_registration: None,
             deferred_hub_connect: false,
+            deferred_mcp_notices: Vec::new(),
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -1739,14 +1751,22 @@ impl App {
     }
 
     /// Run the startup work held back while startup `auto_resume` was pending or
-    /// in flight — the startup checks and a deferred hub connect. Called wherever
-    /// it settles: the lookup's result was applied or dropped, or user input,
-    /// `/new`, a resume, a fork or a `/cwd` change cancelled it; and when an
-    /// adopted session's identity switch lands. A no-op while either is still
-    /// outstanding, and when nothing was held back.
+    /// in flight — the startup checks, a deferred hub connect and the MCP
+    /// connect's notices (shown after any resumed transcript replaced the
+    /// startup one) — and once an adopted session's identity switch lands.
+    /// Called wherever it settles: the lookup's result was applied or dropped,
+    /// or user input, `/new`, a resume, a fork or a `/cwd` change cancelled it.
+    /// A no-op while either is still outstanding, and when nothing was held
+    /// back.
     pub(crate) fn run_deferred_startup_work(&mut self) {
         if self.deferred_startup_checks {
             self.spawn_startup_checks();
+        }
+        if !self.auto_resume_pending() && self.adoption_switch.is_none() {
+            let notices = std::mem::take(&mut self.deferred_mcp_notices);
+            if !notices.is_empty() {
+                self.apply_mcp_connect_notices(notices);
+            }
         }
         self.maybe_connect_deferred_hub();
     }
@@ -3487,6 +3507,7 @@ impl App {
     /// durable run pointer, fall back to the view-only restored-row path so the
     /// visible transcript stays open instead of vanishing mid-read.
     pub(crate) fn sync_panes(&mut self) {
+        self.panes_synced = true;
         // The registry drives every pane's status, main included — so tell it
         // whether the session's agent is working.
         let running = self.running();
@@ -4057,6 +4078,33 @@ impl App {
     pub(crate) fn tools_cwd(&self) -> std::path::PathBuf {
         self.with_agent(|a| a.cwd())
             .unwrap_or_else(|| self.dir_cwd.clone())
+    }
+
+    /// Whether the session's **main** pane is jailed: its effective mode, or
+    /// the config's effective mode only before the first pane sync. A framed
+    /// sub-agent in a trusted session does not jail the session, and a config
+    /// reload does not move a running agent's jail, so this is what the status
+    /// line and the editor follow.
+    pub(crate) fn session_jailed(&self) -> bool {
+        if self.panes_synced {
+            self.panes.main().sandbox == hrdr_tools::SandboxMode::Jail
+        } else {
+            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
+                == hrdr_tools::SandboxMode::Jail
+        }
+    }
+
+    /// Whether the **active** pane (the one being viewed) is jailed — its own
+    /// effective mode, or the config's effective mode only before the first
+    /// pane sync. The `/model` ACP probe is about that pane's confinement, not
+    /// the session's main pane.
+    pub(crate) fn active_pane_jailed(&self) -> bool {
+        if self.panes_synced {
+            self.panes.active_pane().sandbox == hrdr_tools::SandboxMode::Jail
+        } else {
+            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only)
+                == hrdr_tools::SandboxMode::Jail
+        }
     }
 
     /// [`Self::tools_cwd`] as the string a session is filed by.
@@ -4841,10 +4889,20 @@ impl App {
     }
 
     /// Connect the configured MCP servers on a background task, posting their
-    /// status notices back to the UI loop via [`TurnMsg::McpConnected`].
-    /// Skipped when no enabled `[[mcp]]` servers are configured.
+    /// status notices back to the UI loop via [`TurnMsg::McpConnected`]. Keeps
+    /// the connection off the startup path: spawned at launch without waiting
+    /// for auto-resume. All of its notices are held while auto-resume is pending
+    /// or an adoption switch runs, and shown once both have settled (see
+    /// [`TurnMsg::McpConnected`]'s arm in [`Self::on_turn_msg`]). Skipped when
+    /// no enabled `[[mcp]]` server is configured and no hook notice needs
+    /// connecting for, since `connect_mcp` still carries the jailed-hooks notice
+    /// to the session's agent.
     pub(crate) fn spawn_connect_mcp(&self) {
-        if self.cfg.mcp.iter().all(|c| c.disabled) {
+        let jailed_hooks = hrdr_agent::hooks_off_in_jail(
+            hrdr_agent::effective_sandbox(self.cfg.sandbox, self.cfg.read_only),
+            &self.cfg.hooks,
+        );
+        if self.cfg.mcp.iter().all(|c| c.disabled) && !jailed_hooks {
             return;
         }
         let agent = self.agent.clone();
@@ -5324,7 +5382,13 @@ impl App {
                     self.file_watcher = Some(*watcher);
                 }
             }
-            TurnMsg::McpConnected(notices) => self.apply_mcp_connect_notices(notices),
+            TurnMsg::McpConnected(notices) => {
+                if self.auto_resume_pending() || self.adoption_switch.is_some() {
+                    self.deferred_mcp_notices.extend(notices);
+                } else {
+                    self.apply_mcp_connect_notices(notices);
+                }
+            }
             TurnMsg::ExtensionsDiscovered {
                 generation,
                 commands,

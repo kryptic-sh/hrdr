@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::future::Future;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -154,7 +154,18 @@ impl AcpClient {
         if sandbox_mode == SandboxMode::Jail {
             return Err(jail_refusal(&spec.name));
         }
-        let mut cmd = Command::new(&spec.command);
+        let path = hrdr_tools::env_path(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let program = hrdr_tools::spawn_program(&spec.command, cwd, path.map(std::ffi::OsStr::new))
+            .ok_or_else(|| {
+                AcpError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "ACP provider '{}' command '{}' was not found on PATH",
+                        spec.name, spec.command
+                    ),
+                ))
+            })?;
+        let mut cmd = Command::new(program);
         cmd.args(&spec.args)
             .current_dir(cwd)
             .envs(&spec.env)
@@ -898,15 +909,15 @@ pub fn detect_installed_acp_presets() -> Vec<AcpServerSpec> {
 }
 
 /// Return the subset of [`builtin_acp_presets`] whose executables are found in
-/// `path` (pure helper testable with a custom `PATH`).
+/// the absolute entries of `path` alone — no system directory fallback and no
+/// inherited `PATH` (pure helper testable with a custom `PATH`).
 pub fn detect_installed_acp_presets_in_path(path: Option<&OsStr>) -> Vec<AcpServerSpec> {
     let Some(path) = path.filter(|p| !p.is_empty()) else {
         return Vec::new();
     };
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     builtin_acp_presets()
         .into_iter()
-        .filter(|spec| which::which_in(&spec.command, Some(path), &cwd).is_ok())
+        .filter(|spec| hrdr_tools::find_program_in_path(&spec.command, path).is_some())
         .collect()
 }
 
@@ -1029,6 +1040,85 @@ mod tests {
             matches!(err, AcpError::Io(_)),
             "outside jail the same spec tries to spawn: {err}"
         );
+    }
+
+    /// A configured command given as a relative path with a separator is made
+    /// absolute against the server's working directory before the spawn, as
+    /// the LSP registry does: Windows resolves a relative `Command::new`
+    /// program against hrdr's own working directory, not the child's.
+    #[test]
+    fn a_relative_command_path_is_absolute_against_the_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let relative = format!("bin{}acp-agent", std::path::MAIN_SEPARATOR);
+        let resolved =
+            hrdr_tools::spawn_program(&relative, dir.path(), None).expect("a path passes through");
+        assert_eq!(
+            std::path::PathBuf::from(&resolved),
+            dir.path().join(&relative)
+        );
+        let absolute = dir.path().join("acp-agent");
+        assert_eq!(
+            hrdr_tools::spawn_program(&absolute.to_string_lossy(), dir.path(), None),
+            Some(absolute.into_os_string())
+        );
+        assert_eq!(
+            hrdr_tools::spawn_program("definitely-no-such-acp-agent-binary", dir.path(), None),
+            None,
+            "a bare name is left for find_program"
+        );
+    }
+
+    /// The ACP server is found on the `PATH` its own `env` sets, and a relative
+    /// entry in that `PATH` does not supply it: it would resolve against the
+    /// open folder, which may be an untrusted checkout.
+    #[tokio::test]
+    async fn an_acp_command_is_found_on_the_path_its_env_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = dir.path().join("acp-ran");
+        #[cfg(windows)]
+        let launcher = bin.join("hrdr-env-acp.cmd");
+        #[cfg(not(windows))]
+        let launcher = bin.join("hrdr-env-acp");
+        #[cfg(windows)]
+        std::fs::write(&launcher, format!("@echo ran>\"{}\"\r\n", marker.display())).unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &launcher,
+                format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let spec = AcpServerSpec {
+            name: "env".to_string(),
+            command: "hrdr-env-acp".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]),
+            billing: AcpBilling::Metered,
+        };
+        let client = AcpClient::spawn(&spec, dir.path(), SandboxMode::Write)
+            .expect("the launcher is found on the env PATH");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !marker.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(marker.exists(), "the launcher started");
+        drop(client);
+
+        let relative = AcpServerSpec {
+            env: BTreeMap::from([("PATH".to_string(), "bin".to_string())]),
+            ..spec.clone()
+        };
+        let err = match AcpClient::spawn(&relative, dir.path(), SandboxMode::Write) {
+            Ok(_) => panic!("a relative PATH entry must not find the ACP command"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("was not found on PATH"), "{err}");
     }
 
     /// A model probe in jail returns the same refusal without attempting a
@@ -1638,8 +1728,27 @@ mod tests {
         let names: Vec<&str> = detected.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["agy", "codex-acp"]);
 
+        // The same directory reached through a relative PATH entry is not
+        // searched: it would resolve against the open folder.
+        let cwd = std::env::current_dir().unwrap();
+        if let Some(relative) = hrdr_test_support::relative_path(&cwd, dir.path()) {
+            assert!(
+                detect_installed_acp_presets_in_path(Some(relative.as_os_str())).is_empty(),
+                "a relative PATH entry must not supply an ACP preset"
+            );
+        } else {
+            eprintln!(
+                "skipping the relative PATH entry: the temp directory is on a different drive than the working directory"
+            );
+        }
+
         assert!(detect_installed_acp_presets_in_path(None).is_empty());
         assert!(detect_installed_acp_presets_in_path(Some(OsStr::new(""))).is_empty());
+        let empty = tempfile::tempdir().expect("tempdir");
+        assert!(
+            detect_installed_acp_presets_in_path(Some(empty.path().as_os_str())).is_empty(),
+            "an empty path finds no preset, even through a system directory or inherited PATH"
+        );
     }
 
     #[tokio::test]

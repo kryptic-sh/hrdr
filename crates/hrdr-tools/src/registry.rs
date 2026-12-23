@@ -72,9 +72,21 @@ impl ToolRegistry {
             .unwrap_or_default()
     }
 
+    /// The default set for `sandbox_mode`: a jailed agent gets no shell tool at
+    /// all and never probes for a shell (`bash -c "exit 0"` is a subprocess;
+    /// jail's confinement is in-process, so it must not start one at
+    /// construction).
+    pub fn with_defaults_for(sandbox_mode: SandboxMode) -> Self {
+        Self::with_defaults_inner(sandbox_mode != SandboxMode::Jail)
+    }
+
     /// The default set: file/search/todo/web tools plus the `shell` tool when a
     /// supported shell is available on this machine (see [`Shell`]).
     pub fn with_defaults() -> Self {
+        Self::with_defaults_inner(true)
+    }
+
+    fn with_defaults_inner(include_shell: bool) -> Self {
         let mut r = Self::new();
         r.register(Arc::new(ReadTool));
         r.register(Arc::new(WriteTool));
@@ -83,8 +95,10 @@ impl ToolRegistry {
         // The shell tool is presence-gated so the model is only offered a shell
         // it can actually use: `bash` (on Windows, Git Bash — never the WSL
         // launcher), then PowerShell on Windows, then POSIX `sh`.
-        for shell in available_shell_tools() {
-            r.register(shell);
+        if include_shell {
+            for shell in available_shell_tools() {
+                r.register(shell);
+            }
         }
         r.register(Arc::new(GrepTool));
         r.register(Arc::new(FindTool));

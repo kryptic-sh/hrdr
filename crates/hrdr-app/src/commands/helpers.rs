@@ -527,7 +527,10 @@ pub fn prepare_outgoing_relayed(
 /// The working-tree `git diff` for `cwd` (stdout on success, stderr message on
 /// failure). Shared by `/diff`.
 pub async fn git_working_diff(cwd: &Path) -> Result<String, String> {
-    let out = tokio::process::Command::new("git")
+    let Some(git) = hrdr_tools::find_program("git", None) else {
+        return Err("git was not found on PATH".to_string());
+    };
+    let out = tokio::process::Command::new(git)
         .arg("diff")
         .current_dir(cwd)
         .output()

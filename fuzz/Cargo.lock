@@ -1502,7 +1502,6 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
- "which",
  "zstd",
 ]
 

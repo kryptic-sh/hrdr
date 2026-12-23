@@ -14,6 +14,7 @@
 //! frame — degrades to "no diagnostics", never to a failed edit.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
@@ -297,6 +298,23 @@ impl LspRegistry {
         format_diagnostics(&self.root, path, &diags, unix_style_paths)
     }
 
+    /// Whether a configured server's command can run: returns the program to
+    /// spawn — a bare name through the absolute `PATH` entries
+    /// [`crate::proc::find_program`] searches, or the path the command names,
+    /// with `PATH` extensions considered on Windows. The spawn starts that path.
+    fn lsp_program(command: &str, root: &Path) -> Option<std::path::PathBuf> {
+        if Path::new(command).components().count() == 1 {
+            crate::proc::find_program(command, None).map(std::path::PathBuf::from)
+        } else {
+            which::which_in(
+                crate::proc::program_path(command, root),
+                None::<&OsStr>,
+                root,
+            )
+            .ok()
+        }
+    }
+
     /// The running client for `config`, spawning it on first use. `None` when
     /// the binary is absent or it failed to start (cached — no re-probing).
     async fn client_for(&self, config: &LspServerConfig) -> Option<Arc<LspClient>> {
@@ -322,12 +340,13 @@ impl LspRegistry {
             Some(ClientSlot::Unavailable(_)) => return None,
             None => {}
         }
-        let slot = if which::which(&config.command).is_err() {
-            ClientSlot::Unavailable(LspServerStatus::NotInstalled)
-        } else {
-            match LspClient::start(config, &self.root, self.wait_secs).await {
-                Ok(c) => ClientSlot::Running(c),
-                Err(_) => ClientSlot::Unavailable(LspServerStatus::Failed),
+        let slot = match Self::lsp_program(&config.command, &self.root) {
+            None => ClientSlot::Unavailable(LspServerStatus::NotInstalled),
+            Some(program) => {
+                match LspClient::start(config, &self.root, self.wait_secs, program).await {
+                    Ok(c) => ClientSlot::Running(c),
+                    Err(_) => ClientSlot::Unavailable(LspServerStatus::Failed),
+                }
             }
         };
         let started = match &slot {
@@ -575,9 +594,13 @@ fn initialize_params(root_uri: &str, initialization_options: Option<&Value>) -> 
 
 impl LspClient {
     /// Spawn + `initialize` + `initialized`.
-    async fn start(config: &LspServerConfig, root: &Path, wait_secs: u64) -> Result<Arc<Self>> {
-        let mut cmd =
-            tokio::process::Command::new(crate::proc::resolve_program(&config.command, None));
+    async fn start(
+        config: &LspServerConfig,
+        root: &Path,
+        wait_secs: u64,
+        program: std::path::PathBuf,
+    ) -> Result<Arc<Self>> {
+        let mut cmd = tokio::process::Command::new(program);
         cmd.args(&config.args)
             .current_dir(root)
             .stdin(std::process::Stdio::piped())
@@ -1133,6 +1156,22 @@ mod tests {
         assert!(bare.get("initializationOptions").is_none(), "{bare}");
     }
 
+    /// A configured command with a separator is resolved under the server's
+    /// root; on Windows PATHEXT makes `bin/server` resolve to `bin/server.cmd`.
+    #[cfg(windows)]
+    #[test]
+    fn a_relative_lsp_command_resolves_to_its_cmd_shim_under_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let server = bin.join("server.cmd");
+        std::fs::write(&server, "@exit /b 0\r\n").unwrap();
+        assert_eq!(
+            LspRegistry::lsp_program("bin/server", dir.path()),
+            Some(server)
+        );
+    }
+
     #[tokio::test]
     async fn oversized_lsp_frame_is_rejected_before_body_read() {
         let input = format!("Content-Length: {}\r\n\r\n", MAX_LSP_FRAME_BYTES + 1);
@@ -1313,6 +1352,33 @@ mod tests {
         assert_eq!(
             registry.statuses().await[0].status,
             LspServerStatus::NotYetUsed
+        );
+        let _ = registry
+            .diagnostics_note(&dir.path().join("a.xyz"), "x", true)
+            .await;
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::NotInstalled
+        );
+    }
+
+    /// A server configured by path that does not exist is "not installed", the
+    /// same as a missing bare name — not "failed to start", which would blame a
+    /// server that was never there.
+    #[tokio::test]
+    async fn a_missing_path_command_reads_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-language-server");
+        let registry = LspRegistry::new(
+            dir.path().to_path_buf(),
+            vec![LspServerConfig {
+                command: missing.to_string_lossy().into_owned(),
+                args: vec![],
+                extensions: vec!["xyz".to_string()],
+                initialization_options: None,
+            }],
+            None,
+            None,
         );
         let _ = registry
             .diagnostics_note(&dir.path().join("a.xyz"), "x", true)

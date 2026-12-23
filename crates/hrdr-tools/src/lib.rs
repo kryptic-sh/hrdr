@@ -89,14 +89,15 @@ pub use proc::{
     CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
     CommandRunKind as CommandProbeRunKind, CommandRunner, CommandRunner as CommandProbeRunner,
     GitRun, GitRunKind, GitRunner, GroupKill, ProcessLease, ProcessLiveness, current_process_lease,
-    process_alive, process_lease_liveness, resolve_program, same_live_process, spawn_group,
+    env_path, find_program, find_program_in_path, process_alive, process_lease_liveness,
+    program_from_path, program_path, same_live_process, spawn_group, spawn_program,
 };
 pub(crate) use registry::json_type;
 pub use registry::{
     JAIL_ONLY_TOOLS, JAIL_TOOLS, ToolRegistry, check_arg_keys, de_optional_id, id_arg, parse_id,
     tool_args,
 };
-pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy};
+pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy, program_start_dir};
 pub use secrets::secret_file_reason;
 pub(crate) use secrets::{SecretLineMemo, guard_secret_read};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};

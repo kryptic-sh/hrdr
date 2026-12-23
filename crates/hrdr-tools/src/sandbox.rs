@@ -659,6 +659,41 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// A directory to start a program in (the status-line command, the system
+/// handler): the first of `$HOME` and `%USERPROFILE%` that is an absolute path
+/// to an existing directory, else `std::env::home_dir()` when that is one, or
+/// `None` — in which case a command that would start there does not run. Unlike
+/// `home_dir`, a relative or missing value is refused rather than used as a
+/// working directory, and falls through to the next source.
+pub fn program_start_dir() -> Option<PathBuf> {
+    program_start_dir_from(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        std::env::home_dir(),
+    )
+}
+
+/// [`program_start_dir`] over the raw environment values: the first of `home`
+/// and `userprofile` that is an absolute existing directory, else `std_home`
+/// when that is one.
+fn program_start_dir_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    std_home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    [home, userprofile]
+        .into_iter()
+        .find_map(existing_absolute_dir)
+        .or_else(|| existing_absolute_dir(std_home.map(PathBuf::into_os_string)))
+}
+
+/// A raw environment value as a directory, if it is an absolute path to an
+/// existing directory.
+fn existing_absolute_dir(raw: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let path = PathBuf::from(raw?);
+    (path.is_absolute() && path.is_dir()).then_some(path)
+}
+
 /// `$var` as a directory, if it is set to a non-empty absolute path.
 ///
 /// Absolute on purpose: a relative `CARGO_HOME` would resolve against whatever

@@ -1146,7 +1146,8 @@ pub struct GuardrailConfig {
 /// the event payload as JSON on stdin; for the tool events `on` filters by
 /// tool name. Exit 2 blocks the tool call / prompt; for blocking events
 /// (`pre_tool`, `user_prompt`), timeouts, spawn failures, and crashes also
-/// fail closed and block the action. Non-blocking events warn on failure. See
+/// fail closed and block the action. Non-blocking events warn on failure. No
+/// hook of either family runs when the effective sandbox mode is `jail`. See
 /// [`hrdr_tools::run_event_hooks`].
 #[derive(Debug, Clone, serde::Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

@@ -148,24 +148,17 @@ pub(crate) async fn run_headless(
         agent.unix_style_paths(),
     );
     // Connect any configured MCP servers before the turn (their tools join the
-    // set); surface the per-server status on stderr unless quiet.
+    // set); surface the per-server status (and the jail notices with it) as
+    // `notice` events under `--json`, or on stderr otherwise unless quiet.
     for notice in agent.connect_mcp().await {
-        if !quiet {
-            chrome_line(
-                crossterm::style::Color::DarkGrey,
-                &format!("[{notice}]"),
-                "",
-            );
-        }
+        emit_startup_notice(&notice, json, quiet);
     }
     // A headless run is a one-turn session: session hooks bracket the turn.
     for note in agent
         .run_session_hooks(hrdr_tools::HookEvent::SessionStart)
         .await
     {
-        if !quiet {
-            chrome_line(crossterm::style::Color::DarkGrey, &format!("[{note}]"), "");
-        }
+        emit_startup_notice(&note, json, quiet);
     }
     // Headless runs have no interactive steering: enqueue the prompt as the
     // turn's opener (the same queue an interactive steer would use) and run.
@@ -382,6 +375,22 @@ pub(crate) async fn run_headless(
     } else {
         RunExitClass::Completed
     })
+}
+
+/// Surface one startup notice (the MCP/hooks notes `connect_mcp` returns and
+/// `session_start` hook failure notes): a `notice` event on stdout under
+/// `--json`, otherwise stderr chrome unless quiet.
+fn emit_startup_notice(notice: &str, json: bool, quiet: bool) {
+    if json {
+        println!("{}", serde_json::json!({"type": "notice", "text": notice}));
+        let _ = std::io::stdout().flush();
+    } else if !quiet {
+        chrome_line(
+            crossterm::style::Color::DarkGrey,
+            &format!("[{notice}]"),
+            "",
+        );
+    }
 }
 
 /// Report a headless failure: emit the `--json` `error` event when requested
