@@ -1786,8 +1786,12 @@ own permissions:
   jailed session never uses a project's agent files. Writes nothing, holds only
   `read`, `grep`, `find`, `ls` and `tree`, and reads only the folder it works
   in, this run's scratch directory and tool-output directory, and your user
-  skill folders. hrdr enforces this itself, so it is the same on every platform.
-  See [docs/sandbox.md](docs/sandbox.md#jail) for the full rule.
+  skill folders. A jailed path is refused by its form before any filesystem call
+  (UNC, device and other verbatim forms, a drive prefix without a root, a colon
+  in a later component on Windows, `/net` on Unix, and each symlink target
+  checked before it is followed); the canonical path is then checked against the
+  readable roots. hrdr enforces this itself, so it is the same on every
+  platform. See [docs/sandbox.md](docs/sandbox.md#jail) for the full rule.
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
 

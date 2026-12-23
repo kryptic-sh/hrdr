@@ -31,6 +31,10 @@ mod backend_windows;
 mod denial;
 mod git_roots;
 mod package_caches;
+mod read_guard;
+pub use read_guard::is_read_form_refusal;
+#[cfg(any(windows, test))]
+pub(crate) use read_guard::verbatim_prefix_is_local;
 mod scratch;
 
 #[cfg(target_os = "linux")]

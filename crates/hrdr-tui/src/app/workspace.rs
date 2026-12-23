@@ -83,7 +83,7 @@ impl App {
         self.cancel_pending_auto_resume();
         self.dir_cwd = new.to_path_buf();
         self.dir = display_dir_with_style(new, self.cfg.unix_style_paths);
-        self.branch = git_branch(new);
+        self.branch = git_branch(new, &self.agent.sandbox_policy(), self.cfg.unix_style_paths);
         self.file_index_cwd = None; // force a rebuild for the new directory
         self.file_watch.set_root(new.to_path_buf());
         self.arm_file_watcher(new);

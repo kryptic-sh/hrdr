@@ -8,6 +8,15 @@ what is protected, how, and what was deliberately left alone.
 Correct today, fragile — explicitly not vulnerabilities, and each a live
 property of code that still exists. Read before "simplifying" any of them.
 
+**From the 2026-12-24 jailed-read audit:** `read`, `ls`, `@file`/`@dir`
+mentions, pasted paths, `task`/`session_message` attachments,
+`hrdr __peer send --attach` and the status bar's `.git/HEAD` read share
+`open_read_file` / `open_read_dir` (`crates/hrdr-tools`). Keep: form check
+before any filesystem call, for the path and each link target, so no bad
+spelling reaches the OS; the canonical path is opened without following a link,
+so a swap after the check is not followed, or is caught by the re-check after
+the open. See [sandbox.md](sandbox.md#jail).
+
 **From the 2026-08-05 correctness pass:** `fetch`'s `is_blocked_host` is
 advisory — correctness rests on the connect-time `SsrfGuardResolver`, one
 refactor from being the only guard (`web.rs`).

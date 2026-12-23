@@ -232,7 +232,7 @@ The guards they cover do run on Windows. `hrdr_test_support::symlink_or_skip` is
 the portable helper — file or directory link by target kind, skipping locally
 without the privilege and failing on CI. Ported 2026-10-15, each shown to fail
 on Windows when its guard is broken: `atomic_write_writes_through_a_symlink`,
-`guard_not_swapped_rejects_a_path_repointed_after_open`,
+`guard_not_swapped_canon_rejects_a_path_repointed_after_open`,
 `a_secret_line_memo_is_a_per_run_snapshot`, the commands/skills discovery and
 trust symlink tests, `open_wire_log_rejects_symlink_placed_after_rename` (the
 wire log's only symlink guard off unix),

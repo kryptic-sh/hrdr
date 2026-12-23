@@ -21,7 +21,7 @@ impl App {
         &mut self,
         input: &str,
         take_pending_attachments: bool,
-    ) -> hrdr_agent::Steer {
+    ) -> (hrdr_agent::Steer, Vec<String>) {
         let mut out = hrdr_app::prepare_outgoing_via(
             &self.agent,
             input,
@@ -31,7 +31,8 @@ impl App {
         if take_pending_attachments {
             out.attach(std::mem::take(&mut self.pending_attachments));
         }
-        out.into_steer(input.to_string())
+        let notices = out.notices().to_vec();
+        (out.into_steer(input.to_string()), notices)
     }
 
     /// Put a line in the transcript naming what a message is carrying beside its
@@ -107,6 +108,7 @@ impl App {
         let pending = std::mem::take(&mut self.pending_attachments);
         out.attach(pending.clone());
         let carried = out.attachments().to_vec();
+        let notices = out.notices().to_vec();
         let steer = out.into_steer(input.clone());
         // What was said and everything that comes back is recorded on the agent's
         // own entry; the pane is rebuilt from that record by `sync_panes`. Nothing
@@ -121,6 +123,9 @@ impl App {
             // carried — after the send, because a row naming an image the agent
             // never received would be a claim about state that is not true.
             Some(hrdr_agent::PromptDelivery::Delivered) => {
+                for notice in notices {
+                    self.system(notice);
+                }
                 self.note_attachments(&carried);
             }
             // The message alone is over the queue's whole budget: no drain can
@@ -247,13 +252,17 @@ impl App {
         self.cancel_pending_auto_resume();
         // Prepare the outgoing message: expand `@file` mentions and route any
         // `@agent` mention to the matching sub-agent via a delegation directive.
-        let steer = self.prepare_main_steer(input, take_pending_attachments);
+        let (steer, notices) = self.prepare_main_steer(input, take_pending_attachments);
         // Queue the message first. The mailbox is bounded, and a refusal must
-        // leave nothing behind: reserving the id first would mint a session, mark
-        // a turn in progress and seed its mirror with a message the agent never
-        // gets.
+        // leave nothing behind: a notice about a mention must not claim a
+        // message was prepared and sent when the queue refused it.
         let sent = steer.sent.clone();
         let admitted = self.queue_main_ex(steer, take_pending_attachments);
+        if admitted.is_ok() {
+            for notice in notices {
+                self.system(notice);
+            }
+        }
         let start = admitted == Ok(hrdr_agent::Admitted::StartTurn);
         if start {
             // Reserve the session id from what the user actually sent (seeds the

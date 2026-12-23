@@ -398,21 +398,21 @@ impl OutgoingAttachment {
         Ok(Self { manifest, chunks })
     }
 
-    /// Load a regular, non-symlink file from `path` with a bounded read up to
-    /// `max_bytes`.
-    pub fn from_path(
+    /// Load an already-opened regular file at `path` with a bounded read up to
+    /// `max_bytes`. Callers open through the guarded read seam
+    /// ([`hrdr_tools::open_read_file`]) so the path is policy-checked and a
+    /// non-regular object or swap is refused before this runs.
+    pub fn from_open_file(
+        file: std::fs::File,
         path: &Path,
         media_type_override: Option<&str>,
         max_bytes: u64,
     ) -> io::Result<Self> {
-        let meta = std::fs::symlink_metadata(path)?;
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        let meta = file.metadata()?;
+        if !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!(
-                    "attachment path must be a regular non-symlink file: {}",
-                    path.display()
-                ),
+                format!("attachment path must be a regular file: {}", path.display()),
             ));
         }
         if meta.len() == 0 {
@@ -432,18 +432,7 @@ impl OutgoingAttachment {
             ));
         }
 
-        let file = hrdr_llm::owner_only_options_no_follow()
-            .read(true)
-            .open(path)?;
-        let opened_meta = file.metadata()?;
-        if opened_meta.file_type().is_symlink() || !opened_meta.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("attachment path is not a regular file: {}", path.display()),
-            ));
-        }
-
-        let mut buf = Vec::with_capacity(opened_meta.len().min(max_bytes) as usize);
+        let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
         file.take(max_bytes.saturating_add(1))
             .read_to_end(&mut buf)?;
         if buf.len() as u64 > max_bytes {
@@ -1338,18 +1327,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn outgoing_attachment_from_path_refuses_symlinks() {
+    fn outgoing_attachment_from_open_file_reads_a_regular_file() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("real.bin");
         std::fs::write(&target, b"real bytes").unwrap();
-        let link = dir.path().join("link.bin");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let file = std::fs::File::open(&target).unwrap();
 
-        let err =
-            OutgoingAttachment::from_path(&link, None, PEER_ATTACHMENT_MAX_BYTES).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-
-        let ok = OutgoingAttachment::from_path(&target, None, PEER_ATTACHMENT_MAX_BYTES).unwrap();
+        let ok = OutgoingAttachment::from_open_file(file, &target, None, PEER_ATTACHMENT_MAX_BYTES)
+            .unwrap();
         assert_eq!(ok.manifest().filename, "real.bin");
         assert_eq!(ok.manifest().byte_len, 10);
     }

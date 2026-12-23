@@ -136,6 +136,72 @@ directory, and the user skill roots. `SandboxPolicy::check_read` enforces this
 in-process on canonical paths, so it is the same on every platform, with no OS
 backend.
 
+While jailed, a path is refused by its **form** before any filesystem call: on
+Windows a UNC, device, verbatim-UNC or other verbatim prefix (except `\\?\X:\`
+and `\\?\Volume{GUID}\`), a drive prefix without a root, or a colon in a later
+component; on Unix an absolute path under `/net` (automounted hosts) or macOS's
+`/System/Volumes/Data/net` spelling, compared without case. A prefix a readable
+root itself has — a session folder on a share or under `/net` — is allowed. The
+components are then walked with each symlink's target checked for form before it
+is followed; on Windows the walk runs in the verbatim form (`\\?\C:\…`,
+`\\?\UNC\server\share\…`), after forward slashes become backslashes and `..` is
+collapsed, so a device name (`NUL`, `COM1`) or a name ending in a dot or space
+is simply not found instead of naming a device or another file. The result is
+canonicalized, and `check_read` and the secret guard run on that canonical path
+(short names and case resolved, links followed). Callers open, list or walk the
+canonical path, never the typed one, while messages show the typed path. One
+guarded open in `crates/hrdr-tools` is the seam these readers use
+(`open_read_file` / `open_read_dir`): `read`, `ls`, `@file`/`@dir` mentions,
+pasted paths (`text/uri-list`), `task` and `session_message` attachments,
+`hrdr __peer send --attach`, and the status bar's bounded `.git/HEAD` read. It
+opens a regular file only: on Unix on a non-blocking handle (so a FIFO or device
+is refused on the opened handle without hanging), on Windows refusing a
+device-namespace path before it is opened for reading — typed or resolved
+through a link (`\\.\…`, or a `\\?\…` path whose next component is not a drive,
+`UNC` or `Volume{…}`) — refusing a non-regular handle after opening, and
+reopening a non-link reparse point without `FILE_FLAG_OPEN_REPARSE_POINT` to
+read its content. It does not follow a link in the last component (`O_NOFOLLOW`,
+or `FILE_FLAG_OPEN_REPARSE_POINT` plus the link on the handle); after the open
+it applies the secret-file guard, re-resolves the canonical path and refuses one
+that no longer names itself (a swap in between reports it changed while being
+opened) before the swap guard compares the opened handle's identity with the
+canonical path. A directory listing goes through the open handle (on Linux via
+`/proc/self/fd/N`; elsewhere the canonical path is listed and its identity
+compared with the handle afterwards, discarding the listing on a mismatch —
+including when the listing itself fails because the path no longer names the
+handle). `ls` gets no secret check; `@dir` refuses only the whole keyring
+directories (`.ssh`, `.gnupg`, `.password-store`), so an ordinary folder named
+`identity` or ending in `.key`/`.pem` is listed. An oversized text mention is
+truncated at `MAX_ATTACH_BYTES`, and a mention naming an existing path that
+cannot be attached (refused, unreadable or not text) is reported to the user in
+one line instead of being silently dropped; a missing path, a path refused by
+the readable-root check that does not exist, a relative mention refused only for
+a colon (`@alice:hello`), or a word that only looks like a mention stays quiet.
+Coverage: `every_file_caller_agrees_on_the_path_table_jailed_and_not`,
+`every_directory_caller_agrees_on_the_directory_table_jailed_and_not`,
+`a_jailed_symlink_target_is_checked_before_it_is_followed`,
+`a_swap_between_check_and_open_is_refused`,
+`the_open_does_not_follow_a_link_in_its_last_component`,
+`windows_device_names_in_the_folder_are_not_found_typed_or_as_a_link_target`,
+`a_junction_in_the_folder_is_a_link_std_reports_and_the_walk_sees`,
+`reading_a_fifo_does_not_block_and_is_refused`,
+`a_symlink_to_a_device_is_refused_without_reading_it`,
+`dot_git_head_is_bounded_and_jailed_not_through_an_outside_link`,
+`mention_paths_agree_jailed_and_not`,
+`a_huge_text_mention_truncates_at_the_attach_cap`,
+`git_branch_reads_head_bounded_and_not_through_an_outside_link_in_jail`,
+`a_read_under_a_linked_temp_folder_opens_by_its_usual_path`,
+`a_linked_skills_folder_is_readable_by_its_usual_path`,
+`a_session_folder_behind_two_links_opens_by_its_usual_path`,
+`listing_follows_the_open_handle_and_discards_a_mismatch`,
+`read_attach_media_is_bounded_by_the_request_ceiling`,
+`read_attach_file_cuts_on_a_char_boundary_and_refuses_invalid_utf8_before_the_cap`,
+`attach_directory_refuses_keyring_directories_and_lists_ordinary_ones`,
+`session_message_attachments_follow_the_path_table_jailed_and_not`,
+`task_attachments_follow_the_path_table_jailed_and_not`,
+`clipboard_file_uri_follows_the_path_table_jailed_and_not`, and
+`peer_cli_attachments_follow_the_path_table_jailed_and_not`.
+
 ### Precedence (most confined first)
 
 - A command-line sandbox flag meets a profile's declared mode by keeping the

@@ -7,15 +7,15 @@ use super::*;
 /// directory, and other relative paths are joined onto `base`. `~user/x` and
 /// `a/~/b` are ordinary relative paths, and so is `~/x` when there is no home
 /// directory to expand it to.
-pub fn resolve_under(base: &std::path::Path, path: &str) -> PathBuf {
-    if let Some(home_path) = expand_home(path) {
+pub fn resolve_under(base: &std::path::Path, path: impl AsRef<std::path::Path>) -> PathBuf {
+    let path = path.as_ref();
+    if let Some(home_path) = path.to_str().and_then(expand_home) {
         return home_path;
     }
-    let p = std::path::Path::new(path);
-    if p.is_absolute() {
-        p.to_path_buf()
+    if path.is_absolute() {
+        path.to_path_buf()
     } else {
-        base.join(p)
+        base.join(path)
     }
 }
 
@@ -54,7 +54,7 @@ pub fn canonicalize_nearest(path: &std::path::Path) -> PathBuf {
 
 /// How many symlink hops [`canonicalize_nearest`] follows when resolving a
 /// dangling symlink by hand. Matches Linux's MAXSYMLINKS.
-const MAX_CANON_SYMLINKS: usize = 40;
+pub(crate) const MAX_CANON_SYMLINKS: usize = 40;
 
 fn canonicalize_nearest_bounded(path: &std::path::Path, budget: usize) -> PathBuf {
     // `..` steps up from what the path before it names, and the platforms
@@ -187,25 +187,27 @@ fn plain_spelling_of(_canonical: &std::path::Path) -> Option<PathBuf> {
 ///
 /// Callers must open first, guard second, then call this. The order matters: it
 /// is what makes the handle the fixed point and the path the thing under
-/// suspicion.
-pub fn guard_not_swapped(
+/// suspicion. `canon` is the canonical path the caller resolved safely (through
+/// the jailed read guard), so the comparison does not follow any unchecked
+/// symlink a second time.
+pub(crate) fn guard_not_swapped_canon(
     file: &std::fs::File,
+    canon: &std::path::Path,
     path: &std::path::Path,
     unix_style_paths: bool,
 ) -> anyhow::Result<()> {
     use anyhow::Context as _;
 
-    let canon = canonicalize_nearest(path);
     let opened = file_identity(file).with_context(|| {
         format!(
             "identifying the opened {}",
             display_path(path, unix_style_paths)
         )
     })?;
-    let named = path_identity(&canon).with_context(|| {
+    let named = path_identity(canon).with_context(|| {
         format!(
             "identifying the canonical {}",
-            display_path(&canon, unix_style_paths)
+            display_path(canon, unix_style_paths)
         )
     })?;
     if opened != named {
@@ -220,7 +222,7 @@ pub fn guard_not_swapped(
 /// A filesystem object's identity, as `(volume, object)`: the pair that is
 /// stable across paths and unique per object. `(st_dev, st_ino)` on unix,
 /// `(dwVolumeSerialNumber, nFileIndex)` on Windows — the same idea, and the
-/// reason [`guard_not_swapped`] can compare a handle against a path at all.
+/// reason [`guard_not_swapped_canon`] can compare a handle against a path at all.
 pub(crate) type FileIdentity = (u64, u64);
 
 /// [`FileIdentity`] of an already-open handle — read from the descriptor, never
@@ -278,6 +280,41 @@ pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentit
     Ok((u64::from(info.dwVolumeSerialNumber), index))
 }
 
+/// `FILE_FLAG_BACKUP_SEMANTICS` (winbase.h): lets a directory be opened.
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// Read options for opening a path that may be a file **or a directory**.
+///
+/// `FILE_FLAG_BACKUP_SEMANTICS` is what lets `CreateFile` open a directory at
+/// all: without it a directory open fails, a directory listing cannot open its
+/// handle, and opening a directory through the file path reads as a permission
+/// error instead of "not a regular file". Kept in one place so the read open
+/// and [`path_identity`] cannot disagree about the flag.
+#[cfg(windows)]
+pub(crate) fn open_read_options() -> std::fs::OpenOptions {
+    open_read_options_with(FILE_FLAG_BACKUP_SEMANTICS)
+}
+
+/// [`open_read_options`] for opening the last component without following a
+/// link: `FILE_FLAG_OPEN_REPARSE_POINT` (winbase.h) makes `CreateFile` return a
+/// handle to the reparse point itself; the caller checks the handle's metadata,
+/// refuses a link, and reopens a non-link reparse point without the flag.
+#[cfg(windows)]
+pub(crate) fn open_read_options_no_follow() -> std::fs::OpenOptions {
+    /// `FILE_FLAG_OPEN_REPARSE_POINT` (winbase.h).
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    open_read_options_with(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+#[cfg(windows)]
+fn open_read_options_with(flags: u32) -> std::fs::OpenOptions {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).custom_flags(flags);
+    opts
+}
+
 /// [`FileIdentity`] of whatever `path` resolves to right now.
 ///
 /// Windows has no path-based stat that reports the file index, so this opens the
@@ -285,7 +322,7 @@ pub(crate) fn file_identity(file: &std::fs::File) -> std::io::Result<FileIdentit
 /// exactly what the comparison needs.
 #[cfg(windows)]
 pub(crate) fn path_identity(path: &std::path::Path) -> std::io::Result<FileIdentity> {
-    file_identity(&std::fs::File::open(path)?)
+    file_identity(&open_read_options().open(path)?)
 }
 
 /// How many directory entries name the object at `path` — its hard-link count.
@@ -372,13 +409,14 @@ mod tests {
     /// The guard passes for an ordinary file: the handle and the path name the
     /// same object, so nothing is rejected on the happy path.
     #[test]
-    fn guard_not_swapped_accepts_an_unswapped_file() {
+    fn guard_not_swapped_canon_accepts_an_unswapped_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.txt");
         std::fs::write(&path, "hello").unwrap();
 
         let file = std::fs::File::open(&path).unwrap();
-        assert!(guard_not_swapped(&file, &path, true).is_ok());
+        let canon = canonicalize_nearest(&path);
+        assert!(guard_not_swapped_canon(&file, &canon, &path, true).is_ok());
     }
 
     /// The TOCTOU case the guard exists for: open resolves to one object, then
@@ -388,7 +426,7 @@ mod tests {
     /// read is rejected. (On Windows the identity pair is the volume serial +
     /// file index, through `GetFileInformationByHandle`.)
     #[test]
-    fn guard_not_swapped_rejects_a_path_repointed_after_open() {
+    fn guard_not_swapped_canon_rejects_a_path_repointed_after_open() {
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("secret");
         let decoy = dir.path().join("decoy");
@@ -407,7 +445,9 @@ mod tests {
         std::fs::remove_file(&link).unwrap();
         assert!(hrdr_test_support::symlink_or_skip(&decoy, &link));
 
-        let err = guard_not_swapped(&file, &link, true).expect_err("the swap must be caught");
+        let canon = canonicalize_nearest(&link);
+        let err = guard_not_swapped_canon(&file, &canon, &link, true)
+            .expect_err("the swap must be caught");
         assert!(
             err.to_string()
                 .contains("changed while it was being validated"),
@@ -418,14 +458,15 @@ mod tests {
     /// A path that no longer resolves at all is also a failure, not a silent
     /// pass: the comparison cannot be made, so the read does not proceed.
     #[test]
-    fn guard_not_swapped_errors_when_the_path_is_gone() {
+    fn guard_not_swapped_canon_errors_when_the_path_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("transient.txt");
         std::fs::write(&path, "x").unwrap();
 
         let file = std::fs::File::open(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(guard_not_swapped(&file, &path, true).is_err());
+        let canon = canonicalize_nearest(&path);
+        assert!(guard_not_swapped_canon(&file, &canon, &path, true).is_err());
     }
 
     /// The link count is 1 for a lone file and rises with each extra name — the

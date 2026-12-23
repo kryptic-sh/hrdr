@@ -138,7 +138,9 @@ pub(crate) async fn run_headless(
     // `@agent` mention to the matching sub-agent (parity with the TUI), and
     // expand `todo#N` / `task#N` references against this agent's own list.
     let todos = agent.todos_owned();
+    let policy = agent.sandbox_policy();
     let outgoing = hrdr_app::prepare_outgoing_tracked(
+        &policy,
         &prompt,
         agent.agent_names(),
         &agent.cwd(),
@@ -166,6 +168,7 @@ pub(crate) async fn run_headless(
     // prompt back), so the expanded text is both — plus any `@image.png` /
     // `@doc.pdf` attachments, which ride on the message rather than in it.
     let display = outgoing.text().to_string();
+    let notices = outgoing.notices().to_vec();
     // The mailbox is bounded, unlike the queue this replaced: a prompt whose own
     // text (attachments are not counted) overflows it cannot be handed to the
     // turn at all, and saying so is better than running a turn that never sees
@@ -178,6 +181,9 @@ pub(crate) async fn run_headless(
             hrdr_agent::seam::MAX_INBOX_BYTES
         );
         return Err(headless_failure(json, RunExitClass::Config, error));
+    }
+    for notice in &notices {
+        emit_startup_notice(notice, json, quiet);
     }
     let messaging = headless_messaging::HeadlessMessaging::start(
         session_messaging,

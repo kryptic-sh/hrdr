@@ -316,6 +316,7 @@ pub fn clipboard_paste(
     cwd: &Path,
     paste_stem: &str,
     unix_style_paths: bool,
+    policy: &hrdr_tools::SandboxPolicy,
 ) -> ClipboardPaste {
     use hjkl_clipboard::{Capabilities, MimeType, Selection};
 
@@ -333,7 +334,7 @@ pub fn clipboard_paste(
         return found;
     }
     if caps.contains(Capabilities::URI_LIST)
-        && let Some(found) = clipboard_file_uri(cb, &offered, cwd, unix_style_paths)
+        && let Some(found) = clipboard_file_uri(cb, &offered, cwd, unix_style_paths, policy)
     {
         return found;
     }
@@ -410,6 +411,7 @@ fn clipboard_file_uri(
     offered: &[hjkl_clipboard::MimeType],
     cwd: &Path,
     unix_style_paths: bool,
+    policy: &hrdr_tools::SandboxPolicy,
 ) -> Option<ClipboardPaste> {
     use hjkl_clipboard::{MimeType, Selection, Uri};
 
@@ -422,7 +424,7 @@ fn clipboard_file_uri(
         let Uri::File(path) = uri else {
             continue; // an https:// URI is a link, and pastes as its text
         };
-        match hrdr_tools::read_attach_media(&path.to_string_lossy(), cwd, unix_style_paths) {
+        match hrdr_tools::read_attach_media(policy, &path, cwd, unix_style_paths) {
             Ok(Some(a)) => return Some(ClipboardPaste::Media(a)),
             // Not an image or PDF: the text path has the path itself to offer.
             Ok(None) => {}
@@ -487,7 +489,9 @@ pub fn prepare_outgoing_via(
     // `Outgoing::into_text`, which drops both together — so an image mention
     // reads to the model as nothing at all rather than as a label for a picture
     // it never got.
+    let policy = agent.sandbox_policy();
     crate::prepare_outgoing_tracked(
+        &policy,
         input,
         &agent_names(agent),
         &agent_cwd(agent),
@@ -510,7 +514,9 @@ pub fn prepare_outgoing_relayed(
 ) -> crate::Outgoing {
     // `&[]`: `todo#N` expansion resolves against the *receiving* agent's list, and
     // this message is not going to the one whose list is in reach here.
+    let policy = agent.sandbox_policy();
     crate::prepare_outgoing_tracked(
+        &policy,
         input,
         &agent_names(agent),
         &agent_cwd(agent),
@@ -518,25 +524,6 @@ pub fn prepare_outgoing_relayed(
         &[],
         unix_style_paths,
     )
-}
-
-/// The working-tree `git diff` for `cwd` (stdout on success, stderr message on
-/// failure). Shared by `/diff`.
-pub async fn git_working_diff(cwd: &Path) -> Result<String, String> {
-    let Some(git) = hrdr_tools::find_program("git", None) else {
-        return Err("git was not found on PATH".to_string());
-    };
-    let out = tokio::process::Command::new(git)
-        .arg("diff")
-        .current_dir(cwd)
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
 }
 
 #[cfg(test)]
@@ -696,9 +683,14 @@ mod resume_trust_tests {
 
 #[cfg(test)]
 mod clipboard_paste_tests {
+    fn unconfined() -> hrdr_tools::SandboxPolicy {
+        hrdr_tools::SandboxPolicy::unconfined()
+    }
+
     use super::{ClipboardPaste, attachment_summary, clipboard_paste};
     use hjkl_clipboard::backend::mock::MockBackend;
     use hjkl_clipboard::{BackendKind, Capabilities, Clipboard, MimeType, Selection, Uri};
+    use std::path::{Path, PathBuf};
 
     /// A PNG header plus filler — the smallest byte string that sniffs as one.
     fn png(pad: usize) -> Vec<u8> {
@@ -731,7 +723,7 @@ mod clipboard_paste_tests {
         );
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
-        match clipboard_paste(&cb, dir.path(), "pasted-1", true) {
+        match clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()) {
             ClipboardPaste::Media(a) => {
                 assert_eq!(a.filename(), "pasted-1.png");
                 assert_eq!(a.media_type(), hrdr_tools::MediaType::Png);
@@ -755,7 +747,7 @@ mod clipboard_paste_tests {
         );
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
-        match clipboard_paste(&cb, dir.path(), "pasted-3", true) {
+        match clipboard_paste(&cb, dir.path(), "pasted-3", true, &unconfined()) {
             ClipboardPaste::Media(a) => assert_eq!(a.filename(), "pasted-3.jpg"),
             other => panic!("expected a jpeg, got {other:?}"),
         }
@@ -776,7 +768,7 @@ mod clipboard_paste_tests {
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
         assert_eq!(
-            clipboard_paste(&cb, dir.path(), "pasted-1", true),
+            clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()),
             ClipboardPaste::Text("just some words".to_string())
         );
     }
@@ -804,7 +796,7 @@ mod clipboard_paste_tests {
         m.preset_get(Selection::Clipboard, MimeType::UriList, Ok(uri_bytes));
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
-        match clipboard_paste(&cb, dir.path(), "pasted-1", true) {
+        match clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()) {
             // Named for the file it came from, not for the paste serial.
             ClipboardPaste::Media(a) => assert_eq!(a.filename(), "shot.png"),
             other => panic!("expected the copied file, got {other:?}"),
@@ -841,7 +833,7 @@ mod clipboard_paste_tests {
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
         assert_eq!(
-            clipboard_paste(&cb, dir.path(), "pasted-1", true),
+            clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()),
             ClipboardPaste::Text("/tmp/note.txt".to_string())
         );
     }
@@ -888,7 +880,7 @@ mod clipboard_paste_tests {
             };
             let os_error = std::fs::File::open(&path).unwrap_err();
             assert_eq!(
-                clipboard_paste(&cb, dir.path(), "pasted-1", style),
+                clipboard_paste(&cb, dir.path(), "pasted-1", style, &unconfined()),
                 ClipboardPaste::Refused(format!("can't open {label}: {os_error}"))
             );
             let clipboard = cb.as_ref().unwrap();
@@ -906,7 +898,7 @@ mod clipboard_paste_tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "not an image").unwrap();
             assert_eq!(
-                clipboard_paste(&cb, dir.path(), "pasted-1", style),
+                clipboard_paste(&cb, dir.path(), "pasted-1", style, &unconfined()),
                 ClipboardPaste::Text(text.to_string())
             );
             std::fs::remove_file(&path).unwrap();
@@ -928,7 +920,7 @@ mod clipboard_paste_tests {
         );
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
-        match clipboard_paste(&cb, dir.path(), "pasted-1", true) {
+        match clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()) {
             ClipboardPaste::Refused(why) => assert!(why.contains("PNG, JPEG"), "{why}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -944,7 +936,7 @@ mod clipboard_paste_tests {
         m.preset_get(Selection::Clipboard, MimeType::Text, Ok(Vec::new()));
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
-        match clipboard_paste(&cb, dir.path(), "pasted-1", true) {
+        match clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()) {
             ClipboardPaste::Refused(why) => assert!(why.contains("can't read images"), "{why}"),
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -959,7 +951,7 @@ mod clipboard_paste_tests {
         let cb = Some(Clipboard::with_backend(Box::new(m)));
 
         assert_eq!(
-            clipboard_paste(&cb, dir.path(), "pasted-1", true),
+            clipboard_paste(&cb, dir.path(), "pasted-1", true, &unconfined()),
             ClipboardPaste::Empty
         );
     }
@@ -969,7 +961,7 @@ mod clipboard_paste_tests {
     fn no_backend_is_unavailable() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            clipboard_paste(&None, dir.path(), "pasted-1", true),
+            clipboard_paste(&None, dir.path(), "pasted-1", true, &unconfined()),
             ClipboardPaste::Unavailable
         );
     }
@@ -995,6 +987,106 @@ mod clipboard_paste_tests {
         let padded =
             hrdr_tools::Attachment::new(png(8), hrdr_tools::MediaType::Png, "odd.png").unwrap();
         assert_eq!(attachment_summary(&padded), "odd.png (image/png, 18 B)");
+    }
+
+    /// A clipboard `text/uri-list` naming a file follows the shared path table
+    /// through `read_attach_media`: inside, outside, secret, missing, link out
+    /// and FIFO, jailed and not.
+    #[test]
+    fn clipboard_file_uri_follows_the_path_table_jailed_and_not() {
+        let uri_clipboard = |path: &Path| {
+            let writer = mock(Capabilities::all());
+            let handle = writer.handle();
+            let scribe = Clipboard::with_backend(Box::new(writer));
+            scribe
+                .set_uri_list(Selection::Clipboard, &[Uri::File(path.to_path_buf())])
+                .unwrap();
+            let uri_bytes = handle.set_calls()[0].bytes.clone();
+            let m = mock(Capabilities::all());
+            m.preset_available(Selection::Clipboard, Ok(vec![MimeType::UriList]));
+            m.preset_get(Selection::Clipboard, MimeType::UriList, Ok(uri_bytes));
+            Some(Clipboard::with_backend(Box::new(m)))
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("inside.png"), png(32)).unwrap();
+        let outside_file = outside.join("out.png");
+        std::fs::write(&outside_file, png(32)).unwrap();
+        std::fs::write(root.join(".env"), png(32)).unwrap();
+        let link = root.join("link.png");
+        let have_link = hrdr_test_support::symlink_or_skip(&outside_file, &link);
+        let fifo = root.join("fifo");
+        #[cfg(unix)]
+        let have_fifo = {
+            hrdr_test_support::mkfifo(&fifo);
+            true
+        };
+        #[cfg(not(unix))]
+        let have_fifo = false;
+
+        let jail = hrdr_tools::SandboxPolicy::for_agent(hrdr_tools::SandboxMode::Jail, &root, &[]);
+        let free = hrdr_tools::SandboxPolicy::unconfined();
+        let mut cases: Vec<(PathBuf, bool, bool)> = vec![
+            (root.join("inside.png"), true, true),
+            (outside_file.clone(), false, true),
+            (root.join(".env"), false, false),
+            (root.join("missing.png"), false, false),
+        ];
+        if have_link {
+            cases.push((link, false, true));
+        }
+        if have_fifo {
+            cases.push((fifo, false, false));
+        }
+        for (path, jailed, unconfined) in cases {
+            for (mode, policy, expected) in [("jail", &jail, jailed), ("none", &free, unconfined)] {
+                let got = if path.file_name().is_some_and(|n| n == "fifo") {
+                    let path = path.clone();
+                    let root = root.clone();
+                    let policy = policy.clone();
+                    hrdr_test_support::bounded_call(move || {
+                        let cb = {
+                            let writer = mock(Capabilities::all());
+                            let handle = writer.handle();
+                            let scribe = Clipboard::with_backend(Box::new(writer));
+                            scribe
+                                .set_uri_list(Selection::Clipboard, &[Uri::File(path.clone())])
+                                .unwrap();
+                            let uri_bytes = handle.set_calls()[0].bytes.clone();
+                            let m = mock(Capabilities::all());
+                            m.preset_available(Selection::Clipboard, Ok(vec![MimeType::UriList]));
+                            m.preset_get(Selection::Clipboard, MimeType::UriList, Ok(uri_bytes));
+                            Some(Clipboard::with_backend(Box::new(m)))
+                        };
+                        matches!(
+                            clipboard_paste(&cb, &root, "pasted-1", true, &policy),
+                            ClipboardPaste::Refused(_)
+                        )
+                    })
+                } else {
+                    let cb = uri_clipboard(&path);
+                    let got = clipboard_paste(&cb, &root, "pasted-1", true, policy);
+                    assert_eq!(
+                        matches!(got, ClipboardPaste::Media(_)),
+                        expected,
+                        "clipboard path {} in {mode} mode: {got:?}",
+                        path.display()
+                    );
+                    if !expected {
+                        assert!(matches!(got, ClipboardPaste::Refused(_)), "{got:?}");
+                    }
+                    continue;
+                };
+                assert!(
+                    got,
+                    "clipboard FIFO in {mode} must be refused without blocking"
+                );
+            }
+        }
     }
 }
 

@@ -155,16 +155,28 @@ pub struct AgentHandle {
 struct HandleInner {
     agent: TokioMutex<Agent>,
     pending: Mutex<PendingState>,
+    /// The agent's confinement policy, kept beside the mutex so a frontend
+    /// expanding a message's paths while a turn holds the lock still gets the
+    /// real policy instead of an unconfined fallback. The policy is built once
+    /// in `Agent::new` and never replaced.
+    sandbox: Arc<hrdr_tools::SandboxPolicy>,
 }
 
 impl AgentHandle {
     pub fn new(agent: Agent) -> Self {
+        let sandbox = agent.sandbox_policy();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
                 pending: Mutex::new(PendingState::default()),
+                sandbox,
             }),
         }
+    }
+
+    /// The agent's confinement policy, readable without taking the agent lock.
+    pub fn sandbox_policy(&self) -> Arc<hrdr_tools::SandboxPolicy> {
+        Arc::clone(&self.inner.sandbox)
     }
 
     fn pending_guard(&self) -> std::sync::MutexGuard<'_, PendingState> {

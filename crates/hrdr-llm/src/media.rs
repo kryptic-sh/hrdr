@@ -80,6 +80,12 @@ const DEFAULT_MAX_IMAGE_BASE64_BYTES: usize = 10_000_000;
 /// both — see [`per_attachment_limit`].
 const MAX_REQUEST_BASE64_BYTES: usize = 32_000_000;
 
+/// The most raw bytes whose base64 encoding can fit under
+/// `MAX_REQUEST_BASE64_BYTES` — the absolute ceiling any request applies to
+/// one attachment's encoded size. A reader can stop one byte past this: a
+/// larger file could never be sent.
+pub const MAX_ATTACHMENT_RAW_BYTES: usize = (MAX_REQUEST_BASE64_BYTES / 4) * 3;
+
 /// Anthropic's per-request image count for 200k-context models: **100**.
 ///
 /// The docs give two figures — "100 per request on the API, for models with a

@@ -61,7 +61,6 @@ impl App {
         let vim_mode = ui.vim_mode;
         let theme = Theme::load(ui.theme.as_deref());
         let dir = display_dir_with_style(&config.cwd, config.unix_style_paths);
-        let branch = git_branch(&config.cwd);
         let cwd_for_commands = config.cwd.clone();
         let context_window = config.context_window;
         let auto_resume = ui.auto_resume;
@@ -95,6 +94,11 @@ impl App {
             .with_peer_listen_addr(cfg.peer_listen_addr.as_deref());
         let session_name = session_name::shared();
         let mut agent = Agent::new(config)?;
+        let branch = git_branch(
+            &cwd_for_commands,
+            &agent.sandbox_policy(),
+            cfg.unix_style_paths,
+        );
         session_name::register_tools(
             &mut agent,
             session_name.clone(),

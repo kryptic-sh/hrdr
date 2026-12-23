@@ -126,6 +126,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An oversized `@file` text mention is truncated instead of silently
+  skipped.** `read_attach_file` now reads at most `MAX_ATTACH_BYTES` on a char
+  boundary and marks the truncation; a mention naming an existing file that
+  cannot be attached (refused, unreadable or not text) is reported to the user
+  in one line, while a missing path or an ordinary word stays quiet.
+  (`crates/hrdr-tools`, `crates/hrdr-app`)
+
 - **Trusting folders from two hrdr sessions at once no longer forgets them or
   records a joined path nobody trusted.** An entry cut off by a crash or a full
   disk is ignored and no longer swallows the next one. (`crates/hrdr-agent`)
@@ -187,6 +194,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   resolved form from when it opens; a swapped folder refuses starting or
   restoring a sub-agent in it. (`crates/hrdr-agent`, `crates/hrdr-tools`,
   `docs`).
+
+- **A jailed read is refused by path form first, and these readers share one
+  guarded open.** `read`, `ls`, `@file`/`@dir` mentions, pasted paths, `task`
+  and `session_message` attachments, `hrdr __peer send --attach` and the status
+  bar's bounded `.git/HEAD` read all go through `open_read_file` /
+  `open_read_dir`. While jailed, UNC, `/net` and device paths and links to them
+  are refused before the file system is touched. A file or folder swapped while
+  it is being opened is refused, and a FIFO or device no longer hangs a read.
+  `hrdr __peer send --attach` refuses secret files, also through a link.
+  (`crates/hrdr-tools`, `crates/hrdr-llm`, `crates/hrdr-app`,
+  `crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`) See `docs/sandbox.md`.
 
 - **A jailed session starts no language server, MCP server or ACP agent, runs no
   hook and probes no shell.** When the effective sandbox mode is `jail`, no

@@ -697,6 +697,34 @@ fn finish_symlink(link: &Path, created: std::io::Result<()>) -> bool {
     }
 }
 
+/// Run `f` on a fresh thread and wait at most two seconds for its answer: a
+/// test that would hang on a blocking open fails instead of stopping the suite.
+pub fn bounded_call<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .expect("a FIFO open must not block")
+}
+
+/// Create a FIFO at `path`, panicking on failure: the test row that uses it
+/// must not silently drop when an external `mkfifo` cannot be made.
+#[cfg(unix)]
+pub fn mkfifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("path has no NUL");
+    // SAFETY: `cpath` is a live NUL-terminated path and mkfifo has no other preconditions.
+    let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
+    assert_eq!(
+        rc,
+        0,
+        "mkfifo {}: {}",
+        path.display(),
+        std::io::Error::last_os_error()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

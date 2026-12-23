@@ -49,8 +49,8 @@ refactor of its own, apart from moves and behavioural changes.
     events, `crates/hrdr-agent/src/turn_loop/tools.rs`), `MODELS_ROW_CAP` (50
     rows, `crates/hrdr-agent/src/models_tool.rs`), `SEARCH_BODY_CAP` (8 MiB of
     bytes, `crates/hrdr-tools/src/web.rs`), `OUTPUT_LIMIT` (16 KiB of bytes,
-    `crates/hrdr-tools/src/proc.rs`, declared for `CommandRunner` and aliased by
-    `GitRunner::OUTPUT_LIMIT`), `BASH_LINE_CAP` (8192 bytes per line,
+    `crates/hrdr-tools/src/proc.rs`, declared for `CommandRunner` and exported
+    as `CommandProbeRunner`), `BASH_LINE_CAP` (8192 bytes per line,
     `crates/hrdr-tools/src/tools/mod.rs`), `MCP_STDIN_CAP` (64 queued messages,
     `crates/hrdr-tools/src/mcp/mod.rs`), `WORD_LIMIT` (100 words, test-local,
     `crates/hrdr-agent/src/shell_failure_note.rs`), `PROBE_MARKER_LIMIT` (5 s

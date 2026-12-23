@@ -241,7 +241,14 @@ impl App {
     pub(super) fn paste_clipboard(&mut self) {
         let cwd = self.tools_cwd();
         let stem = format!("pasted-{}", self.paste_seq + 1);
-        match hrdr_app::clipboard_paste(&self.clipboard, &cwd, &stem, self.unix_style_paths()) {
+        let policy = self.agent.sandbox_policy();
+        match hrdr_app::clipboard_paste(
+            &self.clipboard,
+            &cwd,
+            &stem,
+            self.unix_style_paths(),
+            &policy,
+        ) {
             hrdr_app::ClipboardPaste::Media(a) => {
                 self.paste_seq += 1;
                 // "pasted …", the sibling of the text paste's "pasted N chars";

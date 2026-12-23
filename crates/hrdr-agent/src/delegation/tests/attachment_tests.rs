@@ -1765,9 +1765,10 @@ fn the_model_attaches_a_file_exactly_as_the_user_does() {
     let ctx = hrdr_tools::ToolContext::new(dir.path());
 
     // What an `@shot.png` mention produces.
-    let theirs = hrdr_tools::read_attach_media("shot.png", dir.path(), ctx.unix_style_paths)
-        .unwrap()
-        .expect("a png");
+    let theirs =
+        hrdr_tools::read_attach_media(&ctx.sandbox, "shot.png", dir.path(), ctx.unix_style_paths)
+            .unwrap()
+            .expect("a png");
     // What `attachments: ["shot.png"]` produces.
     let mine = attachments_arg(
         &serde_json::json!({"attachments": ["shot.png"]}),
@@ -1835,4 +1836,63 @@ fn task_and_session_message_declare_the_attachments_argument() {
             .is_some_and(|d| d.contains("attachments")),
         "{message_attachments}"
     );
+}
+
+/// `task`'s attachments follow the shared path table through the same gate:
+/// inside, outside, secret, missing, link out and FIFO, jailed and not.
+#[test]
+fn task_attachments_follow_the_path_table_jailed_and_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(root.join("inside.png"), png_bytes(32)).unwrap();
+    let outside_file = outside.join("out.png");
+    std::fs::write(&outside_file, png_bytes(32)).unwrap();
+    std::fs::write(root.join(".env"), png_bytes(32)).unwrap();
+    let link = root.join("link.png");
+    let have_link = hrdr_test_support::symlink_or_skip(&outside_file, &link);
+    #[cfg(unix)]
+    let have_fifo = {
+        let fifo = root.join("fifo");
+        hrdr_test_support::mkfifo(&fifo);
+        true
+    };
+    #[cfg(not(unix))]
+    let have_fifo = false;
+
+    let jail = hrdr_tools::SandboxPolicy::for_agent(hrdr_tools::SandboxMode::Jail, &root, &[]);
+    let free = hrdr_tools::SandboxPolicy::unconfined();
+    let mut cases: Vec<(&str, bool, bool)> = vec![
+        ("inside.png", true, true),
+        ("../outside/out.png", false, true),
+        (".env", false, false),
+        ("missing.png", false, false),
+    ];
+    if have_link {
+        cases.push(("link.png", false, true));
+    }
+    if have_fifo {
+        cases.push(("fifo", false, false));
+    }
+    for (rel, jailed, unconfined) in cases {
+        for (mode, policy, expected) in [("jail", &jail, jailed), ("none", &free, unconfined)] {
+            let args = serde_json::json!({"attachments": [rel]});
+            let got = if rel == "fifo" {
+                let policy = policy.clone();
+                let root = root.clone();
+                hrdr_test_support::bounded_call(move || {
+                    let mut ctx = hrdr_tools::ToolContext::new(&root);
+                    ctx.sandbox = Arc::new(policy);
+                    attachments_arg_against(&args, &ctx, "unknown-model", None, None).is_ok()
+                })
+            } else {
+                let mut ctx = hrdr_tools::ToolContext::new(&root);
+                ctx.sandbox = Arc::new(policy.clone());
+                attachments_arg_against(&args, &ctx, "unknown-model", None, None).is_ok()
+            };
+            assert_eq!(got, expected, "task attachment {rel} in {mode} mode");
+        }
+    }
 }

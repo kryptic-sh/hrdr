@@ -99,7 +99,9 @@ impl Tool for TreeTool {
         let max_entries = a.max_entries;
         let hidden = a.hidden;
 
-        let root = ctx.resolve_read(a.path.as_deref().unwrap_or("."))?;
+        let raw_path = a.path.as_deref().unwrap_or(".");
+        let typed_root = ctx.resolve(raw_path);
+        let root = ctx.resolve_read(raw_path)?;
 
         // The ignore-walker walk runs on the blocking pool — a `tree` over a big
         // directory is `std::fs` work that must not occupy a tokio worker. The
@@ -112,13 +114,15 @@ impl Tool for TreeTool {
         })
         .await??;
 
-        // Render to a string.
+        // Render to a string. The label is the path as typed, not the canonical
+        // walk root.
         let root_label = if a.path.as_deref().is_none_or(|p| p == ".") {
             ".".to_string()
         } else {
-            root.file_name()
+            typed_root
+                .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| root.to_string_lossy().to_string())
+                .unwrap_or_else(|| typed_root.to_string_lossy().to_string())
         };
         let out = render_tree(&root_label, &entries, ctx.unix_style_paths);
 

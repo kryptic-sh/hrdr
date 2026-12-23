@@ -204,7 +204,7 @@ async fn nudge_baseline(ctx: &ToolContext, path: &Path, hook_event: &str) -> Opt
 /// exist on Windows too, and silently converting one into a regular file is the
 /// same data loss there as anywhere else.
 pub(crate) async fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    // Unlike the read path (`guard_not_swapped` in lib.rs), the write path
+    // Unlike the read path (`guard_not_swapped_canon` in paths.rs), the write path
     // cannot close the TOCTOU window between the sandbox check and the write:
     // there is no pre-existing open handle to compare against.  The sandbox
     // check (`resolve_write`) is the primary defense.

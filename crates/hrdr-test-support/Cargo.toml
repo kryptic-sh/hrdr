@@ -17,3 +17,8 @@ ctor = "1"
 dtor = "1"
 # `defer_tempdir` keeps a test's private temp dir alive until process exit.
 tempfile.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# `mkfifo` creates a FIFO fixture the test always needs, without a shell or an
+# external `mkfifo` binary whose absence would silently drop the row.
+libc = "0.2"

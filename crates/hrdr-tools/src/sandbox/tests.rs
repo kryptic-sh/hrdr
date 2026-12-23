@@ -43,7 +43,10 @@ fn refusal_labels_follow_path_style_without_changing_boundaries() {
                 "sandbox: refusing to write {shown} — it is outside this agent's writable roots. You may write only under: {roots}. Keep work inside your working directory; use the scratch dir for throwaway files."
             )
         );
-        assert_eq!(ctx.resolve_read(inside.to_str().unwrap()).unwrap(), inside);
+        assert_eq!(
+            ctx.resolve_read(inside.to_str().unwrap()).unwrap(),
+            canonicalize_nearest(&inside)
+        );
         assert_eq!(ctx.resolve_write(inside.to_str().unwrap()).unwrap(), inside);
         assert_eq!(ctx.sandbox.readable_roots, roots_before);
         let note = sandbox_denial_note(&ctx.sandbox, "EROFS", style).unwrap();

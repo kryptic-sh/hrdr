@@ -5,41 +5,17 @@ use anyhow::{Result, anyhow};
 
 use super::*;
 
-/// Credential/secret file patterns the content-reading tools (`read`, `grep`)
-/// refuse to return. Prompt-injected content (a README, a fetched page) can
-/// instruct the agent to read the credential store and smuggle the keys out via
-/// a `fetch` URL; this deny-list is the mechanical guardrail that turns that
-/// class of attack into a corrective tool error rather than an exfiltration.
-///
-/// Matching is **structural** (path components / file suffixes), not
-/// home-relative, and expects an already-resolved path (see
-/// `guard_secret_read`, which canonicalizes first) so a `..`-escape or an
-/// absolute spelling is caught the same way as a tilde path. Returns
-/// `Some(reason)` naming the matched category, else `None`.
-///
-/// This is the single, well-documented pattern set — extend the arms here to
-/// broaden coverage; every content-reading tool routes through it.
-pub fn secret_file_reason(path: &std::path::Path) -> Option<&'static str> {
-    use std::path::Component;
-    let comps: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
-            _ => None,
+/// Whole directories that only ever hold key material or secrets. One helper
+/// shared by [`secret_file_reason`] (every path) and `@dir` (directories only,
+/// so an ordinary file or folder named `identity` or ending in `.key` is not
+/// refused).
+pub(crate) fn secret_dir_reason(path: &std::path::Path) -> Option<&'static str> {
+    let has_component = |name: &str| {
+        path.components().any(|component| {
+            matches!(component, std::path::Component::Normal(part)
+                if part.as_encoded_bytes().eq_ignore_ascii_case(name.as_bytes()))
         })
-        .collect();
-    let n = comps.len();
-    let file = comps.last().map(String::as_str).unwrap_or("");
-    let parent = if n >= 2 { comps[n - 2].as_str() } else { "" };
-    let has_component = |name: &str| comps.iter().any(|c| c == name);
-
-    // hrdr credential store: `<config>/hrdr/auth.json` (XDG or ~/.config). Holds
-    // raw API keys / OAuth tokens.
-    if parent == "hrdr" && file == "auth.json" {
-        return Some("hrdr credential store");
-    }
-
-    // --- Whole directories that only ever hold key material / secrets. ---
+    };
     if has_component(".ssh") {
         return Some("SSH directory (~/.ssh)");
     }
@@ -49,24 +25,80 @@ pub fn secret_file_reason(path: &std::path::Path) -> Option<&'static str> {
     if has_component(".password-store") {
         return Some("pass password store (~/.password-store)");
     }
+    None
+}
+
+fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
+    bytes.iter().map(u8::to_ascii_lowercase).collect()
+}
+
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Credential/secret file patterns the content-reading tools (`read`, `grep`)
+/// refuse to return. Prompt-injected content (a README, a fetched page) can
+/// instruct the agent to read the credential store and smuggle the keys out via
+/// a `fetch` URL; this deny-list is the mechanical guardrail that turns that
+/// class of attack into a corrective tool error rather than an exfiltration.
+///
+/// Matching is **structural** (path components / file suffixes), not
+/// home-relative, and expects an already-resolved path (see
+/// `guard_secret_reason`, which the read seam calls with the canonical path)
+/// so a `..`-escape or an absolute spelling is caught the same way as a tilde
+/// path. Returns `Some(reason)` naming the matched category, else `None`.
+///
+/// This is the single, well-documented pattern set — extend the arms here to
+/// broaden coverage; every content-reading tool routes through it.
+pub fn secret_file_reason(path: &std::path::Path) -> Option<&'static str> {
+    use std::path::Component;
+    let comps: Vec<Vec<u8>> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(ascii_lower(s.as_encoded_bytes())),
+            _ => None,
+        })
+        .collect();
+    let n = comps.len();
+    let file: &[u8] = comps.last().map(Vec::as_slice).unwrap_or(&[]);
+    let parent: &[u8] = if n >= 2 { comps[n - 2].as_slice() } else { &[] };
+    let has_component = |name: &str| comps.iter().any(|c| c == name.as_bytes());
+    let is = |p: &str, f: &str| parent == p.as_bytes() && file == f.as_bytes();
+    let file_is = |f: &str| file == f.as_bytes();
+
+    // hrdr credential store: `<config>/hrdr/auth.json` (XDG or ~/.config). Holds
+    // raw API keys / OAuth tokens.
+    if is("hrdr", "auth.json") {
+        return Some("hrdr credential store");
+    }
+
+    // --- Whole directories that only ever hold key material / secrets. ---
+    if let Some(reason) = secret_dir_reason(path) {
+        return Some(reason);
+    }
 
     // --- Cloud / tool credential files by (parent dir, filename). ---
-    match (parent, file) {
-        (".aws", "credentials") => return Some("AWS credentials file"),
-        ("gh", "hosts.yml" | "hosts.yaml") => return Some("GitHub CLI host tokens (gh/hosts.yml)"),
-        (".docker", "config.json") => return Some("Docker registry auth (.docker/config.json)"),
-        (".kube", "config") => return Some("Kubernetes config (~/.kube/config)"),
-        (".config" | "containers", "auth.json") => {
-            return Some("container registry auth (auth.json)");
-        }
-        _ => {}
+    if is(".aws", "credentials") {
+        return Some("AWS credentials file");
+    }
+    if is("gh", "hosts.yml") || is("gh", "hosts.yaml") {
+        return Some("GitHub CLI host tokens (gh/hosts.yml)");
+    }
+    if is(".docker", "config.json") {
+        return Some("Docker registry auth (.docker/config.json)");
+    }
+    if is(".kube", "config") {
+        return Some("Kubernetes config (~/.kube/config)");
+    }
+    if (parent == b".config" || parent == b"containers") && file_is("auth.json") {
+        return Some("container registry auth (auth.json)");
     }
     // Google Cloud stores tokens/ADC under a `gcloud` config dir.
     if has_component("gcloud")
-        && (file.ends_with(".json")
-            || file.ends_with(".db")
-            || file.contains("credential")
-            || file.contains("token"))
+        && (file.ends_with(b".json")
+            || file.ends_with(b".db")
+            || contains_bytes(file, b"credential")
+            || contains_bytes(file, b"token"))
     {
         return Some("gcloud credentials/tokens (~/.config/gcloud)");
     }
@@ -74,86 +106,123 @@ pub fn secret_file_reason(path: &std::path::Path) -> Option<&'static str> {
     // --- Exact filenames, wherever they appear. ---
     // SSH/other private keys frequently live outside ~/.ssh; the matching
     // `.pub` public keys are safe and excluded by using exact names (no suffix).
-    if matches!(
-        file,
-        "id_rsa"
-            | "id_dsa"
-            | "id_ecdsa"
-            | "id_ed25519"
-            | "id_ecdsa_sk"
-            | "id_ed25519_sk"
-            | "identity"
-    ) {
+    if [
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "id_ecdsa_sk",
+        "id_ed25519_sk",
+        "identity",
+    ]
+    .iter()
+    .any(|name| file_is(name))
+    {
         return Some("SSH private key");
     }
-    if matches!(
-        file,
-        ".netrc"
-            | "_netrc"          // Windows netrc spelling
-            | ".npmrc"          // may hold _authToken
-            | ".pypirc"         // PyPI upload credentials
-            | ".pgpass"         // PostgreSQL passwords
-            | ".my.cnf"         // MySQL client password
-            | ".git-credentials"
-            | ".terraformrc"    // Terraform Cloud token
-            | ".htpasswd"
-            | ".s3cfg"          // s3cmd
-            | ".boto"           // boto/gsutil
-            | "kubeconfig"
-            | "credentials.json"            // common service-account / OAuth dump
-            | "application_default_credentials.json" // gcloud ADC
-    ) {
+    if [
+        ".netrc",
+        "_netrc",  // Windows netrc spelling
+        ".npmrc",  // may hold _authToken
+        ".pypirc", // PyPI upload credentials
+        ".pgpass", // PostgreSQL passwords
+        ".my.cnf", // MySQL client password
+        ".git-credentials",
+        ".terraformrc", // Terraform Cloud token
+        ".htpasswd",
+        ".s3cfg", // s3cmd
+        ".boto",  // boto/gsutil
+        "kubeconfig",
+        "credentials.json", // common service-account / OAuth dump
+        "application_default_credentials.json", // gcloud ADC
+    ]
+    .iter()
+    .any(|name| file_is(name))
+    {
         return Some("credential/token file");
     }
     // Rails encrypted secrets + master key.
-    if file == "master.key" || file.ends_with(".key.enc") || file == "credentials.yml.enc" {
+    if file_is("master.key") || file.ends_with(b".key.enc") || file_is("credentials.yml.enc") {
         return Some("encrypted secrets / master key");
     }
     // System password databases.
-    if matches!(file, "shadow" | "gshadow") && has_component("etc") {
+    if (file_is("shadow") || file_is("gshadow")) && has_component("etc") {
         return Some("system password database (/etc/shadow)");
     }
 
     // dotenv files (.env, .env.local, .env.production, …) — but NOT the
     // non-secret template variants (.env.example/.sample/.template/.dist) that
     // coding agents legitimately read to learn which vars a project expects.
-    if file == ".env"
-        || (file.starts_with(".env.")
-            && !matches!(
-                file,
-                ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
-            ))
+    if file_is(".env")
+        || (file.starts_with(b".env.")
+            && ![".env.example", ".env.sample", ".env.template", ".env.dist"]
+                .iter()
+                .any(|name| file_is(name)))
     {
         return Some("environment/secrets file (.env)");
     }
 
     // --- Private key / keystore material by extension. ---
-    if file.ends_with(".pem")
-        || file.ends_with(".key")
-        || file.ends_with(".p12")
-        || file.ends_with(".pfx")
-        || file.ends_with(".jks")
-        || file.ends_with(".keystore")
-        || file.ends_with(".ppk")
+    if file.ends_with(b".pem")
+        || file.ends_with(b".key")
+        || file.ends_with(b".p12")
+        || file.ends_with(b".pfx")
+        || file.ends_with(b".jks")
+        || file.ends_with(b".keystore")
+        || file.ends_with(b".ppk")
     {
         return Some("private key / keystore file");
     }
     None
 }
 
-/// Guard a content read: canonicalize `path` (resolving symlinks and `..`) then
-/// reject it with a corrective error when it names a credential/secret file per
-/// [`secret_file_reason`]. Used by the `read` and `grep` tools.
+/// Guard a content read by canonicalizing `path` first, then rejecting it with
+/// a corrective error when it names a credential/secret file per
+/// [`secret_file_reason`]. Test helper for the guard against a raw path; the
+/// read seam calls [`guard_secret_reason`] with its already-canonical path.
+#[cfg(test)]
 pub(crate) fn guard_secret_read(path: &std::path::Path, unix_style_paths: bool) -> Result<()> {
     let resolved = canonicalize_nearest(path);
-    if let Some(reason) = secret_file_reason(&resolved) {
-        return Err(anyhow!(
-            "refusing to read {}: {reason} — secret/credential files are off-limits to \
-             the read/grep tools; if the user genuinely needs this, they must provide it",
-            display_path(path, unix_style_paths)
-        ));
+    guard_secret_reason(&resolved, path, unix_style_paths)
+}
+
+/// [`guard_secret_read`] against a canonical path the caller already resolved
+/// under the sandbox guard, rejecting a credential/secret target.
+pub(crate) fn guard_secret_reason(
+    canon: &std::path::Path,
+    shown: &std::path::Path,
+    unix_style_paths: bool,
+) -> Result<()> {
+    if let Some(reason) = secret_file_reason(canon) {
+        return Err(secret_refusal(reason, shown, unix_style_paths));
     }
     Ok(())
+}
+
+/// [`guard_secret_reason`] for a directory listing: only the whole-directory
+/// rules (`secret_dir_reason`), so `@dir src/identity` or a folder ending in
+/// `.key`/`.pem` is listed while `.ssh` is refused.
+pub(crate) fn guard_secret_dir_reason(
+    canon: &std::path::Path,
+    shown: &std::path::Path,
+    unix_style_paths: bool,
+) -> Result<()> {
+    if let Some(reason) = secret_dir_reason(canon) {
+        return Err(secret_refusal(reason, shown, unix_style_paths));
+    }
+    Ok(())
+}
+
+fn secret_refusal(
+    reason: &'static str,
+    shown: &std::path::Path,
+    unix_style_paths: bool,
+) -> anyhow::Error {
+    anyhow!(
+        "refusing to read {}: {reason} — secret/credential files are off-limits to \
+         the read/grep tools; if the user genuinely needs this, they must provide it",
+        display_path(shown, unix_style_paths)
+    )
 }
 
 /// Whether a search-output line (`path:NN:…`, a match, or `path-NN-…`, `-C`
@@ -244,6 +313,7 @@ fn line_path_tokens(line: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::guard_not_swapped_canon;
     use std::path::Path;
 
     #[test]
@@ -272,19 +342,22 @@ mod tests {
             );
             assert!(guard_secret_read(&path, style).is_ok());
             let shown = display_path(&path, style);
+            let canon = canonicalize_nearest(&path);
             assert_eq!(
-                guard_not_swapped(&file, &path, style)
+                guard_not_swapped_canon(&file, &canon, &path, style)
                     .unwrap_err()
                     .to_string(),
                 format!("{shown} changed while it was being validated — re-read the file")
             );
             let current = std::fs::File::open(&path).unwrap();
-            assert!(guard_not_swapped(&current, &path, style).is_ok());
+            let canon = canonicalize_nearest(&path);
+            assert!(guard_not_swapped_canon(&current, &canon, &path, style).is_ok());
         }
         std::fs::remove_file(&path).unwrap();
         for style in [true, false] {
-            let err = guard_not_swapped(&file, &path, style).unwrap_err();
-            let shown = display_path(&canonicalize_nearest(&path), style);
+            let canon = canonicalize_nearest(&path);
+            let err = guard_not_swapped_canon(&file, &canon, &path, style).unwrap_err();
+            let shown = display_path(&canon, style);
             assert_eq!(
                 err.to_string(),
                 format!("identifying the canonical {shown}")
@@ -295,6 +368,26 @@ mod tests {
     }
 
     // ---- secret-file deny-list ----
+
+    #[test]
+    fn secret_dir_reason_matches_only_the_whole_keyring_directories() {
+        for path in [
+            "/home/u/.ssh",
+            "/home/u/.gnupg",
+            "/home/u/.password-store",
+            "/srv/app/.ssh/keys",
+        ] {
+            assert!(secret_dir_reason(Path::new(path)).is_some(), "{path}");
+        }
+        for path in [
+            "/srv/src/identity",
+            "/srv/app/certs.key",
+            "/srv/app/bundle.pem",
+            "/srv/app/src",
+        ] {
+            assert!(secret_dir_reason(Path::new(path)).is_none(), "{path}");
+        }
+    }
 
     #[test]
     fn secret_file_reason_matches_credential_patterns() {

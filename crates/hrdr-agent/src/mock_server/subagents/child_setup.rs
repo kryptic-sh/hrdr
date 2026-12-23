@@ -23,7 +23,10 @@ async fn path_style_agent_constructor_and_live_tool_results() {
         } else {
             "nested/missing"
         };
-        assert!(error.ends_with(suffix), "{error}");
+        assert!(
+            error.starts_with("can't open ") && error.contains(suffix),
+            "{error}"
+        );
         agent.set_unix_style_paths(!style);
     }
 }
@@ -82,7 +85,10 @@ async fn path_style_new_child_inherits_invocation_not_startup() {
         } else {
             "nested/missing"
         };
-        assert!(error.ends_with(suffix), "{error}");
+        assert!(
+            error.starts_with("can't open ") && error.contains(suffix),
+            "{error}"
+        );
     }
 }
 

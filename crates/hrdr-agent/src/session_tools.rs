@@ -386,18 +386,14 @@ fn load_attachments(
                 "combined attachment size exceeds limit of {PEER_ATTACHMENTS_TOTAL_MAX_BYTES} bytes"
             );
         }
-        // A model-supplied path goes through the same guards the read/attach
-        // tools apply: the sandbox's read check first, then the shared attach
-        // validation (regular file, symlink-resolved, never a secret/credential
-        // file). Only after both pass is the file opened.
-        ctx.resolve_read(raw_path)
-            .map_err(|err| anyhow!("failed to load attachment {raw_path:?}: {err}"))?;
-        // Open the canonical path validation returned, so the object read is the
-        // same file the sandbox/secret checks approved rather than a second
-        // spelling that could resolve differently.
-        let canonical = hrdr_tools::validate_attach_path(raw_path, &ctx.cwd, ctx.unix_style_paths)
-            .map_err(|err| anyhow!("failed to load attachment {raw_path:?}: {err}"))?;
-        let loaded = OutgoingAttachment::from_path(&canonical, None, per_file_limit)
+        // A model-supplied path goes through the one guarded open the read/attach
+        // tools use: sandbox, regular-file type, secret guard and swap guard.
+        // Nothing is loaded unless it passes.
+        let (file, _canon) =
+            hrdr_tools::open_read_file(&ctx.sandbox, &ctx.cwd, raw_path, ctx.unix_style_paths)
+                .map_err(|err| anyhow!("failed to load attachment {raw_path:?}: {err}"))?;
+        let path = ctx.resolve(raw_path);
+        let loaded = OutgoingAttachment::from_open_file(file, &path, None, per_file_limit)
             .map_err(|err| anyhow!("failed to load attachment {raw_path:?}: {err}"))?;
         remaining_bytes = remaining_bytes.saturating_sub(loaded.manifest().byte_len);
         attachments.push(loaded);
@@ -1425,5 +1421,67 @@ mod tests {
                 "running": true,
             }])
         );
+    }
+
+    /// `session_message`'s attachment loader follows the shared path table:
+    /// inside, outside, secret, missing, link out and FIFO, jailed and not.
+    #[test]
+    fn session_message_attachments_follow_the_path_table_jailed_and_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("inside.txt"), "inside").unwrap();
+        let outside_file = outside.join("out.txt");
+        std::fs::write(&outside_file, "outside").unwrap();
+        std::fs::write(root.join(".env"), "TOKEN=1").unwrap();
+        let link = root.join("link.txt");
+        let have_link = hrdr_test_support::symlink_or_skip(&outside_file, &link);
+        #[cfg(unix)]
+        let have_fifo = {
+            let fifo = root.join("fifo");
+            hrdr_test_support::mkfifo(&fifo);
+            true
+        };
+        #[cfg(not(unix))]
+        let have_fifo = false;
+
+        let jail = hrdr_tools::SandboxPolicy::for_agent(hrdr_tools::SandboxMode::Jail, &root, &[]);
+        let free = hrdr_tools::SandboxPolicy::unconfined();
+        let mut cases: Vec<(&str, bool, bool)> = vec![
+            ("inside.txt", true, true),
+            ("../outside/out.txt", false, true),
+            (".env", false, false),
+            ("missing.txt", false, false),
+        ];
+        if have_link {
+            cases.push(("link.txt", false, true));
+        }
+        if have_fifo {
+            cases.push(("fifo", false, false));
+        }
+        for (rel, jailed, unconfined) in cases {
+            for (mode, policy, expected) in [("jail", &jail, jailed), ("none", &free, unconfined)] {
+                let got = if rel == "fifo" {
+                    let policy = policy.clone();
+                    let root = root.clone();
+                    let rel = rel.to_string();
+                    hrdr_test_support::bounded_call(move || {
+                        let mut ctx = tool_ctx(&root);
+                        ctx.sandbox = std::sync::Arc::new(policy);
+                        load_attachments(&[rel], &ctx).is_ok()
+                    })
+                } else {
+                    let mut ctx = tool_ctx(&root);
+                    ctx.sandbox = std::sync::Arc::new(policy.clone());
+                    load_attachments(&[rel.to_string()], &ctx).is_ok()
+                };
+                assert_eq!(
+                    got, expected,
+                    "session_message attachment {rel} in {mode} mode"
+                );
+            }
+        }
     }
 }

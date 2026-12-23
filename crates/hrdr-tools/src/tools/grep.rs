@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -143,7 +144,7 @@ impl Tool for GrepTool {
         // no path it searches cwd, which is confined by construction.
         if let Some(p) = &a.path {
             let root = ctx.resolve_read(p)?;
-            crate::guard_secret_read(&root, ctx.unix_style_paths)?;
+            crate::guard_secret_reason(&root, &ctx.resolve(p), ctx.unix_style_paths)?;
         }
         // Look-around has no equivalent in the `regex` crate the walker uses, so
         // say so instead of surfacing its regex-parse error.
@@ -190,6 +191,29 @@ fn compile_pattern(a: &GrepArgs) -> Result<regex::Regex> {
         .with_context(|| format!("invalid regex: {}", a.pattern))
 }
 
+/// How a matched path is displayed: honour the spelling the caller passed for
+/// the root, relative to `cwd` when it lies under it. A root that is a single
+/// file yields `rel == ""`, which is the typed path itself — not `typed/`, the
+/// empty join whose trailing slash named a path nothing typed.
+fn grep_display_path(
+    path: &Path,
+    root: &Path,
+    typed_root: Option<&Path>,
+    cwd: &Path,
+    unix_style_paths: bool,
+) -> String {
+    let shown = match typed_root {
+        Some(typed) => match path.strip_prefix(root) {
+            Ok(rel) if rel.as_os_str().is_empty() => typed.to_path_buf(),
+            Ok(rel) => typed.join(rel),
+            Err(_) => path.to_path_buf(),
+        },
+        None => path.to_path_buf(),
+    };
+    let display = shown.strip_prefix(cwd).unwrap_or(&shown);
+    crate::display_path(display, unix_style_paths)
+}
+
 /// The search itself: walk the tree (honoring `.gitignore`) and match each line
 /// with a regex.
 pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<String> {
@@ -201,6 +225,7 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
         Some(p) => ctx.resolve_read(p)?,
         None => ctx.cwd.clone(),
     };
+    let typed_root = a.path.as_ref().map(|p| ctx.resolve(p));
     let glob_pat = a
         .glob
         .as_ref()
@@ -246,8 +271,11 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
             // Searching means loading the file whole; one too large for that
             // is named in the result rather than read or silently passed over.
             if entry.metadata().is_ok_and(|m| m.len() > super::MAX_READ_BYTES) {
-                oversized.push(crate::display_path(
-                    path.strip_prefix(&cwd).unwrap_or(path),
+                oversized.push(grep_display_path(
+                    path,
+                    &root,
+                    typed_root.as_deref(),
+                    &cwd,
                     unix_style_paths,
                 ));
                 continue;
@@ -255,7 +283,13 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
             let Ok(text) = std::fs::read_to_string(path) else {
                 continue; // skip binary / non-UTF-8 files
             };
-            let disp = crate::display_path(path.strip_prefix(&cwd).unwrap_or(path), unix_style_paths);
+            let disp = grep_display_path(
+                path,
+                &root,
+                typed_root.as_deref(),
+                &cwd,
+                unix_style_paths,
+            );
             if n_ctx == 0 {
                 for (i, line) in text.lines().enumerate() {
                     if re.is_match(line) {
@@ -318,6 +352,7 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
         Some(p) => ctx.resolve_read(p)?,
         None => ctx.cwd.clone(),
     };
+    let typed_root = a.path.as_ref().map(|p| ctx.resolve(p));
     let glob_pat = a
         .glob
         .as_ref()
@@ -360,8 +395,11 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
                 .metadata()
                 .is_ok_and(|m| m.len() > super::MAX_READ_BYTES)
             {
-                oversized.push(crate::display_path(
-                    path.strip_prefix(&cwd).unwrap_or(path),
+                oversized.push(grep_display_path(
+                    path,
+                    &root,
+                    typed_root.as_deref(),
+                    &cwd,
                     unix_style_paths,
                 ));
                 continue;
@@ -400,7 +438,7 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
                 let mut hits: Vec<usize> = matched_lines.into_iter().collect();
                 hits.sort_unstable();
                 let disp =
-                    crate::display_path(path.strip_prefix(&cwd).unwrap_or(path), unix_style_paths);
+                    grep_display_path(path, &root, typed_root.as_deref(), &cwd, unix_style_paths);
                 if n_ctx == 0 {
                     for i in hits {
                         out.push_str(&format!("{}:{}:{}\n", disp, i + 1, lines[i]));
@@ -681,6 +719,33 @@ mod tests {
             .await
             .expect("grepping outside cwd is allowed");
         assert!(out.contains("needle"), "got: {out}");
+    }
+
+    /// A search rooted at a file outside the working folder prints the file's
+    /// own path once, with no empty `strip_prefix` join adding a trailing
+    /// slash. Both walkers print the exact same line.
+    #[tokio::test]
+    async fn a_file_root_outside_cwd_is_printed_once_without_a_trailing_slash() {
+        let cwd = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let file = outside.path().join("a.txt");
+        std::fs::write(&file, "first\nneedle here\n").unwrap();
+        let ctx = ToolContext::new(cwd.path());
+        let expected = format!("{}:2:needle here", crate::display_path(&file, true));
+        for multiline in [false, true] {
+            let out = GrepTool
+                .execute(
+                    json!({
+                        "pattern": "needle",
+                        "path": file.to_str().unwrap(),
+                        "multiline": multiline,
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out, expected, "multiline={multiline}");
+        }
     }
 
     /// Same guarantee for the pure-Rust walker: it already skips secret files

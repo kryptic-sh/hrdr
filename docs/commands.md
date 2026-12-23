@@ -120,10 +120,9 @@ every in-arm return is `true`, only the unknown arm and the non-`/` guard return
 `false`, so nothing swallows input or leaks a command. No byte-offset `&str`
 slicing, no indexing, no `unwrap`/`expect` outside tests. `/etc/hosts` correctly
 falls through to the model. `parse_msg_range` rejects the degenerate ranges. The
-`/add` size cap that looks duplicated is not — `read_attach_file` gates on
-`metadata().len()`, which is `0` for procfs, so the post-read check is the real
-backstop. No arm reads state, awaits, then writes back stale. `dispatch` is
-synchronous and holds no lock across an await.
+`/add` size cap is gone with `/add`; `read_attach_file` now reads bounded and
+truncates at the cap on a char boundary. No arm reads state, awaits, then writes
+back stale. `dispatch` is synchronous and holds no lock across an await.
 
 **Not covered by this pass:** no runtime exercise. The concurrency claims are
 reasoned from lock scopes, not from a racing repro. TUI modal/picker key routing

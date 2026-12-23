@@ -12,21 +12,11 @@ fn trim_token(s: &str) -> &str {
     s.trim_end_matches([',', '.', ';', ':', ')', ']', '}'])
 }
 
-/// Expand `@path` mentions in `input` (resolved under `cwd`) for sending to the
-/// model: a **file** contributes its contents, truncated at
-/// [`MAX_ATTACH_BYTES`] on a char boundary; a file whose **bytes** are an image
-/// or a PDF contributes an [`Outgoing::attachments`] entry instead, since those
-/// bytes are not text and never were; a **directory** contributes a
-/// one-level listing of what it holds, since a directory is a pointer at files
-/// to read rather than content itself.
-/// Each distinct path is attached once under a trailing "Referenced paths"
-/// section; unreadable/missing/duplicate references are skipped. Returns `input`
-/// unchanged when nothing resolves. The display copy should keep the bare
-/// `@path`; only the sent copy carries the expansion.
 /// If `input` mentions a known agent via `@name` (matching one of `names`,
-/// case-insensitively), return `(canonical_name, input_without_that_token)`.
-/// `@`-tokens that don't match an agent are left alone (they may be `@file`
-/// mentions). Only the first match is honored.
+/// case-insensitively), return `(canonical_name, input_without_that_token)`
+/// with the doubled horizontal whitespace the splice leaves tidied (newlines
+/// elsewhere are kept). `@`-tokens that don't match an agent are left alone
+/// (they may be `@file` mentions). Only the first match is honored.
 pub fn extract_agent_mention(input: &str, names: &[String]) -> Option<(String, String)> {
     // Track each token's byte offset through the iteration instead of
     // re-searching the input: the first occurrence of a token's bytes can live
@@ -93,15 +83,32 @@ pub fn agent_mention_message(agent: &str, body: &str) -> String {
     )
 }
 
-/// Size cap applied to file contents attached to an outgoing message —
-/// `@file` mentions (truncated past this) and `/add` (rejected past this).
-/// Keeps a single stray `@huge.log` or `/add huge.log` from blowing the
-/// context window (or, for `/add`, silently ballooning the input past what
-/// the user can see they're about to send).
+/// Size cap applied to file contents inlined from an `@file` mention: text past
+/// this is cut on a char boundary and marked truncated. It is a context-window
+/// guard for inlined text only — an image/PDF attachment is not capped by it
+/// (the request's own attachment ceiling applies instead).
 pub const MAX_ATTACH_BYTES: usize = 100 * 1024;
 
-pub fn expand_mentions(input: &str, cwd: &Path, unix_style_paths: bool) -> String {
-    expand_mentions_tracked(input, cwd, unix_style_paths).into_text()
+/// Expand `@path` mentions in `input` (resolved under `cwd`) for sending to the
+/// model: a **file** contributes its contents, truncated at
+/// [`MAX_ATTACH_BYTES`] on a char boundary; a file whose **bytes** are an image
+/// or a PDF contributes an [`Outgoing::attachments`] entry instead, since those
+/// bytes are not text and never were; a **directory** contributes a
+/// one-level listing of what it holds, since a directory is a pointer at files
+/// to read rather than content itself.
+/// Each distinct path is attached once under a trailing "Referenced paths"
+/// section; a missing path or an ordinary word is quiet, while an existing path
+/// that cannot be attached (refused, unreadable or not text) is reported in
+/// [`Outgoing::notices`]. Returns `input` unchanged when nothing resolves. The
+/// display copy should keep the bare `@path`; only the sent copy carries the
+/// expansion.
+pub fn expand_mentions(
+    policy: &hrdr_tools::SandboxPolicy,
+    input: &str,
+    cwd: &Path,
+    unix_style_paths: bool,
+) -> String {
+    expand_mentions_tracked(policy, input, cwd, unix_style_paths).into_text()
 }
 
 /// A prepared outgoing message: the text the model reads and the image/PDF
@@ -124,6 +131,10 @@ pub struct Outgoing {
     /// [`Self::into_steer`], and only when the attachments travel with it.
     text: String,
     attachments: Vec<hrdr_tools::Attachment>,
+    /// One line per mention that named an existing path hrdr could not attach
+    /// (refused, unreadable, not text), so a caller can tell the user instead of
+    /// dropping it silently.
+    notices: Vec<String>,
 }
 
 impl Outgoing {
@@ -136,6 +147,12 @@ impl Outgoing {
     /// The image/PDF attachments this message carries, in mention order.
     pub fn attachments(&self) -> &[hrdr_tools::Attachment] {
         &self.attachments
+    }
+
+    /// Lines naming mentions that named an existing path but were not attached,
+    /// with the reason; a missing mention or an ordinary word stays empty.
+    pub fn notices(&self) -> &[String] {
+        &self.notices
     }
 
     /// Attach `more` alongside whatever the text's own `@mentions` produced.
@@ -170,12 +187,31 @@ impl Outgoing {
     }
 }
 
+/// A mention that names a missing path stays quiet, and so does a relative prose
+/// token refused only because of a colon (`@alice:hello`, `@click="a:b"`): on
+/// Windows a colon in a relative component is a form refusal, not an existing
+/// file worth reporting.
+fn mention_error_is_quiet(rel: &str, err: &anyhow::Error) -> bool {
+    hrdr_tools::is_missing_read_error(err)
+        || is_relative_colon_form_refusal(rel, hrdr_tools::is_read_form_refusal(err))
+}
+
+fn is_relative_colon_form_refusal(rel: &str, form_refused: bool) -> bool {
+    form_refused && rel.contains(':') && !Path::new(rel).is_absolute()
+}
+
 /// [`expand_mentions`], plus the attachments the text cannot carry (see
 /// [`Outgoing`]).
-pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) -> Outgoing {
+pub fn expand_mentions_tracked(
+    policy: &hrdr_tools::SandboxPolicy,
+    input: &str,
+    cwd: &Path,
+    unix_style_paths: bool,
+) -> Outgoing {
     // (label, body). A directory listing is a pointer at files, not their content.
     let mut attached: Vec<(String, String)> = Vec::new();
     let mut attachments: Vec<hrdr_tools::Attachment> = Vec::new();
+    let mut notices: Vec<String> = Vec::new();
     // Every mention that resolved to something, so a path mentioned twice is
     // carried once whichever half of the message it landed in.
     let mut seen: Vec<String> = Vec::new();
@@ -192,21 +228,29 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
         }
         // A directory is pointed at, not inlined: attach what it contains so the
         // model can pick what to read, instead of the mention silently doing
-        // nothing (which is what happened before — `read_attach_file` rejects a
-        // directory, and the failure was swallowed). What the listing names stays
-        // a name: a directory of screenshots is a pointer at fifty files, not an
-        // instruction to send fifty images.
-        if resolve_under(cwd, rel).is_dir() {
-            if let Ok(listing) = hrdr_tools::read_attach_dir(rel, cwd, unix_style_paths) {
+        // nothing. What the listing names stays a name: a directory of
+        // screenshots is a pointer at fifty files, not an instruction to send
+        // fifty images.
+        match hrdr_tools::read_attach_dir(policy, rel, cwd, unix_style_paths) {
+            Ok(listing) => {
                 seen.push(rel.to_string());
                 attached.push((format!("{rel}/"), listing));
+                continue;
             }
-            continue;
+            // A regular file is tried as a file below; a missing path stays
+            // quiet (a word that only looks like a mention).
+            Err(e) if hrdr_tools::is_not_a_directory_error(&e) => {}
+            Err(e) if mention_error_is_quiet(rel, &e) => continue,
+            Err(e) => {
+                seen.push(rel.to_string());
+                notices.push(format!("can't attach @{rel}: {e}"));
+                continue;
+            }
         }
         // The bytes decide, not the extension: an image or PDF rides beside the
         // text as an attachment, and everything else — including a `.png` that
         // holds text — goes down the text path below.
-        match hrdr_tools::read_attach_media(rel, cwd, unix_style_paths) {
+        match hrdr_tools::read_attach_media(policy, rel, cwd, unix_style_paths) {
             Ok(Some(a)) => {
                 seen.push(rel.to_string());
                 attachments.push(a);
@@ -214,28 +258,36 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
             }
             // Not a type hrdr can attach: read it as text.
             Ok(None) => {}
-            // Unreadable, or refused (a secret file, a vanished path): skipped,
-            // exactly as an unreadable text mention is.
-            Err(_) => continue,
+            Err(e) if mention_error_is_quiet(rel, &e) => continue,
+            Err(e) => {
+                seen.push(rel.to_string());
+                notices.push(format!("can't attach @{rel}: {e}"));
+                continue;
+            }
         }
-        let Ok(text) =
-            hrdr_tools::read_attach_file(rel, cwd, Some(MAX_ATTACH_BYTES), unix_style_paths)
-        else {
-            continue;
-        };
-        let text = if text.len() > MAX_ATTACH_BYTES {
-            let end = floor_char_boundary(&text, MAX_ATTACH_BYTES);
-            format!("{}\n…[truncated]", &text[..end])
-        } else {
-            text
-        };
-        seen.push(rel.to_string());
-        attached.push((rel.to_string(), text));
+        match hrdr_tools::read_attach_file(
+            policy,
+            rel,
+            cwd,
+            Some(MAX_ATTACH_BYTES),
+            unix_style_paths,
+        ) {
+            Ok(text) => {
+                seen.push(rel.to_string());
+                attached.push((rel.to_string(), text));
+            }
+            Err(e) if mention_error_is_quiet(rel, &e) => {}
+            Err(e) => {
+                seen.push(rel.to_string());
+                notices.push(format!("can't attach @{rel}: {e}"));
+            }
+        }
     }
     if attached.is_empty() {
         return Outgoing {
             text: input.to_string(),
             attachments,
+            notices,
         };
     }
     let mut out = String::from(input);
@@ -254,6 +306,7 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
     Outgoing {
         text: out,
         attachments,
+        notices,
     }
 }
 
@@ -268,13 +321,14 @@ pub fn expand_mentions_tracked(input: &str, cwd: &Path, unix_style_paths: bool) 
 /// `project` is the session's own answer to "may this directory's files steer
 /// it" — see [`prepare_outgoing_tracked`].
 pub fn prepare_outgoing(
+    policy: &hrdr_tools::SandboxPolicy,
     input: &str,
     names: &[String],
     cwd: &Path,
     project: hrdr_agent::ProjectInstructions,
     unix_style_paths: bool,
 ) -> String {
-    prepare_outgoing_tracked(input, names, cwd, project, &[], unix_style_paths).into_text()
+    prepare_outgoing_tracked(policy, input, names, cwd, project, &[], unix_style_paths).into_text()
 }
 
 /// [`prepare_outgoing`], as the [`Outgoing`] it really is: the text and the
@@ -289,6 +343,7 @@ pub fn prepare_outgoing(
 /// a session the user declined to trust must not expand the repository's own
 /// files through it. Built-ins resolve either way.
 pub fn prepare_outgoing_tracked(
+    policy: &hrdr_tools::SandboxPolicy,
     input: &str,
     names: &[String],
     cwd: &Path,
@@ -317,12 +372,12 @@ pub fn prepare_outgoing_tracked(
     };
     match extract_agent_mention(input, names) {
         Some((agent, body)) => {
-            let mut out = expand_mentions_tracked(&body, cwd, unix_style_paths);
+            let mut out = expand_mentions_tracked(policy, &body, cwd, unix_style_paths);
             out.text = agent_mention_message(&agent, &expand_todo_refs(&out.text, todos));
             out
         }
         None => {
-            let mut out = expand_mentions_tracked(input, cwd, unix_style_paths);
+            let mut out = expand_mentions_tracked(policy, input, cwd, unix_style_paths);
             out.text = expand_todo_refs(&out.text, todos);
             out
         }
@@ -533,25 +588,73 @@ pub fn spawn_file_index(
     });
 }
 
+/// Largest `HEAD` file worth reading for the status bar; a real one is tiny.
+const GIT_HEAD_MAX_BYTES: u64 = 4096;
+
+/// Read one small git metadata file through the guarded read seam, bounded.
+fn read_git_metadata(
+    policy: &hrdr_tools::SandboxPolicy,
+    cwd: &Path,
+    path: &Path,
+    unix_style_paths: bool,
+) -> Option<String> {
+    let (file, _canon) = hrdr_tools::open_read_file(policy, cwd, path, unix_style_paths).ok()?;
+    read_small_utf8(file)
+}
+
+/// Read a small metadata handle as UTF-8, refusing anything past the cap.
+fn read_small_utf8(file: std::fs::File) -> Option<String> {
+    use std::io::Read;
+
+    let mut bytes = Vec::new();
+    file.take(GIT_HEAD_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > GIT_HEAD_MAX_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Current git branch (or short detached-HEAD sha) by walking up from `cwd` to
-/// the repo root and reading `.git/HEAD`. Cheap, no subprocess.
-pub fn git_branch(cwd: &Path) -> Option<String> {
+/// the repo root and reading `.git/HEAD`. Cheap, no subprocess; every read
+/// goes through the sandbox's guarded open, so a jailed session does not follow
+/// a git link outside its readable roots and a non-regular/oversized `HEAD`
+/// cannot hang or eat memory.
+pub fn git_branch(
+    cwd: &Path,
+    policy: &hrdr_tools::SandboxPolicy,
+    unix_style_paths: bool,
+) -> Option<String> {
     let mut dir = Some(cwd);
     while let Some(d) = dir {
         let git = d.join(".git");
-        if git.is_dir() {
-            return std::fs::read_to_string(git.join("HEAD"))
-                .ok()
-                .and_then(|h| parse_head(&h));
-        }
-        if git.is_file()
-            && let Ok(content) = std::fs::read_to_string(&git)
-            && let Some(p) = content.strip_prefix("gitdir:")
-            // A relative gitdir (submodules, worktrees) is relative to the
-            // directory containing the `.git` file, not the process cwd.
-            && let Ok(head) = std::fs::read_to_string(d.join(p.trim()).join("HEAD"))
-        {
-            return parse_head(&head);
+        match hrdr_tools::open_read_file(policy, d, &git, unix_style_paths) {
+            Ok((file, _canon)) => {
+                // A `.git` file (worktree/submodule) holds a gitdir pointer.
+                if let Some(content) = read_small_utf8(file)
+                    && let Some(p) = content.strip_prefix("gitdir:")
+                {
+                    // A relative gitdir is relative to the directory containing
+                    // the `.git` file, not the process cwd.
+                    let gitdir = Path::new(p.trim());
+                    let head = gitdir.join("HEAD");
+                    let head = if head.is_absolute() {
+                        head
+                    } else {
+                        d.join(head)
+                    };
+                    return read_git_metadata(policy, d, &head, unix_style_paths)
+                        .and_then(|h| parse_head(&h));
+                }
+            }
+            // `.git` is a directory: its HEAD decides, and an unreadable one is
+            // None rather than a walk to a parent repository.
+            Err(e) if hrdr_tools::is_not_a_regular_file_error(&e) => {
+                return read_git_metadata(policy, d, Path::new(".git/HEAD"), unix_style_paths)
+                    .and_then(|h| parse_head(&h));
+            }
+            Err(_) => {}
         }
         dir = d.parent();
     }
@@ -741,6 +844,10 @@ fn walk_files_fallback(root: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    fn unconfined() -> hrdr_tools::SandboxPolicy {
+        hrdr_tools::SandboxPolicy::unconfined()
+    }
+
     use super::*;
 
     /// A trusted session — what every test here that is not *about* trust wants.
@@ -755,18 +862,29 @@ mod tests {
         std::fs::write(root.join("a.txt"), "hello from a").unwrap();
 
         // No mentions → unchanged.
-        assert_eq!(expand_mentions("just text", root, true), "just text");
+        assert_eq!(
+            expand_mentions(&unconfined(), "just text", root, true),
+            "just text"
+        );
 
         // A readable mention is attached (trailing punctuation trimmed), once,
         // while the original line is preserved.
-        let out = expand_mentions("look at @a.txt, and @a.txt again", root, true);
+        let out = expand_mentions(
+            &unconfined(),
+            "look at @a.txt, and @a.txt again",
+            root,
+            true,
+        );
         assert!(out.starts_with("look at @a.txt, and @a.txt again"));
         assert!(out.contains("--- Referenced paths (via @) ---"));
         assert_eq!(out.matches("=== a.txt ===").count(), 1);
         assert!(out.contains("hello from a"));
 
         // A missing mention resolves nothing → unchanged.
-        assert_eq!(expand_mentions("@nope.txt", root, true), "@nope.txt");
+        assert_eq!(
+            expand_mentions(&unconfined(), "@nope.txt", root, true),
+            "@nope.txt"
+        );
     }
 
     /// `@dir` attaches what the directory holds, spelled with or without the
@@ -782,7 +900,7 @@ mod tests {
         std::fs::write(root.join("src/lib.rs"), "//! lib").unwrap();
 
         for spelling in ["@src", "@src/"] {
-            let out = expand_mentions(&format!("look at {spelling}"), root, true);
+            let out = expand_mentions(&unconfined(), &format!("look at {spelling}"), root, true);
             assert!(
                 out.contains("=== src/ (directory listing, one level) ==="),
                 "{spelling} labels the block as a listing: {out}"
@@ -802,7 +920,7 @@ mod tests {
         }
 
         // Both spellings in one message describe the same directory — attach once.
-        let out = expand_mentions("@src and @src/ again", root, true);
+        let out = expand_mentions(&unconfined(), "@src and @src/ again", root, true);
         assert_eq!(out.matches("=== src/").count(), 1, "{out}");
     }
 
@@ -877,7 +995,7 @@ mod tests {
                 (r"a\b.txt", r"literal\body"),
             ];
             let mentions = files.map(|(p, _)| format!("@{p} @{p}")).join(" ");
-            let out = expand_mentions_tracked(&mentions, root, style);
+            let out = expand_mentions_tracked(&unconfined(), &mentions, root, style);
             for (_, body) in files {
                 assert_eq!(out.text().matches(body).count(), 1, "{}", out.text());
             }
@@ -926,7 +1044,8 @@ mod tests {
                 } else {
                     prose.clone()
                 };
-                let out = prepare_outgoing_tracked(&input, &names, root, LOAD, &[], style);
+                let out =
+                    prepare_outgoing_tracked(&unconfined(), &input, &names, root, LOAD, &[], style);
                 assert_eq!(
                     out.text(),
                     if routed {
@@ -947,11 +1066,19 @@ mod tests {
                 assert_eq!(out.into_steer(&input).display, input);
             }
             let media_input = format!(r"prose\with/slashes @{image} @{image}");
-            let out = prepare_outgoing_tracked(&media_input, &names, root, LOAD, &[], style);
+            let out = prepare_outgoing_tracked(
+                &unconfined(),
+                &media_input,
+                &names,
+                root,
+                LOAD,
+                &[],
+                style,
+            );
             assert_eq!(out.text(), media_input);
             assert_eq!(out.attachments().len(), 1);
             assert_eq!(
-                expand_mentions(&format!("@{rel}"), root, style),
+                expand_mentions(&unconfined(), &format!("@{rel}"), root, style),
                 format!("@{rel}\n\n--- Referenced paths (via @) ---\n\n=== {label} ===\n{body}\n")
             );
         }
@@ -966,11 +1093,26 @@ mod tests {
         std::fs::write(root.join("note.txt"), "the note").unwrap();
         let names = vec!["explore".to_string()];
 
-        let out = prepare_outgoing_tracked("read @note.txt", &names, root, LOAD, &[], true);
+        let out = prepare_outgoing_tracked(
+            &unconfined(),
+            "read @note.txt",
+            &names,
+            root,
+            LOAD,
+            &[],
+            true,
+        );
         assert!(out.text().contains("the note"));
 
-        let out =
-            prepare_outgoing_tracked("@explore read @note.txt", &names, root, LOAD, &[], true);
+        let out = prepare_outgoing_tracked(
+            &unconfined(),
+            "@explore read @note.txt",
+            &names,
+            root,
+            LOAD,
+            &[],
+            true,
+        );
         assert!(out.text().contains("`explore`") && out.text().contains("the note"));
     }
 
@@ -1037,6 +1179,7 @@ mod tests {
         }];
 
         let sent = prepare_outgoing_tracked(
+            &unconfined(),
             "read @note.txt then todo#2",
             &names,
             root,
@@ -1052,8 +1195,16 @@ mod tests {
         assert!(sent.contains("add a test"), "{sent}");
 
         // Routed at a sub-agent: same expansion, wrapped in the directive.
-        let sent = prepare_outgoing_tracked("@explore do todo#2", &names, root, LOAD, &todos, true)
-            .into_text();
+        let sent = prepare_outgoing_tracked(
+            &unconfined(),
+            "@explore do todo#2",
+            &names,
+            root,
+            LOAD,
+            &todos,
+            true,
+        )
+        .into_text();
         assert!(
             sent.contains("`explore`") && sent.contains("add a test"),
             "{sent}"
@@ -1142,6 +1293,7 @@ mod tests {
         let trailing = r"trailing\with/slashes";
         for style in [false, true] {
             let out = prepare_outgoing_tracked(
+                &unconfined(),
                 &format!(":footer-style {trailing}"),
                 &[],
                 &root,
@@ -1178,6 +1330,7 @@ mod tests {
             assert_eq!(skill.description, description);
             assert_eq!(
                 prepare_outgoing_tracked(
+                    &unconfined(),
                     &format!(":footer-command {trailing}"),
                     &[],
                     &root,
@@ -1198,17 +1351,17 @@ mod tests {
         std::fs::create_dir_all(&commands).unwrap();
         std::fs::write(commands.join("ship.md"), "Run the checklist for $ARGUMENTS").unwrap();
 
-        let out = prepare_outgoing(":ship v2", &[], dir.path(), LOAD, true);
+        let out = prepare_outgoing(&unconfined(), ":ship v2", &[], dir.path(), LOAD, true);
         assert_eq!(out, "Run the checklist for v2");
         // An unknown :name goes to the model verbatim.
         assert_eq!(
-            prepare_outgoing(":nope", &[], dir.path(), LOAD, true),
+            prepare_outgoing(&unconfined(), ":nope", &[], dir.path(), LOAD, true),
             ":nope"
         );
         // A command body's own @file mentions expand too.
         std::fs::write(dir.path().join("notes.txt"), "note body").unwrap();
         std::fs::write(commands.join("review.md"), "Review @notes.txt please").unwrap();
-        let out = prepare_outgoing(":review", &[], dir.path(), LOAD, true);
+        let out = prepare_outgoing(&unconfined(), ":review", &[], dir.path(), LOAD, true);
         assert!(out.contains("note body"), "{out}");
     }
 
@@ -1238,28 +1391,30 @@ mod tests {
 
         // Control: a trusted session expands both.
         assert!(
-            prepare_outgoing(":ship", &[], root, LOAD, true).contains("PROJECT-COMMAND-BODY"),
+            prepare_outgoing(&unconfined(), ":ship", &[], root, LOAD, true)
+                .contains("PROJECT-COMMAND-BODY"),
             "control: a trusted project's command expands"
         );
         assert!(
-            prepare_outgoing(":proj-skill", &[], root, LOAD, true).contains("PROJECT-SKILL-BODY"),
+            prepare_outgoing(&unconfined(), ":proj-skill", &[], root, LOAD, true)
+                .contains("PROJECT-SKILL-BODY"),
             "control: a trusted project's skill expands"
         );
 
         // Declined: the repository's own files reach the model through neither.
         assert_eq!(
-            prepare_outgoing(":ship", &[], root, SKIP, true),
+            prepare_outgoing(&unconfined(), ":ship", &[], root, SKIP, true),
             ":ship",
             "an untrusted project's command must go verbatim"
         );
         assert_eq!(
-            prepare_outgoing(":proj-skill", &[], root, SKIP, true),
+            prepare_outgoing(&unconfined(), ":proj-skill", &[], root, SKIP, true),
             ":proj-skill",
             "an untrusted project's skill must go verbatim"
         );
 
         // The vetted built-ins are unaffected — a jailed session still has them.
-        let built_in = prepare_outgoing(":commit", &[], root, SKIP, true);
+        let built_in = prepare_outgoing(&unconfined(), ":commit", &[], root, SKIP, true);
         assert_ne!(
             built_in, ":commit",
             "the built-in still expands: {built_in}"
@@ -1276,7 +1431,14 @@ mod tests {
 
         // Known @agent mention: body gets expand_mentions treatment and a routing
         // directive is prepended.
-        let out = prepare_outgoing("@bot check @note.txt please", &names, root, LOAD, true);
+        let out = prepare_outgoing(
+            &unconfined(),
+            "@bot check @note.txt please",
+            &names,
+            root,
+            LOAD,
+            true,
+        );
         assert!(
             out.contains("[Directed to the `bot` agent"),
             "delegation directive missing: {out}"
@@ -1287,7 +1449,7 @@ mod tests {
         );
 
         // Plain input with a resolvable @file: no delegation, just expansion.
-        let out = prepare_outgoing("look at @note.txt", &names, root, LOAD, true);
+        let out = prepare_outgoing(&unconfined(), "look at @note.txt", &names, root, LOAD, true);
         assert!(
             !out.contains("[Directed to"),
             "no agent mention, should not route: {out}"
@@ -1298,7 +1460,7 @@ mod tests {
         );
 
         // No matches at all: passes through unchanged.
-        let out = prepare_outgoing("just some text", &names, root, LOAD, true);
+        let out = prepare_outgoing(&unconfined(), "just some text", &names, root, LOAD, true);
         assert_eq!(out, "just some text");
     }
 
@@ -1383,12 +1545,17 @@ mod tests {
         std::fs::write(&outside, "outside content").unwrap();
 
         // Relative `..` escape.
-        let out = expand_mentions("check @../leak.txt", &root, true);
+        let out = expand_mentions(&unconfined(), "check @../leak.txt", &root, true);
         assert!(out.starts_with("check @../leak.txt"));
         assert!(out.contains("outside content"), "got: {out}");
 
         // Absolute path outside cwd.
-        let out = expand_mentions(&format!("check @{}", outside.display()), &root, true);
+        let out = expand_mentions(
+            &unconfined(),
+            &format!("check @{}", outside.display()),
+            &root,
+            true,
+        );
         assert!(out.contains("outside content"), "got: {out}");
     }
 
@@ -1400,7 +1567,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".env"), "SECRET=1").unwrap();
 
-        let out = expand_mentions("check @.env", &root, true);
+        let out = expand_mentions(&unconfined(), "check @.env", &root, true);
         assert_eq!(out, "check @.env");
     }
 
@@ -1413,7 +1580,7 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("notes.txt"), "nested content").unwrap();
 
-        let out = expand_mentions("show @sub/notes.txt", &root, true);
+        let out = expand_mentions(&unconfined(), "show @sub/notes.txt", &root, true);
         assert!(out.starts_with("show @sub/notes.txt"));
         assert!(out.contains("nested content"));
     }
@@ -1448,7 +1615,12 @@ mod tests {
         std::fs::write(root.join("shot.png"), png_bytes(256)).unwrap();
         std::fs::write(root.join("report.pdf"), PDF_BYTES).unwrap();
 
-        let out = expand_mentions_tracked("what is @shot.png and @report.pdf", root, true);
+        let out = expand_mentions_tracked(
+            &unconfined(),
+            "what is @shot.png and @report.pdf",
+            root,
+            true,
+        );
         let kinds: Vec<_> = out
             .attachments()
             .iter()
@@ -1491,7 +1663,7 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("notes.md"), "# notes\nbody\n").unwrap();
 
-        let out = expand_mentions_tracked("look at @notes.md", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "look at @notes.md", root, true);
         assert_eq!(
             out.text(),
             "look at @notes.md\n\n--- Referenced paths (via @) ---\n\n=== notes.md ===\n\
@@ -1500,13 +1672,13 @@ mod tests {
         assert!(out.attachments().is_empty());
         // And with attachments empty, delivery adds no label block.
         assert_eq!(
-            expand_mentions_tracked("look at @notes.md", root, true)
+            expand_mentions_tracked(&unconfined(), "look at @notes.md", root, true)
                 .into_steer("look at @notes.md")
                 .sent,
             out.text()
         );
 
-        let plain = expand_mentions_tracked("just some text", root, true);
+        let plain = expand_mentions_tracked(&unconfined(), "just some text", root, true);
         assert_eq!(plain.text(), "just some text");
         assert!(plain.attachments().is_empty());
     }
@@ -1521,7 +1693,7 @@ mod tests {
         std::fs::write(root.join("liar.png"), "not an image at all\n").unwrap();
         std::fs::write(root.join("screenshot"), png_bytes(32)).unwrap();
 
-        let out = expand_mentions_tracked("see @liar.png", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "see @liar.png", root, true);
         assert!(
             out.attachments().is_empty(),
             "bytes that are not an image are not attached as one"
@@ -1532,7 +1704,7 @@ mod tests {
             out.text()
         );
 
-        let out = expand_mentions_tracked("see @screenshot", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "see @screenshot", root, true);
         assert_eq!(out.attachments().len(), 1, "the bytes are a PNG");
     }
 
@@ -1552,7 +1724,7 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("data.csv"), "a,b\n1,2\n").unwrap();
 
-        let out = expand_mentions_tracked("hear @clip.wav", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "hear @clip.wav", root, true);
         assert!(out.attachments().is_empty());
         assert_eq!(
             out.text(),
@@ -1560,7 +1732,7 @@ mod tests {
             "unreadable as text → skipped, as before"
         );
 
-        let out = expand_mentions_tracked("read @data.csv", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "read @data.csv", root, true);
         assert!(out.attachments().is_empty());
         assert!(out.text().contains("a,b"), "{:?}", out.text());
     }
@@ -1572,7 +1744,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
 
-        let out = expand_mentions_tracked("what is @missing.png", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "what is @missing.png", root, true);
         assert_eq!(out.text(), "what is @missing.png");
         assert!(out.attachments().is_empty());
     }
@@ -1589,7 +1761,7 @@ mod tests {
             std::fs::write(shots.join(format!("s{n}.png")), png_bytes(16)).unwrap();
         }
 
-        let out = expand_mentions_tracked("look at @shots/", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "look at @shots/", root, true);
         assert!(
             out.attachments().is_empty(),
             "a listed directory sends no images"
@@ -1615,7 +1787,7 @@ mod tests {
         let raw = MAX_ATTACH_BYTES * 2;
         std::fs::write(root.join("big.png"), png_bytes(raw)).unwrap();
 
-        let out = expand_mentions_tracked("what is @big.png", root, true);
+        let out = expand_mentions_tracked(&unconfined(), "what is @big.png", root, true);
         assert_eq!(out.attachments().len(), 1, "an image is not text");
         assert_eq!(
             out.attachments()[0].encoded_len(),
@@ -1633,7 +1805,8 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("shot.png"), png_bytes(16)).unwrap();
 
-        let text = expand_mentions_tracked("what is @shot.png", root, true).into_text();
+        let text =
+            expand_mentions_tracked(&unconfined(), "what is @shot.png", root, true).into_text();
         assert_eq!(text, "what is @shot.png");
         assert!(!text.contains("Attached files"), "{text}");
     }
@@ -1649,6 +1822,7 @@ mod tests {
         let names = vec!["explore".to_string()];
 
         let out = prepare_outgoing_tracked(
+            &unconfined(),
             "read @note.txt and @shot.png",
             &names,
             root,
@@ -1659,8 +1833,15 @@ mod tests {
         assert!(out.text().contains("the note"));
         assert_eq!(out.attachments().len(), 1);
 
-        let out =
-            prepare_outgoing_tracked("@explore what is @shot.png", &names, root, LOAD, &[], true);
+        let out = prepare_outgoing_tracked(
+            &unconfined(),
+            "@explore what is @shot.png",
+            &names,
+            root,
+            LOAD,
+            &[],
+            true,
+        );
         assert!(out.text().contains("`explore`"), "{:?}", out.text());
         assert_eq!(out.attachments().len(), 1);
         // The label block trails the delegation directive it belongs to.
@@ -1680,7 +1861,8 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("shot.png"), png_bytes(16)).unwrap();
 
-        let mut out = expand_mentions_tracked("compare @shot.png with this", root, true);
+        let mut out =
+            expand_mentions_tracked(&unconfined(), "compare @shot.png with this", root, true);
         let pasted =
             hrdr_tools::Attachment::new(png_bytes(8), hrdr_tools::MediaType::Png, "pasted-1.png")
                 .unwrap();
@@ -1728,9 +1910,9 @@ mod tests {
         // — and is the only difference there is.
         let text = "what is this @shot.png";
 
-        let user = expand_mentions_tracked(text, root, true).into_steer(text);
+        let user = expand_mentions_tracked(&unconfined(), text, root, true).into_steer(text);
 
-        let attached = hrdr_tools::read_attach_media("shot.png", root, true)
+        let attached = hrdr_tools::read_attach_media(&unconfined(), "shot.png", root, true)
             .unwrap()
             .expect("a png");
         let agent = hrdr_agent::Steer::plain(text).with_labelled_attachments(vec![attached]);
@@ -1753,7 +1935,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let text = "just a question";
 
-        let user = expand_mentions_tracked(text, dir.path(), true).into_steer(text);
+        let user = expand_mentions_tracked(&unconfined(), text, dir.path(), true).into_steer(text);
         let agent = hrdr_agent::Steer::plain(text).with_labelled_attachments(Vec::new());
 
         assert_eq!(user, agent);
@@ -1766,7 +1948,7 @@ mod tests {
     #[test]
     fn attach_alone_labels_the_message_that_had_no_mentions() {
         let dir = tempfile::tempdir().unwrap();
-        let mut out = expand_mentions_tracked("what is this", dir.path(), true);
+        let mut out = expand_mentions_tracked(&unconfined(), "what is this", dir.path(), true);
         assert!(out.attachments().is_empty());
         out.attach(vec![
             hrdr_tools::Attachment::new(png_bytes(8), hrdr_tools::MediaType::Png, "pasted-1.png")
@@ -1794,7 +1976,7 @@ mod tests {
                 ("@d/e/", "nested-child", "literal-child"),
                 (r"@d\e/", "literal-child", "nested-child"),
             ] {
-                let out = expand_mentions(&format!("see {mention}"), root, style);
+                let out = expand_mentions(&unconfined(), &format!("see {mention}"), root, style);
                 assert!(out.contains(own), "{mention} lists {own}:\n{out}");
                 assert!(!out.contains(other), "{mention} lists only its own:\n{out}");
             }
@@ -1914,6 +2096,285 @@ mod debounce_tests {
             hits.load(Ordering::SeqCst),
             0,
             "a pending reload is abandoned on shutdown, not fired"
+        );
+    }
+}
+
+#[cfg(test)]
+mod mention_seam_tests {
+    use super::*;
+
+    fn unconfined() -> hrdr_tools::SandboxPolicy {
+        hrdr_tools::SandboxPolicy::unconfined()
+    }
+
+    fn jail(root: &Path) -> hrdr_tools::SandboxPolicy {
+        hrdr_tools::SandboxPolicy {
+            mode: hrdr_tools::SandboxMode::Jail,
+            writable_roots: Vec::new(),
+            dropped_default_roots: Vec::new(),
+            readable_roots: vec![hrdr_tools::canonicalize_nearest(root)],
+            cache_roots: Vec::new(),
+            wrap_tool_results: false,
+        }
+    }
+
+    #[test]
+    fn a_refused_existing_mention_is_reported_and_missing_or_plain_words_are_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.join("bad.txt"), [0xff]).unwrap();
+
+        for (mention, reason) in [
+            ("@.env", "secret/credential"),
+            ("@bad.txt", "stream did not contain valid UTF-8"),
+        ] {
+            let out = expand_mentions_tracked(&unconfined(), mention, root, true);
+            assert!(out.attachments().is_empty(), "{mention} must not attach");
+            assert_eq!(out.text(), mention, "{mention} text stays raw");
+            assert_eq!(out.notices().len(), 1, "{mention}: {:?}", out.notices());
+            assert!(
+                out.notices()[0].contains(&mention[1..]) && out.notices()[0].contains(reason),
+                "{mention}: {:?}",
+                out.notices()
+            );
+        }
+
+        for quiet in [
+            "@missing.txt",
+            "@someone",
+            "just text",
+            "@alice:hello",
+            r#"@click="a:b""#,
+        ] {
+            let out = expand_mentions_tracked(&unconfined(), quiet, root, true);
+            assert!(out.attachments().is_empty(), "{quiet}");
+            assert_eq!(out.text(), quiet, "{quiet}");
+            assert!(out.notices().is_empty(), "{quiet}: {:?}", out.notices());
+        }
+    }
+
+    #[test]
+    fn only_relative_colon_form_refusals_are_quiet() {
+        assert!(is_relative_colon_form_refusal("alice:hello", true));
+        assert!(is_relative_colon_form_refusal(r#"click="a:b""#, true));
+        assert!(!is_relative_colon_form_refusal("/net/host/x", true));
+        assert!(!is_relative_colon_form_refusal("notes.txt", true));
+        assert!(!is_relative_colon_form_refusal("alice:hello", false));
+    }
+
+    #[test]
+    fn a_huge_text_mention_truncates_at_the_attach_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let body = "x".repeat(MAX_ATTACH_BYTES + 100);
+        std::fs::write(root.join("huge.log"), &body).unwrap();
+
+        let out = expand_mentions_tracked(&unconfined(), "read @huge.log", root, true);
+        assert!(out.notices().is_empty(), "{:?}", out.notices());
+        assert!(out.attachments().is_empty());
+        assert!(out.text().contains("=== huge.log ==="), "{}", out.text());
+        assert!(out.text().contains("…[truncated]"), "{}", out.text());
+        let included = out.text().matches('x').count();
+        assert!(
+            included <= MAX_ATTACH_BYTES && included > MAX_ATTACH_BYTES - 16,
+            "included {included} x bytes"
+        );
+    }
+
+    #[test]
+    fn mention_paths_agree_jailed_and_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("inside.txt"), "inside").unwrap();
+        let outside_file = outside.join("out.txt");
+        std::fs::write(&outside_file, "outside").unwrap();
+        std::fs::write(root.join(".env"), "TOKEN=1").unwrap();
+        let link_out = root.join("link.txt");
+        let have_link = hrdr_test_support::symlink_or_skip(&outside_file, &link_out);
+        #[cfg(unix)]
+        let have_fifo = {
+            let fifo = root.join("fifo");
+            hrdr_test_support::mkfifo(&fifo);
+            true
+        };
+        #[cfg(not(unix))]
+        let have_fifo = false;
+        let long = format!("@{}", "a".repeat(300));
+
+        let jail_policy = jail(&root);
+        let free_policy = unconfined();
+        // (mention token, jailed attached?, unconfined attached?, quiet when unattached)
+        let mut cases: Vec<(&str, bool, bool, bool)> = vec![
+            ("@inside.txt", true, true, false),
+            ("@../outside/out.txt", false, true, false),
+            ("@../outside/missing.txt", false, false, true),
+            ("@.env", false, false, false),
+            ("@inside.txt/sub", false, false, true),
+            ("@bad<name", false, false, true),
+            ("@missing.txt", false, false, true),
+            ("@someone", false, false, true),
+            ("@alice:hello", false, false, true),
+            (r#"@click="a:b""#, false, false, true),
+            (&long, false, false, true),
+        ];
+        if have_link {
+            cases.push(("@link.txt", false, true, false));
+        }
+        if have_fifo {
+            cases.push(("@fifo", false, false, false));
+        }
+        for (mention, jailed_attached, free_attached, quiet) in cases {
+            for (mode, policy, attached) in [
+                ("jail", &jail_policy, jailed_attached),
+                ("none", &free_policy, free_attached),
+            ] {
+                let out = expand_mentions_tracked(policy, mention, &root, true);
+                let inline_attached = out.text().contains("--- Referenced paths (via @) ---");
+                assert_eq!(
+                    inline_attached || !out.attachments().is_empty(),
+                    attached,
+                    "{mention} in {mode}: text={:?} attachments={} notices={:?}",
+                    out.text(),
+                    out.attachments().len(),
+                    out.notices()
+                );
+                if attached || quiet {
+                    assert!(
+                        out.notices().is_empty(),
+                        "{mention} in {mode} must stay quiet: {:?}",
+                        out.notices()
+                    );
+                } else {
+                    assert_eq!(
+                        out.notices().len(),
+                        1,
+                        "{mention} in {mode} must be reported: {:?}",
+                        out.notices()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mention_notices_survive_agent_routing_and_prepare_outgoing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        let names = vec!["explore".to_string()];
+
+        for input in ["@.env", "@explore @.env"] {
+            let out = prepare_outgoing_tracked(
+                &unconfined(),
+                input,
+                &names,
+                root,
+                hrdr_agent::ProjectInstructions::Load,
+                &[],
+                true,
+            );
+            assert_eq!(out.notices().len(), 1, "{input}: {:?}", out.notices());
+            assert!(out.notices()[0].contains(".env"), "{input}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod git_branch_seam_tests {
+    use super::*;
+
+    #[test]
+    fn git_branch_reads_head_bounded_and_not_through_an_outside_link_in_jail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(
+            git_branch(&root, &hrdr_tools::SandboxPolicy::unconfined(), true).as_deref(),
+            Some("main")
+        );
+
+        // A huge HEAD is not read whole.
+        let huge = std::fs::File::create(root.join(".git/HEAD")).unwrap();
+        huge.set_len(1024 * 1024).unwrap();
+        drop(huge);
+        assert_eq!(
+            git_branch(&root, &hrdr_tools::SandboxPolicy::unconfined(), true),
+            None
+        );
+
+        // In jail, a .git link leaving the folder is not followed.
+        std::fs::remove_dir_all(root.join(".git")).unwrap();
+        let outside = dir.path().join("outside-git");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("HEAD"), "ref: refs/heads/outside\n").unwrap();
+        if !hrdr_test_support::symlink_or_skip(&outside, &root.join(".git")) {
+            return;
+        }
+        let jail = hrdr_tools::SandboxPolicy {
+            mode: hrdr_tools::SandboxMode::Jail,
+            writable_roots: Vec::new(),
+            dropped_default_roots: Vec::new(),
+            readable_roots: vec![hrdr_tools::canonicalize_nearest(&root)],
+            cache_roots: Vec::new(),
+            wrap_tool_results: false,
+        };
+        assert_eq!(git_branch(&root, &jail, true), None);
+        assert_eq!(
+            git_branch(&root, &hrdr_tools::SandboxPolicy::unconfined(), true).as_deref(),
+            Some("outside")
+        );
+
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            if hrdr_test_support::symlink_or_skip(Path::new("/dev/zero"), &root.join(".git/HEAD")) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(git_branch(
+                        &root,
+                        &hrdr_tools::SandboxPolicy::unconfined(),
+                        true,
+                    ));
+                });
+                assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)), Ok(None));
+            }
+        }
+    }
+
+    /// A `.git` file's relative `gitdir:` is joined without a lossy display
+    /// round-trip, and an unreadable inner `HEAD` is `None` rather than a walk
+    /// up to a parent repository's branch.
+    #[test]
+    fn git_branch_reads_a_gitdir_file_and_stops_on_an_unreadable_inner_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let gitdir = dir.path().join("actual-git");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(root.join(".git"), "gitdir: ../actual-git\n").unwrap();
+        std::fs::write(gitdir.join("HEAD"), "ref: refs/heads/from-file\n").unwrap();
+        assert_eq!(
+            git_branch(&root, &hrdr_tools::SandboxPolicy::unconfined(), true).as_deref(),
+            Some("from-file")
+        );
+
+        // A parent repository must not answer for a broken inner HEAD.
+        let parent_git = dir.path().join(".git");
+        std::fs::create_dir_all(&parent_git).unwrap();
+        std::fs::write(parent_git.join("HEAD"), "ref: refs/heads/parent\n").unwrap();
+        std::fs::remove_file(gitdir.join("HEAD")).unwrap();
+        assert_eq!(
+            git_branch(&root, &hrdr_tools::SandboxPolicy::unconfined(), true),
+            None
         );
     }
 }

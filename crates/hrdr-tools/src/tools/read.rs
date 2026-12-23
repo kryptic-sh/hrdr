@@ -204,8 +204,6 @@ impl Tool for ReadTool {
                  The path may also be given as \"file_path\"."
             )
         })?;
-        let path = ctx.resolve_read(&a.path)?;
-
         // The window to read: `start` (1-based) and how many lines to capture.
         // A `full` read captures through EOF and renders without clipping or
         // budget — the escape hatch for a `write` rewrite.
@@ -222,85 +220,82 @@ impl Tool for ReadTool {
 
         // Open + guards + windowed scan on the blocking pool: this is `std::fs`
         // on a handle that can be a multi-MB read, so it must not occupy a tokio
-        // worker. The closure takes an owned copy of the resolved path (no borrow
-        // of `ctx` or `path` across the `spawn_blocking` boundary) and returns
-        // the window's text and the file's total line count; the guards and the
-        // size cap run inside it, with the same errors.
-        let resolved = path.clone();
+        // worker. The closure owns its inputs (no borrow of `ctx` across the
+        // `spawn_blocking` boundary) and returns the window's text and the
+        // file's total line count; the guarded open and the size cap run inside
+        // it, with the same errors.
+        let raw_path = a.path.clone();
+        let policy = std::sync::Arc::clone(&ctx.sandbox);
+        let cwd = ctx.cwd.clone();
         let unix_style_paths = ctx.unix_style_paths;
-        let (text, total_lines) = tokio::task::spawn_blocking(move || -> Result<(String, usize)> {
-            // Open the file first so the handle is fixed before any path resolution —
-            // this closes the TOCTOU window between secret-file validation and reading.
-            let mut file = std::fs::File::open(&resolved)
-                .with_context(|| format!("opening {}", crate::display_path(&resolved, unix_style_paths)))?;
+        let (text, total_lines) =
+            tokio::task::spawn_blocking(move || -> Result<(String, usize)> {
+                let shown = crate::resolve_under(&cwd, &raw_path);
+                let label = crate::display_path(&shown, unix_style_paths);
+                let (mut file, _canon) =
+                    crate::open_read_file(&policy, &cwd, &raw_path, unix_style_paths)?;
 
-            // Validate the path is not a secret file.
-            crate::guard_secret_read(&resolved, unix_style_paths)?;
-
-            // Prove the handle we opened is still the object this path names — if any
-            // component was swapped between the open and the guard above, reject it.
-            // Enforced on every platform (unix via dev/ino, Windows via the file
-            // index), so the guard is not quietly weaker on one of them.
-            crate::guard_not_swapped(&file, &resolved, unix_style_paths)?;
-
-            // Check file size from the open handle (not a separate stat).
-            let file_len = file
-                .metadata()
-                .with_context(|| format!("statting {}", crate::display_path(&resolved, unix_style_paths)))?
-                .len();
-            if file_len > MAX_READ_BYTES {
-                bail!(
-                    "{} is {} bytes, over this tool's {MAX_READ_BYTES}-byte cap — it's too large to \
-                     load whole; use `grep` to search it or `shell` (`sed`/`head`/`tail`) to slice \
-                     out the range you need, whichever this session has",
-                    crate::display_path(&resolved, unix_style_paths),
-                    file_len
-                );
-            }
-
-            // One byte pass over the file: capture only the window and count
-            // newlines for the total. No whole-file String, no whole-file UTF-8
-            // validation, no second `lines()` pass — paging a large file used
-            // to pay all three per page. The window itself must still be text
-            // (a `full` read's window *is* the whole file, so it keeps the old
-            // whole-file validation); a binary tail outside the window no
-            // longer fails a paged read of the text before it, and errors when
-            // a page actually reaches it.
-            let mut scanner = WindowScanner::new(start, window_limit);
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut last_byte = 0u8;
-            loop {
-                let n = file
-                    .read(&mut buf)
-                    .with_context(|| format!("reading {}", crate::display_path(&resolved, unix_style_paths)))?;
-                if n == 0 {
-                    break;
-                }
-                last_byte = buf[n - 1];
-                scanner.feed(&buf[..n]);
-            }
-            let (window, newlines) = scanner.finish();
-            let total_lines = if file_len == 0 {
-                0
-            } else {
-                // `str::lines()` semantics: a trailing newline does not open a
-                // final empty line.
-                newlines + 1 - usize::from(last_byte == b'\n')
-            };
-            let text = match String::from_utf8(window) {
-                Ok(t) => t,
-                Err(_) => {
+                // Check file size from the open handle (not a separate stat).
+                let file_len = file
+                    .metadata()
+                    .with_context(|| format!("statting {label}"))?
+                    .len();
+                if file_len > MAX_READ_BYTES {
                     bail!(
-                        "{} is not a text file (invalid UTF-8{}) — this tool only reads text; \
-                         inspect binaries via bash (`file`, `hexdump -C`, `strings`) if needed",
-                        crate::display_path(&resolved, unix_style_paths),
-                        if a.full { "" } else { " in the requested lines" }
+                        "{label} is {file_len} bytes, over this tool's {MAX_READ_BYTES}-byte cap \
+                     — it's too large to load whole; use `grep` to search it or `shell` \
+                     (`sed`/`head`/`tail`) to slice out the range you need, whichever this \
+                     session has"
                     );
                 }
-            };
-            Ok((text, total_lines))
-        })
-        .await??;
+
+                // One byte pass over the file: capture only the window and count
+                // newlines for the total. No whole-file String, no whole-file UTF-8
+                // validation, no second `lines()` pass — paging a large file used
+                // to pay all three per page. The window itself must still be text
+                // (a `full` read's window *is* the whole file, so it keeps the old
+                // whole-file validation); a binary tail outside the window no
+                // longer fails a paged read of the text before it, and errors when
+                // a page actually reaches it.
+                let mut scanner = WindowScanner::new(start, window_limit);
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut last_byte = 0u8;
+                loop {
+                    let n = file
+                        .read(&mut buf)
+                        .with_context(|| format!("reading {label}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    last_byte = buf[n - 1];
+                    scanner.feed(&buf[..n]);
+                }
+                let (window, newlines) = scanner.finish();
+                let total_lines = if file_len == 0 {
+                    0
+                } else {
+                    // `str::lines()` semantics: a trailing newline does not open a
+                    // final empty line.
+                    newlines + 1 - usize::from(last_byte == b'\n')
+                };
+                let text = match String::from_utf8(window) {
+                    Ok(t) => t,
+                    Err(_) => {
+                        bail!(
+                            "{label} is not a text file (invalid UTF-8{}) — this tool only reads \
+                         text; inspect binaries via bash (`file`, `hexdump -C`, `strings`) if \
+                         needed",
+                            if a.full {
+                                ""
+                            } else {
+                                " in the requested lines"
+                            }
+                        );
+                    }
+                };
+                Ok((text, total_lines))
+            })
+            .await??;
         // `full` reads the whole file with no per-line clip and no output budget
         // (ignoring offset/limit), so a file with a line over `MAX_LINE` or one
         // simply larger than the budget can still be read whole in one call. A
@@ -385,12 +380,12 @@ mod tests {
                 .unwrap();
             assert_eq!(out, "     1: body C:\\raw\\file /literal\n");
             for (name, prefix, suffix) in [
-                ("missing", "opening ", ""),
+                ("missing", "can't open ", ""),
                 ("binary", "", " is not a text file (invalid UTF-8"),
                 ("large", "", " is "),
             ] {
                 let input = format!("nested/{name}");
-                let label = crate::display_path(&ctx.resolve_read(&input).unwrap(), style);
+                let label = crate::display_path(&ctx.resolve(&input), style);
                 let error = ReadTool
                     .execute(json!({"path": input}), &ctx)
                     .await
@@ -453,7 +448,8 @@ mod tests {
                 LsTool.execute(json!({}), &ctx).await.unwrap(),
                 format!("{folder}{marker}")
             );
-            let missing = ctx.resolve_read("absent/dir").unwrap();
+            let missing = ctx.resolve("absent/dir");
+            let os_error = std::fs::File::open(dir.path().join("absent/dir")).unwrap_err();
             let error = LsTool
                 .execute(json!({"path":"absent/dir"}), &ctx)
                 .await
@@ -461,7 +457,10 @@ mod tests {
                 .to_string();
             assert_eq!(
                 error,
-                format!("listing {}", crate::display_path(&missing, style))
+                format!(
+                    "can't open {}: {os_error}",
+                    crate::display_path(&missing, style)
+                )
             );
             let tree = TreeTool
                 .execute(json!({"path":folder}), &ctx)

@@ -157,7 +157,8 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                     )
                 };
                 let dir = hrdr_agent::display_dir_with_style(&cwd, unix_style_paths);
-                let branch = crate::git_branch(&cwd).unwrap_or_else(|| "—".to_string());
+                let branch = crate::git_branch(&cwd, &agent.sandbox_policy(), unix_style_paths)
+                    .unwrap_or_else(|| "—".to_string());
                 format!(
                     "session: {session}\nmodel: {model}\nendpoint: {base_url}\ncwd: {dir} \
                      ({branch})\ncontext: {ctx}\ntokens: ↑{tokens_in} ↓{tokens_out}{cost_line}\n\
@@ -674,7 +675,8 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 // `git_branch` reads `.git/HEAD` up the tree — both belong
                 // here, off the UI thread, along with the auth-file check.
                 let git_line = if hrdr_agent::in_git_repo(&cwd) {
-                    let branch = crate::git_branch(&cwd).unwrap_or_else(|| "—".to_string());
+                    let branch = crate::git_branch(&cwd, &agent.sandbox_policy(), unix_style_paths)
+                        .unwrap_or_else(|| "—".to_string());
                     format!("git: on branch {branch}")
                 } else {
                     "git: not a repo".to_string()
@@ -1786,7 +1788,12 @@ mod tests {
         );
 
         // And that mention is what produces the attachment on the way out.
-        let out = crate::expand_mentions_tracked(&host.input, &root, true);
+        let out = crate::expand_mentions_tracked(
+            &hrdr_tools::SandboxPolicy::unconfined(),
+            &host.input,
+            &root,
+            true,
+        );
         assert_eq!(out.attachments().len(), 1, "over the text cap, still sent");
         assert_eq!(
             out.attachments()[0].media_type(),

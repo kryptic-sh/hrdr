@@ -21,14 +21,12 @@ pub(super) fn attachments_schema() -> serde_json::Value {
 /// reading happens here on its behalf, and therefore under the same guards its
 /// own `read` tool passes:
 ///
-/// * [`hrdr_tools::ToolContext::resolve_read`] answers the sandbox, so a jailed
-///   agent can attach only what it may read. Without it this would be a second,
-///   unguarded way to get a file's contents in front of a model.
-/// * [`hrdr_tools::read_attach_media`] refuses secret/credential files and
-///   decides the type by leading bytes rather than extension. It is the same
-///   function an `@shot.png` mention goes through, which is what makes a file
-///   attached by the model and the same file attached by the user the same
-///   [`Attachment`](hrdr_llm::media::Attachment) — one reader, no second
+/// * [`hrdr_tools::open_read_file`] applies the policy, regular-file and
+///   secret guards, so a jailed agent can attach only what it may read and a
+///   secret/credential path is refused.
+/// * [`hrdr_tools::read_attach_media`] decides the type by leading bytes rather
+///   than extension through that same seam on its own read. Both produce the
+///   same [`Attachment`](hrdr_llm::media::Attachment) — one reader, no second
 ///   spelling of what "attachable" means.
 ///
 /// The whole set then goes through the REAL request gate
@@ -90,11 +88,8 @@ pub(super) fn attachments_arg_against(
                     "every `attachments` entry is one file path, e.g. [\"docs/shot.png\"] — got {item}"
                 )
             })?;
-        // The sandbox first: this must not reach a file the `read` tool would
-        // refuse this agent.
-        ctx.resolve_read(path)?;
         let label = hrdr_tools::display_path(std::path::Path::new(path), ctx.unix_style_paths);
-        match hrdr_tools::read_attach_media(path, &ctx.cwd, ctx.unix_style_paths) {
+        match hrdr_tools::read_attach_media(&ctx.sandbox, path, &ctx.cwd, ctx.unix_style_paths) {
             Ok(Some(attachment)) => out.push(attachment),
             Ok(None) => bail!(
                 "can't attach {label}: its leading bytes are not PNG, JPEG, GIF, WebP or PDF (the \

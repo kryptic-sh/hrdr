@@ -6,7 +6,7 @@
 //! - `hrdr __peer drain --harness <hrdr|claude|codex|agy> [--session-id <id>]`
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -302,16 +302,14 @@ fn read_stdin_bounded() -> Result<String> {
     read_bounded_body(std::io::stdin())
 }
 
-async fn run_send(
-    session_id: String,
-    cwd: String,
-    peer: Option<String>,
-    harness_str: String,
-    from_session_id: Option<String>,
-    attach: Vec<PathBuf>,
-) -> Result<()> {
-    let harness: Harness = harness_str.parse().context("invalid --harness value")?;
-    let body = read_stdin_bounded()?;
+/// Read `--attach` paths through the guarded open, in order, with the peer
+/// attachment count/size limits applied as each file loads.
+fn load_peer_attachments(
+    attach: &[PathBuf],
+    cwd: &Path,
+    policy: &hrdr_tools::SandboxPolicy,
+    unix_style_paths: bool,
+) -> Result<Vec<OutgoingAttachment>> {
     if attach.len() > PEER_ATTACHMENTS_MAX_COUNT {
         bail!(
             "too many attachments ({}); limit is {PEER_ATTACHMENTS_MAX_COUNT}",
@@ -320,14 +318,18 @@ async fn run_send(
     }
     let mut attachments = Vec::with_capacity(attach.len());
     let mut remaining_bytes = PEER_ATTACHMENTS_TOTAL_MAX_BYTES;
-    for path in &attach {
+    for path in attach {
         let per_file_limit = PEER_ATTACHMENT_MAX_BYTES.min(remaining_bytes);
         if per_file_limit == 0 {
             bail!(
                 "combined attachment size exceeds limit of {PEER_ATTACHMENTS_TOTAL_MAX_BYTES} bytes"
             );
         }
-        let loaded = OutgoingAttachment::from_path(path, None, per_file_limit)
+        let (file, _canon) =
+            hrdr_tools::open_read_file(policy, cwd, path.as_path(), unix_style_paths)
+                .with_context(|| format!("loading attachment {}", path.display()))?;
+        let typed = hrdr_tools::resolve_under(cwd, path.as_path());
+        let loaded = OutgoingAttachment::from_open_file(file, &typed, None, per_file_limit)
             .with_context(|| format!("loading attachment {}", path.display()))?;
         remaining_bytes = remaining_bytes.saturating_sub(loaded.manifest().byte_len);
         attachments.push(loaded);
@@ -342,6 +344,27 @@ async fn run_send(
         )
         .context("validating attachments")?;
     }
+    Ok(attachments)
+}
+
+async fn run_send(
+    session_id: String,
+    cwd: String,
+    peer: Option<String>,
+    harness_str: String,
+    from_session_id: Option<String>,
+    attach: Vec<PathBuf>,
+) -> Result<()> {
+    let harness: Harness = harness_str.parse().context("invalid --harness value")?;
+    let body = read_stdin_bounded()?;
+    let attachments = if attach.is_empty() {
+        Vec::new()
+    } else {
+        let attachment_cwd = std::env::current_dir().unwrap_or_default();
+        let policy = hrdr_tools::SandboxPolicy::unconfined();
+        let (config, _diags) = AgentConfig::load_diagnosed();
+        load_peer_attachments(&attach, &attachment_cwd, &policy, config.unix_style_paths)?
+    };
     let sender_id = resolve_foreign_session_id(harness, from_session_id.as_deref(), |k| {
         std::env::var(k).ok()
     });
@@ -650,6 +673,86 @@ mod tests {
                 );
             }
             _ => panic!("expected PeerCommand::Send"),
+        }
+    }
+
+    /// `--attach` follows the guarded open's path table: inside, outside,
+    /// secret, missing, link out and FIFO, jailed and not.
+    #[test]
+    fn peer_cli_attachments_follow_the_path_table_jailed_and_not() {
+        let png = |pad: usize| {
+            let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+            v.resize(v.len() + pad, 0);
+            v
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("inside.png"), png(32)).unwrap();
+        let outside_file = outside.join("out.png");
+        std::fs::write(&outside_file, png(32)).unwrap();
+        std::fs::write(root.join(".env"), png(32)).unwrap();
+        let link = root.join("link.png");
+        let have_link = hrdr_test_support::symlink_or_skip(&outside_file, &link);
+        let fifo = root.join("fifo");
+        #[cfg(unix)]
+        let have_fifo = {
+            hrdr_test_support::mkfifo(&fifo);
+            true
+        };
+        #[cfg(not(unix))]
+        let have_fifo = false;
+
+        let jail = hrdr_tools::SandboxPolicy::for_agent(hrdr_tools::SandboxMode::Jail, &root, &[]);
+        let free = hrdr_tools::SandboxPolicy::unconfined();
+        let mut cases: Vec<(PathBuf, bool, bool)> = vec![
+            (root.join("inside.png"), true, true),
+            (outside_file.clone(), false, true),
+            (root.join(".env"), false, false),
+            (root.join("missing.png"), false, false),
+        ];
+        if have_link {
+            cases.push((link, false, true));
+        }
+        if have_fifo {
+            cases.push((fifo, false, false));
+        }
+        for (path, jailed, unconfined) in cases {
+            for (mode, policy, expected) in [("jail", &jail, jailed), ("none", &free, unconfined)] {
+                let got = if path.file_name().is_some_and(|n| n == "fifo") {
+                    let path = path.clone();
+                    let root = root.clone();
+                    let policy = policy.clone();
+                    hrdr_test_support::bounded_call(move || {
+                        load_peer_attachments(std::slice::from_ref(&path), &root, &policy, true)
+                            .is_ok()
+                    })
+                } else {
+                    load_peer_attachments(std::slice::from_ref(&path), &root, policy, true).is_ok()
+                };
+                assert_eq!(
+                    got,
+                    expected,
+                    "peer --attach {} in {mode} mode",
+                    path.display()
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let dir_name = std::ffi::OsString::from_vec(b"dir-\xff".to_vec());
+            let subdir = root.join(dir_name);
+            std::fs::create_dir_all(&subdir).unwrap();
+            let path = subdir.join("shot.png");
+            std::fs::write(&path, png(16)).unwrap();
+            let loaded = load_peer_attachments(std::slice::from_ref(&path), &root, &free, true)
+                .expect("a non-UTF-8 directory name survives --attach");
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded[0].manifest().filename, "shot.png");
         }
     }
 }

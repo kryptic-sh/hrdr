@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
@@ -46,24 +46,30 @@ impl Tool for LsTool {
     }
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
         let a: LsArgs = crate::tool_args("ls", args)?;
-        let dir = ctx.resolve_read(a.path.as_deref().unwrap_or("."))?;
-        let mut rd = tokio::fs::read_dir(&dir).await.with_context(|| {
-            format!(
-                "listing {}",
-                crate::display_path(&dir, ctx.unix_style_paths)
-            )
-        })?;
-        let mut entries: Vec<String> = Vec::new();
-        while let Some(e) = rd.next_entry().await? {
-            let name = e.file_name().to_string_lossy().to_string();
-            let suffix = match e.file_type().await {
-                Ok(t) if t.is_dir() && cfg!(windows) && !ctx.unix_style_paths => "\\",
-                Ok(t) if t.is_dir() => "/",
-                Ok(t) if t.is_symlink() => "@",
-                _ => "",
-            };
-            entries.push(format!("{name}{suffix}"));
-        }
+        let raw = a.path.as_deref().unwrap_or(".");
+        let shown = ctx.resolve(raw);
+        let (handle, dir) =
+            crate::open_read_dir(&ctx.sandbox, &ctx.cwd, raw, ctx.unix_style_paths)?;
+        let unix_style_paths = ctx.unix_style_paths;
+        let entries = tokio::task::spawn_blocking(move || {
+            crate::list_open_dir(&handle, &dir, &shown, unix_style_paths)
+        })
+        .await??;
+        let mut entries: Vec<String> = entries
+            .into_iter()
+            .map(|entry| {
+                let suffix = if entry.is_dir && cfg!(windows) && !ctx.unix_style_paths {
+                    "\\"
+                } else if entry.is_dir {
+                    "/"
+                } else if entry.is_symlink {
+                    "@"
+                } else {
+                    ""
+                };
+                format!("{}{suffix}", entry.name)
+            })
+            .collect();
         entries.sort();
         if entries.is_empty() {
             return Ok("(empty directory)".to_string());

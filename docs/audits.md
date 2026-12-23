@@ -242,11 +242,11 @@ read-only tools); shell command construction (`bash -c <model text>` is the
 documented purpose; guardrails word-split with quote awareness and nested
 `sh -c` re-scan; output line-capped and ANSI-cleaned); `secret_file_reason`
 deny-list + shell-output redaction (structural path matching, open-then-
-`guard_not_swapped` on reads); API-key handling (key only in headers, stripped
-from provider config, 0600 wire log with `O_NOFOLLOW`, keys masked in the login
-modal); memory-tool path traversal (`safe_stem` rejects separators / lengths /
-device names); LSP/MCP framing (body/header/line caps, wall-clock read bounds,
-SSE `endpoint` host-matched against the base, id-space collision fixed);
+`guard_not_swapped_canon` on reads); API-key handling (key only in headers,
+stripped from provider config, 0600 wire log with `O_NOFOLLOW`, keys masked in
+the login modal); memory-tool path traversal (`safe_stem` rejects separators /
+lengths / device names); LSP/MCP framing (body/header/line caps, wall-clock read
+bounds, SSE `endpoint` host-matched against the base, id-space collision fixed);
 panics/unwraps on untrusted input (none in library code — the non-test `expect`s
 are TLS init, infallible YAML serialization, compile-time regexes, a
 provably-set `settle_until`); command injection (no shell string building;

@@ -24,6 +24,7 @@ use hrdr_llm::ToolDef;
 pub mod ansi;
 mod attach;
 mod background;
+mod file_read;
 mod gate;
 mod guardrails;
 mod hooks;
@@ -44,14 +45,16 @@ mod tools;
 mod verification;
 mod web;
 
-pub use attach::{
-    ATTACH_DIR_MAX_ENTRIES, read_attach_dir, read_attach_file, read_attach_media,
-    validate_attach_path,
-};
+pub use attach::{ATTACH_DIR_MAX_ENTRIES, read_attach_dir, read_attach_file, read_attach_media};
 pub use background::{
     BackgroundKind, BackgroundStatus, BackgroundTask, CancelOutcome, CancelledBackground,
     FinishedBackground, ParkIntent, ParkWaitOuts, ShellCommandType, cancel_background_task,
     report_is_owed,
+};
+pub(crate) use file_read::list_open_dir;
+pub use file_read::{
+    is_missing_read_error, is_not_a_directory_error, is_not_a_regular_file_error, open_read_dir,
+    open_read_file,
 };
 pub use gate::{Gate, GateCheck, GateOs, GateSource};
 pub use guardrails::{
@@ -84,25 +87,25 @@ pub(crate) use output::{
 };
 pub(crate) use paths::hardlink_count;
 pub use paths::{
-    canonical_cwd, canonical_cwd_or_nearest, canonicalize_nearest, guard_not_swapped,
-    plain_spelling, resolve_under,
+    canonical_cwd, canonical_cwd_or_nearest, canonicalize_nearest, plain_spelling, resolve_under,
 };
 pub use presentation::display_path;
 pub use proc::{
     CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
     CommandRunKind as CommandProbeRunKind, CommandRunner, CommandRunner as CommandProbeRunner,
-    GitRun, GitRunKind, GitRunner, GroupKill, ProcessLease, ProcessLiveness, current_process_lease,
-    env_path, find_program, find_program_in_path, process_alive, process_lease_liveness,
-    program_from_path, program_path, same_live_process, spawn_group, spawn_program,
+    GroupKill, ProcessLease, ProcessLiveness, current_process_lease, env_path, find_program,
+    find_program_in_path, process_alive, process_lease_liveness, program_from_path, program_path,
+    same_live_process, spawn_group, spawn_program,
 };
 pub(crate) use registry::json_type;
 pub use registry::{
     JAIL_ONLY_TOOLS, JAIL_TOOLS, ToolRegistry, check_arg_keys, de_optional_id, id_arg, parse_id,
     tool_args,
 };
+pub use sandbox::is_read_form_refusal;
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy, program_start_dir};
 pub use secrets::secret_file_reason;
-pub(crate) use secrets::{SecretLineMemo, guard_secret_read};
+pub(crate) use secrets::{SecretLineMemo, guard_secret_dir_reason, guard_secret_reason};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::cron::{CronCancelTool, CronCreateTool, CronListTool, arm_crons};
 pub use tools::goal::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
@@ -425,19 +428,21 @@ impl ToolContext {
         resolve_under(&self.cwd, path)
     }
 
-    /// Resolve a model-supplied path for a **read**, refusing it in `Read` mode
-    /// when it falls outside the sandbox's readable roots.
+    /// Resolve a model-supplied path for a **read**, refusing it in `Jail` mode
+    /// when it falls outside the sandbox's readable roots. Returns the
+    /// **canonical** path that was checked; callers walk or open that path,
+    /// never the typed one, while messages show the typed path.
     ///
-    /// A no-op in `Write`/`None` modes: broad reads under `Write` are a
-    /// deliberate tradeoff (builds read all over the filesystem). The returned
-    /// path is the resolved-but-uncanonicalized one the tools have always used
-    /// — canonicalization exists to make the *check* escape-proof, not to
-    /// rewrite the path the model sees in messages.
+    /// A no-op check in `Write`/`None` modes: broad reads under `Write` are a
+    /// deliberate tradeoff (builds read all over the filesystem).
     pub fn resolve_read(&self, path: &str) -> anyhow::Result<PathBuf> {
         let shown = self.resolve(path);
+        let canon = self
+            .sandbox
+            .canonicalize_read(&shown, &self.cwd, self.unix_style_paths)?;
         self.sandbox
-            .check_read(&canonicalize_nearest(&shown), &shown, self.unix_style_paths)?;
-        Ok(shown)
+            .check_read(&canon, &shown, self.unix_style_paths)?;
+        Ok(canon)
     }
 
     /// Resolve a model-supplied path for a **write** or other mutation,
