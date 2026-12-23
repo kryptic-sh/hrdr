@@ -149,6 +149,7 @@ async fn cancelled_auto_resume_still_runs_deferred_auto_connect() {
 
 #[tokio::test]
 async fn pending_auto_resume_cancelled_by_new_still_runs_deferred_auto_connect() {
+    let _env = shared_data_home();
     let mock = MockServer::start(vec![]).await;
     let cwd_dir = tempfile::tempdir().unwrap();
     let mut hub = TestHub::start().await;
@@ -398,6 +399,7 @@ async fn fork_settles_deferred_auto_connect_with_forked_session() {
 
 #[tokio::test]
 async fn remote_control_off_cancels_deferred_connect_and_never_connects() {
+    let _env = shared_data_home();
     let mock = MockServer::start(vec![]).await;
     let cwd_dir = tempfile::tempdir().unwrap();
     let hub = TestHub::start().await;
@@ -437,6 +439,7 @@ async fn remote_control_off_cancels_deferred_connect_and_never_connects() {
 
 #[tokio::test]
 async fn invalid_hub_config_reports_error_immediately_during_auto_resume() {
+    let _env = shared_data_home();
     let mock = MockServer::start(vec![]).await;
     let cwd_dir = tempfile::tempdir().unwrap();
     let hub = TestHub::start().await;

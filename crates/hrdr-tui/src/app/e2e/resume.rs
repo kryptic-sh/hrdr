@@ -118,6 +118,7 @@ async fn a_model_pick_is_what_a_later_resume_restores() {
 /// behaviour: the resumed session's saved model and provider take over.
 #[tokio::test]
 async fn auto_resume_without_explicit_model_adopts_the_resumed_sessions_saved_model() {
+    let _env = shared_data_home();
     let cwd = tempfile::tempdir().unwrap();
     let mut config = hrdr_agent::AgentConfig {
         cwd: cwd.path().to_path_buf(),
@@ -193,6 +194,7 @@ async fn auto_resume_without_explicit_model_adopts_the_resumed_sessions_saved_mo
 /// saved model.
 #[tokio::test]
 async fn auto_resume_with_explicit_model_keeps_the_cli_model_while_resuming_messages() {
+    let _env = shared_data_home();
     let cwd = tempfile::tempdir().unwrap();
     let mut config = hrdr_agent::AgentConfig {
         cwd: cwd.path().to_path_buf(),
@@ -521,6 +523,7 @@ async fn resumed_different_unknown_identity_clears_the_outgoing_context_window()
         auto_resume: false,
         ..Default::default()
     };
+    let env = shared_data_home();
     let mut app = App::new(config, ui, TEST_LOGO).unwrap();
     let rx = app.rx.take().expect("fresh app has its receiver");
     let mut h = Harness {
@@ -528,6 +531,7 @@ async fn resumed_different_unknown_identity_clears_the_outgoing_context_window()
         rx,
         _mock: mock,
         _tmp: tmp,
+        _env: env,
     };
     assert_eq!(
         h.app

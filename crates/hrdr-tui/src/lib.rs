@@ -109,6 +109,13 @@ mod color_gate {
         HELD.set(true);
         Guard(Some(guard))
     }
+
+    /// Whether this thread holds the gate. The data-home lock uses this to refuse
+    /// the inverted acquisition order instead of deadlocking a sibling that holds
+    /// them the other way round.
+    pub(crate) fn held() -> bool {
+        HELD.get()
+    }
 }
 
 /// Restores the terminal to a sane state on drop, even on panic.

@@ -250,10 +250,7 @@ async fn spinner_live_covers_running_and_undelivered_background_work() {
 #[tokio::test]
 async fn runtime_reload_restyles_warm_theme_picker_and_completion() {
     use hrdr_app::CommandHost;
-    // The themes dir follows `XDG_CONFIG_HOME`, which the e2e harness swaps
-    // for a private root while it runs; hold the same guard, or a parallel
-    // e2e test moves the dir between writing these themes and completing
-    // them.
+    // The themes dir follows `XDG_CONFIG_HOME`; keep this test's private root installed.
     let _config_home = super::e2e::isolated_data_home();
     let tmp = tempfile::tempdir().unwrap();
     let mut cfg = AgentConfig {
@@ -692,6 +689,8 @@ fn usage_last(live: &AgentRegistry, key: u64) -> Option<(u32, u32)> {
 /// summarized, and the main gauge was the one reset.
 #[tokio::test]
 async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
+    // A completion autosave runs under the XDG roots; hold them shared against a sibling's root.
+    let _env = super::e2e::shared_data_home();
     let (mut app, key, _tmp) = app_viewing_a_sub_agent();
     let live = app.registry.clone();
     live.update(MAIN_KEY, |e| e.usage.set_last(Some((100, 5))));
@@ -1087,6 +1086,8 @@ fn the_statusline_payload_has_no_quota_without_a_provider_report() {
 
 #[tokio::test]
 async fn switch_compaction_autosave_reads_the_authoritative_agent_history() {
+    // A completion autosave runs under the XDG roots; hold them shared against a sibling's root.
+    let _env = super::e2e::shared_data_home();
     let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
     let compacted = {
         let mut agent = app.agent.lock().await;
@@ -1310,6 +1311,8 @@ async fn event_sender_drain_does_not_deadlock_after_receiver_drop() {
 
 #[tokio::test]
 async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() {
+    // Mid-turn saves run under the XDG roots; hold them shared against a sibling's root.
+    let _env = super::e2e::shared_data_home();
     let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
 
     // Populate background tasks: one running command, one running task, one done, one cancelled.
@@ -1444,10 +1447,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
 /// a crash. Asserts the file read back from disk, not just the in-memory flag.
 #[tokio::test]
 async fn graceful_exit_writes_the_clean_shutdown_marker_to_disk() {
-    // The session file lives under `XDG_DATA_HOME`, which the e2e harness
-    // swaps for a private root while it runs; hold the same guard, or a
-    // parallel e2e test moves the root between `save_on_graceful_exit` and
-    // `session_file_path` below.
+    // Keep the private XDG root installed between `save_on_graceful_exit` and `session_file_path`.
     let _data_home = super::e2e::isolated_data_home();
     let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
     {

@@ -12,6 +12,9 @@ pub(super) struct Harness {
     pub(super) rx: mpsc::Receiver<TurnMsg>,
     pub(super) _mock: MockServer,
     pub(super) _tmp: tempfile::TempDir,
+    /// Holds the shared data-home lock; must stay last, so the app is dropped
+    /// before the lock is released.
+    pub(super) _env: SharedDataHomeGuard,
 }
 
 impl Harness {
@@ -86,6 +89,8 @@ impl Harness {
         // of those lands under `$HOME` — which, in a test binary, is the throwaway
         // sandbox `hrdr-test-support`'s ctor installed before `main` ever ran. Nothing
         // to call here: the floor is already not the developer's home.
+        //
+        // It still holds the data-home lock shared (`_env` below) for its lifetime.
         let mock = MockServer::start(replies).await;
         let tmp = tempfile::tempdir().unwrap();
         let mut config = AgentConfig {
@@ -123,6 +128,7 @@ impl Harness {
             ..Default::default()
         };
         configure_ui(&mut ui);
+        let env = shared_data_home();
         let mut app = App::new(config, ui, TEST_LOGO).unwrap();
         let rx = app.rx.take().expect("fresh app has its receiver");
         Self {
@@ -130,6 +136,7 @@ impl Harness {
             rx,
             _mock: mock,
             _tmp: tmp,
+            _env: env,
         }
     }
 
@@ -633,4 +640,71 @@ pub(super) fn install_png_clipboard(h: &mut Harness) {
         Ok(png_bytes(64)),
     );
     h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
+}
+
+/// A live `Harness` holds the data-home lock shared, blocking
+/// `isolated_data_home()` on another thread until it drops.
+#[tokio::test]
+async fn a_live_harness_blocks_isolated_data_home_until_it_drops() {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    // Only a hang guard: the waiter also waits for every sibling test holding
+    // the lock.
+    const RETURN_TIMEOUT: Duration = Duration::from_secs(600);
+
+    let h = Harness::new(vec![]).await;
+    THREAD_ROOT_HOLD.with(|hold| {
+        let hold = hold.borrow();
+        assert_eq!(
+            hold.shared, 1,
+            "the harness holds the data-home lock shared on this thread"
+        );
+        assert!(
+            hold.read_guard.is_some(),
+            "the harness holds the read guard on this thread"
+        );
+    });
+    let (started_tx, started_rx) = mpsc::channel();
+    let (acquired_tx, acquired_rx) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        started_tx
+            .send(())
+            .expect("signal before the isolated call");
+        let _guard = isolated_data_home();
+        let _ = acquired_tx.send(());
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the waiter thread started");
+    match acquired_rx.recv_timeout(Duration::from_millis(250)) {
+        Err(RecvTimeoutError::Timeout) => {}
+        Ok(()) => panic!("isolated_data_home() returned while the Harness was alive"),
+        Err(RecvTimeoutError::Disconnected) => match waiter.join() {
+            Ok(()) => panic!("the waiter thread ended without reporting"),
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+    }
+    drop(h);
+    THREAD_ROOT_HOLD.with(|hold| {
+        let hold = hold.borrow();
+        assert_eq!(
+            hold.shared, 0,
+            "the harness released its shared hold on drop"
+        );
+        assert!(
+            hold.read_guard.is_none(),
+            "the harness released its read guard on drop"
+        );
+    });
+    match acquired_rx.recv_timeout(RETURN_TIMEOUT) {
+        Ok(()) => waiter.join().expect("the waiter thread finishes"),
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("isolated_data_home() did not return after the Harness dropped")
+        }
+        Err(RecvTimeoutError::Disconnected) => match waiter.join() {
+            Ok(()) => panic!("the waiter thread ended without reporting"),
+            Err(payload) => std::panic::resume_unwind(payload),
+        },
+    }
 }

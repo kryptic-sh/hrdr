@@ -288,13 +288,14 @@ pub fn ipc_tempdir() -> tempfile::TempDir {
 /// Keep a test's private temp dir alive until the test binary exits.
 ///
 /// The one place a `TempDir` legitimately outlives the test that created it: a
-/// private XDG root that parallel sibling tests resolve paths into
-/// ([`with_test_env`]'s, and the e2e harness's `DataHomeGuard`), and the
-/// wire-log test's latched log file, all need the directory to survive until
-/// the last sibling thread is done. Handing the `TempDir` here defers its drop
-/// to the exit dtor below instead of leaving the directory on disk forever —
-/// the correctness window is the process, which is exactly how long the
-/// registry holds it.
+/// private XDG root — [`with_test_env`]'s, and the hrdr-tui e2e harness's
+/// `DataHomeGuard` — and the wire-log test's latched log file can still be
+/// resolved or written by a thread that outlives the test (an unguarded
+/// sibling, or a save the app detached before its harness dropped), so the
+/// directory must survive every thread in the binary. Handing the `TempDir`
+/// here defers its drop to the exit dtor below instead of leaving the
+/// directory on disk forever — the correctness window is the process, which is
+/// exactly how long the registry holds it.
 pub fn defer_tempdir(tmp: tempfile::TempDir) {
     DEFERRED_TEMP_DIRS
         .get_or_init(|| std::sync::Mutex::new(Vec::new()))
@@ -344,15 +345,18 @@ impl Drop for RestoreEnv {
 /// Run `f` with private `XDG_DATA_HOME` (`<tmp>/data`) and `XDG_CONFIG_HOME`
 /// (`<tmp>/config`) — separate roots under a `tempfile` tempdir inside the
 /// sandbox, matching the ctor's layout — restored afterwards, including when
-/// `f` panics. ONE lock for the whole process: the vars are process-global, so
-/// two test modules each holding their own lock would swap them under each
-/// other, which is exactly how hrdr-app's completion and sessions tests raced
-/// and flaked (a sessions test's root appeared where the completion test's
-/// sessions should have been). `XDG_CONFIG_HOME` isolates the config dir too
-/// because `auth_file_path()` resolves through it: without it, tests in one
-/// binary share `auth.json` and leak malformed or seeded credentials into each
-/// other. `std::env::set_var` is `unsafe` in edition 2024; the lock is held for
-/// the whole call so no other env-swapping helper can race it.
+/// `f` panics. ONE lock per test binary: the vars are process-global, so two
+/// test modules in one binary each holding their own lock would swap them under
+/// each other, which is exactly how hrdr-app's completion and sessions tests
+/// raced and flaked (a sessions test's root appeared where the completion
+/// test's sessions should have been). This lock serves the hrdr-app and
+/// hrdr-agent test binaries (and this crate's own tests); hrdr-tui's e2e tests
+/// hold their own `ENV_LOCK` in `crates/hrdr-tui/src/app/e2e.rs`.
+/// `XDG_CONFIG_HOME` isolates the config dir too because `auth_file_path()`
+/// resolves through it: without it, tests in one binary share `auth.json` and
+/// leak malformed or seeded credentials into each other. `std::env::set_var` is
+/// `unsafe` in edition 2024; the lock is held for the whole call so no other
+/// env-swapping helper can race it.
 ///
 /// Restored to what it was, never removed: the ctor's sandbox root is what every
 /// later test in the binary relies on, and with the variable unset the data dir

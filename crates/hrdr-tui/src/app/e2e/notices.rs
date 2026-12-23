@@ -17,6 +17,7 @@ fn deferred_harness(
         color: Some("always".to_string()),
         ..Default::default()
     };
+    let env = shared_data_home();
     let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
     let rx = app.rx.take().expect("fresh app has its receiver");
     Harness {
@@ -24,6 +25,7 @@ fn deferred_harness(
         rx,
         _mock: mock,
         _tmp: tmp,
+        _env: env,
     }
 }
 

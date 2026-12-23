@@ -377,11 +377,9 @@ async fn ascii_mode_forces_ascii_icons_and_folds_the_hudr_table() {
 /// full repaint.
 #[tokio::test]
 async fn a_reload_re_resolves_glyphs_colour_and_icon_set() {
-    // The gate is process-global: hold it for this test's whole window, so no
-    // sibling test's reload can open it between the reload below and the
-    // assertion (the lock is reentrant, so `apply_color_policy` takes it too).
-    let _gate = crate::color_gate::lock();
+    // Hold the process-global (reentrant) gate across the reload and assertions; data home first.
     let mut h = Harness::new(vec![]).await;
+    let _gate = crate::color_gate::lock();
     assert_eq!(h.app.glyphs, hrdr_app::Glyphs::Unicode);
     assert_eq!(h.app.color_depth, hrdr_app::ColorDepth::TrueColor);
     assert!(!h.app.take_repaint(), "the first frame needs no clearing");
@@ -449,9 +447,9 @@ async fn a_reload_re_resolves_glyphs_colour_and_icon_set() {
 async fn a_reload_clears_the_terminal_before_the_next_frame() {
     use ratatui::widgets::Paragraph;
 
-    // The reload closes crossterm's process-global gate; hold it and put it back.
-    let _gate = crate::color_gate::lock();
+    // Hold the process-global gate across the reload; the Harness takes data home first.
     let mut h = Harness::new(vec![]).await;
+    let _gate = crate::color_gate::lock();
     let mut terminal = Terminal::new(TestBackend::new(20, 3)).unwrap();
     terminal
         .draw(|frame| frame.render_widget(Paragraph::new("OLD FRAME"), frame.area()))
