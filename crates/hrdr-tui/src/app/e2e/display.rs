@@ -7,7 +7,7 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 /// Seed a transcript that carries the runes a tool's own text writes into it
-/// (`↳`), the notice prose app.rs writes, and a wide rune. `/verbose` makes the
+/// (`↳`), the notice prose the app writes, and a wide rune. `/verbose` makes the
 /// tool result visible; a collapsed group would only draw its summary.
 fn seed_glyph_inventory(h: &mut Harness) {
     h.app.verbose = true;

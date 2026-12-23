@@ -117,9 +117,10 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   never holds a lock across `sleep`/`await`.
 
 - goal tool, paste cap (`take(MAX_PASTE_CHARS)` once per paste, 256 KiB bound,
-  `MAX_PASTE_CHARS` and `App::on_paste` in `app.rs`), `x-opencode-session` (one
-  header String per request), gate/sandbox/whitespace dedup (sub-millisecond,
-  per-invocation-size inputs): all bounded, per-invocation only.
+  `MAX_PASTE_CHARS` and `App::on_paste` in `app/input.rs`), `x-opencode-session`
+  (one header String per request), gate/sandbox/whitespace dedup
+  (sub-millisecond, per-invocation-size inputs): all bounded, per-invocation
+  only.
 
 ## Declined and disproved optimizations
 

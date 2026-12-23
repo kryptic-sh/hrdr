@@ -1,0 +1,279 @@
+//! The values `App` holds or hands to its driver: the notice popup, `/login`
+//! modal, key `Action`, mouse rects and selection, hub disconnect state,
+//! stashed draft, and what a `!command` or a cancel reports.
+
+use super::*;
+
+/// A running user `!command`: the background-registry entry it registered, and
+/// the command itself for the history note a cancel writes.
+pub(crate) struct UserShell {
+    /// Registry id of the detached run — the panel row, the wake notice, and
+    /// what a cancel marks cancelled.
+    pub(super) bg_id: u64,
+    /// The command as typed, for the model's history note on cancel.
+    pub(super) command: String,
+}
+
+/// What a model-turn cancellation did, for callers that report or discard the
+/// queued messages instead of restoring them into the composer.
+pub(crate) struct CancelOutcome {
+    pub(crate) peer_count: usize,
+    pub(crate) discarded: usize,
+    /// Queued commands (`/compact`) dropped with the queue.
+    pub(crate) dropped_commands: usize,
+}
+
+/// What cancelling a user `!command` actually did, so a remote `Cancel` can
+/// report only what was stopped or discarded.
+pub(crate) enum UserShellCancelOutcome {
+    /// Nothing was running (or the result had already been delivered).
+    Noop,
+    /// A running command was stopped.
+    Stopped,
+    /// The command had finished on its own; its output was discarded.
+    FinishedDiscarded,
+}
+
+/// Which kind of full-page notice popup is currently open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PopupKind {
+    Notice,
+    Usage,
+    /// Interactive `/background` command list (opened by `/background`, `F3`,
+    /// the status bar count, or `… N more`). Refreshes live on render and
+    /// supports keyboard selection (`Up`/`Down`/`j`/`k`/`PgUp`/`PgDn`, `Enter`
+    /// to open the selected command's live detail view, `Esc`/`Ctrl+C` to
+    /// close).
+    BackgroundList {
+        /// Currently selected row index in the snapshotted list.
+        selected: usize,
+        /// `(id, owner)` for each row in display order from the last snapshot.
+        items: Vec<(u64, Option<String>)>,
+    },
+    /// Live-refreshing `/background <id>` detail popup. Refreshes its text from
+    /// the session's background-task registries on every render while keeping
+    /// the user's scroll position clamped safely.
+    BackgroundDetail {
+        id: u64,
+        owner: Option<String>,
+        /// Whether this detail view was opened from `BackgroundList`, so `Esc`
+        /// returns to the list rather than closing straight to the transcript.
+        from_list: bool,
+    },
+}
+
+/// A slash command's data output (`/status`, `/usage`, `/help`, …), shown as a
+/// full page over the transcript rather than a floating box: Esc (or a click on
+/// its `[X]`) dismisses it. Scrolls with Up/Down and PgUp/PgDn when the text is
+/// taller than the page, clamped to the content.
+pub(crate) struct NoticePopup {
+    /// The command's output, as-is (the popup renders it as plain text).
+    pub(crate) text: String,
+    /// Scroll offset from the top, in rows.
+    pub(crate) scroll: u16,
+    /// Furthest `scroll` can go — the wrapped content height minus the page's
+    /// height. Set by `draw_notice_popup`, which is the only place that knows
+    /// the wrap width; zero until the first render.
+    pub(crate) max_scroll: u16,
+    /// One page: the page's body row count, for PgUp/PgDn.
+    pub(crate) page: u16,
+    /// Distinguishes interactive data pages like `/usage` (which support `r`
+    /// to refresh and live in-place updates) from static notices.
+    pub(crate) kind: PopupKind,
+}
+
+impl NoticePopup {
+    pub(crate) fn new(text: String) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::Notice,
+        }
+    }
+
+    pub(crate) fn usage(text: String) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::Usage,
+        }
+    }
+
+    pub(crate) fn background_list(text: String, items: Vec<(u64, Option<String>)>) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::BackgroundList { selected: 0, items },
+        }
+    }
+
+    pub(crate) fn background_detail(
+        text: String,
+        id: u64,
+        owner: Option<String>,
+        from_list: bool,
+    ) -> Self {
+        Self {
+            text,
+            scroll: 0,
+            max_scroll: 0,
+            page: 0,
+            kind: PopupKind::BackgroundDetail {
+                id,
+                owner,
+                from_list,
+            },
+        }
+    }
+}
+
+/// The `/login` modal's two phases: pick a provider from a fuzzy list, then —
+/// for a remote key-based provider — enter the API key in a masked field.
+/// OAuth and keyless providers finish straight from the first phase.
+pub(crate) enum LoginModal {
+    Providers(LoginProviderSelector),
+    Key {
+        /// Provider name the key belongs to.
+        name: String,
+        /// Friendly label for the modal title.
+        label: String,
+        /// The plaintext-storage warning shown above the field.
+        warning: String,
+        /// The key as typed/pasted (rendered masked).
+        input: String,
+    },
+    /// A browser OAuth login is in flight. Esc / `/cancel` abandons it (a late
+    /// result is ignored by `login_id` mismatch); `Switching` cannot be
+    /// interrupted.
+    Authorizing {
+        /// Rejects a stale/duplicate login's late [`TurnMsg::BrowserLogin`].
+        login_id: u64,
+        /// The provider being authorized (`chatgpt` / `openrouter`).
+        provider: String,
+        /// Friendly label for the modal title.
+        label: String,
+    },
+    /// The credential is saved and the live provider switch is running — the
+    /// final transaction, deliberately NOT cancellable.
+    Switching {
+        label: String,
+    },
+}
+
+/// What a key press asks the driver to do (for actions needing the terminal).
+/// Returned by [`App::on_key`] so the render/terminal layer stays outside `App`.
+pub(crate) enum Action {
+    None,
+    OpenEditor,
+    /// Open a specific file in `$EDITOR` (from `/edit <file>`).
+    OpenFile(std::path::PathBuf),
+    /// Force a full clear + repaint (Ctrl+L), to fix terminal corruption.
+    Redraw,
+    /// Send what is typed and deliver the focused pane's queued messages now
+    /// (Ctrl+Enter). Async — see [`App::interrupt_and_flush`] — so the driver
+    /// performs it rather than the key handler.
+    Flush,
+}
+
+/// A render-agnostic clickable rectangle (screen cells), for mouse hit-testing
+/// without depending on the renderer's geometry types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HitRect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl From<ratatui::layout::Rect> for HitRect {
+    fn from(r: ratatui::layout::Rect) -> Self {
+        Self {
+            x: r.x,
+            y: r.y,
+            w: r.width,
+            h: r.height,
+        }
+    }
+}
+
+impl HitRect {
+    /// Whether the cell at `(col, row)` is inside this rectangle.
+    pub fn contains(&self, col: u16, row: u16) -> bool {
+        col >= self.x && col < self.x + self.w && row >= self.y && row < self.y + self.h
+    }
+
+    /// `(col, row)` pulled inside this rectangle — a drag that leaves the
+    /// transcript still selects up to its edge.
+    pub fn clamp(&self, col: u16, row: u16) -> (u16, u16) {
+        (
+            col.clamp(self.x, (self.x + self.w).saturating_sub(1)),
+            row.clamp(self.y, (self.y + self.h).saturating_sub(1)),
+        )
+    }
+}
+
+/// An ordered selection: its `(start, end)` screen cells, top-left first.
+pub(crate) type SelectionSpan = ((u16, u16), (u16, u16));
+
+/// A mouse drag across the transcript, in screen cells. The text under it is
+/// harvested from the rendered frame — what is on screen is what is copied — so
+/// the selection is held as screen coordinates, not transcript offsets, and dies
+/// the moment the frame beneath it can no longer be trusted (a key, a scroll).
+#[derive(Clone, Copy)]
+pub(crate) struct MouseSelection {
+    /// Where the button went down, and where the pointer is now. Either may be
+    /// the earlier of the two on screen — [`App::selection_span`] orders them.
+    pub(super) anchor: (u16, u16),
+    pub(super) head: (u16, u16),
+    /// The pane the drag started in: its rect decides where the head clamps and
+    /// which horizontal band [`paint_selection`](crate::ui::paint_selection)
+    /// reads interior rows over.
+    pub(super) area: SelectionArea,
+    /// The button is still down: the head still follows the pointer.
+    pub(super) dragging: bool,
+    /// The pointer left the anchor cell, which is what tells a selection from a
+    /// plain click (the click the transcript's blocks answer to).
+    pub(super) moved: bool,
+}
+
+impl MouseSelection {
+    /// The pane this selection is anchored in.
+    pub(crate) fn area(&self) -> SelectionArea {
+        self.area
+    }
+}
+
+/// Which pane a mouse selection is anchored in. Select-to-copy works over the
+/// transcript, the input pane and the status bar alike; each area's rect bounds
+/// the drag and is the band its copied rows are read over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionArea {
+    Transcript,
+    Input,
+    Status,
+}
+
+/// Whether a hub-originated disconnect has been requested and whether its
+/// acknowledgement flush has already been scheduled for that connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HubDisconnectState {
+    Requested(u64),
+    Flushing(u64),
+}
+
+/// One draft put aside with Ctrl+S: the message being written, whole.
+///
+/// The text alone was not the draft — a pasted image sits beside it on the
+/// composer and is just as much part of the message — so stashing only the text
+/// left the image behind for whatever draft was popped next, reuniting words and
+/// a picture that were never typed together.
+pub(crate) struct StashedDraft {
+    pub(super) text: String,
+    pub(super) attachments: Vec<hrdr_tools::Attachment>,
+}

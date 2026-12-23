@@ -56,7 +56,7 @@ Every crossterm use, by symbol. `ratatui 0.30.2` / `ratatui-core 0.1.2` and
   so `color = "always"` beats a memoised `NO_COLOR` and `ColorDepth::None`
   closes crossterm's gate; the `color_gate` test lock and
   `a_resolved_depth_opens_or_closes_crossterms_colour_gate` exist for it, and
-  `app.rs` re-applies it on reload. `lib.rs`'s tests also hold
+  `app/config_reload.rs` re-applies it on reload. `lib.rs`'s tests also hold
   `RestoreColorGate`, `a_launch_with_no_terminal_leaves_the_colour_gate_alone`
   and `a_failing_test_restores_the_colour_gate`, and two e2e tests
   (`a_reload_re_resolves_glyphs_colour_and_icon_set`,
@@ -76,15 +76,15 @@ Every crossterm use, by symbol. `ratatui 0.30.2` / `ratatui-core 0.1.2` and
   animation ticker and the deferred frame in a `tokio::select!`; `run_loop`
   matches `Event::Key/Mouse/Paste/Resize`, and skips `MouseEventKind::Moved` for
   retention activity.
-- `app.rs`: `App::on_key`, `App::on_mouse` take crossterm `KeyEvent` /
-  `MouseEvent`, drop `KeyEventKind::Release`, and match `key.code` with
-  `key.modifiers` (Ctrl+Enter is `Action::Flush`). The same types run through
-  `app/commands/` (`popup_key`, `model_selector_key`, `session_selector_key`,
-  `theme_selector_key`, `command_selector_key`, `login_modal_key`,
-  `effort_selector_key`), `app/selector.rs`, `app/ask.rs` and `trust_prompt.rs`,
-  which reads its own events (`event::poll` / `event::read`). `app.rs` also
-  builds a crossterm `KeyEvent::new(KeyCode::Esc, ..)` itself and feeds it to
-  `on_key`.
+- `app/keys.rs` and `app/mouse.rs`: `App::on_key`, `App::on_mouse` take
+  crossterm `KeyEvent` / `MouseEvent`, drop `KeyEventKind::Release`, and match
+  `key.code` with `key.modifiers` (Ctrl+Enter is `Action::Flush`). The same
+  types run through `app/commands/` (`popup_key`, `model_selector_key`,
+  `session_selector_key`, `theme_selector_key`, `command_selector_key`,
+  `login_modal_key`, `effort_selector_key`), `app/selector.rs`, `app/ask.rs` and
+  `trust_prompt.rs`, which reads its own events (`event::poll` / `event::read`).
+  `app/mouse.rs` also builds a crossterm `KeyEvent::new(KeyCode::Esc, ..)`
+  itself and feeds it to `on_key`.
 - Tests: the modules under `app/e2e/` build crossterm `KeyEvent::new` and
   `MouseEvent { .. }` values throughout.
 
@@ -226,9 +226,10 @@ Read from the installed `ttyr-0.3.0` source.
   at once (below), so crossterm and ttyr event types coexist only at the slice-3
   adapters, on every OS and only until slice 4: `tui.rs`'s `input_events` (both
   readers) and the trust prompt's own `event::read`.
-- **Merge risk.** Slice 3 rewrites the key types across `app.rs` and its
-  handlers; [plan 27](27-input-queue.md)'s coder is editing `app.rs`'s
-  submit/queue code. Slice 3 starts after that lands, or rebases onto it.
+- **Merge risk.** Slice 3 rewrites the key types across `app/` and its handlers;
+  [plan 27](27-input-queue.md)'s coder is editing `app/input.rs`'s and
+  `app/send.rs`'s submit/queue code. Slice 3 starts after that lands, or rebases
+  onto it.
 
 ## Slice order
 
@@ -283,9 +284,9 @@ runners.
    slice: `EventStream` and, on Windows, `VtInput` are converted at
    `input_events` in `tui.rs` (the existing `to_ttyr_event` moved out of
    `hrdr-editor`), the trust prompt converts what its own `event::read` returns,
-   and `app.rs`'s self-built `Esc` becomes a ttyr `KeyEvent::new`. `hrdr-editor`
-   gets `key_from_ttyr` over `hjkl_engine_tui::ttyr_to_input` and drops
-   `key_from_crossterm`. e2e tests move to ttyr constructors. Tests:
+   and `app/mouse.rs`'s self-built `Esc` becomes a ttyr `KeyEvent::new`.
+   `hrdr-editor` gets `key_from_ttyr` over `hjkl_engine_tui::ttyr_to_input` and
+   drops `key_from_crossterm`. e2e tests move to ttyr constructors. Tests:
    `a_binding_matches_from_every_key_encoding` (legacy, kitty `CSI u` with and
    without flag 8, xterm modifyOtherKeys, Windows console for Ctrl+C,
    Ctrl+Enter, Shift+Tab, `?`),

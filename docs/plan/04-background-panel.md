@@ -28,9 +28,9 @@ available on demand.
 - **The TUI sees one registry only.** It clones the _session_ agent's registry
   once at construction (`App::background_tasks`, from `Agent::background_tasks`
   in `crates/hrdr-agent/src/agent_impl.rs`, set in
-  `crates/hrdr-tui/src/app.rs`). A sub-agent is built with `Agent::new` in
-  `spawn_background` (`crates/hrdr-agent/src/delegation/worker.rs`), so its own
-  `ToolContext` has a separate registry: commands run by sub-agents are
+  `crates/hrdr-tui/src/app/startup.rs`). A sub-agent is built with `Agent::new`
+  in `spawn_background` (`crates/hrdr-agent/src/delegation/worker.rs`), so its
+  own `ToolContext` has a separate registry: commands run by sub-agents are
   invisible to the TUI.
 - **What a spawn does.** `ShellTool::execute` calls `start_background_command`
   (`crates/hrdr-tools/src/tools/shell/background.rs`), which pushes the
@@ -45,7 +45,7 @@ available on demand.
   `panel()`, whose rows are pre-truncated to the panel's inner width and carry
   `RowHit`s. The loader does not go through `panel()`. Those hits land in
   `App::row_hits` and are dispatched by `App::click_transcript`
-  (`crates/hrdr-tui/src/app.rs`). `RowHit` today carries `Agent(PaneId)`,
+  (`crates/hrdr-tui/src/app/mouse.rs`). `RowHit` today carries `Agent(PaneId)`,
   `ShowGoal`, `ToggleDoneTodos`, and — added by slice 1 — `Background(id)` for a
   command row and `BackgroundList` for the panel's `… N more` row.
 - **Detail view.** `NoticePopup` is a snapshot (an owned `String`), not a live
@@ -75,15 +75,15 @@ available on demand.
   input, messages and the ticker (`wait_for_event_until` in
   `crates/hrdr-tui/src/tui.rs`), so a completion was neither shown nor
   auto-delivered until the next wake. Every wake then runs
-  `App::maybe_deliver_background` (`crates/hrdr-tui/src/app.rs`), which launches
-  an empty turn whenever any entry is `done && !delivered && !cancelled`, with
-  no kind filter; a finished command is therefore delivered as soon as the loop
-  wakes (since slice 2 it is retained for the window rather than pruned by that
-  delivery). `spinner_live` now also reads the registry (slice 1): it stays live
-  while a command runs and while any entry is
-  `done && !delivered && !cancelled`. That is what provides the wake: the ticker
-  keeps firing while one runs, and the first loop pass after it finishes reaches
-  `maybe_deliver_background`.
+  `App::maybe_deliver_background` (`crates/hrdr-tui/src/app/turn.rs`), which
+  launches an empty turn whenever any entry is
+  `done && !delivered && !cancelled`, with no kind filter; a finished command is
+  therefore delivered as soon as the loop wakes (since slice 2 it is retained
+  for the window rather than pruned by that delivery). `spinner_live` now also
+  reads the registry (slice 1): it stays live while a command runs and while any
+  entry is `done && !delivered && !cancelled`. That is what provides the wake:
+  the ticker keeps firing while one runs, and the first loop pass after it
+  finishes reaches `maybe_deliver_background`.
 
 `hrdr_app::subagents::panel_items` is the intended merge of blocking agents and
 background rows but has **test-only callers** and no kind filter (it includes
@@ -118,7 +118,7 @@ background rows but has **test-only callers** and no kind filter (it includes
 Files: `crates/hrdr-app/src/lib.rs` (`SLASH_COMMANDS` and `HELP_GROUPS`),
 `crates/hrdr-app/src/status.rs`, `crates/hrdr-app/src/background.rs` (the
 row/popup helpers), `crates/hrdr-tui/src/ui/{mod,modals,panels,status}.rs`, and
-`crates/hrdr-tui/src/app.rs`. No retention change.
+`crates/hrdr-tui/src/app/{mouse,turn,activity}.rs`. No retention change.
 
 ## Slice 2 — finished commands (shipped)
 

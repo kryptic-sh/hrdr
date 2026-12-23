@@ -743,13 +743,14 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   USD is priced now (`AcpTurnCost::settle`). Reword both.
 - **Private rustdoc in `hrdr-tui` and `hrdr-agent` is broken** (pre-existing,
   found 2026-12-22): `cargo doc -p hrdr-tui --document-private-items` with
-  `-Dwarnings` fails on unresolved intra-doc links in `app.rs`,
-  `app/completion.rs`, `app/messaging.rs`, `trust_prompt.rs`, `tui.rs` and
-  `ui/mod.rs` (`SPINNER_FRAME_MS`' [`tui`]), plus an unclosed `<text>` tag in an
-  `app.rs` doc; `cargo doc -p hrdr-agent --document-private-items` with
-  `-Dwarnings` fails on 21 diagnostics (counted 2026-12-22). CI documents public
-  items only, so nothing catches either. Fix both crates' diagnostics, then
-  decide whether CI should add `--document-private-items`.
+  `-Dwarnings` fails on unresolved intra-doc links in `app.rs`, the modules
+  under `app/` (`completion.rs` and `messaging.rs` among them),
+  `trust_prompt.rs`, `tui.rs` and `ui/mod.rs` (`SPINNER_FRAME_MS`' [`tui`]),
+  plus an unclosed `<text>` tag in an `app/send.rs` doc;
+  `cargo doc -p hrdr-agent --document-private-items` with `-Dwarnings` fails on
+  21 diagnostics (counted 2026-12-22). CI documents public items only, so
+  nothing catches either. Fix both crates' diagnostics, then decide whether CI
+  should add `--document-private-items`.
 - **Plan 20's audit claims are stale.** `docs/plan/20-hub-remote.md` says the
   hub runs with `allowed_node_fingerprints: None`
   (`HubServerConfig::allowed_node_fingerprints` is a `HashSet`) and names a

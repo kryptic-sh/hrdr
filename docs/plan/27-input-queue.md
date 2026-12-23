@@ -20,7 +20,7 @@ already reaches the model at the earliest point it can.
   queued while idle, or after a response that ends the turn, starts the next
   turn. "Steer" adds no behaviour.
 - **Parallel input paths, all in the TUI.** `App::submit_input_routed`
-  (`crates/hrdr-tui/src/app.rs`) dispatches slash commands through
+  (`crates/hrdr-tui/src/app/input.rs`) dispatches slash commands through
   `handle_slash` before any busy check; messages go through `App::send_main_ex`
   into the agent's `InputQueue`, which decides whether they start a turn; a busy
   `/compact` is queued there too (`QueuedCommand::Compact`, held in the
