@@ -24,7 +24,6 @@ declares them (`delegation/mod.rs`). `e2e.rs` is itself a test module.
 
 | File                                  | Prod / tests  | Verdict                                                                                    |
 | ------------------------------------- | ------------- | ------------------------------------------------------------------------------------------ |
-| `hrdr-tui/src/app/e2e.rs`             | 0 / 25,544    | split by area into `e2e/` (precedent: `e2e/{ask,messaging,…}.rs`)                          |
 | `hrdr-agent/src/delegation/mod.rs`    | 74 / 30       | split: declarations and re-exports only                                                    |
 | `hrdr-tui/src/app.rs`                 | 5,814 / 1,927 | `app/{types,startup,keys,input,mouse,panes,config_reload,turn_events,file_watch,tests}.rs` |
 | `hrdr-llm/src/client.rs`              | 600 / 0       | leave: the client, its construction and settings                                           |

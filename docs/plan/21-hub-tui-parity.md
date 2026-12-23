@@ -498,7 +498,7 @@ canonical transcript records the TUI writes, not entries; see Slice 3.
 
 Registration and `StatusUpdate` publishing for the core transitions is already
 shipped; this slice does not re-plan or re-test it. Existing e2e coverage in
-`crates/hrdr-tui/src/app/e2e.rs` pins
+`crates/hrdr-tui/src/app/e2e/hub.rs` pins
 `hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end`,
 `hub_local_cancel_publishes_idle_status_and_turn_end`,
 `hub_metadata_changes_publish_registration_and_status_update_without_duplicates`

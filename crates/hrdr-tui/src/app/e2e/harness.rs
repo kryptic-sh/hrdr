@@ -1,0 +1,636 @@
+//! The test harness: an `App` driven against the mock server without the
+//! crossterm event loop, and the helpers several areas share.
+
+use super::*;
+
+/// Stand-in for the binary's `art.txt` (the TUI takes the art from its caller).
+pub(super) const TEST_LOGO: &str = "██   ██ ██████  ██████  ██████\n██   ██ ██   ██ ██   ██ ██   ██\n███████ ██████  ██   ██ ██████\n██   ██ ██   ██ ██   ██ ██   ██\n██   ██ ██   ██ ██████  ██   ██";
+
+/// Drives an [`App`] against a [`MockServer`] without the crossterm event loop.
+pub(super) struct Harness {
+    pub(super) app: App,
+    pub(super) rx: mpsc::Receiver<TurnMsg>,
+    pub(super) _mock: MockServer,
+    pub(super) _tmp: tempfile::TempDir,
+}
+
+impl Harness {
+    pub(super) const DEFAULT_WIDTH: u16 = 90;
+    const DEFAULT_HEIGHT: u16 = 30;
+
+    pub(super) async fn new(replies: Vec<MockReply>) -> Self {
+        Self::with_max_steps(replies, 50).await
+    }
+
+    pub(super) async fn with_max_steps(replies: Vec<MockReply>, max_steps: usize) -> Self {
+        Self::build(replies, max_steps, hrdr_tools::SandboxMode::None, false).await
+    }
+
+    /// A harness whose session is confined for real, with nothing writable to
+    /// the agent at all: session mode `read` AND a read-only scope, because
+    /// `effective_sandbox` floors a write-capable agent at `write` (see its
+    /// decision table).
+    ///
+    /// Only for tests *about* the sandbox — see the `sandbox: None` reasoning in
+    /// [`Harness::build`] for why every other test pins it off. `cfg(unix)` because
+    /// its only caller is, and on Windows an uncalled helper is a `-D warnings`
+    /// failure the Linux build cannot see.
+    #[cfg(unix)]
+    pub(super) async fn read_only_sandbox() -> Self {
+        Self::build(vec![], 50, hrdr_tools::SandboxMode::Read, true).await
+    }
+
+    /// A session opened the way a **declined** directory opens: jailed. Both
+    /// arguments are needed — `effective_sandbox` floors a write-capable agent at
+    /// `write`, so `Jail` only survives on a read-only agent, which is exactly
+    /// what `main`'s `TrustGate::Jail` arm sets.
+    pub(super) async fn jailed(replies: Vec<MockReply>) -> Self {
+        Self::build(replies, 50, hrdr_tools::SandboxMode::Jail, true).await
+    }
+
+    pub(super) async fn build(
+        replies: Vec<MockReply>,
+        max_steps: usize,
+        sandbox: hrdr_tools::SandboxMode,
+        read_only: bool,
+    ) -> Self {
+        Self::build_with(replies, max_steps, sandbox, read_only, |_| {}).await
+    }
+
+    /// [`Harness::build`] with the config open to the caller — for a test that
+    /// needs a launch identity this mock does not serve, or a provider table that
+    /// resolves a `/model` switch back to the mock (a switch re-resolves the
+    /// endpoint from the provider, never from `base_url`).
+    pub(super) async fn build_with(
+        replies: Vec<MockReply>,
+        max_steps: usize,
+        sandbox: hrdr_tools::SandboxMode,
+        read_only: bool,
+        configure: impl FnOnce(&mut AgentConfig),
+    ) -> Self {
+        Self::build_with_ui(replies, max_steps, sandbox, read_only, configure, |_| {}).await
+    }
+
+    /// [`Harness::build_with`] with the UI config open to the caller — for a test
+    /// that needs a non-default display setting.
+    pub(super) async fn build_with_ui(
+        replies: Vec<MockReply>,
+        max_steps: usize,
+        sandbox: hrdr_tools::SandboxMode,
+        read_only: bool,
+        configure: impl FnOnce(&mut AgentConfig),
+        configure_ui: impl FnOnce(&mut hrdr_app::UiConfig),
+    ) -> Self {
+        // A harnessed app is a REAL app: it autosaves sessions, appends to the input
+        // history, persists a `/timestamps` toggle, records a `/model` pick. Every one
+        // of those lands under `$HOME` — which, in a test binary, is the throwaway
+        // sandbox `hrdr-test-support`'s ctor installed before `main` ever ran. Nothing
+        // to call here: the floor is already not the developer's home.
+        let mock = MockServer::start(replies).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = AgentConfig {
+            base_url: mock.base_url.clone(),
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            context_window: Some(1000),
+            max_steps,
+            // A TUI e2e test asserts on what the terminal shows, so its
+            // transcript must not depend on what the *host* can confine with.
+            // Under the shipped default (`Write`) the first shell command an
+            // agent runs on a machine with no OS sandbox — CI's Windows and
+            // macOS runners, any Linux without Landlock — queues a degradation
+            // notice, which folds into the transcript as an extra entry and
+            // scrolls the rows these tests assert on out of the viewport. Worse,
+            // that queue is process-global and first-come-first-served, so under
+            // a plain `cargo test` (one process, tests in parallel — what the
+            // leak-guard step runs) the notice earned by one test lands in
+            // whichever *other* test's turn loop drains it first. `None` is the
+            // honest setting here: none of these tests is about OS confinement
+            // (that lives in hrdr-tools' and hrdr-agent's own tests), and it
+            // makes every one of them behave identically on every platform.
+            sandbox,
+            read_only,
+            ..Default::default()
+        };
+        configure(&mut config);
+        let mut ui = hrdr_app::UiConfig {
+            auto_resume: false, // never pick up the developer's real sessions
+            // The frames these tests assert on are text and colour: pin both
+            // decisions so a runner's locale or a set `NO_COLOR` cannot change
+            // what is drawn. A test that wants the fallback overrides these.
+            glyph_mode: Some("unicode".to_string()),
+            color: Some("always".to_string()),
+            ..Default::default()
+        };
+        configure_ui(&mut ui);
+        let mut app = App::new(config, ui, TEST_LOGO).unwrap();
+        let rx = app.rx.take().expect("fresh app has its receiver");
+        Self {
+            app,
+            rx,
+            _mock: mock,
+            _tmp: tmp,
+        }
+    }
+
+    /// A harness on which the hosted `zen` provider is [`offline_zen`]: a test whose
+    /// resume switches onto `zen://` probes nothing on the network.
+    pub(super) async fn with_offline_zen(replies: Vec<MockReply>) -> Self {
+        Self::build_with(
+            replies,
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            offline_zen,
+        )
+        .await
+    }
+
+    /// A harness whose status row is drawn by the built-in section layout.
+    /// hudr's embedded bar is the default renderer, so every test that asserts
+    /// the native sections, their truncate/wrap modes or the clickable count
+    /// asks for `native` here.
+    pub(super) async fn native() -> Self {
+        Self::build_with_ui(
+            vec![],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |_| {},
+            |ui| ui.statusbar_renderer = Some("native".to_string()),
+        )
+        .await
+    }
+
+    pub(super) fn press(&mut self, code: KeyCode) {
+        self.app.on_key(KeyEvent::new(code, KeyModifiers::empty()));
+    }
+
+    pub(super) fn ctrl(&mut self, c: char) {
+        self.app
+            .on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    /// Ctrl+Enter, dispatched the way the event loop dispatches it: the key asks
+    /// for a flush and the driver performs it (it has to await the reaped turn).
+    pub(super) async fn ctrl_enter(&mut self) {
+        let action = self
+            .app
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL));
+        assert!(
+            matches!(action, Action::Flush),
+            "Ctrl+Enter is the flush chord"
+        );
+        self.app.interrupt_and_flush().await;
+    }
+
+    pub(super) fn type_str(&mut self, s: &str) {
+        for c in s.chars() {
+            self.press(KeyCode::Char(c));
+        }
+    }
+
+    /// Type `msg`, press Enter, then pump agent events until the turn settles.
+    pub(super) async fn submit(&mut self, msg: &str) {
+        self.type_str(msg);
+        self.press(KeyCode::Enter);
+        self.pump().await;
+    }
+
+    /// Drain turn messages until an `ask` modal is open and backed by a live
+    /// queued request. Bounded so a missing ask fails the test instead of
+    /// hanging. Never use `pump` while an ask is open: the tool keeps the turn
+    /// running until answered or cancelled.
+    pub(super) async fn await_ask(&mut self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if self.app.ask_open() {
+                    return;
+                }
+                let msg = self.rx.recv().await.expect("turn channel closed");
+                self.app.on_turn_msg(msg);
+            }
+        })
+        .await
+        .expect("the ask modal opened within 10s");
+    }
+
+    /// Pump agent events until the transcript shows `name`'s call open (started,
+    /// not done) — the point at which its tool task exists, so whatever the test
+    /// does next is what decides that task's fate.
+    pub(super) async fn await_tool_start(&mut self, name: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                while let Ok(msg) = self.rx.try_recv() {
+                    self.app.on_turn_msg(msg);
+                }
+                let started = self.app.transcript().iter().any(|e| {
+                    matches!(&e.kind, EntryKind::Tool { name: tool, done, .. } if tool == name && !done)
+                });
+                if started {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the tool started within 10s");
+    }
+
+    /// Let a `/model` switch LAND: drain until switch preparation completes after
+    /// releasing the agent lock.
+    ///
+    /// The chrome is deliberately not written on the keystroke any more. Settling a
+    /// switch can need a network round-trip (confirming a ChatGPT entitlement the
+    /// cached list cannot vouch for), and a switch that is then refused must leave the
+    /// status bar exactly where the agent stayed — so the display only ever follows
+    /// the agent, one message later. The real event loop drains that message; a test
+    /// that switches has to as well.
+    pub(super) async fn settle_switch(&mut self) {
+        let mut failed = false;
+        while let Some(msg) = self.rx.recv().await {
+            let completion = match &msg {
+                TurnMsg::SwitchComplete(_, _, completion) => Some(completion.succeeded),
+                _ => None,
+            };
+            let error = failed && matches!(msg, TurnMsg::System(_));
+            self.app.on_turn_msg(msg);
+            if completion == Some(true) || error {
+                return;
+            }
+            failed |= completion == Some(false);
+        }
+    }
+
+    /// Hand the app one agent event as a running turn would.
+    ///
+    /// A turn records the event on the agent's own entry and then wakes the
+    /// frontend ([`hrdr_agent::AgentRegistry::start_turn`]) — the transcript, the
+    /// counters and the turn clock all come from that record, for every agent. A
+    /// test that fabricates an event without a turn behind it has to do both, or it
+    /// is exercising a path that does not exist.
+    pub(super) fn inject(&mut self, ev: hrdr_agent::AgentEvent) {
+        self.app.registry.record(hrdr_agent::MAIN_KEY, &ev);
+        self.app.on_turn_msg(TurnMsg::Event(ev));
+    }
+
+    /// Drain the turn channel until the agent is idle **and** nothing it sent is
+    /// still queued.
+    ///
+    /// The flag alone is not the end of the turn: a turn marks its own agent idle
+    /// as it finishes (`RunGuard`), and its closing `Done` — plus anything still
+    /// behind it — is already in the channel by then. Stopping at the flag would
+    /// leave the frontend's end-of-turn work (the stats line, the autosave, a
+    /// queued message's relaunch) undone. The relaunch is why this loops: draining
+    /// can start the next turn.
+    pub(super) async fn pump(&mut self) {
+        loop {
+            while self.app.running() {
+                match self.rx.recv().await {
+                    Some(msg) => self.app.on_turn_msg(msg),
+                    None => break,
+                }
+            }
+            while let Ok(msg) = self.rx.try_recv() {
+                self.app.on_turn_msg(msg);
+            }
+            if !self.app.running() {
+                return;
+            }
+        }
+    }
+
+    /// Wait for the session save the last turn/tool round enqueued to land.
+    ///
+    /// Saves serialize + write on a spawned task, so the session file may not be
+    /// current (or, before its first write, may not exist) when a turn settles —
+    /// a test that reads it must drain until the coalescer's `SaveDone` clears
+    /// the in-flight flag. Processes every message it drains, exactly as the
+    /// real loop would.
+    pub(super) async fn save_drain(&mut self) {
+        while self.app.save_in_flight || self.app.pending_save.is_some() {
+            match self.rx.recv().await {
+                Some(msg) => self.app.on_turn_msg(msg),
+                None => break,
+            }
+        }
+    }
+
+    /// Drain turn messages until one matches `pred`, applying each as it goes
+    /// (the real loop's order). Bounded so a watcher event or off-thread walk
+    /// that never arrives fails the test instead of hanging it.
+    pub(super) async fn wait_for(&mut self, what: &str, pred: impl Fn(&TurnMsg) -> bool) {
+        let wait = async {
+            loop {
+                let msg = self.rx.recv().await.expect("turn channel closed");
+                let done = pred(&msg);
+                self.app.on_turn_msg(msg);
+                if done {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    /// Render the whole UI to a [`TestBackend`] and flatten it to text.
+    pub(super) fn render(&mut self) -> String {
+        self.render_h(Self::DEFAULT_HEIGHT)
+    }
+
+    /// Render the whole UI to a [`TestBackend`] of the given height — the
+    /// layout probe (e.g. the todo-panel cut-off at short terminals) renders
+    /// at every height rather than the fixed [`Self::DEFAULT_HEIGHT`] default.
+    pub(super) fn render_h(&mut self, height: u16) -> String {
+        buffer_to_string(&self.frame_h(height))
+    }
+
+    /// Render the whole UI to a [`TestBackend`] of the given width and
+    /// [`Self::DEFAULT_HEIGHT`], flattened to text.
+    pub(super) fn render_w(&mut self, width: u16) -> String {
+        buffer_to_string(&self.frame_at(width, Self::DEFAULT_HEIGHT))
+    }
+
+    /// Render the whole UI to a [`TestBackend`] and hand back the painted
+    /// buffer, for a test that asserts on styles or geometry rather than text.
+    pub(super) fn frame(&mut self) -> Buffer {
+        self.frame_h(Self::DEFAULT_HEIGHT)
+    }
+
+    fn frame_h(&mut self, height: u16) -> Buffer {
+        self.frame_at(Self::DEFAULT_WIDTH, height)
+    }
+
+    fn frame_at(&mut self, width: u16, height: u16) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
+        term.backend().buffer().clone()
+    }
+}
+
+/// A closed local port: nothing listens on port 1, so a probe of it is refused at
+/// once instead of reaching a hosted provider.
+pub(super) const OFFLINE_ENDPOINT: &str = "http://127.0.0.1:1/v1";
+
+/// Define `zen` as a `[providers.zen]` table on [`OFFLINE_ENDPOINT`]. A switch onto
+/// a `zen://` model re-derives its window, and with the built-in endpoint that
+/// means a probe of opencode.ai from inside a test.
+pub(super) fn offline_zen(config: &mut AgentConfig) {
+    config.providers.insert(
+        "zen".to_string(),
+        hrdr_agent::ProviderConfig {
+            base_url: OFFLINE_ENDPOINT.to_string(),
+            remote: Some(false),
+            ..Default::default()
+        },
+    );
+}
+
+/// Click a cell: press *and* release, which is what the transcript's own hit
+/// targets answer to (a release after movement is a select-to-copy drag).
+pub(super) fn click_at(app: &mut App, column: u16, row: u16) {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.on_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        });
+    }
+}
+
+pub(super) fn buffer_to_string(buf: &Buffer) -> String {
+    let area = buf.area;
+    let mut out = String::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            if let Some(cell) = buf.cell(Position::new(x, y)) {
+                out.push_str(cell.symbol());
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A block's padding row may carry the left bar (`┃`). Strip it before asking
+/// whether the row is blank.
+pub(super) fn without_bar(row: &str) -> &str {
+    row.trim_start_matches(crate::ui::BORDER_BAR).trim()
+}
+
+/// The user entries in the transcript, in order.
+pub(super) fn user_entries(h: &Harness) -> Vec<String> {
+    h.app
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::User(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn queued_peer(body: &str) -> hrdr_agent::Envelope {
+    hrdr_agent::Envelope::peer(hrdr_agent::PeerMessage {
+        sender: hrdr_agent::PeerIdentity {
+            session_id: "peer-session".into(),
+            session_name: "review".into(),
+            cwd: "repo".into(),
+            agent: "reviewer".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        },
+        body: body.into(),
+        content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.into(),
+        attachments: Vec::new(),
+    })
+}
+
+/// The screen row of the first line containing `needle`, in a `render()`-style
+/// newline-joined buffer string.
+pub(super) fn line_index_of(screen: &str, needle: &str) -> Option<u16> {
+    screen
+        .lines()
+        .position(|l| l.contains(needle))
+        .map(|i| i as u16)
+}
+
+/// The screen row of the first row containing `needle` in the terminal's
+/// current buffer, or `None` when it is off-screen.
+pub(super) fn screen_row_of(term: &Terminal<TestBackend>, needle: &str) -> Option<u16> {
+    let buf = term.backend().buffer();
+    (0..buf.area.height).find(|&y| {
+        (0..buf.area.width.saturating_sub(1))
+            .filter_map(|x| {
+                buf.cell(Position::new(x, y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect::<String>()
+            .contains(needle)
+    })
+}
+
+/// A delegated agent's registry entry, spawned by the `task` call `tool_id`:
+/// mid-run when `running`, otherwise finished.
+pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_agent::AgentEntry {
+    let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    hrdr_agent::AgentEntry {
+        key,
+        bg_id: None,
+        tool_id: Some(tool_id),
+        label: "sub".to_string(),
+        model: "model".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goal: Default::default(),
+        background_tasks: Default::default(),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        mailbox: hrdr_agent::Mailbox::new(),
+        running,
+        compacting: false,
+        done: !running,
+        delivered: false,
+        pinned: true,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access: false,
+    }
+}
+
+pub(super) fn register_subagent_with_tool(app: &mut App, key: u64, call_id: &str, result: &str) {
+    app.registry
+        .register(subagent_entry(key, format!("parent-{call_id}"), false));
+    app.registry.record(
+        key,
+        &hrdr_agent::AgentEvent::ToolStart {
+            id: call_id.to_string(),
+            name: "shell".to_string(),
+            args: "{}".to_string(),
+        },
+    );
+    app.registry.record(
+        key,
+        &hrdr_agent::AgentEvent::ToolEnd {
+            id: call_id.to_string(),
+            name: "shell".to_string(),
+            result: result.to_string(),
+            ok: true,
+        },
+    );
+    app.registry.record(key, &hrdr_agent::AgentEvent::TurnDone);
+    app.sync_panes();
+}
+
+/// Whether a `!command` test must skip for want of a shell — locally only; on CI
+/// a missing shell fails it.
+pub(super) fn no_user_shell() -> bool {
+    hrdr_test_support::skip_for_want_of(
+        "a shell (bash or sh)",
+        hrdr_tools::Shell::detect().is_some(),
+    )
+}
+
+/// A tool that takes its time and is **not** detachable — the
+/// `write`-with-a-slow-hook shape, without needing a hook.
+pub(super) struct SlowMarkerTool {
+    pub(super) marker: std::path::PathBuf,
+    pub(super) delay: std::time::Duration,
+}
+
+#[async_trait::async_trait]
+impl hrdr_tools::Tool for SlowMarkerTool {
+    fn name(&self) -> &'static str {
+        "slow_marker"
+    }
+    fn description(&self) -> &'static str {
+        "wait, then write a marker file"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _ctx: &hrdr_tools::ToolContext,
+    ) -> anyhow::Result<String> {
+        tokio::time::sleep(self.delay).await;
+        std::fs::write(&self.marker, "ran")?;
+        Ok("wrote the marker".to_string())
+    }
+}
+
+/// A PNG header plus filler — the smallest byte string that sniffs as one.
+pub(super) fn png_bytes(pad: usize) -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    v.resize(v.len() + pad, 0);
+    v
+}
+
+/// A clipboard backend answering only what the test programs into it.
+pub(super) fn mock_clipboard(
+    caps: hjkl_clipboard::Capabilities,
+) -> hjkl_clipboard::backend::mock::MockBackend {
+    hjkl_clipboard::backend::mock::MockBackend::new(hjkl_clipboard::BackendKind::Mock, caps)
+}
+
+/// Put one running detached command into the app's registry — the state the
+/// `shell` tool leaves right after `background: true`.
+pub(super) fn push_background_command(h: &mut Harness, id: u64, label: &str, log: &str) {
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Normal,
+            label: label.to_string(),
+            log: log.to_string(),
+            ..Default::default()
+        });
+}
+
+pub(super) fn mouse_move(column: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Moved,
+        column,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    }
+}
+
+pub(super) fn install_png_clipboard(h: &mut Harness) {
+    let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
+    m.preset_available(
+        hjkl_clipboard::Selection::Clipboard,
+        Ok(vec![hjkl_clipboard::MimeType::Png]),
+    );
+    m.preset_get(
+        hjkl_clipboard::Selection::Clipboard,
+        hjkl_clipboard::MimeType::Png,
+        Ok(png_bytes(64)),
+    );
+    h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
+}

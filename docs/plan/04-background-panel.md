@@ -185,7 +185,7 @@ row/popup helpers), `crates/hrdr-tui/src/ui/{mod,modals,panels,status}.rs`, and
 
 - Push a `BackgroundKind::Command` entry with `done: false` into the app's
   registry, render, and assert the panel row and the status count.
-- `click_at` (the `crates/hrdr-tui/src/app/e2e.rs` helper) the row and assert
-  the popup text contains the command's `log`.
+- `click_at` (the `crates/hrdr-tui/src/app/e2e/harness.rs` helper) the row and
+  assert the popup text contains the command's `log`.
 - Expiry through a pure prune function with a crafted `finished_at` — no
   sleeping.

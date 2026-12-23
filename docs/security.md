@@ -191,8 +191,8 @@ does **not** answer is what a trusted directory's files may then do:
   answer.
 
   Coverage: `a_jailed_session_neither_offers_nor_expands_the_projects_own_names`
-  (`hrdr-tui/src/app/e2e.rs`) drives `/reload`, the `/commands` picker and a
-  `:name` submit under a jailed harness, and
+  (`hrdr-tui/src/app/e2e/commands.rs`) drives `/reload`, the `/commands` picker
+  and a `:name` submit under a jailed harness, and
   `a_skipped_project_expands_neither_its_commands_nor_its_skills`
   (`hrdr-app/src/util.rs`) covers the send-path seam directly.
   `a_jailed_session_moved_by_a_resume_reads_no_project_names` (2026-10-18)

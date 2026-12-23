@@ -85,9 +85,8 @@ Every crossterm use, by symbol. `ratatui 0.30.2` / `ratatui-core 0.1.2` and
   which reads its own events (`event::poll` / `event::read`). `app.rs` also
   builds a crossterm `KeyEvent::new(KeyCode::Esc, ..)` itself and feeds it to
   `on_key`.
-- Tests: `app/e2e.rs` (24k lines) builds crossterm `KeyEvent::new` and
-  `MouseEvent { .. }` values throughout; so do `app/e2e/title.rs`,
-  `app/e2e/ask.rs`, `app/e2e/messaging.rs` and `app/e2e/statusline.rs`.
+- Tests: the modules under `app/e2e/` build crossterm `KeyEvent::new` and
+  `MouseEvent { .. }` values throughout.
 
 **Terminal modes.** `lib.rs`: `TerminalGuard::enter` (raw mode, alternate
 screen, bracketed paste, mouse capture, `push_keyboard_enhancement` with

@@ -665,7 +665,7 @@ output written unconditionally) are recorded in
 
 The owner asked for vim mode to work "properly/nicely". The hjkl engine is
 capable; what remains is how hrdr hosts it ([tui.md](tui.md#vim-mode-hosting)).
-Each item lands with an `app::e2e::vim_*` test, which types through
+Each item lands with an `app::e2e::keys::vim_*` test, which types through
 `App::on_key`. Evidence is marked: **[ran]** observed, **[read]** from the code,
 **[inferred]** not confirmed.
 
@@ -969,10 +969,10 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 - **The model-switch e2e window tracks the prompt's size by hand.**
   `switched_identity_reaches_autosave_after_agent_unlock`
-  (`crates/hrdr-tui/src/app/e2e.rs`) needs a model window just above the fixed
-  prompt plus tool schemas, so every prompt or tool addition breaks it; three
-  slices raised it on 2026-12-21 alone. Derive the window from the measured
-  fixed cost instead of a literal.
+  (`crates/hrdr-tui/src/app/e2e/models.rs`) needs a model window just above the
+  fixed prompt plus tool schemas, so every prompt or tool addition breaks it;
+  three slices raised it on 2026-12-21 alone. Derive the window from the
+  measured fixed cost instead of a literal.
 
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
   visibility slice to land** (both touch `delegation/task_tool.rs` /
@@ -1155,9 +1155,9 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   must not be hover targets; file-change (`edit`/`replace`) panels are not
   collapsible or expandable and must not be hover targets. The scrollbar should
   be clickable: clicking a position on it scrolls the transcript to that
-  position. Tests asserting underlining in `app/e2e.rs` and `app/e2e/ask.rs`
-  need updating to assert the background change; scrollbar click and
-  non-hoverable panel tests are needed. Not yet implemented.
+  position. Tests asserting underlining in `app/e2e/mouse.rs` and
+  `app/e2e/ask.rs` need updating to assert the background change; scrollbar
+  click and non-hoverable panel tests are needed. Not yet implemented.
 
 - **Image/document input: pasted file paths become `@path` mentions and `read`
   supports media.** Requested 2026-12-18; planned in

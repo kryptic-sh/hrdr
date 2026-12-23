@@ -1,0 +1,726 @@
+//! The frame around the transcript: status bar, loader, scroll buttons and
+//! input box.
+
+use super::*;
+
+/// A pending message renders as a tinted block, with a blank row between its
+/// text and the `Queued` badge that closes it.
+#[tokio::test]
+async fn the_queued_badge_sits_below_a_blank_row() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.type_str("hold this thought");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.pending().len(), 1, "the message is pending");
+
+    let mut term = Terminal::new(TestBackend::new(50, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    // Columns 0..49: the last one is the transcript's scrollbar, not content.
+    let row = |y: u16| -> String {
+        (0..49)
+            .filter_map(|x| {
+                buf.cell(Position::new(x, y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect()
+    };
+
+    let text_y = (0..24)
+        .find(|&y| row(y).contains("hold this thought"))
+        .expect("the pending message renders");
+    let badge_y = (0..24)
+        .find(|&y| row(y).contains("Queued"))
+        .expect("the badge renders");
+
+    assert_eq!(
+        badge_y,
+        text_y + 2,
+        "one row between the text and the badge"
+    );
+    let gap = row(text_y + 1);
+    assert_eq!(without_bar(&gap), "", "and it is blank:\n{screen}");
+    // Inside the block, so it carries the block's own background.
+    assert_eq!(
+        buf.cell(Position::new(2, text_y + 1)).unwrap().bg,
+        h.app.theme.user_bg,
+        "the blank row is inside the block:\n{screen}"
+    );
+}
+
+/// Exactly one untinted row separates the scrollback from the input pane, even
+/// when a tinted block (a user prompt) runs right up to the bottom of it.
+///
+/// The blank belongs to the layout, not to the block: `flush` no longer trails a
+/// separator after the last block, so two tinted surfaces can't merge into one
+/// slab and an untinted one can't leave a two-row hole.
+#[tokio::test]
+async fn one_blank_row_separates_the_scrollback_from_the_input() {
+    for last_is_tinted in [true, false] {
+        let mut h = Harness::new(vec![]).await;
+        // Overflow the transcript so its final block reaches the input pane.
+        for i in 0..40 {
+            h.app.push_entry(Entry::system(format!("filler {i}")));
+        }
+        if last_is_tinted {
+            h.app.push_entry(Entry::user("prompt"));
+        } else {
+            h.app.push_entry(Entry::assistant("output"));
+        }
+        h.type_str("draft");
+
+        let mut term = Terminal::new(TestBackend::new(50, 20)).unwrap();
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        let buf = term.backend().buffer();
+        let screen = buffer_to_string(buf);
+        let row = |y: u16| -> String {
+            (0..50)
+                .filter_map(|x| {
+                    buf.cell(Position::new(x, y))
+                        .map(|c| c.symbol().to_string())
+                })
+                .collect()
+        };
+        // Column 2 is inside every block's padding, past the `┃` bar at column 0.
+        let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
+
+        let draft_y = (0..20)
+            .find(|&y| row(y).contains("draft"))
+            .expect("the draft renders");
+        // The pane's own top pad is tinted; above it must sit exactly one blank,
+        // untinted row, and above that the transcript's last row.
+        let gap_y = draft_y - 2;
+        assert_eq!(
+            bg_at(draft_y - 1),
+            h.app.theme.user_bg,
+            "the input's top pad ({last_is_tinted}):\n{screen}"
+        );
+        assert_eq!(
+            row(gap_y).trim(),
+            "",
+            "the gap row is blank ({last_is_tinted}):\n{screen}"
+        );
+        assert_eq!(
+            bg_at(gap_y),
+            Color::Reset,
+            "the gap row is untinted ({last_is_tinted}):\n{screen}"
+        );
+        // And it is the *only* one: the transcript's last row is the block's own
+        // bottom pad, tinted when the block is.
+        let want = if last_is_tinted {
+            h.app.theme.user_bg
+        } else {
+            Color::Reset
+        };
+        assert_eq!(
+            bg_at(gap_y - 1),
+            want,
+            "the transcript's last row is the block's bottom pad ({last_is_tinted}):\n{screen}"
+        );
+    }
+}
+
+/// Two scroll buttons — "↓ Press END ↓" and "↑ Press HOME ↑" — float side by
+/// side two rows above the input pane when scrolled up, and click to the newest
+/// output / the top of the session respectively.
+#[tokio::test]
+async fn the_scroll_buttons_float_above_the_input_and_are_clickable() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut h = Harness::new(vec![]).await;
+    for i in 0..30 {
+        h.app.push_entry(Entry::system(format!("filler {i}")));
+    }
+    h.type_str("draft");
+
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(
+        h.app.end_button.is_none() && h.app.home_button.is_none(),
+        "no buttons while following"
+    );
+
+    // Scroll up: both buttons appear.
+    h.app.scroll_offset = 5;
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let end = h.app.end_button.expect("the END button is drawn");
+    let home = h.app.home_button.expect("the HOME button is drawn");
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+
+    // Read only a button's own columns — the rest of the row is transcript.
+    let label = |rect: crate::app::HitRect| -> String {
+        (rect.x..rect.x + rect.w)
+            .filter_map(|x| {
+                buf.cell(Position::new(x, rect.y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect()
+    };
+    let end_label = label(end);
+    let end_trimmed = end_label.trim();
+    assert!(
+        end_trimmed.starts_with('↓') && end_trimmed.ends_with('↓'),
+        "END arrows: {end_label:?}\n{screen}"
+    );
+    assert!(end_trimmed.contains("Press END"), "{screen}");
+    let home_label = label(home);
+    let home_trimmed = home_label.trim();
+    assert!(
+        home_trimmed.starts_with('↑') && home_trimmed.ends_with('↑'),
+        "HOME arrows: {home_label:?}\n{screen}"
+    );
+    assert!(home_trimmed.contains("Press HOME"), "{screen}");
+    // Side by side: HOME sits to the right of END, on the same row.
+    assert_eq!(end.y, home.y, "same row:\n{screen}");
+    assert!(home.x >= end.x + end.w, "HOME right of END:\n{screen}");
+
+    // Directly above the input pane, on the layout's spacer row — close enough
+    // to read as part of the input, without covering the pane itself.
+    let pane_top = (0..20)
+        .find(|&y| buf.cell(Position::new(2, y)).unwrap().bg == h.app.theme.user_bg)
+        .expect("the input pane renders");
+    assert_eq!(end.y + 1, pane_top, "one row above the pane:\n{screen}");
+
+    // Clicking HOME jumps to the top of the session.
+    h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: home.x + 1,
+        row: home.y,
+        modifiers: crossterm::event::KeyModifiers::empty(),
+    });
+    assert_eq!(
+        h.app.scroll_offset, h.app.max_scroll,
+        "the HOME click jumped to the top"
+    );
+
+    // Clicking END resumes following the newest output.
+    h.app.on_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: end.x + 1,
+        row: end.y,
+        modifiers: crossterm::event::KeyModifiers::empty(),
+    });
+    assert_eq!(h.app.scroll_offset, 0, "the END click resumed following");
+}
+
+/// Compaction is the one loader that shows in normal mode: nothing else on
+/// screen says the conversation is being summarized, so its indicator is not
+/// gated behind `/verbose` the way the inference loader is.
+#[tokio::test]
+async fn the_compacting_indicator_shows_even_in_normal_mode() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |e| e.compacting = true);
+
+    let mut term = Terminal::new(TestBackend::new(60, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("compacting context — summarizing the conversation"),
+        "the compacting indicator shows without /verbose:\n{screen}"
+    );
+
+    // With compaction over, the inference loader is still verbose-only.
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |e| e.compacting = false);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("inferring") && !screen.contains("generating"),
+        "the inference loader stays verbose-only:\n{screen}"
+    );
+}
+
+/// The loader sits exactly one blank row off the surface above it, whether
+/// that surface is tinted (a user prompt) or untinted (an assistant reply).
+/// Its separator is conditional on the block above — an untinted block's own
+/// bottom pad already is the blank row, so the loader never stacks a second
+/// one under it.
+#[tokio::test]
+async fn the_loader_is_one_blank_row_off_the_block_above() {
+    // Draw and count the blank rows between the last transcript block's content
+    // and the loader's first non-empty line (columns skip the scrollbar).
+    let blanks_above = |h: &mut Harness| -> (u16, u16) {
+        let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+        let buf = term.backend().buffer();
+        let row_at = |y: u16| -> String {
+            (0..59)
+                .filter_map(|x| {
+                    buf.cell(Position::new(x, y))
+                        .map(|c| c.symbol().to_string())
+                })
+                .collect()
+        };
+        let y = (0..30u16)
+            .find(|&y| row_at(y).contains("inferring"))
+            .expect("the loader renders");
+        let blanks = (0..y)
+            .rev()
+            .take_while(|&by| row_at(by).trim().is_empty())
+            .count() as u16;
+        (y, blanks)
+    };
+
+    // Tinted above: the user prompt's solid pad, then the loader's separator.
+    let mut h = Harness::new(vec![]).await;
+    h.app.push_entry(Entry::user("the prompt"));
+    h.app.verbose = true;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    let (y_tinted, blanks_tinted) = blanks_above(&mut h);
+
+    // Untinted above: the assistant reply's own blank bottom pad.
+    let mut h = Harness::new(vec![]).await;
+    h.app.push_entry(Entry::assistant("the reply"));
+    h.app.verbose = true;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    let (y_untinted, blanks_untinted) = blanks_above(&mut h);
+
+    assert_eq!(
+        blanks_tinted, 1,
+        "one blank under a tinted block (loader at row {y_tinted})"
+    );
+    assert_eq!(
+        blanks_untinted, 1,
+        "one blank under an untinted block (loader at row {y_untinted})"
+    );
+}
+
+/// The loader tracks the *model*, not the turn: it hides while the model's tool
+/// calls run, because the model is idle then — and its clock stops with it, so a
+/// slow tool doesn't inflate the turn's reported inference time.
+#[tokio::test]
+async fn the_loader_stops_while_the_models_tools_run() {
+    use hrdr_agent::AgentEvent;
+
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app.resume_inference_for_test();
+    // The clock is the *agent's*, kept on its registry entry — the main agent's is
+    // read exactly the way a sub-agent's is.
+    let turn = |h: &Harness| {
+        h.app
+            .registry
+            .turn(hrdr_agent::MAIN_KEY)
+            .expect("the session's agent is in the registry")
+    };
+    assert!(turn(&h).inferring(), "the model works as the turn opens");
+
+    // A tool round opens: the model handed off and is now idle.
+    h.inject(AgentEvent::ToolStart {
+        id: "a".into(),
+        name: "shell".into(),
+        args: "{}".into(),
+    });
+    h.inject(AgentEvent::ToolStart {
+        id: "b".into(),
+        name: "shell".into(),
+        args: "{}".into(),
+    });
+    assert!(!turn(&h).inferring(), "idle while its tools run");
+    let frozen = turn(&h).infer_elapsed();
+
+    let mut term = Terminal::new(TestBackend::new(60, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("inferring") && !screen.contains("generating"),
+        "no loader while tools run:\n{screen}"
+    );
+    // The clock is frozen: the banked time doesn't advance across a pause.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(turn(&h).infer_elapsed(), frozen, "the clock stopped");
+
+    // One of two tools returning is not enough — the model is still waiting.
+    let end = |id: &str| AgentEvent::ToolEnd {
+        id: id.into(),
+        name: "shell".into(),
+        result: "ok".into(),
+        ok: true,
+    };
+    h.inject(end("a"));
+    assert!(
+        !turn(&h).inferring(),
+        "one tool of two is still outstanding"
+    );
+
+    // The last one hands control back: the model works again, and the clock runs.
+    h.inject(end("b"));
+    assert!(turn(&h).inferring(), "the model resumed");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert!(turn(&h).infer_elapsed() > frozen, "the clock restarted");
+
+    // The turn ends: the model stops, whatever was in flight.
+    h.app.on_turn_msg(TurnMsg::Done(None));
+    assert!(!turn(&h).inferring(), "the turn is over");
+}
+
+/// The loader belongs to **the agent on screen**. A turn is per agent, so its
+/// clock is per agent: a sub-agent working shows *its* loader, and the main agent
+/// working while you read a sub-agent shows none.
+///
+/// Regression: the loader was driven by the main agent's clock whichever agent was
+/// being viewed — so a sub-agent's pane claimed to be "generating" the main agent's
+/// tokens, and a sub-agent grinding away under an idle main agent showed nothing.
+#[tokio::test]
+async fn the_loader_belongs_to_the_agent_on_screen() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.verbose = true; // the loader is verbose-only chrome; this test is about it
+    let sub = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    h.app.registry.register(hrdr_agent::AgentEntry {
+        key: 1,
+        bg_id: None,
+        tool_id: Some("call-1".to_string()),
+        label: "explore".to_string(),
+        model: "haiku".to_string(),
+        provider: None,
+        base_url: String::new(),
+        effort: None,
+        auto_compact: true,
+        compaction_reserved: 0,
+        auto_compact_at: None,
+        sandbox: hrdr_tools::SandboxMode::None,
+        todos: Default::default(),
+        goal: Default::default(),
+        background_tasks: Default::default(),
+        usage: hrdr_agent::AgentUsage::default(),
+        events: hrdr_agent::event_log(),
+        reasoning_open: false,
+        pending_notices: Vec::new(),
+        turn: hrdr_agent::TurnStats::default(),
+        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        mailbox: hrdr_agent::Mailbox::new(),
+        running: true,
+        compacting: false,
+        done: false,
+        delivered: false,
+        pinned: false,
+        transcript: None,
+        transcript_dir: None,
+        transcript_stem: None,
+        restored: None,
+        retention: Default::default(),
+        peer_access: false,
+    });
+
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+
+    // The sub-agent is working; the main agent is idle. On main: no loader — it is
+    // not the main agent that is busy.
+    h.app.registry.begin_turn(1);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("inferring") && !screen.contains("generating"),
+        "the main agent is idle, so its view shows no loader:\n{screen}"
+    );
+
+    // Switch to the sub-agent: the loader is there, running *its* clock.
+    h.app.focus_pane(hrdr_app::PaneId(1));
+    h.app
+        .registry
+        .record(1, &hrdr_agent::AgentEvent::Text("looking".into()));
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("generating"),
+        "the agent on screen is working, so its loader shows:\n{screen}"
+    );
+
+    // Its tool runs: the model is idle, so the loader hides — its own pane, its own
+    // clock.
+    h.app.registry.record(
+        1,
+        &hrdr_agent::AgentEvent::ToolStart {
+            id: "t1".into(),
+            name: "grep".into(),
+            args: "{}".into(),
+        },
+    );
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("inferring") && !screen.contains("generating"),
+        "no loader while the agent's own tool runs:\n{screen}"
+    );
+}
+
+/// The loader closes the transcript while a turn runs: it is the last thing in
+/// the scrollback — below the todo panel, above the input — with a blank row
+/// above it, and it scrolls with everything else instead of holding a row of
+/// every frame for itself.
+#[tokio::test]
+async fn the_generating_line_closes_the_transcript() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.verbose = true; // the loader is verbose-only chrome; this test is about it
+    h.type_str("draft");
+    // A panel between the loader and the input, so "top-most" is a real claim.
+    *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+        content: "ship it".to_string(),
+        id: 0,
+        status: "in_progress".to_string(),
+        evidence: None,
+        waits_on: None,
+    }];
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    // The loader tracks the *model* working, not merely a turn being in flight.
+    h.app.resume_inference_for_test();
+
+    let mut term = Terminal::new(TestBackend::new(56, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    let row = |y: u16| -> String {
+        (0..56)
+            .filter_map(|x| {
+                buf.cell(Position::new(x, y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect()
+    };
+    let cell = |y: u16| buf.cell(Position::new(2, y)).unwrap().clone();
+    let find = |needle: &str| {
+        (0..24)
+            .find(|&y| row(y).contains(needle))
+            .unwrap_or_else(|| panic!("no {needle} row:\n{screen}"))
+    };
+
+    let loader_y = find("inferring");
+    // It heads the panels: above the todo list, and above the input pane.
+    assert!(loader_y < find("ship it"), "above the todos:\n{screen}");
+    assert!(loader_y < find("draft"), "above the input:\n{screen}");
+
+    // A blank, untinted row above it (the panel before it ends with its own
+    // tinted pad, so this one is the spacer), and the loader row itself is
+    // untinted — it is a status line, not a block.
+    assert_eq!(
+        without_bar(&row(loader_y - 1).chars().take(55).collect::<String>()),
+        "",
+        "blank row above the loader:\n{screen}"
+    );
+    assert_eq!(
+        cell(loader_y - 1).bg,
+        Color::Reset,
+        "untinted spacer:\n{screen}"
+    );
+    assert_eq!(
+        cell(loader_y).bg,
+        Color::Reset,
+        "untinted loader:\n{screen}"
+    );
+
+    // Scrolling up takes it away with the rest of the scrollback — that is the
+    // point of moving it in: nothing outside the transcript owns a row.
+    h.app.scroll_offset = h.app.max_scroll;
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let scrolled = buffer_to_string(term.backend().buffer());
+    assert!(
+        !scrolled.contains("inferring"),
+        "the loader scrolls with the transcript:\n{scrolled}"
+    );
+}
+
+/// The loader — the "inferring"/"generating" line — is verbose-only chrome:
+/// normal mode hides it (the status bar carries the turn state), `/verbose on`
+/// brings it back.
+#[tokio::test]
+async fn the_loader_shows_only_in_verbose_mode() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app.resume_inference_for_test();
+    assert!(!h.app.verbose, "normal mode is the default");
+    assert!(
+        !h.render().contains("inferring"),
+        "the loader is hidden in normal mode"
+    );
+
+    h.app.verbose = true;
+    assert!(
+        h.render().contains("inferring"),
+        "/verbose on brings the loader back"
+    );
+}
+
+/// The user's own surfaces — the prompt block and the input pane — wear a bar
+/// down their left edge, running their whole height. A tool call shares the
+/// prompt's background but not its bar; it isn't the user speaking.
+#[tokio::test]
+async fn the_prompt_and_input_wear_a_left_bar() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .transcript_mut()
+        .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
+    h.app.push_entry(Entry::user("prompt here"));
+    h.app.push_entry(Entry::now(EntryKind::Tool {
+        id: "a".into(),
+        name: "shell".into(),
+        args: r#"{"command":"echo hi"}"#.into(),
+        result: "hi".into(),
+        ok: true,
+        done: true,
+    }));
+    // The lone tool call collapses behind its summary; fan it out so its box —
+    // the surface the bar assertions check — renders.
+    h.app.verbose = true;
+    h.type_str("typing");
+
+    let mut term = Terminal::new(TestBackend::new(54, 26)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    let cell = |y: u16| buf.cell(Position::new(0, y)).unwrap();
+    let row = |y: u16| -> String {
+        (0..54)
+            .filter_map(|x| {
+                buf.cell(Position::new(x, y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect()
+    };
+    let row_of = |needle: &str| (0..26).find(|&y| row(y).contains(needle)).unwrap();
+
+    // The prompt block: the bar spans its padding rows too.
+    let prompt_y = row_of("prompt here");
+    for y in prompt_y - 1..=prompt_y + 1 {
+        assert_eq!(cell(y).symbol(), "┃", "bar on row {y}:\n{screen}");
+        assert_eq!(cell(y).fg, h.app.theme.prompt_border);
+        assert_eq!(cell(y).bg, h.app.theme.user_bg);
+    }
+
+    // The tool block shares the background but wears no bar.
+    let tool_y = row_of("✓ shell");
+    assert_eq!(
+        cell(tool_y).symbol(),
+        " ",
+        "no bar on a tool block:\n{screen}"
+    );
+    assert_eq!(
+        buf.cell(Position::new(2, tool_y)).unwrap().bg,
+        h.app.theme.user_bg
+    );
+
+    // The input pane: bar down its whole height, padding rows included.
+    let input_y = row_of("typing");
+    for y in input_y - 1..=input_y + 1 {
+        assert_eq!(cell(y).symbol(), "┃", "bar on input row {y}:\n{screen}");
+        assert_eq!(cell(y).fg, h.app.theme.prompt_border);
+    }
+}
+
+/// The status bar renders through the block renderer: two columns of padding
+/// either side, and a blank row above and below it.
+#[tokio::test]
+async fn the_status_bar_is_a_padded_block() {
+    let mut h = Harness::native().await;
+    // One row, so the gauge label this test keys off can't be split across a
+    // wrap. Where the bar wraps depends on the section widths, which vary with
+    // the platform's temp paths — the padding under test does not.
+    h.app.statusbar_mode = hrdr_app::StatusBarMode::Truncate;
+    let mut term = Terminal::new(TestBackend::new(54, 26)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    let row = |y: u16| -> String {
+        (0..54)
+            .filter_map(|x| {
+                buf.cell(Position::new(x, y))
+                    .map(|c| c.symbol().to_string())
+            })
+            .collect()
+    };
+    let status_y = (0..26)
+        .find(|&y| row(y).contains("of 1.0k"))
+        .expect("the status bar renders");
+
+    assert!(
+        row(status_y).starts_with("  "),
+        "two columns of padding:\n{screen}"
+    );
+    // The content is laid out at the inner width, so the last two columns are
+    // always padding.
+    for x in [52u16, 53] {
+        assert_eq!(
+            buf.cell(Position::new(x, status_y)).unwrap().symbol(),
+            " ",
+            "column {x} is padding:\n{screen}"
+        );
+    }
+    assert_eq!(row(status_y - 1).trim(), "", "blank row above:\n{screen}");
+    // Its own trailing pad row is the last row on the screen — the status bar is
+    // the bottom-most chrome now that the footer is gone.
+    assert_eq!(row(status_y + 1).trim(), "", "blank row below:\n{screen}");
+    assert_eq!(
+        status_y + 1,
+        25,
+        "the status bar sits at the bottom:\n{screen}"
+    );
+}
+
+/// There is no footer: the row that used to carry the editor's mode, the draft
+/// size and the keybindings is gone entirely. The keys live in `/help`, and the
+/// mode is signalled by the cursor's shape (see `tui::sync_cursor`).
+#[tokio::test]
+async fn the_footer_is_gone_and_the_keys_live_in_help() {
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("draft");
+
+    let mut term = Terminal::new(TestBackend::new(70, 24)).unwrap();
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("[TEXT]"),
+        "the mode left the screen:\n{screen}"
+    );
+    assert!(
+        !screen.contains("~2 tok · 5 ch"),
+        "the draft size left the screen:\n{screen}"
+    );
+    assert!(
+        !screen.contains("Enter=send"),
+        "the keybindings left the screen:\n{screen}"
+    );
+
+    // `/help` lists them, including the plain engine's own hint. (A fresh
+    // harness: the draft above would otherwise prefix the command.)
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/help");
+    h.press(KeyCode::Enter);
+    // `/help` is a data command: its output lives in the Esc-dismissible popup.
+    let help = h
+        .app
+        .popup
+        .as_ref()
+        .map(|p| p.text.clone())
+        .expect("/help popup");
+    assert!(help.contains("Keys:"), "the engine's keys:\n{help}");
+    assert!(help.contains("Enter=send"), "the engine's keys:\n{help}");
+    assert!(help.contains("Ctrl+G=$EDITOR"), "{help}");
+    assert!(help.contains("@path attaches a file"), "{help}");
+    assert!(help.contains("click a tool block"), "{help}");
+}
+
+/// A frame held back by message pacing is not lost: the wait wakes when it is
+/// due even with no input, message or animation to wake it.
+#[tokio::test]
+async fn a_deferred_frame_wakes_the_event_wait_when_due() {
+    use std::time::{Duration, Instant};
+    let mut h = Harness::new(vec![]).await;
+    let mut events = futures_util::stream::pending();
+    // An hour-long ticker, its immediate first tick consumed: only the deferred
+    // frame can end this wait.
+    let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+    ticker.tick().await;
+    let due = Instant::now() + Duration::from_millis(50);
+    let wake = tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::tui::wait_for_event_until(&h.app, &mut events, &mut h.rx, &mut ticker, Some(due)),
+    )
+    .await
+    .expect("the deferred frame must wake the wait");
+    assert!(matches!(wake, crate::tui::Wake::Animation));
+    assert!(Instant::now() >= due, "woke before the frame was due");
+}
