@@ -54,10 +54,11 @@ stays with each renderer. "Hub-only" is network-stack state.
   loop `fold_lines`.
 - **Storage:** `TranscriptLog` (exclusive `create`, resuming `append`, the
   `COALESCE_BYTES`/`COALESCE_AGE` buffer, `append_line`'s whole-line-or-rollback
-  write, the `torn` flag, flush on `Drop`), `append_all`, `ends_mid_line`, the
-  `.zst` paths and `decompress_zst_to_path`, `inspect_transcript_retention`,
-  `text_lines`, `read_transcript_tail`, `visit_lines_rev`, `last_cost_before`,
-  `read_transcript_prefix`, `read_transcript(_with_cost)`.
+  write, the `torn` flag, flush on `Drop`), `append_all`, `ends_mid_line`
+  (shared, in `trust.rs`), the `.zst` paths and `decompress_zst_to_path`,
+  `inspect_transcript_retention`, `text_lines`, `read_transcript_tail`,
+  `visit_lines_rev`, `last_cost_before`, `read_transcript_prefix`,
+  `read_transcript(_with_cost)`.
 - **Leaks to move behind the storage interface:** the byte offset in
   `TailTranscriptLoad.prefix_end_offset` and `BackfillSpec`, and the tail budget
   counted in turns (`DEFAULT_TAIL_RESUME_TURNS`) where the hub needs a size

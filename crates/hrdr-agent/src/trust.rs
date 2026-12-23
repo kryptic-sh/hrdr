@@ -67,13 +67,24 @@ fn stored() -> Vec<String> {
     if !f.metadata().is_ok_and(|m| m.file_type().is_file()) {
         return Vec::new();
     }
-    let mut text = String::new();
-    if f.read_to_string(&mut text).is_err() {
+    let mut bytes = Vec::new();
+    if f.read_to_end(&mut bytes).is_err() {
         return Vec::new();
     }
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
+    // Only newline-terminated lines are entries: a tail cut off by a crash or a
+    // full disk is a fragment, never a path the user approved. A complete path
+    // left without its newline (a hand edit, or the old bug) is asked about
+    // again — the safe direction. Reading bytes keeps a tail cut inside a
+    // multi-byte character from discarding every earlier entry; an invalid
+    // UTF-8 line is skipped.
+    let Some(end) = bytes.iter().rposition(|&b| b == b'\n') else {
+        return Vec::new();
+    };
+    bytes[..end]
+        .split(|&b| b == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect()
 }
@@ -127,9 +138,16 @@ pub fn is_trusted_for_session(dir: &Path) -> bool {
 /// command can still make the answer stick.
 ///
 /// Appends rather than rewriting, so a second hrdr session answering the same
-/// question at the same moment cannot lose the first one's entry — an `O_APPEND`
-/// write of one short line is not interleaved with another. The file is created
-/// owner-only: it decides which directories may steer this user's agent.
+/// question at the same moment cannot lose the first one's entry — the whole
+/// line (with its newline) goes out in one append `write_all`, not split across
+/// writes like the old `writeln!`. One write per short line is not an
+/// atomicity guarantee across filesystems. `stored` trusts only
+/// newline-terminated lines. A store whose last line lacks a newline (a crash
+/// or a full disk, or the old two-write append) gets a `\0\n` separator: no
+/// path can contain a NUL, so the fragment neither joins this entry nor matches
+/// one. A complete path left without its newline is asked about again — the
+/// safe direction. The file is created owner-only: it decides which
+/// directories may steer this user's agent.
 pub fn trust(dir: &Path, unix_style_paths: bool) -> Result<()> {
     let path = trusted_dirs_path().context("no cache directory to store trusted directories in")?;
     let k = key(dir);
@@ -158,6 +176,7 @@ pub fn trust(dir: &Path, unix_style_paths: bool) -> Result<()> {
     // written through. Unix fails the open itself; Windows opens the link,
     // which the file-type check below then refuses.
     let mut f = hrdr_llm::owner_only_options_no_follow()
+        .read(true)
         .append(true)
         .create(true)
         .open(&path)
@@ -173,13 +192,38 @@ pub fn trust(dir: &Path, unix_style_paths: bool) -> Result<()> {
             hrdr_tools::display_path(&path, unix_style_paths)
         );
     }
-    writeln!(f, "{k}").with_context(|| {
+    let mut line = String::new();
+    if ends_mid_line(&mut f).with_context(|| {
+        format!(
+            "reading {}",
+            hrdr_tools::display_path(&path, unix_style_paths)
+        )
+    })? {
+        line.push_str("\0\n");
+    }
+    line.push_str(&k);
+    line.push('\n');
+    f.write_all(line.as_bytes()).with_context(|| {
         format!(
             "writing {}",
             hrdr_tools::display_path(&path, unix_style_paths)
         )
     })?;
     Ok(())
+}
+
+/// Whether `f` is non-empty and does not end in a newline: the torn-line
+/// fragment a crash, a full disk (or the old two-write append) can leave behind.
+pub(crate) fn ends_mid_line(f: &mut std::fs::File) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if f.metadata()?.len() == 0 {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    f.read_exact(&mut last)?;
+    Ok(last[0] != b'\n')
 }
 
 /// What the user chose when asked about a directory.
@@ -471,5 +515,119 @@ mod tests {
             !stored().contains(&key(&weird)),
             "the refused path must not be recorded in the store"
         );
+    }
+
+    /// Concurrent recordings must not interleave into one joined line: that
+    /// loses both folders and could even spell a third directory nobody
+    /// approved. Each entry lands whole on its own line.
+    #[test]
+    fn concurrent_trusts_each_land_on_their_own_line() {
+        let (_store, _lock) = private_store();
+        let dirs: Vec<_> = (0..24).map(|_| tempfile::tempdir().unwrap()).collect();
+        let expected: std::collections::BTreeSet<String> =
+            dirs.iter().map(|d| key(d.path())).collect();
+        let path = trusted_dirs_path().unwrap();
+        // One race is timing-dependent; fresh synchronized attempts make the
+        // old two-write append fail here every run rather than by luck.
+        for attempt in 0..50 {
+            let _ = std::fs::remove_file(&path);
+            let barrier = std::sync::Barrier::new(dirs.len());
+            std::thread::scope(|scope| {
+                let barrier = &barrier;
+                for dir in &dirs {
+                    scope.spawn(move || {
+                        barrier.wait();
+                        trust(dir.path(), true).unwrap();
+                    });
+                }
+            });
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            assert_eq!(
+                lines.len(),
+                dirs.len(),
+                "attempt {attempt}: one line per folder: {text:?}"
+            );
+            let recorded: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
+            assert_eq!(
+                recorded,
+                expected.iter().map(String::as_str).collect(),
+                "attempt {attempt}: every folder, nothing else: {text:?}"
+            );
+        }
+    }
+
+    /// A store left ending mid-line — by a crash or a full disk during the
+    /// old two-write append — must neither be trusted itself nor swallow the
+    /// next entry. A complete path left without its newline (a hand edit, or
+    /// the old bug) is asked about again: the safe direction.
+    #[test]
+    fn a_torn_store_tail_does_not_swallow_the_next_entry() {
+        let (_store, _lock) = private_store();
+        let path = trusted_dirs_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A real folder's path with its newline cut off: a cut-off path for its
+        // child, and an unterminated last entry for itself.
+        let cut_dir = tempfile::tempdir().unwrap();
+        let cut = key(cut_dir.path());
+        std::fs::write(&path, &cut).unwrap();
+        assert!(
+            !is_trusted(cut_dir.path()),
+            "an unterminated entry is not trusted"
+        );
+        assert_eq!(stored(), Vec::<String>::new());
+        let dir = tempfile::tempdir().unwrap();
+
+        trust(dir.path(), true).unwrap();
+
+        assert!(is_trusted(dir.path()));
+        assert!(
+            !is_trusted(cut_dir.path()),
+            "the cut-off fragment must stay untrusted"
+        );
+        let k = key(dir.path());
+        let fragment = format!("{cut}\0");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines, [fragment.as_str(), k.as_str()], "{text:?}");
+    }
+
+    /// A tail cut inside a multi-byte character is invalid UTF-8: reading the
+    /// store as bytes keeps every earlier entry, and the new one still lands
+    /// and reads back.
+    #[test]
+    fn a_tail_cut_inside_a_multibyte_character_keeps_earlier_entries() {
+        let (_store, _lock) = private_store();
+        let path = trusted_dirs_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let good = tempfile::tempdir().unwrap();
+        let mut bytes = format!("{}\n", key(good.path())).into_bytes();
+        bytes.extend_from_slice(&[0xe2, 0x82]);
+        std::fs::write(&path, &bytes).unwrap();
+
+        assert!(
+            is_trusted(good.path()),
+            "the entry before the cut tail stays trusted"
+        );
+        let fresh = tempfile::tempdir().unwrap();
+        trust(fresh.path(), true).unwrap();
+        assert!(is_trusted(good.path()));
+        assert!(
+            is_trusted(fresh.path()),
+            "the new entry is recorded and reads back"
+        );
+    }
+
+    /// Entries are paths, not tokens: trimming would make a store line for
+    /// `/foo ` answer for `/foo` (and drop a leading space). Only the `\r` a
+    /// hand edit on Windows may leave before the newline is stripped.
+    #[test]
+    fn stored_entries_are_not_trimmed() {
+        let (_store, _lock) = private_store();
+        let path = trusted_dirs_path().unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "/foo \n /bar\n/baz\r\n").unwrap();
+
+        assert_eq!(stored(), ["/foo ", " /bar", "/baz"]);
     }
 }

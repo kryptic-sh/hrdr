@@ -460,14 +460,19 @@ impl TranscriptLog {
         opts.create(true).append(true);
         let file = opts.open(path)?;
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        // A file that does not end in a newline was cut mid-record (a crash
+        // or a full disk during an earlier append). Resuming onto it must not
+        // glue this session's first record onto that fragment. Read through a
+        // separate handle (`file` is append/write-only); an unreadable or
+        // absent file counts as not torn — a fresh file starts on a boundary.
+        let torn = File::open(path)
+            .and_then(|mut f| crate::trust::ends_mid_line(&mut f))
+            .unwrap_or(false);
         Ok(Self {
             file,
             path: path.to_path_buf(),
             len,
-            // A file that does not end in a newline was cut mid-record (a crash
-            // or a full disk during an earlier append). Resuming onto it must not
-            // glue this session's first record onto that fragment.
-            torn: ends_mid_line(path),
+            torn,
             pending: None,
             opened_at: None,
         })
@@ -610,26 +615,6 @@ fn append_all(w: &mut impl Write, buf: &[u8]) -> Result<(), usize> {
         }
     }
     Ok(())
-}
-
-/// Whether `path` ends mid-record — non-empty and not terminated by a newline.
-/// Read through its own handle: the transcript's own handle is append/write-only.
-/// Unreadable or absent counts as "not torn": a fresh file starts on a boundary.
-fn ends_mid_line(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    let Ok(len) = f.seek(SeekFrom::End(0)) else {
-        return false;
-    };
-    if len == 0 {
-        return false;
-    }
-    if f.seek(SeekFrom::Start(len - 1)).is_err() {
-        return false;
-    }
-    let mut last = [0u8; 1];
-    f.read_exact(&mut last).is_ok() && last[0] != b'\n'
 }
 
 /// Return `<path>.zst` (appending `.zst` to the filename, e.g. `foo.jsonl` -> `foo.jsonl.zst`).

@@ -35,7 +35,10 @@ fn trace_wake_to(path: Option<&std::path::Path>, event: impl std::fmt::Display) 
         .open(path)
     {
         let elapsed_ms = trace_origin().elapsed().as_millis();
-        let _ = writeln!(file, "pid={} +{elapsed_ms}ms {event}", std::process::id());
+        // One write for the whole line: two processes can share the trace file,
+        // and a `writeln!` splits it into several writes.
+        let line = format!("pid={} +{elapsed_ms}ms {event}\n", std::process::id());
+        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -959,5 +962,56 @@ mod tests {
             "line 1: {}",
             lines[1]
         );
+    }
+
+    /// Concurrent writers to one trace file must land whole lines: a line
+    /// split into several writes gets mixed with another's.
+    #[test]
+    fn concurrent_wake_traces_keep_each_line_whole() {
+        use super::trace_wake_to;
+        use std::collections::BTreeSet;
+
+        let threads = 16;
+        let events_per_thread = 4;
+        let prefix = format!("pid={} +", std::process::id());
+        // One race is timing-dependent; fresh synchronized attempts make the
+        // old multi-write line fail here every run rather than by luck.
+        for attempt in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("wake-trace.log");
+            let barrier = std::sync::Barrier::new(threads);
+            std::thread::scope(|scope| {
+                let barrier = &barrier;
+                let path = &path;
+                for i in 0..threads {
+                    scope.spawn(move || {
+                        barrier.wait();
+                        for j in 0..events_per_thread {
+                            trace_wake_to(Some(path), format_args!("event-{i}-{j}"));
+                        }
+                    });
+                }
+            });
+
+            let contents = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = contents.lines().collect();
+            assert_eq!(
+                lines.len(),
+                threads * events_per_thread,
+                "attempt {attempt}: one line per event: {contents:?}"
+            );
+            let mut seen = BTreeSet::new();
+            for line in &lines {
+                assert!(
+                    line.starts_with(&prefix),
+                    "attempt {attempt}: whole line: {line:?}"
+                );
+                let event = line.rsplit_once("ms ").unwrap().1;
+                assert!(
+                    seen.insert(event),
+                    "attempt {attempt}: duplicate event: {contents:?}"
+                );
+            }
+        }
     }
 }

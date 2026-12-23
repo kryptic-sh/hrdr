@@ -110,6 +110,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Trusting folders from two hrdr sessions at once no longer forgets them or
+  records a joined path nobody trusted.** An entry cut off by a crash or a full
+  disk is ignored and no longer swallows the next one. (`crates/hrdr-agent`)
+
 - **`/new` during a model switch no longer shows the old conversation's context
   size.** The switch that `/new` interrupted keeps its picked model but drops
   the old conversation's compaction report and usage events, so the fresh
