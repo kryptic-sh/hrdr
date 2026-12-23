@@ -127,9 +127,9 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   must survive to the frontend's `on_event` (`AgentRegistry::start_turn`), so
   `record` cannot give ownership to `from_event`; a borrowed-`Record` variant is
   a larger refactor for one small clone per chunk]** The stream side no longer
-  copies: `drain_stream` (`turn_loop.rs`) calls `Accumulator::absorb` and moves
-  the reasoning and text deltas into the events. What remains per chunk:
-  `record` clones the event into the log (`AgentRegistry::record` in
+  copies: `drain_stream` (`turn_loop/request.rs`) calls `Accumulator::absorb`
+  and moves the reasoning and text deltas into the events. What remains per
+  chunk: `record` clones the event into the log (`AgentRegistry::record` in
   `registry.rs`), `Record::from_event` clones every string field again
   (`transcript_log.rs`), and the pane drain clones once more (`Events::since` in
   `registry.rs`). Fix: `Record::from_event` takes the event by value (the
@@ -138,16 +138,17 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
 
 - **No-usage fallback re-estimates the whole history every round.** **[dropped —
   risk > value: a running token counter must track ~11 message-mutation sites
-  including in-place edits (`turn_loop.rs`'s `ensure_assistant_has_content`); a
-  missed one silently corrupts the budget cap for a ~µs-per-round win]**
-  `Agent::account_usage` (`budget.rs`): when the endpoint reports no usage,
-  `estimate_tokens_in_messages(&self.messages)` is O(N) per round. Fix: keep a
-  running prompt-token estimate, add only messages appended since the last call.
-  Same as the archived review's #5. The same item came back from the 2026-08-06
-  pass as `budget`'s O(H) estimate: cheap per pass, hoistable into a running
-  total but needing care across compaction/resume, and not worth it unless the
-  no-usage case (self-hosted servers) is common. Whether to build the counter
-  anyway is an open owner question in the backlog.
+  including in-place edits (`turn_loop/history.rs`'s
+  `ensure_assistant_has_content`); a missed one silently corrupts the budget cap
+  for a ~µs-per-round win]** `Agent::account_usage` (`budget.rs`): when the
+  endpoint reports no usage, `estimate_tokens_in_messages(&self.messages)` is
+  O(N) per round. Fix: keep a running prompt-token estimate, add only messages
+  appended since the last call. Same as the archived review's #5. The same item
+  came back from the 2026-08-06 pass as `budget`'s O(H) estimate: cheap per
+  pass, hoistable into a running total but needing care across
+  compaction/resume, and not worth it unless the no-usage case (self-hosted
+  servers) is common. Whether to build the counter anyway is an open owner
+  question in the backlog.
 
 - **Dropped: compaction "overlapping suffixes".** The run claimed
   `compaction_tail_start` re-sums a growing slice per candidate turn — the

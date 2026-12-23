@@ -1,0 +1,655 @@
+//! A turn run by an ACP-backed provider instead of the built-in loop.
+
+use super::*;
+use crate::acp;
+
+impl Agent {
+    /// Lazily spawn (or reuse) the live ACP session for `spec` and `self.ctx.cwd`.
+    /// When only the requested model ID changed on the same ACP provider, calls
+    /// `session/set_model` on the existing session instead of recreating it.
+    /// When a persisted ACP session binding is pending for `spec.name`, tries
+    /// `session/resume` (preferred) or `session/load` before falling back to
+    /// `session/new`.
+    async fn ensure_acp_session<F>(
+        &mut self,
+        spec: &acp::AcpServerSpec,
+        on_event: &mut F,
+    ) -> Result<(Arc<acp::AcpClient>, String)>
+    where
+        F: FnMut(AgentEvent),
+    {
+        let requested_model = self.resolved.reference().model().to_string();
+        if let Some(session) = self.acp_session.as_mut()
+            && session.spec == *spec
+            && session.cwd == self.ctx.cwd
+        {
+            if requested_model != DEFAULT_MODEL
+                && session.model_id.as_deref() != Some(requested_model.as_str())
+            {
+                if let Err(err) = session
+                    .client
+                    .session_set_model(&session.session_id, &requested_model)
+                    .await
+                {
+                    self.acp_session = None;
+                    return Err(err.into());
+                }
+                session.model_id = Some(requested_model);
+            }
+            return Ok((Arc::clone(&session.client), session.session_id.clone()));
+        }
+
+        // Different provider spec or cwd: tear down any prior session before
+        // starting a new one.
+        self.acp_session = None;
+        let client = match self.acp_client_override.take() {
+            Some(injected) => injected,
+            None => Arc::new(acp::AcpClient::spawn(
+                spec,
+                &self.ctx.cwd,
+                self.sandbox_mode,
+            )?),
+        };
+        let init = client.initialize().await?;
+        // The reply lands in the connection's quota snapshot; the session does
+        // not wait for it. Sent only when the agent advertised `quota`.
+        client.request_quota_status().await?;
+
+        let mut mcp_servers = Vec::new();
+        let mcp_bridge = if init.supports_http_mcp() {
+            match acp::mcp_bridge::AcpMcpBridge::start(&self.tools, self.ctx.clone()).await {
+                Ok(Some(bridge)) => {
+                    mcp_servers.push(bridge.acp_server_entry());
+                    Some(bridge)
+                }
+                Ok(None) => None,
+                Err(err) => {
+                    on_event(AgentEvent::Notice(format!(
+                        "ACP hrdr MCP bridge failed to start ({err}); continuing without bridged hrdr tools"
+                    )));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        for entry in acp::mcp_bridge::forward_user_mcp_servers(
+            &self.mcp_configs,
+            init.supports_http_mcp(),
+            init.supports_sse_mcp(),
+        ) {
+            if mcp_bridge.is_some()
+                && entry.get("name").and_then(serde_json::Value::as_str) == Some("hrdr")
+            {
+                continue;
+            }
+            mcp_servers.push(entry);
+        }
+        let session_new_meta = if init.supports_antigravity_system_prompt_append() {
+            mcp_bridge.as_ref().map(|bridge| {
+                serde_json::json!({
+                    "antigravity": {
+                        "systemPrompt": {
+                            "append": bridge.system_prompt_append_hint(),
+                        }
+                    }
+                })
+            })
+        } else {
+            None
+        };
+
+        let resumed = match self.pending_acp_resume.take() {
+            Some(saved) if saved.provider == spec.name => {
+                if init.supports_resume_session() {
+                    match client
+                        .session_resume_with_mcp(
+                            &saved.session_id,
+                            &self.ctx.cwd,
+                            mcp_servers.clone(),
+                        )
+                        .await
+                    {
+                        Ok(loaded) => {
+                            let tier = loaded.acp_tier();
+                            Some((
+                                saved.session_id,
+                                loaded.models,
+                                loaded.modes,
+                                tier,
+                                saved.reported_cost,
+                            ))
+                        }
+                        Err(acp::AcpError::Rpc(err)) => {
+                            on_event(AgentEvent::Notice(format!(
+                                "ACP session/resume failed for `{}` ({err}); starting a fresh session",
+                                saved.session_id
+                            )));
+                            None
+                        }
+                        Err(err) => {
+                            self.pending_acp_resume = Some(saved);
+                            return Err(err.into());
+                        }
+                    }
+                } else if init.supports_load_session() {
+                    match client
+                        .session_load_with_mcp(
+                            &saved.session_id,
+                            &self.ctx.cwd,
+                            mcp_servers.clone(),
+                        )
+                        .await
+                    {
+                        Ok(loaded) => {
+                            let tier = loaded.acp_tier();
+                            Some((
+                                saved.session_id,
+                                loaded.models,
+                                loaded.modes,
+                                tier,
+                                saved.reported_cost,
+                            ))
+                        }
+                        Err(acp::AcpError::Rpc(err)) => {
+                            on_event(AgentEvent::Notice(format!(
+                                "ACP session/load failed for `{}` ({err}); starting a fresh session",
+                                saved.session_id
+                            )));
+                            None
+                        }
+                        Err(err) => {
+                            self.pending_acp_resume = Some(saved);
+                            return Err(err.into());
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            Some(_) | None => None,
+        };
+
+        // A reattached session counts on from the cost saved with its binding.
+        let (session_id, models, modes, tier, reported_cost) = match resumed {
+            Some(resumed) => resumed,
+            None => {
+                let created = client
+                    .session_new_with_options(&self.ctx.cwd, mcp_servers, session_new_meta)
+                    .await?;
+                let tier = created.acp_tier();
+                (
+                    created.session_id,
+                    created.models,
+                    created.modes,
+                    tier,
+                    std::collections::BTreeMap::new(),
+                )
+            }
+        };
+
+        let mut model_id = models
+            .as_ref()
+            .and_then(|models| models.current_model_id.clone());
+        if requested_model != DEFAULT_MODEL && model_id.as_deref() != Some(requested_model.as_str())
+        {
+            client
+                .session_set_model(&session_id, &requested_model)
+                .await?;
+            model_id = Some(requested_model);
+        }
+        self.acp_session = Some(acp::session::AcpSession {
+            spec: spec.clone(),
+            cwd: self.ctx.cwd.clone(),
+            client: Arc::clone(&client),
+            session_id: session_id.clone(),
+            model_id,
+            modes,
+            tier,
+            available_commands: Vec::new(),
+            cost: Arc::new(std::sync::Mutex::new(acp::cost::AcpCostTracker::seeded(
+                reported_cost,
+            ))),
+            _mcp_bridge: mcp_bridge,
+        });
+        Ok((client, session_id))
+    }
+
+    /// Execute one turn against an ACP-backed provider, mapping streaming
+    /// `session/update` notifications and `session/request_permission` callbacks
+    /// onto `hrdr`'s standard [`AgentEvent`] and [`hrdr_tools::AskQueue`] seams.
+    pub(super) async fn run_acp_turn<F>(
+        &mut self,
+        spec: &acp::AcpServerSpec,
+        prompt_start: usize,
+        on_event: &mut F,
+    ) -> Result<()>
+    where
+        F: FnMut(AgentEvent),
+    {
+        struct AcpToolState {
+            id: String,
+            name: String,
+            started: bool,
+            ended: bool,
+        }
+
+        let prompt_blocks = if prompt_start < self.messages.len() {
+            acp::session::messages_to_acp_blocks(&self.messages[prompt_start..])
+        } else if let Some(last) = self.messages.last().filter(|m| m.role == Role::User) {
+            acp::session::messages_to_acp_blocks(std::slice::from_ref(last))
+        } else {
+            Vec::new()
+        };
+        if prompt_blocks.is_empty() {
+            self.fire_turn_end_hooks(on_event).await;
+            self.release_finished_subagents();
+            self.age_todos();
+            self.reset_park_intent();
+            on_event(AgentEvent::TurnDone);
+            return Ok(());
+        }
+
+        // A metered agent's cost is real spend on the shared counter, so the
+        // session's cap stops it like any priced call. A subscription's cost
+        // is never counted, so the cap does not apply to it.
+        if spec.billing == acp::AcpBilling::Metered {
+            self.budget_cap_check()?;
+        }
+
+        let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
+        let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
+        let ask_queue = self.ctx.ask.clone();
+        let todos_arc = Arc::clone(&self.ctx.todos);
+
+        let mut cancel_guard = acp::session::AcpCancelGuard {
+            client: Arc::clone(&client),
+            session_id: session_id.clone(),
+            completed: false,
+        };
+
+        let mut assistant_text = String::new();
+        let mut assistant_reasoning = String::new();
+        let mut tool_states: Vec<AcpToolState> = Vec::new();
+        let mut first_payload: Option<std::time::Instant> = None;
+        let mut latest_context_window: Option<u32> = None;
+        let mut latest_used_tokens: Option<u32> = None;
+        let mut latest_turn_usage: Option<acp::AcpUsage> = None;
+        let mut turn_cost = acp::cost::AcpTurnCost::new(
+            self.acp_session
+                .as_ref()
+                .map(|session| Arc::clone(&session.cost))
+                .unwrap_or_default(),
+            Arc::clone(&self.cost_total),
+            spec.billing,
+            self.provider_name().to_string(),
+            self.model_ref().model().to_string(),
+        );
+        let mut latest_mode_id: Option<String> = None;
+        let mut latest_available_commands: Option<Vec<acp::AcpCommandInfo>> = None;
+
+        let prompt_result = client
+            .session_prompt(
+                &session_id,
+                prompt_blocks,
+                |notification| match notification.update {
+                    acp::SessionUpdate::AgentMessageChunk {
+                        content: acp::ContentBlock::Text { text },
+                    } => {
+                        if !text.is_empty() {
+                            first_payload.get_or_insert_with(std::time::Instant::now);
+                            assistant_text.push_str(&text);
+                            on_event(AgentEvent::Text(text));
+                        }
+                    }
+                    acp::SessionUpdate::AgentThoughtChunk {
+                        content: acp::ContentBlock::Text { text },
+                    } => {
+                        if !text.is_empty() {
+                            first_payload.get_or_insert_with(std::time::Instant::now);
+                            assistant_reasoning.push_str(&text);
+                            on_event(AgentEvent::Reasoning(text));
+                        }
+                    }
+                    acp::SessionUpdate::ToolCall {
+                        tool_call_id,
+                        title,
+                        kind,
+                        status,
+                        raw_input,
+                        locations,
+                    } => {
+                        first_payload.get_or_insert_with(std::time::Instant::now);
+                        let name = title
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| kind.filter(|s| !s.trim().is_empty()))
+                            .unwrap_or_else(|| "tool".to_string());
+                        let mut args = raw_input
+                            .filter(|v| !v.is_null())
+                            .map(|v| match v {
+                                serde_json::Value::String(s) => s,
+                                other => other.to_string(),
+                            })
+                            .unwrap_or_default();
+                        if args.trim().is_empty() {
+                            args = acp::session::format_acp_locations(&locations);
+                        }
+
+                        let state = if let Some(existing) =
+                            tool_states.iter_mut().find(|t| t.id == tool_call_id)
+                        {
+                            existing.name = name.clone();
+                            existing
+                        } else {
+                            tool_states.push(AcpToolState {
+                                id: tool_call_id.clone(),
+                                name: name.clone(),
+                                started: false,
+                                ended: false,
+                            });
+                            tool_states.last_mut().expect("just pushed")
+                        };
+
+                        if !state.started {
+                            state.started = true;
+                            on_event(AgentEvent::ToolStart {
+                                id: tool_call_id.clone(),
+                                name: state.name.clone(),
+                                args,
+                            });
+                        }
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "cancelled")
+                        ) && !state.ended
+                        {
+                            state.ended = true;
+                            on_event(AgentEvent::ToolEnd {
+                                id: tool_call_id,
+                                name: state.name.clone(),
+                                result: String::new(),
+                                ok: matches!(status.as_deref(), Some("completed")),
+                            });
+                        }
+                    }
+                    acp::SessionUpdate::ToolCallUpdate {
+                        tool_call_id,
+                        title,
+                        status,
+                        raw_output,
+                        content,
+                        locations,
+                    } => {
+                        first_payload.get_or_insert_with(std::time::Instant::now);
+                        let state = if let Some(existing) =
+                            tool_states.iter_mut().find(|t| t.id == tool_call_id)
+                        {
+                            if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+                                existing.name = t;
+                            }
+                            existing
+                        } else {
+                            let name = title
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "tool".to_string());
+                            tool_states.push(AcpToolState {
+                                id: tool_call_id.clone(),
+                                name,
+                                started: false,
+                                ended: false,
+                            });
+                            tool_states.last_mut().expect("just pushed")
+                        };
+
+                        if !state.started {
+                            state.started = true;
+                            on_event(AgentEvent::ToolStart {
+                                id: tool_call_id.clone(),
+                                name: state.name.clone(),
+                                args: acp::session::format_acp_locations(&locations),
+                            });
+                        }
+
+                        let output = acp::session::format_acp_tool_output(
+                            raw_output.as_ref(),
+                            content.as_ref(),
+                        );
+                        if matches!(
+                            status.as_deref(),
+                            Some("completed" | "failed" | "error" | "cancelled")
+                        ) {
+                            if !state.ended {
+                                state.ended = true;
+                                on_event(AgentEvent::ToolEnd {
+                                    id: tool_call_id,
+                                    name: state.name.clone(),
+                                    result: output,
+                                    ok: matches!(status.as_deref(), Some("completed")),
+                                });
+                            }
+                        } else if !output.is_empty() && !state.ended {
+                            on_event(AgentEvent::ToolOutput {
+                                id: tool_call_id,
+                                chunk: output,
+                            });
+                        }
+                    }
+                    update @ acp::SessionUpdate::UsageUpdate { used, size, .. } => {
+                        if let Some(sz) = size
+                            && sz > 0
+                        {
+                            latest_context_window = Some(sz.min(u32::MAX as u64) as u32);
+                        }
+                        if let Some(u) = used {
+                            latest_used_tokens = Some(u.min(u32::MAX as u64) as u32);
+                        }
+                        if let Some(turn_usage) = update.usage_update_turn_usage() {
+                            latest_turn_usage = Some(turn_usage);
+                        }
+                        if let acp::SessionUpdate::UsageUpdate {
+                            cost: Some(cost), ..
+                        } = update
+                        {
+                            turn_cost.report(&cost);
+                        }
+                    }
+                    acp::SessionUpdate::Plan { entries } => {
+                        let todos = acp::session::acp_plan_entries_to_todos(&entries);
+                        {
+                            let mut guard = todos_arc
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            *guard = todos.clone();
+                        }
+                        on_event(AgentEvent::TodoUpdated(todos));
+                    }
+                    acp::SessionUpdate::CurrentModeUpdate { current_mode_id } => {
+                        if !current_mode_id.trim().is_empty() {
+                            latest_mode_id = Some(current_mode_id);
+                        }
+                    }
+                    acp::SessionUpdate::AvailableCommandsUpdate { available_commands } => {
+                        latest_available_commands = Some(available_commands);
+                    }
+                    acp::SessionUpdate::AgentMessageChunk { .. }
+                    | acp::SessionUpdate::AgentThoughtChunk { .. }
+                    | acp::SessionUpdate::Unknown => {}
+                },
+                |params| {
+                    let ask = ask_queue.clone();
+                    acp::session::resolve_acp_permission(params, auto_approve, ask)
+                },
+            )
+            .await;
+
+        cancel_guard.completed = true;
+        // The turn's cost was charged as it was reported; whatever the outcome,
+        // it is recorded below. A metered turn that succeeded, or streamed any
+        // text, thought or tool call, without reporting a USD cost ran
+        // uncounted, so the session total is only a floor from here on. One
+        // that failed before streaming anything spent nothing.
+        let cost_usd = turn_cost.settle();
+        let did_work = prompt_result.is_ok() || first_payload.is_some();
+        if spec.billing == acp::AcpBilling::Metered && cost_usd.is_none() && did_work {
+            self.cost_partial
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        // A spent quota (`-32003`) is the agent's answer, not a broken
+        // transport: the session and its quota snapshot stay for the next turn,
+        // so the turn's session state is applied and its tools settled before
+        // the error is returned.
+        let quota_exceeded = match &prompt_result {
+            Err(acp::AcpError::Rpc(rpc)) => acp::quota::quota_exceeded(rpc).map(|data| {
+                let pools = client.quota_snapshot().map(|s| s.pools).unwrap_or_default();
+                acp::quota::describe_quota_exceeded(&rpc.message, &data, &pools)
+            }),
+            _ => None,
+        };
+        let result = match (prompt_result, quota_exceeded) {
+            (Ok(res), _) => Ok(res),
+            (Err(_), Some(message)) => Err(message),
+            (Err(err), None) => {
+                // Drop a broken ACP transport/subprocess so the next turn
+                // starts fresh instead of reusing a dead handle.
+                self.acp_session = None;
+                self.record_failed_acp_turn_cost(cost_usd, on_event);
+                return Err(err.into());
+            }
+        };
+
+        if let Some(session) = self.acp_session.as_mut() {
+            if let Some(mode_id) = latest_mode_id {
+                match &mut session.modes {
+                    Some(modes) => modes.current_mode_id = Some(mode_id),
+                    None => {
+                        session.modes = Some(acp::SessionModeState {
+                            current_mode_id: Some(mode_id),
+                            available_modes: Vec::new(),
+                        });
+                    }
+                }
+            }
+            if let Some(commands) = latest_available_commands {
+                session.available_commands = commands;
+            }
+        }
+
+        // Ensure every started tool call is settled so UIs never leave a
+        // spinner running after the turn completes (or fails on its quota).
+        for state in tool_states {
+            if state.started && !state.ended {
+                on_event(AgentEvent::ToolEnd {
+                    id: state.id,
+                    name: state.name,
+                    result: String::new(),
+                    ok: result.is_ok(),
+                });
+            }
+        }
+
+        if let Some(window) = latest_context_window {
+            self.set_context_window(Some(window));
+        }
+
+        let result = match result {
+            Ok(result) => result,
+            Err(quota_exceeded) => {
+                self.record_failed_acp_turn_cost(cost_usd, on_event);
+                bail!(quota_exceeded)
+            }
+        };
+
+        let usage = result.usage.or(latest_turn_usage);
+        let prompt_tokens = usage
+            .as_ref()
+            .filter(|u| u.input_tokens > 0)
+            .map(|u| u.input_tokens.min(u32::MAX as u64) as u32)
+            .or(latest_used_tokens)
+            .unwrap_or(0);
+        let completion_tokens = usage
+            .as_ref()
+            .map(|u| u.output_tokens.min(u32::MAX as u64) as u32)
+            .unwrap_or(0);
+        let cached_prompt_tokens = usage
+            .as_ref()
+            .filter(|u| u.cached_read_tokens > 0)
+            .map(|u| u.cached_read_tokens.min(u32::MAX as u64) as u32);
+        let cache_creation_tokens = usage
+            .as_ref()
+            .filter(|u| u.cached_write_tokens > 0)
+            .map(|u| u.cached_write_tokens.min(u32::MAX as u64) as u32);
+        let reasoning_tokens = usage
+            .as_ref()
+            .filter(|u| u.thought_tokens > 0)
+            .map(|u| u.thought_tokens.min(u32::MAX as u64) as u32);
+        let decode_ms = first_payload
+            .map(|t| t.elapsed().as_millis().min(u32::MAX as u128) as u32)
+            .unwrap_or(0);
+        let session_cost = self.session_cost();
+
+        self.last_prompt_tokens = Some(prompt_tokens);
+        self.record_usage_ledger(
+            prompt_tokens,
+            completion_tokens,
+            cached_prompt_tokens,
+            cache_creation_tokens,
+            reasoning_tokens,
+            cost_usd,
+        );
+        on_event(AgentEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            decode_ms,
+            cached_prompt_tokens,
+            cache_creation_tokens,
+            reasoning_tokens,
+            cost_usd,
+            session_cost_usd: (session_cost > 0.0).then_some(session_cost),
+            cost_partial: self.session_cost_partial(),
+            rate_limits: None,
+            quota: None,
+        });
+
+        let mut assistant = ChatMessage::assistant(assistant_text);
+        if !assistant_reasoning.is_empty() {
+            assistant.reasoning_content = Some(assistant_reasoning);
+        }
+        ensure_assistant_has_content(&mut assistant);
+        Arc::make_mut(&mut self.messages).push(assistant);
+        on_event(AgentEvent::History(Arc::clone(&self.messages)));
+
+        self.fire_turn_end_hooks(on_event).await;
+        self.release_finished_subagents();
+        self.age_todos();
+        self.reset_park_intent();
+        on_event(AgentEvent::TurnDone);
+        Ok(())
+    }
+
+    /// Record the cost a failed ACP turn's agent reported before it failed
+    /// (`cost_usd`, already charged to the session counter): a ledger entry and
+    /// a `Usage` event with no tokens, so the agent's own cost counts it too.
+    fn record_failed_acp_turn_cost<F>(&self, cost_usd: Option<f64>, on_event: &mut F)
+    where
+        F: FnMut(AgentEvent),
+    {
+        let Some(cost_usd) = cost_usd else {
+            return;
+        };
+        self.record_usage_ledger(0, 0, None, None, None, Some(cost_usd));
+        let session_cost = self.session_cost();
+        on_event(AgentEvent::Usage {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            decode_ms: 0,
+            cached_prompt_tokens: None,
+            cache_creation_tokens: None,
+            reasoning_tokens: None,
+            cost_usd: Some(cost_usd),
+            session_cost_usd: (session_cost > 0.0).then_some(session_cost),
+            cost_partial: self.session_cost_partial(),
+            rate_limits: None,
+            quota: None,
+        });
+    }
+}
