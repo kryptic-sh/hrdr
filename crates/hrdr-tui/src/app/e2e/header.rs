@@ -10,6 +10,9 @@ async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
     let mut h = Harness::new(vec![]).await;
     let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
     let mut events = futures_util::stream::pending();
+    // The ticker schedules from its creation, so measure the periodic wakes
+    // from here too; a slow setup draw must not shorten the measured span.
+    let ticker_started = Instant::now();
     let mut ticker = tokio::time::interval(Duration::from_millis(ui::SPINNER_FRAME_MS));
     let deadline = Duration::from_secs(3);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -40,10 +43,10 @@ async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
         !initial.is_empty(),
         "the draw must contain actual logo cells"
     );
-    let started = Instant::now();
+    let loop_started = Instant::now();
     let mut draws = 0;
     let mut changed = false;
-    while started.elapsed() < deadline && (draws < 2 || !changed) {
+    while loop_started.elapsed() < deadline && (draws < 2 || !changed) {
         assert!(matches!(
             tokio::time::timeout(
                 deadline,
@@ -55,13 +58,17 @@ async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
         ));
         term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
         draws += 1;
+        if draws == 2 {
+            // The second periodic redraw is due two frames after the ticker's
+            // creation; a busy timer would shorten this span.
+            assert!(ticker_started.elapsed() >= Duration::from_millis(2 * ui::SPINNER_FRAME_MS));
+        }
         changed |= logo_colors(term.backend().buffer()) != initial;
     }
     assert!(
         draws >= 2 && changed,
         "periodic draws must change logo foregrounds"
     );
-    assert!(started.elapsed() >= Duration::from_millis(ui::SPINNER_FRAME_MS));
 
     h.app
         .push_entry(Entry::now(EntryKind::Notice("offscreen\n".repeat(80))));
@@ -141,6 +148,9 @@ async fn idle_logo_overlays_do_not_suppress_production_wait() {
     assert!(h.app.popup.is_some());
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     assert_eq!(glyphs(term.backend().buffer()), 0);
+    // Consume the interval's immediate first tick so the waits below exercise
+    // the periodic wake rather than the tick already ready at creation.
+    ticker.tick().await;
     assert!(matches!(
         tokio::time::timeout(
             Duration::from_secs(3),
