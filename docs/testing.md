@@ -120,7 +120,8 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
 
 ## Known flakes
 
-Unattributed flakes are open work: see the backlog (Older open items).
+Unattributed flakes are open work: see the [backlog](backlog/README.md) (Testing
+and flakes).
 
 ## Unlocked siblings and `with_test_env`
 
@@ -147,7 +148,8 @@ between resolving the path and writing it:
 - The hrdr-agent last-model test beside `session::tests` left 3 dirs in 20 runs
   and failed `assert_sandboxed`. With the root deferred: no leftovers, but the
   test's `path.exists()` check failed in 17 of 20 runs, because it resolves the
-  store twice and a swap can fall between the two (open in the backlog).
+  store twice and a swap can fall between the two
+  ([backlog](backlog/test-env-locks.md)).
 
 ## CI know-how
 
@@ -237,7 +239,9 @@ wire log's only symlink guard off unix),
 `confinement_resolves_a_symlinked_workspace_root` (which needed `file_uri` in
 place of a hand-built `file://` string). Expect `\\?\` canonical prefixes and
 file-URI formatting in the rest. `a_bang_command_runs_unsandboxed` stays
-unix-only on purpose (its doc says why).
+unix-only on purpose (its doc says why). **Accepted 2026-12-23:** CI is the only
+runner of the unix-only guard tests; no local Linux run is added for changes to
+them.
 
 ## Windows leak guard
 
@@ -246,9 +250,10 @@ through a `dirs` fallback lands in the runner's real profile, not the sentinel.
 Its temp-dir check does work. Inert today: no workspace crate depends on `dirs`
 directly (only transitively — checked 2026-10-20), and both of hrdr's own
 `home_dir` helpers (`agents_dir`, `sandbox`) read `HOME`/`USERPROFILE`. A
-`clippy.toml` ban was considered and declined: it would name a crate nothing
-here links, and adding `dirs` is already a dependency decision that would
-surface it.
+`clippy.toml` `disallowed-methods` entry for `dirs::home_dir` was earlier
+considered and declined because a crate nothing here links would be named;
+**decided 2026-12-23: add it as a tripwire**
+([backlog](backlog/leak-guard-gaps.md)).
 
 ## Path presentation coverage
 
@@ -275,26 +280,28 @@ surface it.
 acceptance; that `@d/e/` and `@d\e/` each attach their own directory's listing
 is `util::tests::colliding_directory_mentions_list_their_own_directory`
 (2026-10-18, `cfg(unix)`), whose only run is CI's — it was never seen to fail on
-old code. (The backslash-as-separator ranking regression the equal-length
-fixture could not catch is now pinned on every platform by
-`rank_file_matches_splits_basenames_on_slash_only`.)
+old code. **Accepted 2026-12-23:** the Windows mutation is the evidence; no
+throwaway branch reverting the fix is run. (The backslash-as-separator ranking
+regression the equal-length fixture could not catch is now pinned on every
+platform by `rank_file_matches_splits_basenames_on_slash_only`.)
 
 ## Config-mutation flake
 
 `config_mutation_path_style_host_forwarding` failed once in a parallel workspace
-run (the open item is in the backlog). Ruled out by reading: every dispatch test
-that runs a config-writing command holds `CONFIG_LOCK` (the two registry tests
-included); `browser_login_completion_line` writes config directly but its only
-test passes `token_saved: false`; `/doctor` and `helpers.rs`'s reload test only
-read the path; no `spawn_blocking` work writes config; leftover async tasks are
-dropped unpolled with each current-thread `#[tokio::test]` runtime; nothing in
-`hrdr-app` sets env vars outside `with_test_env`, which moves both
-`XDG_DATA_HOME` and `XDG_CONFIG_HOME`. `hrdr-agent` writes `config.toml` only
-through `persist_setting`/`remove_setting`, so agent construction
-(`TestHost::new`) is out too. Also ruled out by reading, 2026-10-16: another
-test binary (the test-support ctor's sandbox root is per pid, and `cargo test`
-runs binaries one at a time); `persist_setting` resolving a different path (it
-calls `config_file_path` like the test); the login hosts
+run (the open item is [in the backlog](backlog/unattributed-flakes.md)). Ruled
+out by reading: every dispatch test that runs a config-writing command holds
+`CONFIG_LOCK` (the two registry tests included); `browser_login_completion_line`
+writes config directly but its only test passes `token_saved: false`; `/doctor`
+and `helpers.rs`'s reload test only read the path; no `spawn_blocking` work
+writes config; leftover async tasks are dropped unpolled with each
+current-thread `#[tokio::test]` runtime; nothing in `hrdr-app` sets env vars
+outside `with_test_env`, which moves both `XDG_DATA_HOME` and `XDG_CONFIG_HOME`.
+`hrdr-agent` writes `config.toml` only through
+`persist_setting`/`remove_setting`, so agent construction (`TestHost::new`) is
+out too. Also ruled out by reading, 2026-10-16: another test binary (the
+test-support ctor's sandbox root is per pid, and `cargo test` runs binaries one
+at a time); `persist_setting` resolving a different path (it calls
+`config_file_path` like the test); the login hosts
 (`RouteTestHost::persist_setting` is a no-op, and the direct write in
 `browser_login_completion_line` needs `token_saved: true`). The config root
 moving mid-test is NOT ruled out: `hjkl_xdg::config_dir` reads

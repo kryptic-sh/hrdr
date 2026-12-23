@@ -34,7 +34,8 @@ filled the ring and a (re)connecting PWA replayed no tool cards. A
 `Last-Event-ID` inside a folded run gets only the text after it. Replayed `seq`s
 can therefore skip ahead with no `gap` control: a `gap` means events were
 evicted, a skip means they were folded into the next one. The node's own resend
-outbox (`HUB_REPLAY_CAPACITY`) does not fold; see the backlog.
+outbox (`HUB_REPLAY_CAPACITY`) does not fold; see the
+[backlog item](backlog/hub-client-outbox-evicts-tool-events.md).
 
 ## API and stream behaviour offline
 

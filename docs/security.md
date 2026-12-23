@@ -233,6 +233,13 @@ does **not** answer is what a trusted directory's files may then do:
   one rule is easier to state than one with an exception — but if auditing
   across repos becomes real work, this is the exception to add.
 
+- **MCP tool descriptions are operator-trusted config** (decided 2026-12-23).
+  `handshake_and_list` (`mcp/client.rs`) stores a server's description into the
+  tools cache block unwrapped, while tool results are wrapped as untrusted: a
+  compromised operator-installed server can steer the model through its
+  descriptions. Keep them trusted while the operator installs the server; wrap
+  them only if an operator points hrdr at a server they do not control.
+
 ## AGENTS.md content scanning
 
 - **Content scanning for `AGENTS.md`, if ever wanted.** Largely superseded
@@ -341,3 +348,8 @@ does **not** answer is what a trusted directory's files may then do:
   bounds) is a one-turn CPU blip on a repo the user chose to open, and the crate
   exposes no knob to tighten. Declined; revisit only with evidence of a real
   attempt.
+
+- **Windows `cmd /C start` escaping is partial, and only a login URL reaches it
+  today** (decided 2026-12-23, `windows_escape_for_cmd_start` in
+  `hrdr-app/src/commands/dispatch.rs`). Revisit before adding a caller that
+  passes user or model text.

@@ -244,7 +244,7 @@ chosen transport, with bounds and tests, and the engine remains core-owned.
 - Update README/config docs, `CHANGELOG.md`, and close open decisions with
   options recorded before landing; clean temporary/build output. Follow the repo
   plan-closeout convention: update `docs/plan/00-index.md`, move any leftover
-  gaps to `docs/backlog.md`, and delete this phase file
+  gaps to the backlog (`docs/backlog/`), and delete this phase file
   (`docs/plan/22-text-to-speech.md`) once shipped.
 - Tests: full speech seam + TUI + hub/PWA integration on fake engines; real
   audio smoke is manually verified or explicitly listed as an unrun gap; no

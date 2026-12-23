@@ -134,7 +134,7 @@ pub(super) enum StartupFailure {
     /// failure [`hrdr_agent::confirm_identity`] produces today, and the one a stale
     /// launch identity produces. Carried typed, so recovery never has to match
     /// message text. A revoked key or a model-level `403` on any other provider is
-    /// NOT detected here (see `docs/backlog.md`).
+    /// NOT detected here (see `docs/providers.md#startup-identity-checks`).
     Access(hrdr_agent::NotEntitled),
     /// A transient, placeholder, or unknown failure — keep today's fatal exit.
     Other(anyhow::Error),

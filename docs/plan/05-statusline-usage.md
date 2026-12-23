@@ -7,7 +7,7 @@ in-process hudr bar are live. hudr's renderer is the **default** status row
 hudr row is one row and publishes no click targets (the clickable `bg N` count
 belongs to the native bar), and a hudr `wrap` layout is not used yet. What
 remains — hudr learning the flat payload keys — is in the
-[backlog](../backlog.md).
+[backlog](../backlog/hudr-status-row.md).
 
 ## What is wanted
 
@@ -116,7 +116,8 @@ means "unknown", not "free"), `vim` only when the input pane has vim modes, and
 then idle; an empty list at zero, which hudr renders as a reported zero).
 Omitting an unknown figure keeps hudr from rendering a zero, and both paths —
 the custom command and hudr's in-process renderer — show the real figures today.
-What remains is hudr learning the flat keys; see the backlog.
+What remains is hudr learning the flat keys; see the
+[backlog](../backlog/hudr-status-row.md).
 
 ## Design
 

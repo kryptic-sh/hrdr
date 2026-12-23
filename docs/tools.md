@@ -52,6 +52,15 @@ decisions, and tool designs already declined.
     matching shape for both `grep` and `replace` (aligned 2026-07-27; their
     previously inverted regex defaults were a silent trap).
 
+- **ACP tool calls carry backend shapes into the transcript:** `turn_loop` puts
+  ACP `ToolCall.title` (free prose) into `ToolStart.name` and uses `kind` only
+  when `title` is empty, so tool-name-keyed logic (`tool_display`,
+  `is_always_full_tool`, group summaries) misreads ACP calls. The canonical fix
+  maps `kind` to a tool category at the ACP boundary, with `title` only the
+  display label (tracked by
+  [its backlog item](backlog/acp-tool-call-canonical-kind.md); ACP plans'
+  positional todo ids are noted under [Todo tools](#todo-tools)).
+
 ## What read_only means
 
 - **`read_only()` means "does not mutate the working tree", not "touches no
@@ -341,6 +350,11 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   dropped, and the loop recomputes from `Local::now()` after it.
 
 ## Lessons
+
+- **`gate_rank` and `kind_rank` stay apart** (decided 2026-12-23). `gate_rank`
+  (`gate.rs`) and `kind_rank` (`verification.rs`) share the same Format…Test
+  mapping but answer different questions, as `gate_rank`'s doc comment says;
+  merge them only if the duplication is wanted on principle.
 
 - **Removing a tool means auditing what it was the only home for.** `grep`
   filtered credential files out of its own output; deleting it from every

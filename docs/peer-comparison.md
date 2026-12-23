@@ -9,6 +9,9 @@ outlier, ideas gated on a trigger, and leads worth not regressing.
   written (2026-07-26, one sub-agent per harness, each given the same
   preliminary claims to confirm or refute). This merge re-verified the **hrdr
   side** of every finding — the half that decides whether an item is still open.
+- **Peer material is cited by its public upstream project and file** (for
+  example `openai/codex`'s `codex-rs/...`), not by a clone path on one machine
+  (owner, 2026-12-23).
 
 ## Where hrdr is the outlier
 

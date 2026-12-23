@@ -64,6 +64,30 @@ refactors already weighed and declined.
   gating the turn's end) waits for evidence. Trigger: a session where an ignored
   test nudge let an untested change reach a commit or a report of done.
 
+- **A panicking tool waits for its batch siblings before the turn ends**
+  (2026-08-04 dispatch change; accepted 2026-12-23). `run_tool_batch` spawns
+  each call as its own task and resumes the panic after `join_all`, so a
+  panicking call's `panicked` outcome is delivered only once every sibling in
+  the batch has finished; the immediate panics, ordering, streaming, timeouts
+  and cancel outcomes are unchanged, only a long sibling delays the report. An
+  abort-siblings-on-first-panic join (`FuturesUnordered`) was declined.
+
+## ACP agent mode
+
+`hrdr acp` (hrdr speaking ACP as a server over stdio so ACP clients drive it) is
+deferred by the owner (2026-12-22): it is not needed for using hrdr as a coder
+and reviewer, where the plain `hrdr run` CLI fits better. hrdr speaks ACP only
+as a client today (`crates/hrdr-agent/src/acp/`, driving `claude-acp`,
+`codex-acp` and the rest). When picked up it reuses the client's protocol types
+in `acp/protocol.rs` and adds `initialize` (capabilities, auth methods),
+`session/new` / `session/load` mapped onto hrdr sessions, `session/prompt`
+streaming `session/update` (message and thought chunks, tool calls with status
+and diff content, plan from the todo list, usage), `session/cancel`,
+`session/request_permission` for guardrail asks, and `session/set_mode` / model
+selection if cheap. Open design points for its plan: whether file reads and
+writes go through the client's `fs/*` when offered or stay local, how the
+sandbox and `max_cost` apply, and how sub-agents surface.
+
 ## No migration before 1.0
 
 - **No migration or back-compat fallback before 1.0.** Clean breaks; delete

@@ -1,6 +1,6 @@
 # 28 — A transport-agnostic agent seam
 
-Status: **planned** — tier 2 in the [backlog priority order](../backlog.md); the
+Status: **planned** — in the [backlog's Next list](../backlog/README.md); the
 largest of the seam refactors, sized after the seam review. Direction recorded
 2026-12-20.
 

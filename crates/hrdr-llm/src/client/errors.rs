@@ -26,7 +26,7 @@ pub(crate) fn truncate_error_text(text: &str) -> String {
 /// match on the kind directly rather than scanning Display strings.
 ///
 /// Four classes, mapping onto codex's `should_retry_with_current_model`
-/// taxonomy (see docs/backlog.md, "Compaction rewrite" item 5):
+/// taxonomy:
 /// [`Transient`](ChatErrorKind::Transient) ≈ `UnexpectedStatus` /
 /// `ServerOverloaded` / `InternalServerError` / `RetryLimit`, retry the same
 /// request; [`Overflow`](ChatErrorKind::Overflow) ≈ `ContextWindowExceeded`,

@@ -2,7 +2,10 @@
 
 The list of phases. One line per phase: a link to its file and its status. Each
 phase file says what is intended, in what order, and what is still open; the
-[backlog](../backlog.md) holds what was raised and not done.
+[backlog](../backlog/README.md) holds what was raised and not done.
+
+Priority order (owner, 2026-12-20): bug fixes first, then refactors, then
+features. The backlog's Next list is the work queue.
 
 - 01 — One messaging seam — shipped 2026-12-14 — `Address`, `AgentId`, `Origin`,
   `Envelope`, `Mailbox`, `Transport` and `InProcess` in
@@ -136,19 +139,19 @@ phase file says what is intended, in what order, and what is still open; the
   `todo_create` / `todo_update` replacing the replace-only `todo`, with
   `waits_on` taking any id; todos and goals carried through compaction
 - [26 — Messaging through one transport router](26-messaging-router.md) — in
-  progress (tier 2) — in-session sends go through `Router` and `session_message`
-  cross-session sends through `SessionRouter`, with the policy checks applied
-  once; left: one unified `MessageRouter` (decided 2026-12-21) replacing both
-  and the unused `Transport` layer, inbound included, with attachments on every
-  route
+  progress (in the backlog's Next list) — in-session sends go through `Router`
+  and `session_message` cross-session sends through `SessionRouter`, with the
+  policy checks applied once; left: one unified `MessageRouter` (decided
+  2026-12-21) replacing both and the unused `Transport` layer, inbound included,
+  with attachments on every route
 - [27 — One typed input queue for messages and commands](27-input-queue.md) — in
-  progress (tier 2) — one `hrdr-agent` queue for messages and model/transcript
-  slash commands in submission order; messages go through `InputQueue`, commands
-  are left
-- [28 — A transport-agnostic agent seam](28-agent-seam.md) — planned (tier 2) —
-  one agent interface (commands in, events out) over an in-memory transport
-  locally and the hub protocol remotely; the TUI and hub become two clients and
-  the session host owns startup
+  progress (in the backlog's Next list) — one `hrdr-agent` queue for messages
+  and model/transcript slash commands in submission order; messages go through
+  `InputQueue`, commands are left
+- [28 — A transport-agnostic agent seam](28-agent-seam.md) — planned (in the
+  backlog's Next list) — one agent interface (commands in, events out) over an
+  in-memory transport locally and the hub protocol remotely; the TUI and hub
+  become two clients and the session host owns startup
 - 29 — `/usage` for subscriptions and ACP agents — shipped 2026-12-21 — one
   pools/meters usage model for every provider (`QuotaPool` / `QuotaMeter`),
   ChatGPT OAuth windows from the `x-codex-*` headers and `codex.rate_limits`,
@@ -156,9 +159,10 @@ phase file says what is intended, in what order, and what is still open; the
   provider's `billing` key, a `remote usage:` row on every card, and the
   read-only `agent_usage` tool on the report the `/usage` page renders
 - [30 — Terminal migration from crossterm to ttyr](30-ttyr-migration.md) —
-  planned (tier 2) — the ratatui backend, event reader, terminal modes, title
-  and cursor, Windows VT input and PTY tests move onto `ttyr 0.3`, then
-  crossterm leaves the workspace; the cursor-flicker re-check rides on it
+  planned (in the backlog's Next list) — the ratatui backend, event reader,
+  terminal modes, title and cursor, Windows VT input and PTY tests move onto
+  `ttyr 0.3`, then crossterm leaves the workspace; the cursor-flicker re-check
+  rides on it
 - 31 — Split large files into modules — shipped 2026-12-23 — the move-only
   slices along each large file's existing seams
 - [32 — Shared organisation rules for existing code](32-org-rules.md) — planned

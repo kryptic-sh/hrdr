@@ -28,7 +28,9 @@ streaming PWA, protocol v3, replay/gap handling and graceful shutdown. This plan
 closes the remaining gap between what the TUI shows/does and what the hub/PWA
 can show/do: durable transcript storage, backfill, complete entry rendering,
 Markdown, sub-agent transcripts, remote command execution and the live defects
-recorded in the backlog under “Hub PWA and remote-control gaps — 2026-12-20”.
+recorded in the backlog
+([hub restart or `Reset` duplicates events](../backlog/hub-restart-reset-duplicate-events.md),
+[hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
 The tree at this plan’s writing (protocol v3, `HUB_PROTOCOL_VERSION = 3`,
 prologue `hrdr-hub-v3`, command domain `hrdr-hub-command-v3`):

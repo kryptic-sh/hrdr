@@ -1,6 +1,6 @@
 # 27 — One typed input queue for messages and commands
 
-Status: **in progress** — tier 2 in the [backlog priority order](../backlog.md).
+Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
 Messages and a queued `/compact` go through `InputQueue` in `hrdr-agent` (see
 [messaging.md](../messaging.md), "Send Paths and Their Checks"); the other
 queued commands are left. Slice list to be confirmed against the seam review.
@@ -73,9 +73,9 @@ already reaches the model at the earliest point it can.
 
 ## Open decisions
 
-- Cancel dropping a queued `/compact`, messages never merging across a command,
-  and peer messages skipping the hold are implemented provisionally; the options
-  are in the [backlog](../backlog.md), "Behaviour decisions waiting on the
-  owner".
+- Cancel returning everything queued, one queue in order, drafts split by line,
+  messages never merging across a command, and peer messages waiting behind a
+  queued command are the owner's direction (2026-12-21), in the
+  [input-queue item](../backlog/input-queue.md).
 - Whether a queued command can be cancelled or reordered from the UI before it
   runs. Today only cancelling the turn drops it, with the rest of the queue.

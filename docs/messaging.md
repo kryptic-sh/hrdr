@@ -581,15 +581,14 @@ The in-session paths:
   in its reply (`dropped N queued command(s)`), and `/clear` drops them too and
   says `Dropped N queued command(s) with the cleared conversation.` These three
   behaviours (the cancel drop, no merge across a command, peers skipping the
-  hold, below) are provisional: [backlog](backlog.md), "Behaviour decisions
-  waiting on the owner". Peer deliveries bypass the hold: they go onto the
-  queue, so a peer message arriving behind a queued `/compact` gets a turn
-  before it. Ctrl+Enter flushes only the queue, never what is held. `submit`
-  refuses a message over `MAX_INBOX_BYTES` as `InputRefused::TooLarge`, even on
-  an empty queue, so a frontend can say so rather than report a full queue. The
-  composer marks inlined `@file` paths read once the queue has taken the
-  message; that mark is skipped while a running turn holds the agent's lock
-  (`mark_inlined_files_read` only tries it).
+  hold, below) are provisional: see the [backlog](backlog/input-queue.md). Peer
+  deliveries bypass the hold: they go onto the queue, so a peer message arriving
+  behind a queued `/compact` gets a turn before it. Ctrl+Enter flushes only the
+  queue, never what is held. `submit` refuses a message over `MAX_INBOX_BYTES`
+  as `InputRefused::TooLarge`, even on an empty queue, so a frontend can say so
+  rather than report a full queue. The composer marks inlined `@file` paths read
+  once the queue has taken the message; that mark is skipped while a running
+  turn holds the agent's lock (`mark_inlined_files_read` only tries it).
 - **Sub-agent → own main** (`AgentRegistry::relay_subagent_to_main`):
   `Router::sender`, then `Router::deliver` to `Main` with
   `Envelope::subagent_to_main`. No main entry answers `Unavailable`. No

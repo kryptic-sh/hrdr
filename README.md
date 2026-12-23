@@ -724,7 +724,8 @@ and to pick another model.
 \* Provisional: `gemini-acp` and `codex-acp` run on an API key or a subscription
 login, and a custom ACP provider says nothing about how it bills; all three
 default to `metered` (the safe choice, since it keeps `max_cost` protecting real
-spend) until that default is decided ([backlog](docs/backlog.md)). Set
+spend) until detection replaces it
+([backlog item](docs/backlog/acp-billing-detection.md)). Set
 `billing = "subscription"` for a plan login.
 
 ### Context management

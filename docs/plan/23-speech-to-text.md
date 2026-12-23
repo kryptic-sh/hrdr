@@ -254,8 +254,8 @@ core-owned.
   backend.
 - Update README/config docs, `CHANGELOG.md`, and resolve/record open decisions
   with trade-offs; clean temporary/build output. Follow the repo plan-closeout
-  convention: update `docs/plan/00-index.md`, move any leftover gaps to
-  `docs/backlog.md`, and delete this phase file
+  convention: update `docs/plan/00-index.md`, move any leftover gaps to the
+  backlog (`docs/backlog/`), and delete this phase file
   (`docs/plan/23-speech-to-text.md`) once shipped.
 - Tests: full speech seam + TUI + hub/PWA integration on fake capture/engine;
   real microphone/device smoke manually verified or explicitly listed as an

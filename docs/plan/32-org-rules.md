@@ -1,8 +1,10 @@
 # 32 — Shared organisation rules for existing code
 
-Status: **planned** — slice 1 (the docs layout conversion) can start now; the
-rest starts after the jail work (`Session jail means jail` in the
-[backlog](../backlog.md)), in the order within it. Nothing started.
+Status: **in progress** — slice 1 (the docs layout conversion) is half done: the
+backlog conversion is done, and the `docs/plan/README.md` rename and the
+deletion of plans 04 and 05 remain. The rest starts after the jail work
+(`Session jail means jail` in the [backlog](../backlog/README.md)), in the order
+within it.
 
 **Direction (owner, 2026-12-23):** hrdr takes the shared kryptic-sh rules in the
 marked block of [AGENTS.md](../../AGENTS.md). This plan is the refactor work
@@ -75,11 +77,11 @@ refactor of its own, apart from moves and behavioural changes.
   `crates/hrdr-tools/src/sandbox/backend_macos.rs` (3) and `backend_windows.rs`
   (1), and 1 `allow(unused_variables)` in `crates/hrdr-tools/src/sandbox.rs`.
 - **Docs layout (new block):** `docs/plan/00-index.md` breaks the rule that a
-  docs directory's list is its `README.md`, and `docs/backlog.md` is still the
-  old single-file backlog. The block converts a repository in a change of its
-  own: per-item files under `docs/backlog/`, `docs/backlog/README.md` as the
-  list, `00-index.md` becomes `docs/plan/README.md`, facts worth keeping move to
-  topic docs and the rest is deleted.
+  docs directory's list is its `README.md`, and the backlog was the old
+  single-file layout. The block converts a repository in a change of its own:
+  per-item files under `docs/backlog/`, `docs/backlog/README.md` as the list,
+  `00-index.md` becomes `docs/plan/README.md`, facts worth keeping move to topic
+  docs and the rest is deleted.
 - **Typed errors:** `docs/architecture.md` names no crate meant for other
   projects: every crate is hrdr's own (`hrdr-agent` owns all agent logic,
   `hrdr-app` is agent/TUI glue, `hrdr-transcript` is the pure shared model for
@@ -88,14 +90,14 @@ refactor of its own, apart from moves and behavioural changes.
 
 ## Slices
 
-1. **Docs layout conversion (the block's own change, before the refactors; can
-   start now, does not wait for the jail work).** Convert `docs/backlog.md` to
-   `docs/backlog/<kebab-name>.md` with `docs/backlog/README.md` as the list and
-   `docs/plan/00-index.md` to `docs/plan/README.md`; move facts worth keeping to
-   topic docs and delete the rest. It deletes shipped plans 04 and 05, so it
-   fixes the plan-05 citations in `crates/hrdr-app/src/statusline.rs` and
-   `crates/hrdr-tui/src/hudr_status.rs` itself, the link to
-   `04-background-panel.md` in `crates/hrdr-app/src/background.rs`, and finds
+1. **Docs layout conversion (the block's own change, before the refactors; does
+   not wait for the jail work).** The old single-file backlog is converted to
+   `docs/backlog/<kebab-name>.md` with `docs/backlog/README.md` as the list;
+   facts worth keeping went to topic docs and the rest was deleted. Left: rename
+   `docs/plan/00-index.md` to `docs/plan/README.md`, and delete shipped plans 04
+   and 05, fixing the plan-05 citations in `crates/hrdr-app/src/statusline.rs`
+   and `crates/hrdr-tui/src/hudr_status.rs` and the link to
+   `04-background-panel.md` in `crates/hrdr-app/src/background.rs`, and finding
    any citations in the topic docs it touches.
 2. **Workspace clippy lints (9 members, 0 tables today; `fuzz/` separately).**
    Add `[workspace.lints.clippy]` to the root `Cargo.toml`: deny `or_fun_call`

@@ -2,7 +2,7 @@
 
 Where hrdr's usage, cost and quota figures come from, what each provider
 exposes, the decisions made about them, and the sources considered and declined.
-Open work is in the [backlog](backlog.md).
+Open work is in the [backlog](backlog/README.md).
 
 ## How `/usage` is fed today
 

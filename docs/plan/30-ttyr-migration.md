@@ -1,7 +1,7 @@
 # 30 — Terminal migration from crossterm to ttyr
 
-Status: **planned** — tier 2 in the [backlog priority order](../backlog.md); the
-release waits on it with the rest of tiers 1 and 2. Nothing started.
+Status: **planned** — in the [backlog's Next list](../backlog/README.md).
+Nothing started.
 
 **Direction (owner, 2026-12-11):** the TUI moves off crossterm 0.29 onto
 `ttyr 0.3`, kryptic-sh's replacement for it (the version tmxr and hjkl already
@@ -9,8 +9,7 @@ depend on): the ratatui backend, the event reader, the terminal modes, the title
 and cursor commands, the Windows console handling and the PTY tests, then the
 crossterm dependency goes. The cursor-flicker fix waits for this migration and
 is re-checked on ttyr before any crossterm-specific fix is written
-([tui.md](../tui.md#cursor-flicker)). The owner confirmed (2026-12-20) that the
-next release waits on it.
+([tui.md](../tui.md#cursor-flicker)).
 
 **Decided (owner, 2026-12-21)**, recorded in
 [tui.md](../tui.md#terminal-backend-ttyr): Windows consoles without VT
@@ -141,7 +140,7 @@ Read from the installed `ttyr-0.3.0` source.
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CrosstermBackend<Stdout>`                         | `ttyr::backend::TtyrBackend<W>` (`ratatui` feature): writes the bytes `CrosstermBackend` writes for the same buffers; also `io::Write`. `get_cursor_position` returns where it last put the cursor rather than asking. **VT only:** no WinAPI fallback, and it turns nothing on itself.                          |
 | `force_color_output` / the colour gate             | **None.** ttyr never reads `NO_COLOR`; whether to colour is the program's. hrdr's `glyphs::sanitize` already maps the buffer for `ColorDepth::None`, so the TUI gate becomes redundant rather than replaced.                                                                                                     |
-| `EventStream` (async)                              | **No async stream** (ttyr backlog: "add it behind a feature when one does"). `reader::Reader` is blocking `poll` / `read` with a `Waker` (`Event::Wake`) and `collect_answers`; one `Reader` per process (`ResourceBusy` otherwise); it reads only inside `poll` / `read`.                                       |
+| `EventStream` (async)                              | **No async stream.** `reader::Reader` is blocking `poll` / `read` with a `Waker` (`Event::Wake`) and `collect_answers`; one `Reader` per process (`ResourceBusy` otherwise); it reads only inside `poll` / `read`.                                                                                               |
 | crossterm `Event`, `KeyEvent`, `MouseEvent`        | `ttyr::event::{Event, KeyEvent, MouseEvent}`. `KeyEvent.key` (not `code`), plus `state`, `shifted`, `base_layout`, `text`, `encoding`; `#[non_exhaustive]`, built with `KeyEvent::new` + `with_*`. `chord()` / `logical_char()` give the key meant from every encoding. New `Event::Wake`, `Report`, `Unknown`.  |
 | raw mode, alt screen, paste, mouse, keyboard flags | `terminal::enable_raw_mode` and the guard: `terminal::enable(out, Mode::AlternateScreen / BracketedPaste / Mouse { tracking, sgr } / KeyboardFlags(..) / Win32Input)`, plus `Mode::VirtualTerminalInput` (`#[cfg(windows)]`), `restore`, `restore_on_panic`, `suspend_with` (both OSes), `resume_after_panic`.   |
 | panic hook in `run`                                | `terminal::restore_on_panic()` (restores every recorded mode and raw mode, writes to the tty rather than a possibly locked stdout).                                                                                                                                                                              |

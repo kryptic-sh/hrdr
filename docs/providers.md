@@ -98,6 +98,11 @@ which endpoint produced it.
   harmless — the weekday is redundant with the date — but worth knowing before
   someone "fixes" a test that relies on it.
 
+- **Codex catalog compatibility pin:** `CODEX_CATALOG_COMPAT_VERSION` in
+  `crates/hrdr-agent/src/chatgpt_models.rs` is the Codex client-protocol version
+  hrdr declares on the catalog request, not a model allowlist; bump it only
+  after validating the protocol at the new version (GitHub issue #2).
+
 ## Attachments
 
 - **What each path may attach is still spelled differently, on purpose.** The
@@ -170,6 +175,46 @@ Bedrock/Google-Cloud number, and hrdr never speaks the Messages API to either).
   and never mentions image or file input. Neither claim comes from a vendor
   sentence about attachments, because neither vendor writes one.
 
+- **No client-side image dimension check** (decided 2026-12-23). The vision docs
+  cap an image at 8000×8000 px and apply a 2000 px per-image limit once a
+  request carries more than 20 images; `image_dimensions` already reads width
+  and height for the token estimate, but hrdr reports the provider's error
+  rather than inventing a refusal nobody has hit.
+
+## Grok (xAI) support
+
+Requested 2026-12-20; not built.
+
+- **No third-party OAuth was found for xAI inference APIs.** xAI documents
+  API-key auth (`XAI_API_KEY`), not an OpenAI/ChatGPT-style OAuth login. Grok
+  Build CLI (`xai-org/grok-build`, Apache-2.0) has its own OAuth2/OIDC login
+  (`auth.x.ai`, browser/device code) with a client id in its Apache-2.0 sources;
+  documented OAuth applications are partner-only, require a client secret and
+  exclude Grok Build CLI sign-in. Reusing the CLI client id or building OAuth
+  without a documented xAI grant needs an explicit owner/legal decision, so no
+  OAuth is implemented.
+- **Owner decisions (2026-12-20/21):** a built-in `xai` provider (alias `grok`)
+  with `XAI_API_KEY`, endpoint `https://api.x.ai/v1`, no hardcoded default model
+  or provider-wide effort default, models.dev `xai` catalog and live
+  `/v1/models`, and `prompt_cache_key` sent on xAI requests. Implement the xAI
+  API on the Responses API now by generalising hrdr's Codex-only Responses
+  backend, rather than shipping on Chat Completions first. Key symbols:
+  `BUILTIN_PROVIDERS`, `builtin_provider`, `PROVIDER_ALIASES`,
+  `ProviderName::is_builtin`/`catalog_key`/`auth_key`, `login_provider_choices`.
+- **Plus a built-in ACP preset `grok-acp`** running `grok agent stdio` (ACP v1
+  JSON-RPC, listed in the ACP registry/Zed catalog), using Grok Build's own
+  `grok login`/`grok login --device-auth` or `XAI_API_KEY` in the environment;
+  hrdr never forwards its saved `xai` key into the child env. This needs a
+  generic ACP `authenticate` handshake (hrdr never sends it today):
+  `AcpServerSpec.auth_methods` plus `ProviderConfig.auth_methods` allowlist,
+  `AcpClient::authenticate`, called after `initialize()` in `ensure_acp_session`
+  and `probe_acp_client`; Grok advertises `xai.api_key`, `cached_token`,
+  `grok.com` and `oidc`, so invoke the non-interactive allowlist
+  `["xai.api_key", "cached_token"]` with headless `_meta`, set
+  `GROK_DISABLE_AUTOUPDATER=1`, and fail clearly if none is advertised.
+  Follow-ups: `_meta.grokShell.availableCommands` and unverified live-binary
+  capabilities/platform behavior (Windows via PowerShell/WSL).
+
 ## Usage sources
 
 What each provider exposes for usage is in [usage.md](usage.md).
@@ -186,3 +231,8 @@ provider on direct Google AI Studio API keys.
 `hrdr_agent::NotEntitled`, the ChatGPT account catalog's refusal. A resumed
 session sitting on the refused model is also asked rather than failed loudly;
 that is deliberate — asking never substitutes a model.
+
+**Startup sends no access pre-flight** (decided 2026-12-23). A revoked API key
+or a model-level `403` on OpenAI, OpenRouter, Anthropic or a `[providers.*]`
+endpoint is not pre-flighted; it surfaces as a failed turn on the first call
+rather than a pre-flight request per launch.

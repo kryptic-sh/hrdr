@@ -40,11 +40,39 @@ the parked block settled as failed, with no result.
 
 Two limits remain. A server that reuses call ids across turns (`call_0` every
 response) can make two parked calls running concurrently share an id, and then
-their results can be swapped between their blocks. And the cancelled end of a
-parked call that `/clear` cancels is recorded by its collector after the log has
-been re-pointed, so it lands in the next session's event log, where no writer is
-attached yet and no block matches it: it settles nothing. Both are open in
-`docs/backlog.md`.
+their results can be swapped between their blocks: **accepted and documented**
+(decided 2026-12-23). The root fix (session-unique internal ids at ingest) costs
+the provider seam, and a third mechanism (recording park order in `ParkSpec`) is
+declined. And the cancelled end of a parked call that `/clear` cancels is
+recorded by its collector after the log has been re-pointed, so it lands in the
+next session's event log, where no writer is attached yet and no block matches
+it: it settles nothing
+([backlog item](backlog/parked-call-cancelled-end-next-session-log.md)).
+
+**A session-scoped error/warning log was decided 2026-12-18** (not built;
+[backlog item](backlog/durable-error-warning-panel.md)). The decided design is a
+durable panel on `F2` + `/errors` capturing failures at the source (turn error,
+`ToolEnd { ok: false }`, save failure, hook/guardrail/startup/preflight config
+warnings, toast `error`/`warn`, the invalid-config reload error) rather than
+scraping `[error]` strings. Identical source+message rows dedupe with a count;
+newest-first; Enter/click jumps to the anchored transcript message (a record
+whose anchor is gone opens its detail popup); `d` clears the unread badge but
+keeps the record; filters for errors/warnings. A bounded ring persists with the
+session (newest 500 records or 30 days, each detail capped at 4 KiB with a
+truncated marker); `hrdr run` writes the log to stderr as NDJSON. Lifecycle
+chrome (config-reload and session-saved toasts) stays out, and
+`AgentEvent::Notice` records stay out until a structured event with severity and
+source replaces those emissions. `ErrorLog` is already the `tracing` ring
+(`hrdr-app/src/error_log.rs`), so the model needs another name. The stale
+`EntryKind::Notice` doc comment (`transcript.rs`, still listing toasts as
+examples) is corrected in the first slice.
+
+**A pending save snapshots the whole state at enqueue time** (decided
+2026-12-23). When a round arrives while the previous write is still in flight,
+`enqueue_save_as` clones the whole `SessionState` into `pending_save`; the
+snapshot is taken at enqueue time so `/rename` and `/clear` cannot interleave
+with the write. Capturing it at promote time was rejected because those commands
+would need another way to stay ordered with the write.
 
 ## Persistence format
 
@@ -127,7 +155,13 @@ The durable contract every writer of session files has to match
   `DEFAULT_TAIL_RESUME_TURNS` turns, and hand the skipped prefix back as a byte
   offset (`BackfillSpec { path, end_offset }`, `read_transcript_prefix`); the
   last `cost` line is found backward too (`last_cost_before`). Tail reads work
-  on plaintext only: a `.jsonl.zst` folds whole.
+  on plaintext only: a `.jsonl.zst` folds whole. **The main session's jsonl has
+  no `Start` lines** — only `delegation/worker.rs` writes `Record::Start`, while
+  the main log carries `Record::Steered` — so `prefix_end_offset` is always 0
+  and `Session::load_path_tail_first` folds the whole file. Once tail-first
+  resume skips a prefix, `last_cost_before` will read that prefix backward on
+  every resume whose tail has no `cost` line
+  ([backlog item](backlog/main-tail-first-resume-skips-nothing.md)).
 - **Compression:** retention zstd-compresses (level 3, atomic) an idle
   `<id>.json` and `<id>.jsonl` to `<…>.zst`; readers resolve plaintext first,
   then `.zst` (`resolve_transcript_path`), and `TranscriptLog::append`
@@ -222,6 +256,12 @@ to the pid alone.
   a redesign of the store-lock scheme, worth doing only with a reproduced
   failure.
 
+**`store_lock` staleness tests backdate the timestamp**
+(`SMALL_FILE_STALE_LOCK_AGE_SECS + 60`), while `child_process_holds_the_lock` is
+the `#[ignore]`d real child process the cross-process tests start; they run on
+every platform including the liveness probe. Decided 2026-12-23: accept the
+backdated coverage; a test that waits out a real minute per run is declined.
+
 ## Accounting
 
 **Cache counters start at zero on a resume.** `AgentUsage`'s three new fields
@@ -259,8 +299,9 @@ transcripts carry no `cost` line; a run's figures are in its own snapshot.
 the adopted `.jsonl` attaches, so no `cost` line in the adopted transcript can
 carry the left session's total or floor mark. A background sub-agent still
 running from the session left does charge the adopted one, through the shared
-counter: that is open work, the backlog entry "Switching sessions leaves
-background sub-agents running".
+counter: that is open work, the
+[backlog item](backlog/session-switch-leaves-subagents-running.md) "Switching
+sessions leaves background sub-agents running".
 
 **A resume hands its state to the agent even when the agent lock is busy.**
 `App::adopt_state_inner` and `apply_session` do not skip on a busy lock: they
@@ -322,4 +363,4 @@ that was still working, which a resume treats as settled at the resume.
 - **A fork starts auto-named** (owner, 2026-12-21). A fork of a user-named
   session does not inherit `named_by_user`, so `rename_session` can rename it.
   Not built yet: `Session::fork` names the copy `<name> (fork)` but still copies
-  the pin ([backlog](backlog.md)).
+  the pin ([backlog item](backlog/fork-starts-auto-named.md)).

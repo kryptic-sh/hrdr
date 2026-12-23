@@ -9,7 +9,7 @@ reference and the project's own bookkeeping.
 The shared rules are in [AGENTS.md](../AGENTS.md). hrdr's own pointers: this
 file is the index, the reference pages are listed below, the plans are in
 [plan/00-index.md](plan/00-index.md), and open work is in
-[backlog.md](backlog.md).
+[backlog/README.md](backlog/README.md).
 
 ## Reference
 
@@ -56,4 +56,4 @@ file is the index, the reference pages are listed below, the plans are in
 
 - [plan/00-index.md](plan/00-index.md): the phase plans, one file per phase, in
   build order, with each one's status.
-- [backlog.md](backlog.md): open work.
+- [backlog/README.md](backlog/README.md): open work, one file per item.

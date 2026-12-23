@@ -50,9 +50,21 @@ already made, and review records.
   `DiscoveredSkills::shadowed` keeps the losing bundle and the row says which
   kind of shadowing it is. Revisit only if a non-TUI frontend appears.
 
+- **`license`, `compatibility` and `metadata` are preserved, rendered nowhere**
+  (kept 2026-12-23). `Skill` parses the optional frontmatter fields and tests
+  preservation; showing them in `/commands` was declined in favour of keeping
+  them stored only.
+
 - **hrdr ships no built-in skills**, only built-in commands. Deliberate: a
   built-in belongs in `src/templates/commands/` where it is one file and no
   directory bundle.
+
+- **`prepare_outgoing_tracked` re-walks both command and skill roots on a `:`
+  submit** (`hrdr-app/src/util.rs`), on top of the copies the TUI caches for the
+  popup (`App::commands` / `App::skills`). Reading the caches was declined (kept
+  2026-12-23): a command file written mid-session would then stay `:foo`
+  verbatim until `/reload`, `/cwd` or a resume refreshes them; the caches
+  already honour the trust gate, and the re-walk keeps immediacy.
 
 ## Which built-ins could become skills
 

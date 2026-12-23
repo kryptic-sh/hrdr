@@ -43,6 +43,20 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   the TUI now uses `App::tools_cwd`, which falls back to the app's own `dir_cwd`
   — fixed 2026-10-16.)
 
+- **A watched file change in overlapping agents goes to the call that started
+  last** (accepted 2026-12-23). `FileWatchTracker::attribution_for` cannot
+  observe which running call wrote a file, so it credits the latest-started
+  candidate (still running, or ended within the debounce window). A long
+  main-agent `shell` whose writes land while a sub-agent's shorter call runs is
+  therefore shown in the sub-agent's pane. Telling them apart needs per-process
+  write attribution the file watcher does not provide; the guess stays.
+
+- **Plain editor: a draft ending in `\` does not submit on Enter** (kept
+  2026-12-23). `pending_backslash` in `hrdr-editor/src/plain.rs` is true when
+  the char immediately before the cursor is a backslash, so `\`+Enter inserts a
+  newline and strips the backslash (Alt/Shift+Enter also insert newlines);
+  deliberate escape design, noted for users who type Windows paths or LaTeX.
+
 ## Mid-stream retry partials
 
 `drain_stream` forwards `AgentEvent::Text` to the frontend as it arrives, so a
@@ -64,7 +78,8 @@ without its two notices the same run-together). The dropped parameter's path is
 by reading — a parameter is refused at connect, before any text. Hiding the
 partial outright needs a "discard what I streamed for this round" event, which
 is a protocol change across every `AgentEvent` consumer and the transcript log,
-not a local one — not worth it while the partial is labelled.
+not a local one — not worth it while the partial is labelled. Re-confirmed
+2026-12-23: keep the labelled cut-off partial.
 
 ## Terminal titles on Windows
 
@@ -167,17 +182,18 @@ Decided for the move from crossterm to `ttyr`
   whose slack past the written bytes the PNG and CF_HTML parsers ignore; 16-bit
   and palette DIBs are still refused.
 
-Clipboard calls stayed on the UI thread (2026-10-18; the open question is in the
-backlog) for two reasons: hjkl's `Host::read_clipboard` is synchronous, so the
-`"+p` read cannot move at all; and a write worker alone opens an ordering trap —
-`"+y` then `"+p` would read the OS clipboard before the worker wrote it and
-paste the old contents, unless the read first waits for the worker to drain.
-(`Clipboard` is `Send + Sync`, and hjkl-clipboard's `MockBackend` records
-writes.) And `clipboard_paste` prefers `Png`, which `WindowsBackend::available`
-reports whenever `CF_DIBV5` is listed — Office puts a bitmap beside its text, so
-Ctrl+] on copied cells likely attaches a picture of them (unverified: no Office
-here). Not verified: delayed-render stall lengths, real PrintScreen/Snipping
-Tool output, aarch64.
+Clipboard calls stayed on the UI thread (2026-10-18; the open question is the
+[backlog item](backlog/clipboard-prefers-image-over-text.md)) for two reasons:
+hjkl's `Host::read_clipboard` is synchronous, so the `"+p` read cannot move at
+all; and a write worker alone opens an ordering trap — `"+y` then `"+p` would
+read the OS clipboard before the worker wrote it and paste the old contents,
+unless the read first waits for the worker to drain. (`Clipboard` is
+`Send + Sync`, and hjkl-clipboard's `MockBackend` records writes.) And
+`clipboard_paste` prefers `Png`, which `WindowsBackend::available` reports
+whenever `CF_DIBV5` is listed — Office puts a bitmap beside its text, so Ctrl+]
+on copied cells likely attaches a picture of them (unverified: no Office here).
+Not verified: delayed-render stall lengths, real PrintScreen/Snipping Tool
+output, aarch64.
 
 ## Status line payload
 

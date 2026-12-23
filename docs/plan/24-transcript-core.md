@@ -88,33 +88,38 @@ it runs over, on either axis:
   any opaque replay payload the provider needs travels as an opaque field the
   core carries but never interprets.
 
-**Seam review leaks to clear (2026-12-20)** — see the backlog's "Seam review
-findings": four hand-written `AgentEvent` copies (`Record`, `HubEvent`,
-`event_json`, the fold) with drifted names and a hub-only event order;
-provider-named replay fields in session JSON; `AgentEvent::History` used as a
-save trigger; ACP tool titles as tool names; the hub's own transcript schema,
-per-field truncation, injected gap notice, ring-as-history and child metadata; a
-concrete path-attached `TranscriptWriter`, byte-offset backfill and turn-count
-tail budgets. **A database backend is a planned possibility** (SQLite or a
-database connection, owner 2026-12-20), so the storage interface is shaped for
-one now, not only for files: positions are opaque cursors the backend defines (a
-byte offset in JSONL, a row id in SQLite), never byte offsets in the seam's
-types — today's tail-first resume and backfill pass a JSONL byte offset
-(`BackfillSpec` `end_offset`, `read_transcript_prefix`), which is the first leak
-to move; reads are by range and tail, not by scanning a file; session listing,
-metadata (name, cost, timestamps), sub-agent run records and retention
-(compression, purge) go through the backend too, since a database does them
-differently; and the interface stays synchronous-or-async-neutral enough that a
-network database connection fits. A test backend in memory proves the seam has
-no file assumptions left. **The hub is only a network stack** (owner,
-2026-12-20): authentication, connection and session routing, sync, delivery,
-backpressure and reconnect. It holds no transcript semantics of its own — no
-entry model, folding, grouping or history format; what it stores goes through
-the same storage backend as a local session, and what it sends are the core's
-canonical records. Any transcript logic now in `crates/hrdr-agent/src/hub/`
-(replay-ring dedupe, history shaping, child-session transcript metadata) is an
-audit finding to move into the core or the storage backend; the leaks found are
-listed in [transcript-core.md](../transcript-core.md#behaviour-inventory).
+**Seam review leaks to clear (2026-12-20)** — see the backlog items on
+[canonical events](../backlog/canonical-agent-events.md),
+[provider-shaped replay fields](../backlog/provider-replay-fields.md),
+[ACP tool calls](../backlog/acp-tool-call-canonical-kind.md),
+[hub transcript logic](../backlog/hub-transcript-logic-out-of-hub.md) and
+[storage leaks](../backlog/storage-leaks-db-backend.md): four hand-written
+`AgentEvent` copies (`Record`, `HubEvent`, `event_json`, the fold) with drifted
+names and a hub-only event order; provider-named replay fields in session JSON;
+`AgentEvent::History` used as a save trigger; ACP tool titles as tool names; the
+hub's own transcript schema, per-field truncation, injected gap notice,
+ring-as-history and child metadata; a concrete path-attached `TranscriptWriter`,
+byte-offset backfill and turn-count tail budgets. **A database backend is a
+planned possibility** (SQLite or a database connection, owner 2026-12-20), so
+the storage interface is shaped for one now, not only for files: positions are
+opaque cursors the backend defines (a byte offset in JSONL, a row id in SQLite),
+never byte offsets in the seam's types — today's tail-first resume and backfill
+pass a JSONL byte offset (`BackfillSpec` `end_offset`,
+`read_transcript_prefix`), which is the first leak to move; reads are by range
+and tail, not by scanning a file; session listing, metadata (name, cost,
+timestamps), sub-agent run records and retention (compression, purge) go through
+the backend too, since a database does them differently; and the interface stays
+synchronous-or-async-neutral enough that a network database connection fits. A
+test backend in memory proves the seam has no file assumptions left. **The hub
+is only a network stack** (owner, 2026-12-20): authentication, connection and
+session routing, sync, delivery, backpressure and reconnect. It holds no
+transcript semantics of its own — no entry model, folding, grouping or history
+format; what it stores goes through the same storage backend as a local session,
+and what it sends are the core's canonical records. Any transcript logic now in
+`crates/hrdr-agent/src/hub/` (replay-ring dedupe, history shaping, child-session
+transcript metadata) is an audit finding to move into the core or the storage
+backend; the leaks found are listed in
+[transcript-core.md](../transcript-core.md#behaviour-inventory).
 
 ### Proposed seam contents
 

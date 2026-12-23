@@ -1,6 +1,6 @@
 # 26 — Messaging through one transport router
 
-Status: **in progress** — tier 2 in the [backlog priority order](../backlog.md).
+Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
 The in-session router and the cross-session routes of `session_message` and the
 peer adapter have shipped as two routers (see [messaging.md](../messaging.md),
 "Send Paths and Their Checks"); the owner decided 2026-12-21 to unify them
@@ -80,8 +80,8 @@ enum Receipt { Delivered(SendStatus), Pending(DeliveryTicket) }
   match, the peer name and the durable outbox.
 - **The model's tools map onto it:** `agent_message` → `Destination::Agent`,
   `session_message` → `Destination::Session`, `peer_message` →
-  `Destination::Peer`. The tool split is the backlog's tool-rename entry
-  ([backlog](../backlog.md), "Tool renames the owner decided 2026-12-21").
+  `Destination::Peer`. The tool split is the
+  [backlog's tool-rename item](../backlog/tool-renames-and-messaging-split.md).
 - **Attachments travel on every route.** Cross-session they keep the existing
   chunked attachment frames; in session they ride on the `Message`, checked
   against the sender's read sandbox and the recipient model's media support

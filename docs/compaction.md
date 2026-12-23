@@ -61,7 +61,8 @@ events at two levels of detail — mitigated, not removed, by
 `continuation_framing` telling it the verbatim tail is authoritative. The reason
 recorded in `Agent::compact` is that truncating at `tail_start` would end the
 request where no earlier request ended and so reach no cached prefix. Whether a
-head-only request would still hit the cache is an open question in the backlog.
+head-only request would still hit the cache is an open question in the
+[backlog](backlog/live-provider-smoke-tests.md).
 
 ## Deliberate deviations from the plan
 
@@ -100,7 +101,8 @@ Giving the wrap-up its own once-only flag was tried and declined 2026-10-20: the
 first compaction already summarized everything before the current turn, which
 compaction keeps verbatim, so the second one has nothing to shrink and the turn
 errors anyway ("too large to compact … nothing left to shrink"). Only a mid-turn
-steer adds a turn a second compaction could fold.
+steer adds a turn a second compaction could fold. Re-confirmed 2026-12-23:
+accept the error.
 
 ## Behaviour by design
 
@@ -121,6 +123,13 @@ steer adds a turn a second compaction could fold.
   includes the idle cache-warming pass: a `/compact` typed during it runs when
   it ends, and the pass itself never starts while a `/compact` is queued.
   Back-to-back `/compact`s run once, with the later instructions, and cancelling
-  the turn drops a queued `/compact` (provisional: [backlog](backlog.md),
-  "Behaviour decisions waiting on the owner"). How the queue holds it:
+  the turn drops a queued `/compact` (provisional:
+  [backlog](backlog/input-queue.md)). How the queue holds it:
   [messaging.md](messaging.md), "Owner queue".
+
+- **`compaction_tail_start` charges the newest turn against the preserve
+  budget** (`compaction/cut.rs`): `tokens` accumulates newest-first, so once the
+  newest turn alone exceeds `preserve_recent_tokens` it breaks at the first
+  older turn and no older turns are kept even if tiny. Kept as the documented
+  walk (decided 2026-12-23); revisit only if a large newest turn is seen to
+  starve the tail.

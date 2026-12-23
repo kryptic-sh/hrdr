@@ -96,7 +96,10 @@ never held across `.await`; pdf/image parse runs once at attach then cached as
 moves forward); catalog `cached_read` cold read happens once per mtime. Not
 settled without profiling: how much of per-token CPU the JSON parse dominates;
 true per-request catalog-scan µs; per-attachment base64 wall time. The
-deliberate per-request base64 tradeoff is an open question in the backlog.
+deliberate per-request base64 re-encoding (`Attachment::base64` in
+`hrdr-llm/src/media.rs`) stays until a real image/PDF benchmark measures it
+(decided 2026-12-23); caching or borrowing a cached encoding on serialize is
+weighed then.
 
 - SSE-drain refactor is cost-parity with the old loops: per-chunk `drain()`
   Vec + per-event JSON parse are the wire itself; `trim()` and `from_utf8_lossy`
@@ -148,8 +151,8 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   came back from the 2026-08-06 pass as `budget`'s O(H) estimate: cheap per
   pass, hoistable into a running total but needing care across
   compaction/resume, and not worth it unless the no-usage case (self-hosted
-  servers) is common. Whether to build the counter anyway is an open owner
-  question in the backlog.
+  servers) is common. Re-confirmed 2026-12-23: accept the decline; no running
+  token counter.
 
 - **Dropped: compaction "overlapping suffixes".** The run claimed
   `compaction_tail_start` re-sums a growing slice per candidate turn — the

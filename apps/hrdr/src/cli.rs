@@ -613,7 +613,7 @@ mod cli_tests {
     /// `--icons` takes — and that path validates them: `UiConfig::load_diagnosed`
     /// runs before any flag is parsed, so a mistyped `--glyph-mode` would
     /// otherwise be reported nowhere. That report reaches the headless stderr
-    /// only; the TUI's startup notice cannot see the flags (`docs/backlog.md`).
+    /// only; the TUI's startup notice cannot see the flags.
     #[test]
     fn display_flags_reach_the_ui_config_and_are_validated() {
         let cli = Cli::parse_from([

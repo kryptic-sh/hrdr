@@ -105,7 +105,7 @@ impl Unconfirmed {
 /// It is not a general `401`/`403` detector: the only producer is the ChatGPT
 /// entitlement refusal, so a revoked key or a model-level `403` on any other provider
 /// still reaches hrdr as an ordinary request error, not as this. Startup does not
-/// detect those (see `docs/backlog.md`).
+/// detect those (see `docs/providers.md#startup-identity-checks`).
 ///
 /// Typed rather than a string so a caller can tell "you may not run this" from
 /// "I could not check" without reading the message. The latter is a `⚠` warning,
