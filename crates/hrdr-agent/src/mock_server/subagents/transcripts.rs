@@ -1,0 +1,250 @@
+//! The records and session state a sub-agent leaves behind.
+
+use super::*;
+
+// ── (e) sub-agent transcript persistence ──────────────────────────────
+
+/// A sub-agent records Start (full prompt) → Text → End(ok), and the file
+/// reads back as complete. Every task is background now, so drive it to
+/// completion before reading the transcript.
+#[tokio::test]
+async fn subagent_records_start_text_end_ok() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "sub work done"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), cwd.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    let args = json!({"prompt": "do the sub task", "description": "probe"});
+
+    let ack = tool.execute(args, &ctx).await.unwrap();
+    assert!(ack.starts_with("Started background task"), "{ack}");
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("sub work done"),
+        "delivered result: {result}"
+    );
+
+    let (_path, events) = read_events(ts_dir.path());
+    assert!(
+        matches!(&events[0], transcript_log::Record::Start { prompt, .. } if prompt == "do the sub task"),
+        "first event is a background Start with the full prompt: {:?}",
+        events[0]
+    );
+    assert!(
+                events.iter().any(|e| matches!(e, transcript_log::Record::Text { chunk } if chunk.contains("sub work done"))),
+                "text chunk recorded: {events:?}"
+            );
+    assert!(
+        matches!(
+            events.last().unwrap(),
+            transcript_log::Record::End {
+                status: transcript_log::EndStatus::Ok,
+                ..
+            }
+        ),
+        "ends ok: {events:?}"
+    );
+}
+
+/// A sub-agent whose model call fails records Error then End(failed) — the
+/// failure cause is durable, and the failure text is delivered as the
+/// task's result (spawning still succeeded, so `execute` returns Ok).
+#[tokio::test]
+async fn subagent_failure_records_error_end_failed() {
+    use hrdr_tools::Tool;
+    // 400 is non-transient, so the run errors on the first attempt.
+    let server = MockServer::start(vec![MockResp::HttpError(400)]).await;
+    let cwd = tempfile::tempdir().unwrap();
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), cwd.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    let args = json!({"prompt": "will fail", "description": "probe"});
+
+    let ack = tool.execute(args, &ctx).await.unwrap();
+    assert!(ack.starts_with("Started background task"), "{ack}");
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("failed"),
+        "the failure is delivered as the result: {result}"
+    );
+
+    let (_path, events) = read_events(ts_dir.path());
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, transcript_log::Record::Error { .. })),
+        "error recorded: {events:?}"
+    );
+    assert!(
+        matches!(
+            events.last().unwrap(),
+            transcript_log::Record::End {
+                status: transcript_log::EndStatus::Failed,
+                ..
+            }
+        ),
+        "ends failed: {events:?}"
+    );
+    // A written End line means the reader sees it as complete (failed, not orphaned).
+}
+
+/// A background (`background: true`) sub-agent records its own transcript
+/// from the detached task: Start(background) → Text → End(ok).
+#[tokio::test]
+async fn background_subagent_records_its_own_transcript() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "bg work done"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), cwd.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    let args = json!({"prompt": "bg task", "description": "probe"});
+
+    let out = tool.execute(args, &ctx).await.unwrap();
+    assert!(
+        out.starts_with("Started background task"),
+        "returns immediately: {out}"
+    );
+    // The contract: the delegating agent sees (a) it started + runs
+    // concurrently, and (b) it will be woken automatically — so it
+    // must end its turn rather than continue working, but only once
+    // it has spawned every task it wants running in parallel.
+    assert!(
+        out.contains("runs concurrently in the background"),
+        "contract (a): concurrent background execution: {out}"
+    );
+    assert!(
+        out.contains("will be woken automatically"),
+        "contract (b): auto-wake: {out}"
+    );
+    assert!(
+        out.contains("End your turn once you have spawned everything"),
+        "contract (b): end the turn, after batching parallel spawns: {out}"
+    );
+    // Nested/sub-agent delegation is structurally impossible: a
+    // sub-agent's config sets `subagents = false` (no task tool), so a
+    // background sub-agent cannot spawn another — the contract is
+    // trivially upheld for nested cases.
+
+    // Drive the detached task to completion via the shared registry.
+    let mut done = false;
+    for _ in 0..300 {
+        if let Ok(v) = ctx.background_tasks.lock()
+            && v.iter().any(|t| t.done)
+        {
+            done = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(done, "background task finished within the timeout");
+
+    let (_path, events) = read_events(ts_dir.path());
+    assert!(
+        matches!(&events[0], transcript_log::Record::Start { prompt, .. } if prompt == "bg task"),
+        "first event is a background Start with the full prompt: {:?}",
+        events[0]
+    );
+    assert!(
+                events.iter().any(|e| matches!(e, transcript_log::Record::Text { chunk } if chunk.contains("bg work done"))),
+                "text chunk recorded: {events:?}"
+            );
+    assert!(
+        matches!(
+            events.last().unwrap(),
+            transcript_log::Record::End {
+                status: transcript_log::EndStatus::Ok,
+                ..
+            }
+        ),
+        "ends ok: {events:?}"
+    );
+}
+
+/// A delegated sub-agent persists its OWN `SessionState` next to its jsonl
+/// crash-trail: the sibling `<stem>.json` loads back with the sub-agent's
+/// turn in `messages` AND a `Tool` entry (with non-empty args) in
+/// `transcript` — the full, non-lossy snapshot, written through the same
+/// core save the main agent uses.
+#[tokio::test]
+async fn background_subagent_persists_its_own_session_state() {
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "file content").unwrap();
+    let file_path = test_file.to_string_lossy().to_string();
+    let args_json = serde_json::to_string(&json!({"path": file_path})).unwrap();
+
+    let server = MockServer::start(vec![
+        // Turn 1: a tool round (read the file) — emits a `History` event.
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 2: the closing report text (lands after the last History,
+        // so only the completion-time final persist captures it).
+        MockResp::Sse(vec![
+            text_chunk("c2", "sub turn done"),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), dir.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    let args = json!({"prompt": "read the file and report", "description": "probe"});
+
+    tool.execute(args, &ctx).await.unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert!(result.contains("sub turn done"), "delivered: {result}");
+
+    // The sibling `<stem>.json` snapshot exists next to the jsonl.
+    let json_path = std::fs::read_dir(ts_dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .expect("a sibling <stem>.json state file was written");
+
+    let session = crate::Session::load_path(&json_path, true).expect("the snapshot loads back");
+    // The sub-agent's own turn is in the model-facing history.
+    assert!(
+        session
+            .state
+            .messages
+            .iter()
+            .any(|m| m.role == hrdr_llm::Role::Assistant),
+        "the sub-agent's turn is in messages: {:?}",
+        session.state.messages
+    );
+    // The `.json` snapshot does NOT embed the transcript — that lives in the
+    // sibling jsonl, so a round never re-serializes it. But `load_path`
+    // rebuilds it from that jsonl on the way back (the SAME path the main
+    // agent's resume takes), so the loaded state has a folded transcript,
+    // carrying the tool call WITH its args — proof the record is the
+    // complete stream, not a lossy summary. (The `.json` alone is empty:
+    // pinned by `session::tests::save_to_path_round_trips_through_load_path`.)
+    assert!(
+        session.state.transcript.iter().any(|e| matches!(
+            &e.kind,
+            crate::EntryKind::Tool { name, args, .. }
+                if name == "read" && !args.is_empty()
+        )),
+        "load_path rebuilt the transcript from the sibling jsonl, tool args intact: {:?}",
+        session.state.transcript
+    );
+}

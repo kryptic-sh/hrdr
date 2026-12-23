@@ -1,0 +1,442 @@
+//! What the `task` result tells the parent, the jail and the cost cap.
+
+use super::*;
+
+/// The delivered result is the sub-agent's FINAL REPORT — the contiguous
+/// assistant text after its last tool call — not the whole prose stream.
+/// Narration between tool calls ("thinking…", "more…") must not reach
+/// the parent's context; only the durable transcript keeps that.
+#[tokio::test]
+async fn background_task_delivers_final_segment_not_full_stream() {
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "file content").unwrap();
+    let file_path = test_file.to_string_lossy().to_string();
+    let args_json = serde_json::to_string(&json!({"path": file_path})).unwrap();
+
+    let server = MockServer::start(vec![
+        // Turn 1: narration, then a tool call.
+        MockResp::Sse(vec![
+            text_chunk("c1", "thinking…"),
+            tool_start_chunk("c1", "call_1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 2: more narration, another tool call.
+        MockResp::Sse(vec![
+            text_chunk("c2", "more…"),
+            tool_start_chunk("c2", "call_2", "read"),
+            tool_args_chunk("c2", &args_json),
+            tool_calls_stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 3: the final report, no further tool call.
+        MockResp::Sse(vec![
+            text_chunk("c3", "the report"),
+            stop_chunk("c3"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), dir.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    let args = json!({"prompt": "explore the file", "description": "probe"});
+
+    tool.execute(args, &ctx).await.unwrap();
+    let result = await_background(&tool, &ctx).await;
+
+    assert_eq!(
+        result, "the report",
+        "only the text after the last tool call is delivered"
+    );
+}
+
+/// When the run ends ON a tool call — no assistant text follows the last
+/// tool result — the final-segment buffer is empty, so delivery falls back
+/// to the full accumulated stream rather than delivering nothing.
+#[tokio::test]
+async fn background_task_falls_back_to_accumulated_text_with_no_trailing_report() {
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "file content").unwrap();
+    let file_path = test_file.to_string_lossy().to_string();
+    let args_json = serde_json::to_string(&json!({"path": file_path})).unwrap();
+
+    let server = MockServer::start(vec![
+        // Turn 1: narration, then a tool call.
+        MockResp::Sse(vec![
+            text_chunk("c1", "gathering context"),
+            tool_start_chunk("c1", "call_1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        // Turn 2: no text at all — an immediate stop right after the tool
+        // result, so the final segment stays empty.
+        MockResp::Sse(vec![stop_chunk("c2"), "[DONE]".to_string()]),
+    ])
+    .await;
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), dir.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    let args = json!({"prompt": "explore the file", "description": "probe"});
+
+    tool.execute(args, &ctx).await.unwrap();
+    let result = await_background(&tool, &ctx).await;
+
+    assert_eq!(
+        result, "gathering context",
+        "the final segment was empty, so the full accumulated stream is the fallback"
+    );
+}
+
+/// An oversized report is middle-truncated to
+/// [`super::BACKGROUND_REPORT_MAX_BYTES`] and, since it actually
+/// got cut, carries a pointer at the durable transcript for the rest.
+#[tokio::test]
+async fn background_task_oversized_report_is_middle_truncated_and_points_at_the_tree() {
+    use super::BACKGROUND_REPORT_MAX_BYTES;
+    use hrdr_tools::Tool;
+    let big = "y".repeat(BACKGROUND_REPORT_MAX_BYTES + 5_000);
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", &big),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let ts_dir = tempfile::tempdir().unwrap();
+    let tool = transcript_tool(server.base_url(), cwd.path(), ts_dir.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    let args = json!({"prompt": "big task", "description": "probe"});
+
+    tool.execute(args, &ctx).await.unwrap();
+    let result = await_background(&tool, &ctx).await;
+
+    // The budget is the delivery's, so the hand-back note and the truncation
+    // marker have to fit inside it too — one message, one cap.
+    assert!(
+        result.len() <= BACKGROUND_REPORT_MAX_BYTES + 200,
+        "middle-truncated to the byte budget, marker and note aside: {} bytes",
+        result.len()
+    );
+    assert!(
+        result.starts_with(&big[..1_000]),
+        "the head of the report survives: {}",
+        &result[..result.len().min(200)]
+    );
+    assert!(
+        result.contains("bytes omitted from the middle"),
+        "carries truncate_middle's marker: {}",
+        &result[..result.len().min(200)]
+    );
+    // It points at the WORKING TREE, not at the raw jsonl. There is no
+    // transcript tool to render that file any more, and pointing at the file
+    // itself would invite a `read` of one JSON record per streamed token —
+    // the same run at many times the size. What the over-long report could
+    // not say is answered better by the diff anyway.
+    let tail = &result[result.len().saturating_sub(300)..];
+    assert!(tail.contains("git diff"), "{tail}");
+    assert!(!tail.contains(".jsonl"), "{tail}");
+    assert!(!tail.contains("task_transcript"), "{tail}");
+}
+
+/// A `SubagentTool` over `cfg`, with the background handles reachable so a test
+/// can inspect them beside the live registry.
+fn subagent_tool_from(cfg: AgentConfig) -> SubagentTool {
+    subagent_tool_with_live(cfg, super::AgentRegistry::new(), None)
+}
+
+/// [`subagent_tool_from`] over a caller-held live registry, so a test can read
+/// the sub-agent's own pane events, and with an optional transcript directory
+/// so it can also read the durable record back.
+fn subagent_tool_with_live(
+    cfg: AgentConfig,
+    live: super::AgentRegistry,
+    transcript_dir: Option<std::path::PathBuf>,
+) -> SubagentTool {
+    let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
+    let cell: ChildDirCell = transcript_dir.map(|dir| Arc::new(std::sync::Mutex::new(Some(dir))));
+    SubagentTool::new(
+        cfg,
+        runtime,
+        Vec::new(),
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        std::sync::Arc::new(std::sync::Mutex::new(0.0f64)),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        cell,
+        live,
+    )
+}
+
+/// One mock run, returning the result the parent is handed.
+async fn one_task_result(read_only: bool, reply: &str) -> String {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", reply),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut cfg = test_cfg(server.base_url(), cwd.path());
+    cfg.read_only = read_only;
+    let tool = subagent_tool_from(cfg);
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(json!({"prompt": "p", "description": "d"}), &ctx)
+        .await
+        .unwrap();
+    await_background(&tool, &ctx).await
+}
+
+/// The parent decides whether to trust the work when it reads the RESULT,
+/// which is many turns past the spawn acknowledgement that said the same
+/// thing. So the result carries the instruction itself.
+#[tokio::test]
+async fn a_write_task_result_tells_the_parent_to_review_and_verify() {
+    let result = one_task_result(false, "edited a file").await;
+    assert!(
+        result.starts_with("edited a file"),
+        "the sub-agent's own report comes first: {result}"
+    );
+    assert!(
+        result.contains("REVIEW THEM LIKE A PR"),
+        "the result asks for a real review: {result}"
+    );
+    assert!(
+        result.contains("verification gate"),
+        "and names the gate to run: {result}"
+    );
+    assert!(
+        result.contains("can still report success"),
+        "and says why the report alone is not enough: {result}"
+    );
+}
+
+/// A prisoner sub-agent gets no language servers from its parent: its effective
+/// mode is jail, so the parent's registry is not handed down, and its tool set
+/// is exactly the jail set.
+#[tokio::test]
+async fn a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set() {
+    use super::AgentRegistry;
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("p1", "clean"),
+        stop_chunk("p1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut parent_cfg = test_cfg(server.base_url(), cwd.path());
+    parent_cfg.lsp = crate::LspMode::On;
+    let base = crate::subagent_base_config(&parent_cfg);
+    let runtime = super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+    let live = AgentRegistry::new();
+    let parent_lsp = Arc::new(hrdr_tools::LspRegistry::new(
+        cwd.path().to_path_buf(),
+        Vec::new(),
+        None,
+        None,
+    ));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        crate::builtin_subagent_profiles(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Some(parent_lsp),
+        None,
+        live.clone(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(
+        json!({
+            "agent": "prisoner",
+            "prompt": "audit this",
+            "description": "audit",
+            "cwd": "."
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let _ = await_background(&tool, &ctx).await;
+
+    let agent = live
+        .with(|entries| entries.first().and_then(|e| e.agent.clone()))
+        .expect("the prisoner run is registered");
+    let agent = agent.lock().await;
+    assert!(
+        agent.ctx.lsp.is_none(),
+        "a jailed sub-agent must not inherit the parent's language servers"
+    );
+    let mut tools: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+    tools.sort();
+    assert_eq!(tools, ["find", "grep", "ls", "read", "tree"]);
+}
+
+/// A delegated `prisoner` under an ACP parent has an effective mode of jail, so
+/// its turn is refused with the same ACP reason a jailed main agent gets,
+/// instead of running the parent's ACP provider.
+#[tokio::test]
+async fn a_prisoner_subagent_under_an_acp_parent_fails_with_the_jail_reason() {
+    use hrdr_tools::Tool;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut parent_cfg = test_cfg("http://127.0.0.1:9/v1".to_string(), cwd.path());
+    parent_cfg.model = "probe://model-a".parse().unwrap();
+    parent_cfg.providers.insert(
+        "probe".to_string(),
+        crate::ProviderConfig {
+            kind: Some(crate::ProviderProtocol::Acp),
+            command: Some("nonexistent-fake-acp-binary".to_string()),
+            args: vec!["acp".to_string()],
+            ..Default::default()
+        },
+    );
+    let base = crate::subagent_base_config(&parent_cfg);
+    let runtime = super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        crate::builtin_subagent_profiles(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        super::AgentRegistry::new(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(
+        json!({
+            "agent": "prisoner",
+            "prompt": "audit this",
+            "description": "audit",
+            "cwd": "."
+        }),
+        &ctx,
+    )
+    .await
+    .unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("background task failed"),
+        "the failed run is reported to the parent: {result}"
+    );
+    assert!(
+        result.contains(
+            "ACP provider 'probe' runs its own agent outside hrdr's jail — pick another model."
+        ),
+        "the failure carries the jail reason: {result}"
+    );
+}
+
+/// A read-only task changed nothing. Telling its parent to review a diff
+/// that cannot exist trains it to skim the instruction when it matters.
+#[tokio::test]
+async fn a_read_only_task_result_carries_no_review_note() {
+    let result = one_task_result(true, "found three call sites").await;
+    assert_eq!(
+        result, "found three call sites",
+        "a read-only result is the report and nothing else"
+    );
+}
+
+/// The failure and panic paths are exactly where a partial edit is most
+/// likely and the report least likely to mention it, so they carry it too.
+#[tokio::test]
+async fn a_failed_write_task_still_carries_the_review_note() {
+    use hrdr_tools::Tool;
+    // No mock responses queued: the run errors instead of reporting.
+    let server = MockServer::start(vec![MockResp::HttpError(500)]).await;
+    let cwd = tempfile::tempdir().unwrap();
+    let cfg = test_cfg(server.base_url(), cwd.path());
+    let tool = subagent_tool_from(cfg);
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(json!({"prompt": "p", "description": "d"}), &ctx)
+        .await
+        .unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("background task failed"),
+        "the failure is reported: {result}"
+    );
+    assert_eq!(
+        result.matches("background task failed").count(),
+        1,
+        "and reported once: the loop published this stretch, so the fail-once arm \
+         must not publish it again: {result}"
+    );
+    assert!(
+        result.contains("REVIEW THEM LIKE A PR"),
+        "a half-finished write task still leaves a tree to review: {result}"
+    );
+}
+
+/// A sub-agent stopped by the cost cap still shows why in its own pane: the
+/// failed run records an `[error] …` notice on its live entry, as the main
+/// turn's `start_turn` does.
+#[tokio::test]
+async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry() {
+    use hrdr_tools::Tool;
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&requests);
+    let server = MockServer::start_with_body_hook(vec![], move |_, _| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let ts_dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_cfg(server.base_url(), cwd.path());
+    cfg.read_only = true;
+    cfg.max_cost = Some(0.0);
+    let live = super::AgentRegistry::new();
+    let tool = subagent_tool_with_live(cfg, live.clone(), Some(ts_dir.path().to_path_buf()));
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    tool.execute(json!({"prompt": "p", "description": "d"}), &ctx)
+        .await
+        .unwrap();
+    let result = await_background(&tool, &ctx).await;
+    assert!(
+        result.contains("background task failed"),
+        "the failure is reported to the parent: {result}"
+    );
+    let key = live
+        .with(|entries| entries.iter().find(|e| e.bg_id.is_some()).map(|e| e.key))
+        .expect("the sub-agent has a live entry");
+    let (events, _) = live.events_since(key, 0).expect("its events are recorded");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Notice(n)
+                if n.starts_with("[error]") && n.contains("cost budget exhausted")
+        )),
+        "the failed run lands as an [error] notice on its pane: {events:?}"
+    );
+    let (_path, records) = read_events(ts_dir.path());
+    let replayed_errors = records
+        .iter()
+        .filter_map(transcript_log::Record::as_event)
+        .filter(|ev| {
+            matches!(
+                ev,
+                AgentEvent::Notice(n) if n.contains("cost budget exhausted")
+            )
+        })
+        .count();
+    assert_eq!(
+        replayed_errors, 1,
+        "replay shows the failure once, not as a live notice plus Record::Error: {records:?}"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the cap stopped the sub-agent before any model call"
+    );
+}

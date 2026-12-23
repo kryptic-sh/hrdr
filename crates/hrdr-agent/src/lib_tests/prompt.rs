@@ -204,7 +204,7 @@ async fn opening_turn_recalls_matching_memory_body_into_model_history() {
 /// `task` and `models` are registered by `Agent::new`, so this is the only
 /// place the `can_delegate` gate can be checked as the user sees it. The
 /// negative — a sub-agent, with neither tool, getting none of it — is
-/// `prompt::tests::an_agent_without_task_is_not_told_how_to_delegate`.
+/// `prompt::tests::assembly::an_agent_without_task_is_not_told_how_to_delegate`.
 #[test]
 fn the_delegation_guidance_reaches_an_agent_that_can_delegate() {
     let agent = Agent::new(AgentConfig::default()).unwrap();
