@@ -1349,7 +1349,7 @@ mod tests {
         std::fs::remove_file(agents.join("a.md")).unwrap();
         std::fs::remove_file(agents.join("notes.txt")).unwrap();
         std::fs::remove_dir(&agents).unwrap();
-        if !hrdr_test_support::symlink_or_skip(&agents, &agents) {
+        if !hrdr_test_support::looping_dir_symlink_or_skip(&agents) {
             return;
         }
         assert!(
@@ -1372,7 +1372,7 @@ mod tests {
             assert!(found.profiles.is_empty() && found.unloadable.is_empty());
         }
         let loop_link = dir.path().join("loop");
-        if !hrdr_test_support::symlink_or_skip(&loop_link, &loop_link) {
+        if !hrdr_test_support::looping_dir_symlink_or_skip(&loop_link) {
             return;
         }
         let found = read_dir_profiles(&loop_link, false).unwrap();

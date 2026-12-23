@@ -562,7 +562,7 @@ fn a_config_sandbox_override_keeps_a_user_jail_profile_protected_child() {
         assert_eq!(foo.sandbox, Some(hrdr_tools::SandboxMode::None));
         println!(
             "EXPECTED_IGNORED={}",
-            hrdr_tools::display_path(&project_agents, false)
+            hrdr_tools::display_path(&project_agents, cfg.unix_style_paths)
         );
     });
 }
@@ -621,7 +621,7 @@ fn a_broken_user_agent_file_keeps_the_session_off_every_project_profile() {
                 }),
                 Row::Unlisted => {
                     std::fs::remove_dir(&user).unwrap();
-                    if !hrdr_test_support::symlink_or_skip(&user, &user) {
+                    if !hrdr_test_support::looping_dir_symlink_or_skip(&user) {
                         return;
                     }
                 }

@@ -642,6 +642,8 @@ pub fn probe_python() -> Option<&'static str> {
 /// [`skip_for_want_of`], so a runner that ought to have the privilege fails
 /// instead of passing having tested nothing.
 ///
+/// For a link that points at itself, use [`looping_dir_symlink_or_skip`].
+///
 /// Call it as `if !symlink_or_skip(target, &link) { return; }`.
 pub fn symlink_or_skip(target: &std::path::Path, link: &std::path::Path) -> bool {
     #[cfg(unix)]
@@ -651,8 +653,6 @@ pub fn symlink_or_skip(target: &std::path::Path, link: &std::path::Path) -> bool
     }
     #[cfg(windows)]
     {
-        /// `ERROR_PRIVILEGE_NOT_HELD`: no Developer Mode, no privilege.
-        const PRIVILEGE_NOT_HELD: i32 = 1314;
         let resolved = link
             .parent()
             .map_or_else(|| target.to_path_buf(), |dir| dir.join(target));
@@ -661,13 +661,39 @@ pub fn symlink_or_skip(target: &std::path::Path, link: &std::path::Path) -> bool
         } else {
             std::os::windows::fs::symlink_file(target, link)
         };
-        match created {
-            Ok(()) => true,
-            Err(error) if error.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {
-                !skip_for_want_of("the privilege to create symlinks", false)
-            }
-            Err(error) => panic!("create symlink {}: {error}", link.display()),
+        finish_symlink(link, created)
+    }
+}
+
+/// Create a directory symlink at `link` that points at itself, so reading it
+/// reports a filesystem loop. [`symlink_or_skip`] would make a file link for
+/// this target on Windows (it is not a directory yet), which reads as
+/// not-a-directory rather than the loop; this always makes a directory link.
+/// Shares [`symlink_or_skip`]'s privilege handling.
+///
+/// Call it as `if !looping_dir_symlink_or_skip(&link) { return; }`.
+pub fn looping_dir_symlink_or_skip(link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(link, link).expect("create symlink");
+        true
+    }
+    #[cfg(windows)]
+    {
+        finish_symlink(link, std::os::windows::fs::symlink_dir(link, link))
+    }
+}
+
+#[cfg(windows)]
+fn finish_symlink(link: &Path, created: std::io::Result<()>) -> bool {
+    /// `ERROR_PRIVILEGE_NOT_HELD`: no Developer Mode, no privilege.
+    const PRIVILEGE_NOT_HELD: i32 = 1314;
+    match created {
+        Ok(()) => true,
+        Err(error) if error.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {
+            !skip_for_want_of("the privilege to create symlinks", false)
         }
+        Err(error) => panic!("create symlink {}: {error}", link.display()),
     }
 }
 
