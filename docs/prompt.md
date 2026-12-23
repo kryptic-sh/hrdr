@@ -31,6 +31,17 @@ Decisions and observations about the system prompt hrdr assembles for the model.
     allow-list drops `command` gets no listing: naming a tool an agent lacks is
     the defect the pi comparison found, not a pattern to repeat.
 
+## Backlog and plan layout
+
+- **The project's own layout comes first; with none, one file per item.** The
+  built-in prompts follow a project's `AGENTS.md` or docs index, else what
+  exists (`docs/backlog/README.md`, `docs/backlog.md`, a root `backlog.md`,
+  `docs/plan/README.md`, `docs/plan/00-index.md`, `*-plan.md` in `docs/` or at
+  the root), and never convert a layout or start a second beside it (owner's
+  decision). With none they use `docs/backlog/README.md` with one
+  `docs/backlog/<kebab-name>.md` per open item, and plans in
+  `docs/plan/NN-name.md` listed in `docs/plan/README.md`.
+
 ## Lessons
 
 - **Gate the prompt on what the tool set IS, not on what built it.**

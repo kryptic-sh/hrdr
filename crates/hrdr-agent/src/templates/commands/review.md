@@ -146,23 +146,23 @@ in the user's voice.
      never true either; saying where you stopped is what lets the user judge the
      report.
 7. Route the findings by where you're working:
-   - **Inside a git repo with a `docs/backlog.md`** → add the open findings —
-     the defects and the Hardening items — to `docs/backlog.md` under a dated
-     `## <area> review YYYY-MM-DD` heading. The backlog holds open work only:
-     nothing cleared or closed goes there, and do not create a sibling work-item
-     file. The Cleared and Coverage sections are a record, not work: add them to
-     the doc that owns the topic you reviewed (a `docs/<topic>.md` page),
-     starting one if none owns it yet and listing it wherever the project
-     indexes its docs, and link that doc from the backlog heading in one line.
-   - **Inside a git repo without `docs/backlog.md`** → the same, with the open
-     findings appended to `backlog.md` at the repo root (creating the file if
-     needed).
+   - **Inside a git repo** → in the project's own backlog layout: its
+     `AGENTS.md` or docs index, else what exists, as found and never converted
+     (`docs/backlog/README.md`, `docs/backlog.md`, or a root `backlog.md`); with
+     none, one `docs/backlog/<kebab-name>.md` per finding and its line, under
+     its area, in `docs/backlog/README.md`. Add the open findings — the defects
+     and the Hardening items — there, one item each. The backlog holds open work
+     only: nothing cleared or closed goes there. The Cleared and Coverage
+     sections are a record, not work: add them to the doc that owns the topic
+     you reviewed (where the project's `AGENTS.md` or docs index puts such
+     records, else a `docs/<topic>.md` page, starting one if none owns it yet
+     and listing it wherever the project indexes its docs), and link that doc
+     from each finding's item in one line.
    - **Not inside a git repo** (working on something git doesn't track) → do NOT
      write to disk.
 
-   If the project's own AGENTS.md or docs index says where these go, follow that
-   instead. When you write to disk, tell the user only a high-level summary
-   (counts and the top issues) plus the paths you wrote — not the full list.
-   When you do NOT write to disk, give the user the full findings in your reply.
+   When you write to disk, tell the user only a high-level summary (counts and
+   the top issues) plus the paths you wrote — not the full list. When you do NOT
+   write to disk, give the user the full findings in your reply.
 
 8. Report only — don't change any code unless asked to fix the findings.

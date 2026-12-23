@@ -18,10 +18,12 @@ change nothing: $ARGUMENTS
 5. Write the plan — the ordered steps, the critical files with paths, the
    risks/unknowns, and the per-step verification — then route it by where you're
    working:
-   - **Inside a git repo with a `docs/` directory** → write the full plan to
-     `docs/<task>-plan.md` (a descriptive name for the task).
-   - **Inside a git repo with no `docs/` directory** → write it to
-     `<task>-plan.md` at the repo root.
+   - **Inside a git repo** → in the project's own plan layout: its `AGENTS.md`
+     or docs index, else what exists as found — a `docs/plan/README.md` or
+     `docs/plan/00-index.md` index with `docs/plan/NN-name.md` files, or
+     existing `*-plan.md` plans, in `docs/` or at the root. Follow it as found;
+     never convert it or start a second. With none, write `docs/plan/NN-name.md`
+     and list it in `docs/plan/README.md` with its status.
    - **Not inside a git repo** (working on something git doesn't track) → do NOT
      write to disk.
 

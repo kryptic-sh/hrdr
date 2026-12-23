@@ -35,6 +35,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Built-in prompts follow a project's own backlog and plan layout, and
+  otherwise use one file per item:** `docs/backlog/README.md` lists one line per
+  open item linked to its `docs/backlog/<kebab-name>.md` file, and plans are
+  `docs/plan/NN-name.md` listed in `docs/plan/README.md`. Existing layouts
+  (`docs/backlog.md`, a root `backlog.md`, `docs/plan/README.md`,
+  `docs/plan/00-index.md`, `*-plan.md`) are followed as found; in the new layout
+  report commands add one file per item, `:work` deletes an item's file and line
+  when done, and `:tickets` puts the issue number on the line. A root
+  `backlog.md` is no longer created (`crates/hrdr-agent`).
+
 - **The agent saves durable facts you tell or correct it about in the place the
   next session reads them:** project rules, commands and gotchas go into
   `AGENTS.md` (a main agent that can edit files writes it; a sub-agent, or a

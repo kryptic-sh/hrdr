@@ -52,23 +52,22 @@ named in arguments if given: $ARGUMENTS
    concrete fix. Then add a short **Coverage** section: which paths you actually
    traced and which you did not, and anything whose cost you could not settle
    without profiling. Then route it by where you're working:
-   - **Inside a git repo with a `docs/backlog.md`** → add the open findings,
-     ranked as above, to `docs/backlog.md` under a dated
-     `## <area> review YYYY-MM-DD` heading. The backlog holds open work only:
-     nothing cleared or closed goes there, and do not create a sibling work-item
-     file. The Coverage section is a record, not work: add it to the doc that
-     owns the topic you reviewed (a `docs/<topic>.md` page), starting one if
-     none owns it yet and listing it wherever the project indexes its docs, and
-     link that doc from the backlog heading in one line.
-   - **Inside a git repo without `docs/backlog.md`** → the same, with the open
-     findings appended to `backlog.md` at the repo root (creating the file if
-     needed).
+   - **Inside a git repo** → in the project's own backlog layout: its
+     `AGENTS.md` or docs index, else what exists, as found and never converted
+     (`docs/backlog/README.md`, `docs/backlog.md`, or a root `backlog.md`); with
+     none, one `docs/backlog/<kebab-name>.md` per finding and its line, under
+     its area, in `docs/backlog/README.md`. Add the open findings, each stating
+     its impact, there, one item each. The backlog holds open work only: nothing
+     cleared or closed goes there. The Coverage section is a record, not work:
+     add it to the doc that owns the topic you reviewed (where the project's
+     `AGENTS.md` or docs index puts such records, else a `docs/<topic>.md` page,
+     starting one if none owns it yet and listing it wherever the project
+     indexes its docs), and link that doc from each finding's item in one line.
    - **Not inside a git repo** (working on something git doesn't track) → do NOT
      write to disk.
 
-   If the project's own AGENTS.md or docs index says where these go, follow that
-   instead. When you write to disk, tell the user only a high-level summary (the
-   top wins) plus the paths you wrote; when you do NOT, give the user the full
+   When you write to disk, tell the user only a high-level summary (the top
+   wins) plus the paths you wrote; when you do NOT, give the user the full
    findings in your reply.
 
 6. Report only — don't change any code unless asked to apply the fixes.

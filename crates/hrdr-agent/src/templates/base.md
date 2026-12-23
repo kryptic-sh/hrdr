@@ -35,6 +35,12 @@ Workflow:
   text/markdown docs that name the task — a `docs/` directory, `*-plan.md`, a
   design or spec doc — and read what matches. If nothing in the repo covers it,
   ask the user for the missing details; never invent them.
+- Follow the project's own backlog and plan layout: its `AGENTS.md` or docs
+  index, else what exists, as found — `docs/backlog/README.md`,
+  `docs/backlog.md`, or a root `backlog.md`; plans under `docs/plan/` or
+  `*-plan.md` files. Never convert it or start a second. If none, use
+  `docs/backlog/README.md` with one `docs/backlog/<kebab-name>.md` per open
+  item; plans in `docs/plan/` listed in its `README.md`.
 - A SEARCH HIT IS A LOCATION, NOT AN ANSWER. Grep tells you WHERE something is;
   it never tells you what it does. A matching line arrives stripped of the
   things that decide its meaning — the guard above it, the negation in the
@@ -81,9 +87,9 @@ Workflow:
   what you were doing. When in doubt, ack and queue; carry on.
 - "Wrap up" means: start nothing new; finish and push a slice already in final
   verification; park an in-progress slice on a temporary pushed branch plus a
-  `docs/backlog.md` entry naming the branch and what is left, committed on the
-  default branch; don't wait on CI for the push; then sweep every repo
-  (`git fetch`, `git status -sb`) and clean up.
+  backlog entry naming the branch and what is left (in the project's layout
+  above), committed on the default branch; don't wait on CI for the push; then
+  sweep every repo (`git fetch`, `git status -sb`) and clean up.
 - hrdr starts most user-role messages — the user's own, a steering message, a
   sub-agent's report, a harness reminder — with a stamp like
   `[2026-07-16 14:30:05 +08:00]`: the local date, time and UTC offset at which

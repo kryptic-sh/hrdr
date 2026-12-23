@@ -1116,17 +1116,25 @@ mod tests {
     #[test]
     fn report_commands_put_only_open_work_in_the_backlog() {
         use crate::prompt::says;
-        for (name, record) in [
+        for (name, record, unit) in [
             (
                 "review",
                 Some("The Cleared and Coverage sections are a record, not work"),
+                "finding",
             ),
             (
                 "audit",
-                Some("The Cleared and Coverage sections are a record, not work"),
+                Some(
+                    "The summary paragraph, the Cleared and Coverage sections are a record, not work",
+                ),
+                "finding",
             ),
-            ("perf", Some("The Coverage section is a record, not work")),
-            ("tidy", None),
+            (
+                "perf",
+                Some("The Coverage section is a record, not work"),
+                "finding",
+            ),
+            ("tidy", None, "item"),
         ] {
             let b = builtin_body(name);
             assert!(
@@ -1136,13 +1144,18 @@ mod tests {
                 ),
                 ":{name}"
             );
+            assert!(says(&b, "in the project's own backlog layout"), ":{name}");
+            assert!(says(&b, "else what exists, as found"), ":{name}");
             assert!(
                 says(
                     &b,
-                    "If the project's own AGENTS.md or docs index says where these go, follow that instead"
+                    &format!(
+                        "with none, one `docs/backlog/<kebab-name>.md` per {unit} and its line, under its area, in `docs/backlog/README.md`"
+                    )
                 ),
                 ":{name}"
             );
+            assert!(!says(&b, "dated `##"), ":{name}");
             assert!(!says(&b, "append the full report"), ":{name}");
             assert!(!says(&b, "Record section"), ":{name}");
             if let Some(record) = record {
@@ -1152,9 +1165,98 @@ mod tests {
                         || says(&b, "add it to the doc that owns the topic"),
                     ":{name}"
                 );
+                assert!(
+                    says(
+                        &b,
+                        "where the project's `AGENTS.md` or docs index puts such records"
+                    ),
+                    ":{name}"
+                );
+                assert!(
+                    says(&b, "link that doc from each finding's item in one line"),
+                    ":{name}"
+                );
             }
         }
+        let todo = builtin_body("todo");
+        assert!(says(&todo, "in the project's own backlog layout"), ":todo");
+        assert!(
+            says(
+                &todo,
+                "with none, one `docs/backlog/<kebab-name>.md` per item and its line, under its area, in `docs/backlog/README.md`"
+            ),
+            ":todo"
+        );
+        assert!(!says(&todo, "dated `##"), ":todo");
+        let work = builtin_body("work");
+        assert!(says(&work, "project's own backlog layout"), ":work");
+        assert!(
+            says(&work, "else whichever exists, followed as found"),
+            ":work"
+        );
+        assert!(
+            says(
+                &work,
+                "`docs/backlog/README.md`, `docs/backlog.md` or a root `backlog.md`"
+            ),
+            ":work"
+        );
+        assert!(
+            says(
+                &work,
+                "With none there is nothing to read: say so to the user and go to step 4"
+            ),
+            ":work"
+        );
+        assert!(says(&work, "If the backlog is missing or empty:"), ":work");
+        assert!(
+            says(
+                &work,
+                "open the items before classifying them, in list order"
+            ),
+            ":work"
+        );
+        assert!(
+            says(
+                &work,
+                "DELETE it: its entry, or, where each item has its own file, that file and its line in the list"
+            ),
+            ":work"
+        );
         let tickets = builtin_body("tickets");
+        assert!(says(&tickets, "project's own layout"), ":tickets");
+        assert!(
+            says(&tickets, "else whichever exists, followed as found"),
+            ":tickets"
+        );
+        assert!(
+            says(
+                &tickets,
+                "With none there is no backlog to read: use only what the conversation raised"
+            ),
+            ":tickets"
+        );
+        assert!(
+            says(
+                &tickets,
+                "When the task came from a backlog item, put the ticket's issue number on its line in the layout's form"
+            ),
+            ":tickets"
+        );
+        assert!(says(&tickets, "with no backlog, write nothing"), ":tickets");
+        let plan = builtin_body("plan");
+        assert!(says(&plan, "project's own plan layout"), ":plan");
+        assert!(
+            says(&plan, "`*-plan.md` plans, in `docs/` or at the root"),
+            ":plan"
+        );
+        assert!(
+            says(
+                &plan,
+                "With none, write `docs/plan/NN-name.md` and list it in `docs/plan/README.md` with its status"
+            ),
+            ":plan"
+        );
         assert!(!says(&tickets, "the considered-and-declined notes"));
         assert!(says(&tickets, "skip anything that is not work"));
         assert!(says(

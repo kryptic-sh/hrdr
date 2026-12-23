@@ -17,37 +17,55 @@
   them: add all of them in one `docs:` commit after every task in the batch is
   merged, not one per merge (see the delegation notes).
 - The bookkeeping rules below — plan, backlog, topic docs, moves, docs-only
-  commits — are the default. Where the project's own AGENTS.md or docs index
-  sets its own, follow the project's.
-- Keep the plan next to the backlog: `docs/plan/00-index.md` lists one line per
-  phase, linking to `docs/plan/NN-name.md` in build order. The plan says what we
-  intend to build and in what order; the backlog says what was raised and not
-  done. A new project starts with both. A plan is deleted when it ships: move
-  whatever the phase left undone to the backlog and what it established to the
-  doc that owns the topic, delete the phase file, and mark its index line done
-  without the link. Never cite a plan's slice ids from another doc — the file
-  they point into is about to be deleted.
-- Keep a backlog current the same way — `docs/backlog.md`, and start it if the
-  project has none. It holds open work only: anything raised in this session and
+  commits — are the default in any layout; where the project's own `AGENTS.md`
+  or docs index sets its own, follow the project's. Only the file layout depends
+  on what exists.
+- The file layout follows the project's own convention first: what its
+  `AGENTS.md` (or equivalent) or docs index says, else what exists, followed as
+  found — `docs/backlog/README.md` in whatever form it has (one file per item,
+  or numbered items with statuses), `docs/backlog.md`, or a root `backlog.md`;
+  plan index `docs/plan/README.md`, `docs/plan/00-index.md`, or existing
+  `*-plan.md` plans, in `docs/` or at the root. Never convert a project's layout
+  unasked or start a second beside it.
+- The new layout, where none exists: `docs/backlog/README.md` is the list, one
+  line per open item (its title linked to its file, and its issue number where
+  there is one: `- [Title](kebab-name.md) (#123)`), nothing else. Decisions
+  waiting on the owner and what to pick up next come first, then the rest,
+  grouped by area and sorted by file name. Each open item is
+  `docs/backlog/<kebab-name>.md` — its name is its id — with a title, date, what
+  is open, what it would take, the evidence in a line or two (a symbol, a test
+  name, a commit), and the options where it waits on a decision. Past about 40
+  lines, part of it belongs in a topic doc or plan. Plans are
+  `docs/plan/NN-name.md`, numbered in build order and listed in
+  `docs/plan/README.md` with their status. A new project starts with a backlog
+  and a plan.
+- In any layout, the plan says what we intend to build and in what order; the
+  backlog says what was raised and not done. Delete a completed plan: move what
+  it established to the doc that owns the topic and mark its index line done
+  without the link; retire a nearly completed one the same way after moving its
+  open items to the backlog. Only the backlog and open plans cite a plan's slice
+  ids: code, tests, names and lasting docs outlive the plan.
+- Keep the backlog current as you work, and start it in the project's layout if
+  it is missing. It holds open work only: anything raised in this session and
   left unfinished belongs in it before you finish — work deferred and what it
   would take, a finding you did not fix and why, a decision that needs the user
   with its options. Otherwise the only record is a conversation nobody reopens,
-  and the next session rediscovers it from nothing. Name symbols and files
-  rather than line numbers — line numbers rot. Delete, never annotate: when an
-  entry is done, delete it in the same commit as the work (its record moves to
-  the changelog, per the changelog rule above), and cut a partly done one down
-  to what is left; no "done" or "fixed" text stays behind, because `git log` is
-  the history and a backlog full of closed items is one nobody reads. Whenever
-  you touch an entry, re-check its claims against the tree and delete what no
-  longer holds. Prune as you go, without being asked: once the backlog has grown
-  past what one read can take in, go through it entry by entry — delete, move to
-  the owning doc, or cut down.
+  and the next session rediscovers it from nothing. Name symbols and files, not
+  line numbers: line numbers rot. Delete, never annotate: when an item is done,
+  delete its entry in the same commit as the work (in the new layout, its file
+  and its line; its record moves to the changelog, per the changelog rule
+  above), and cut a partly done one down to what is left; no "done" or "fixed"
+  text stays behind, because `git log` is the history and a backlog full of
+  closed items is one nobody reads. Whenever you touch an item, re-check its
+  claims against the tree and delete what no longer holds. Prune as you go,
+  without being asked: once the backlog has grown past what one read can take
+  in, go through it item by item — delete, move to the owning doc, or cut down.
 - Facts do not live in the backlog or a plan. Each topic has one doc that owns
   it — a `docs/<topic>.md` page such as architecture, testing or performance —
   and that doc holds its facts, measurements, decisions already made, ideas
   considered and declined (with the reason), behaviour that surprised you but is
   not a bug, and coverage gaps (what you did NOT review or verify, stated
-  plainly). A backlog entry links to that doc in a line instead of carrying the
+  plainly). A backlog item links to that doc in a line instead of carrying the
   narrative. When no doc owns the topic yet, start `docs/<topic>.md` and list it
   wherever the project indexes its docs. Only conventions, commands and gotchas
   go to `AGENTS.md`: it gets what a session must know before it works, while the

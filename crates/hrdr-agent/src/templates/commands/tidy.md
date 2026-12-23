@@ -37,20 +37,18 @@ named in arguments if given: $ARGUMENTS
 5. Write the report, each entry naming the cleanup, its `file:line`, and the
    concrete action (call helper X, delete unused fn Y, drop wrapper Z), then
    route it by where you're working:
-   - **Inside a git repo with a `docs/backlog.md`** → add the cleanups (each one
-     is open work) to `docs/backlog.md` under a dated
-     `## <area> review YYYY-MM-DD` heading. The backlog holds open work only:
-     nothing cleared or closed goes there, and do not create a sibling work-item
-     file.
-   - **Inside a git repo without `docs/backlog.md`** → the same, with the
-     cleanups appended to `backlog.md` at the repo root (creating the file if
-     needed).
+   - **Inside a git repo** → in the project's own backlog layout: its
+     `AGENTS.md` or docs index, else what exists, as found and never converted
+     (`docs/backlog/README.md`, `docs/backlog.md`, or a root `backlog.md`); with
+     none, one `docs/backlog/<kebab-name>.md` per item and its line, under its
+     area, in `docs/backlog/README.md`. Add the cleanups (each one is open work)
+     there, one item each. The backlog holds open work only: nothing cleared or
+     closed goes there.
    - **Not inside a git repo** (working on something git doesn't track) → do NOT
      write to disk.
 
-   If the project's own AGENTS.md or docs index says where these go, follow that
-   instead. When you write to disk, tell the user only a high-level summary plus
-   the path you wrote; when you do NOT, give the user the full report in your
+   When you write to disk, tell the user only a high-level summary plus the
+   paths you wrote; when you do NOT, give the user the full report in your
    reply.
 
 6. Report only — don't change any code unless asked to apply the cleanups.
