@@ -1196,55 +1196,60 @@ mod tests {
         });
     }
 
-    #[tokio::test]
-    async fn cwd_path_style_preserves_targets() {
-        let dir = tempfile::tempdir().unwrap();
-        let here = dir.path().join("here");
-        let target = dir.path().join(if cfg!(unix) {
-            r"literal\name"
-        } else {
-            "target"
+    #[test]
+    fn cwd_path_style_preserves_targets() {
+        with_isolated_config(async {
+            let dir = tempfile::tempdir().unwrap();
+            let here = dir.path().join("here");
+            let target = dir.path().join(if cfg!(unix) {
+                r"literal\name"
+            } else {
+                "target"
+            });
+            std::fs::create_dir_all(&here).unwrap();
+            std::fs::create_dir_all(&target).unwrap();
+            for style in [true, false] {
+                let mut host = TestHost::new(here.clone());
+                host.unix_style_paths = style;
+                assert!(dispatch(&mut host, "/cwd"));
+                assert_eq!(
+                    host.info_log.last().unwrap(),
+                    &format!("cwd: {}", hrdr_tools::display_path(&here, style))
+                );
+                let missing = here.join("missing/child");
+                assert!(dispatch(&mut host, "/cwd missing/child"));
+                assert_eq!(
+                    host.info_log.last().unwrap(),
+                    &format!(
+                        "not a directory: {}",
+                        hrdr_tools::display_path(&missing, style)
+                    )
+                );
+                let untrusted = dir.path().join(format!("untrusted-{style}"));
+                std::fs::create_dir(&untrusted).unwrap();
+                assert!(dispatch(
+                    &mut host,
+                    &format!("/cwd {}", untrusted.display())
+                ));
+                assert!(host.info_log.last().unwrap().starts_with(&format!(
+                    "not a trusted directory: {} —",
+                    hrdr_tools::display_path(
+                        &hrdr_tools::canonical_cwd(&untrusted).unwrap(),
+                        style
+                    )
+                )));
+                assert_eq!(host.cwd, here);
+                hrdr_agent::trust::trust(&target, style).unwrap();
+                assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
+                let raw = hrdr_tools::canonical_cwd(&target).unwrap();
+                assert_eq!(
+                    host.info_log.last().unwrap(),
+                    &format!("cwd → {}", hrdr_tools::display_path(&raw, style))
+                );
+                assert_eq!(host.cwd, raw);
+                assert_eq!(host.agent.lock().await.cwd(), raw);
+            }
         });
-        std::fs::create_dir_all(&here).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        for style in [true, false] {
-            let mut host = TestHost::new(here.clone());
-            host.unix_style_paths = style;
-            assert!(dispatch(&mut host, "/cwd"));
-            assert_eq!(
-                host.info_log.last().unwrap(),
-                &format!("cwd: {}", hrdr_tools::display_path(&here, style))
-            );
-            let missing = here.join("missing/child");
-            assert!(dispatch(&mut host, "/cwd missing/child"));
-            assert_eq!(
-                host.info_log.last().unwrap(),
-                &format!(
-                    "not a directory: {}",
-                    hrdr_tools::display_path(&missing, style)
-                )
-            );
-            let untrusted = dir.path().join(format!("untrusted-{style}"));
-            std::fs::create_dir(&untrusted).unwrap();
-            assert!(dispatch(
-                &mut host,
-                &format!("/cwd {}", untrusted.display())
-            ));
-            assert!(host.info_log.last().unwrap().starts_with(&format!(
-                "not a trusted directory: {} —",
-                hrdr_tools::display_path(&hrdr_tools::canonical_cwd(&untrusted).unwrap(), style)
-            )));
-            assert_eq!(host.cwd, here);
-            hrdr_agent::trust::trust(&target, style).unwrap();
-            assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
-            let raw = hrdr_tools::canonical_cwd(&target).unwrap();
-            assert_eq!(
-                host.info_log.last().unwrap(),
-                &format!("cwd → {}", hrdr_tools::display_path(&raw, style))
-            );
-            assert_eq!(host.cwd, raw);
-            assert_eq!(host.agent.lock().await.cwd(), raw);
-        }
     }
 
     #[tokio::test]
@@ -1611,64 +1616,68 @@ mod tests {
     /// fresh checkout and read its `AGENTS.md` with the tool set the first
     /// directory earned.
     ///
-    /// No environment juggling: the test-support ctor already points this
-    /// process's `$XDG_CACHE_HOME` at a throwaway, so the store starts empty and
-    /// `trust()` below writes into that copy, not the developer's.
-    #[tokio::test]
-    async fn cwd_refuses_a_directory_that_was_never_trusted() {
-        let dir = tempfile::tempdir().unwrap();
-        let here = dir.path().join("here");
-        let elsewhere = dir.path().join("elsewhere");
-        std::fs::create_dir_all(&here).unwrap();
-        std::fs::create_dir_all(&elsewhere).unwrap();
+    /// Runs under `with_isolated_config` because the trusted-folder store lives
+    /// in `$XDG_DATA_HOME/hrdr`: a sibling test's env swap would otherwise move
+    /// the store mid-test.
+    #[test]
+    fn cwd_refuses_a_directory_that_was_never_trusted() {
+        with_isolated_config(async {
+            let dir = tempfile::tempdir().unwrap();
+            let here = dir.path().join("here");
+            let elsewhere = dir.path().join("elsewhere");
+            std::fs::create_dir_all(&here).unwrap();
+            std::fs::create_dir_all(&elsewhere).unwrap();
 
-        let mut host = TestHost::new(here.clone());
-        assert!(dispatch(
-            &mut host,
-            &format!("/cwd {}", elsewhere.display())
-        ));
+            let mut host = TestHost::new(here.clone());
+            assert!(dispatch(
+                &mut host,
+                &format!("/cwd {}", elsewhere.display())
+            ));
 
-        assert_eq!(host.cwd, here, "the session must not have moved");
-        assert!(
-            host.info_log
-                .iter()
-                .any(|l| l.contains("not a trusted directory")),
-            "and it must say why: {:?}",
-            host.info_log
-        );
+            assert_eq!(host.cwd, here, "the session must not have moved");
+            assert!(
+                host.info_log
+                    .iter()
+                    .any(|l| l.contains("not a trusted directory")),
+                "and it must say why: {:?}",
+                host.info_log
+            );
+        });
     }
 
     /// A directory that *was* answered for is entered normally — the check is a
     /// gate, not a ban on `/cwd`.
-    #[tokio::test]
-    async fn cwd_enters_a_trusted_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let here = dir.path().join("here");
-        let target = dir.path().join("target");
-        std::fs::create_dir_all(&here).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        hrdr_agent::trust::trust(&target, true).expect("record the answer");
+    #[test]
+    fn cwd_enters_a_trusted_directory() {
+        with_isolated_config(async {
+            let dir = tempfile::tempdir().unwrap();
+            let here = dir.path().join("here");
+            let target = dir.path().join("target");
+            std::fs::create_dir_all(&here).unwrap();
+            std::fs::create_dir_all(&target).unwrap();
+            hrdr_agent::trust::trust(&target, true).expect("record the answer");
 
-        let mut host = TestHost::new(here.clone());
-        assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
-        let raw = hrdr_tools::canonical_cwd(&target).unwrap();
-        assert!(
+            let mut host = TestHost::new(here.clone());
+            assert!(dispatch(&mut host, &format!("/cwd {}", target.display())));
+            let raw = hrdr_tools::canonical_cwd(&target).unwrap();
+            assert!(
             host.info_log
                 .iter()
                 .any(|l| l.contains(&format!("cwd → {}", hrdr_tools::display_path(&raw, true)))),
             "a trusted directory is reported at once: {:?}",
             host.info_log
         );
-        assert!(
-            !host.info_log.iter().any(|l| l.contains("not a trusted")),
-            "and is not refused: {:?}",
-            host.info_log
-        );
-        assert_eq!(
-            host.agent.lock().await.cwd(),
-            raw,
-            "the agent has moved when dispatch returns"
-        );
+            assert!(
+                !host.info_log.iter().any(|l| l.contains("not a trusted")),
+                "and is not refused: {:?}",
+                host.info_log
+            );
+            assert_eq!(
+                host.agent.lock().await.cwd(),
+                raw,
+                "the agent has moved when dispatch returns"
+            );
+        });
     }
 
     /// A directory trusted for this process only (`--trust`/`--trust-always`)
@@ -1712,7 +1721,8 @@ mod tests {
         let target = dir.path().join("target");
         std::fs::create_dir_all(&here).unwrap();
         std::fs::create_dir_all(&target).unwrap();
-        hrdr_agent::trust::trust(&target, true).expect("record the answer");
+        // Process trust is enough here: the store is not the subject.
+        hrdr_agent::trust::trust_for_process(&target);
 
         let mut host = TestHost::new(here.clone());
         let target = hrdr_tools::canonical_cwd(&target).unwrap();

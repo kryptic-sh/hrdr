@@ -232,7 +232,7 @@ impl Agent {
         if self.acp_session.as_ref().is_some_and(|s| s.cwd != cwd) {
             self.acp_session = None;
         }
-        self.ctx.cwd = cwd;
+        self.ctx.set_cwd(cwd);
         self.refresh_system();
     }
 

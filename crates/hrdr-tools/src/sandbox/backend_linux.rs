@@ -1,8 +1,11 @@
 //! The Linux backend: Landlock rules the shell child applies to itself.
 
-use std::path::PathBuf;
+use std::os::unix::io::{AsFd as _, AsRawFd as _};
+use std::path::Path;
 
-use super::{OsSandboxBackend, SandboxPolicy};
+use landlock::{PathBeneath, PathFd};
+
+use super::{OsSandboxBackend, SandboxNotices, SandboxPolicy};
 
 /// Linux: Landlock if the LSM is enabled, else nothing.
 ///
@@ -76,17 +79,24 @@ pub(super) fn landlock_command(
     shell: crate::Shell,
     cmd_str: &str,
     policy: &SandboxPolicy,
+    notices: &SandboxNotices,
 ) -> tokio::process::Command {
     let mut cmd = shell.command(cmd_str);
-    // Resolved and cloned *before* the fork: a path that does not exist makes
-    // `path_beneath_rules` fail the whole ruleset, and the closure must not go
-    // touching the filesystem or the allocator's slow paths post-fork.
-    let writable: Vec<PathBuf> = policy
-        .writable_roots
-        .iter()
-        .filter(|root| root.exists())
-        .cloned()
-        .collect();
+    // Open and check every root *before* the fork: a missing path fails the
+    // ruleset, the descriptor is what the rule is built from (so a swapped root
+    // cannot redirect it), and the child must not touch the allocator post-fork.
+    let mut writable: Vec<PathFd> = Vec::new();
+    for root in &policy.writable_roots {
+        match open_root_checked(root) {
+            Ok(fd) => writable.push(fd),
+            Err(why) => {
+                notices.set(format!(
+                    "sandbox: writable root {} left out: {why}",
+                    root.display()
+                ));
+            }
+        }
+    }
     // SAFETY: the closure runs in the forked child before `exec`. It issues
     // landlock/prctl syscalls and builds the ruleset from data moved in
     // beforehand; it shares no lock, handle, or global with the parent, and it
@@ -95,6 +105,21 @@ pub(super) fn landlock_command(
         cmd.pre_exec(move || install_landlock_rules(&writable));
     }
     cmd
+}
+
+/// Open `root` once and confirm `/proc/self/fd/<fd>` reports the canonical path
+/// the policy names; a swapped root is refused and left out of the ruleset.
+fn open_root_checked(root: &Path) -> std::io::Result<PathFd> {
+    let fd = PathFd::new(root).map_err(std::io::Error::other)?;
+    let link = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd()))?;
+    if link != root {
+        return Err(std::io::Error::other(format!(
+            "it now resolves to {} instead of {}",
+            link.display(),
+            root.display()
+        )));
+    }
+    Ok(fd)
 }
 
 /// Codex's `install_filesystem_landlock_rules_on_current_thread`
@@ -111,7 +136,7 @@ pub(super) fn landlock_command(
 /// QUIC/HTTP3 with it — raw sockets and anything already connected were outside
 /// what it could express. A boundary that partial was a vestigial field rather
 /// than a feature; if network confinement returns it needs a real threat model.
-fn install_landlock_rules(writable_roots: &[PathBuf]) -> std::io::Result<()> {
+fn install_landlock_rules(writable_roots: &[PathFd]) -> std::io::Result<()> {
     use landlock::{
         ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
         RulesetStatus, path_beneath_rules,
@@ -142,9 +167,12 @@ fn install_landlock_rules(writable_roots: &[PathBuf]) -> std::io::Result<()> {
         .no_new_privs(true);
 
     if !writable_roots.is_empty() {
-        ruleset = ruleset
-            .add_rules(path_beneath_rules(writable_roots, access_rw))
-            .map_err(std::io::Error::other)?;
+        ruleset =
+            ruleset
+                .add_rules(writable_roots.iter().map(|fd| {
+                    Ok::<_, landlock::RulesetError>(PathBeneath::new(fd.as_fd(), access_rw))
+                }))
+                .map_err(std::io::Error::other)?;
     }
     let status = ruleset.restrict_self().map_err(std::io::Error::other)?;
     if status.ruleset == RulesetStatus::NotEnforced {

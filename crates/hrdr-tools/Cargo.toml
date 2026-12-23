@@ -35,6 +35,10 @@ shell-words = "1"
 # worth reading — GitHub Actions, GitLab, CircleCI, Azure, Drone — writes YAML,
 # so one parse covers them all.
 serde-saphyr.workspace = true
+# Resolves hrdr's data/config/state directories so the sandbox can keep
+# default writable roots off them (src/sandbox.rs). Already in the tree through
+# hrdr-llm; this promotes it to a direct dependency.
+hjkl-xdg.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Linux sandbox backend: a filesystem ruleset the shell child applies to

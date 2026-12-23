@@ -486,9 +486,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     // 1. Missing cwd fails closed.
     let mut bad_cwd = record.clone();
     bad_cwd.cwd = work.path().join("does-not-exist");
-    let err = rebuild_restored_agent(&parent_cfg, &bad_cwd, &saved)
-        .err()
-        .expect("missing cwd must fail closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &bad_cwd,
+        &saved,
+    )
+    .err()
+    .expect("missing cwd must fail closed");
     assert!(
         err.contains("working directory"),
         "missing cwd reason should be explicit: {err}"
@@ -497,9 +502,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     // 2. Unknown tool in allowed_tools fails closed.
     let mut bad_tool = record.clone();
     bad_tool.allowed_tools = Some(vec!["read".to_string(), "nonexistent_tool".to_string()]);
-    let err = rebuild_restored_agent(&parent_cfg, &bad_tool, &saved)
-        .err()
-        .expect("unknown allowed tool must fail closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &bad_tool,
+        &saved,
+    )
+    .err()
+    .expect("unknown allowed tool must fail closed");
     assert!(
         err.contains("nonexistent_tool"),
         "unknown tool reason should name the tool: {err}"
@@ -509,9 +519,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     parent_cfg.sandbox = hrdr_tools::SandboxMode::Jail;
     let mut weak_none = record.clone();
     weak_none.sandbox = hrdr_tools::SandboxMode::None;
-    let err = rebuild_restored_agent(&parent_cfg, &weak_none, &saved)
-        .err()
-        .expect("SandboxMode::None under jailed parent must fail closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &weak_none,
+        &saved,
+    )
+    .err()
+    .expect("SandboxMode::None under jailed parent must fail closed");
     assert!(
         err.contains("sandbox"),
         "sandbox weakening reason should name sandbox: {err}"
@@ -519,9 +534,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     let mut weak_write = record.clone();
     weak_write.read_only = false;
     weak_write.sandbox = hrdr_tools::SandboxMode::Write;
-    let err = rebuild_restored_agent(&parent_cfg, &weak_write, &saved)
-        .err()
-        .expect("SandboxMode::Write under jailed parent must fail closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &weak_write,
+        &saved,
+    )
+    .err()
+    .expect("SandboxMode::Write under jailed parent must fail closed");
     assert!(
         err.contains("sandbox"),
         "sandbox weakening reason should name sandbox: {err}"
@@ -529,9 +549,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     let mut weak_jail = record.clone();
     weak_jail.read_only = false;
     weak_jail.sandbox = hrdr_tools::SandboxMode::Jail;
-    let err = rebuild_restored_agent(&parent_cfg, &weak_jail, &saved)
-        .err()
-        .expect("write-capable record under jailed parent must fail closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &weak_jail,
+        &saved,
+    )
+    .err()
+    .expect("write-capable record under jailed parent must fail closed");
     assert!(
         err.contains("write-capable") && err.contains("jailed"),
         "write-capable rejection under a jailed parent should name the cause: {err}"
@@ -544,9 +569,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     let mut write_record = record.clone();
     write_record.read_only = false;
     write_record.sandbox = hrdr_tools::SandboxMode::None;
-    let err = rebuild_restored_agent(&ro_parent_cfg, &write_record, &saved)
-        .err()
-        .expect("write-capable run under read-only parent must fail closed");
+    let err = rebuild_restored_agent(
+        &ro_parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&ro_parent_cfg.cwd),
+        &write_record,
+        &saved,
+    )
+    .err()
+    .expect("write-capable run under read-only parent must fail closed");
     assert!(
         err.contains("read-only"),
         "read-only parent rejection should say read-only: {err}"
@@ -566,9 +596,14 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     crash_record.transcript_stem = "001-crash".to_string();
     crash_record.snapshot = None;
     let crash_saved = crash_record.load(true).unwrap().expect("jsonl loads");
-    let err = rebuild_restored_agent(&parent_cfg, &crash_record, &crash_saved)
-        .err()
-        .expect("crash-only jsonl without .json snapshot must fail closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &crash_record,
+        &crash_saved,
+    )
+    .err()
+    .expect("crash-only jsonl without .json snapshot must fail closed");
     assert!(
         err.contains(".json"),
         "missing snapshot reason should mention .json: {err}"
@@ -602,6 +637,569 @@ async fn rebuild_restored_agent_fails_closed_on_mismatched_scope_and_reports_rea
     );
 }
 
+/// A recorded folder swapped for a symlink out of the parent's cwd is refused
+/// on restore, naming the folder.
+#[tokio::test]
+async fn rebuild_restored_agent_refuses_a_recorded_cwd_swapped_out_of_the_parent() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let sub = work.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &sub,
+        base_url,
+        13,
+        "inspect auth",
+        "done",
+    );
+    let private = hjkl_xdg::data_dir("hrdr").expect("the test sandbox sets a data dir");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::rename(&sub, work.path().join("sub-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&private, &sub) {
+        return;
+    }
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &record,
+        &saved,
+    )
+    .err()
+    .expect("a recorded folder now outside the parent must be refused");
+    assert!(err.contains(&record.cwd.display().to_string()), "{err}");
+}
+
+/// A session folder swapped for a link elsewhere is compared against the
+/// stored folder passed in, not resolved again: an uncanonical record inside
+/// the link's new target is refused.
+#[tokio::test]
+async fn rebuild_restored_agent_refuses_an_uncanonical_record_once_the_stored_folder_is_swapped() {
+    let work = tempfile::tempdir().unwrap();
+    let root = hrdr_tools::canonicalize_nearest(work.path());
+    let session = root.join("session");
+    let real = session.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = session.join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("real")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&elsewhere.join("real"), &elsewhere.join("link")) {
+        return;
+    }
+    let sub_dir = root.join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: session.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let stored_parent = hrdr_tools::canonicalize_nearest(&session);
+    let record_cwd = link.clone();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &record_cwd,
+        base_url,
+        37,
+        "inspect auth",
+        "done",
+    );
+    assert_ne!(
+        record.cwd,
+        hrdr_tools::canonicalize_nearest(&record.cwd),
+        "the record is uncanonical"
+    );
+    std::fs::rename(&session, root.join("session-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&elsewhere, &session) {
+        return;
+    }
+    let err = rebuild_restored_agent(&parent_cfg, &stored_parent, &record, &saved)
+        .err()
+        .expect("a stored folder swapped away must refuse a record inside the link target");
+    assert!(
+        err.contains("outside parent") && err.contains(&record.cwd.display().to_string()),
+        "{err}"
+    );
+}
+
+/// A session resumed in another folder still restores a canonical recorded
+/// folder, even when hrdr was started somewhere else.
+#[tokio::test]
+async fn a_restored_subagent_keeps_its_canonical_folder_when_resumed_elsewhere() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let launch = work.path().join("a");
+    let session = work.path().join("b");
+    let sub = session.join("sub");
+    std::fs::create_dir_all(&launch).unwrap();
+    std::fs::create_dir_all(&sub).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: launch.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let canonical_sub = hrdr_tools::canonical_cwd_or_nearest(&sub);
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &canonical_sub,
+        base_url,
+        17,
+        "inspect auth",
+        "done",
+    );
+    let mut parent = Agent::new(parent_cfg.clone()).unwrap();
+    parent.set_cwd(hrdr_tools::canonical_cwd_or_nearest(&session));
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("a canonical recorded folder restores after a resume elsewhere")
+        .expect("restored run registers");
+    let restored = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is registered");
+    let restored = restored.lock().await;
+    assert_eq!(restored.ctx.cwd, canonical_sub);
+}
+
+/// A recorded folder from the folder the session left still restores once the
+/// parent moved on with `/cwd`.
+#[tokio::test]
+async fn a_restored_subagent_of_the_old_folder_survives_the_parent_changing_folder() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let old = work.path().join("a");
+    let sub = old.join("sub");
+    let current = work.path().join("b");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&current).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let canonical_sub = hrdr_tools::canonical_cwd_or_nearest(&sub);
+    let canonical_current = hrdr_tools::canonical_cwd_or_nearest(&current);
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: canonical_current.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &canonical_sub,
+        base_url,
+        19,
+        "inspect auth",
+        "done",
+    );
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    assert_eq!(parent.ctx.cwd, canonical_current);
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("a canonical recorded folder restores after the parent moved")
+        .expect("restored run registers");
+    let restored = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is registered");
+    let restored = restored.lock().await;
+    assert_eq!(restored.ctx.cwd, canonical_sub);
+}
+
+/// An older, uncanonical record is still accepted when it resolves inside the
+/// session's current folder — the live folder, not the one hrdr launched in —
+/// and the restored agent gets the resolved path.
+#[tokio::test]
+async fn an_uncanonical_record_inside_the_live_folder_restores_to_the_resolved_path() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let launch = work.path().join("a");
+    let session = work.path().join("b");
+    let real = session.join("real");
+    std::fs::create_dir_all(&launch).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    let link = session.join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: launch,
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let canonical_real = hrdr_tools::canonical_cwd_or_nearest(&real);
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &link,
+        base_url,
+        21,
+        "inspect auth",
+        "done",
+    );
+    assert_ne!(record.cwd, canonical_real, "the record is uncanonical");
+    let mut parent = Agent::new(parent_cfg.clone()).unwrap();
+    parent.set_cwd(hrdr_tools::canonical_cwd_or_nearest(&session));
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("an uncanonical record inside the live folder restores")
+        .expect("restored run registers");
+    let restored = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is registered");
+    let restored = restored.lock().await;
+    assert_eq!(
+        restored.ctx.cwd, canonical_real,
+        "the restored agent gets the resolved folder"
+    );
+}
+
+/// A session folder swapped for a link after the session opened refuses a new
+/// sub-agent, whether `cwd` is omitted or names the session folder itself.
+#[test]
+fn swapping_the_session_folder_refuses_starting_a_subagent() {
+    let work = tempfile::tempdir().unwrap();
+    let session = work.path().join("session");
+    std::fs::create_dir_all(&session).unwrap();
+    let parent = Agent::new(AgentConfig {
+        base_url: "http://127.0.0.1:9/v1".to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: session.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    })
+    .unwrap();
+    let elsewhere = work.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::rename(&session, work.path().join("session-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&elsewhere, &session) {
+        return;
+    }
+    for requested in [None, Some(".")] {
+        let err = resolve_subagent_cwd(
+            requested,
+            &parent.ctx.cwd,
+            &parent.ctx.resolved_cwd,
+            hrdr_tools::SandboxMode::Write,
+            false,
+        )
+        .expect_err("a replaced session folder refuses a new sub-agent");
+        assert!(
+            err.to_string()
+                .contains("replaced since the session opened"),
+            "{requested:?}: {err}"
+        );
+    }
+}
+
+/// A session folder swapped for a link after the session opened refuses a
+/// restored sub-agent recorded in it.
+#[tokio::test]
+async fn swapping_the_session_folder_refuses_restoring_a_recorded_subagent() {
+    let work = tempfile::tempdir().unwrap();
+    let session = work.path().join("session");
+    let sub = session.join("sub");
+    let sub_dir = work.path().join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: hrdr_tools::canonical_cwd(&session).unwrap(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let recorded = hrdr_tools::canonical_cwd(&sub).unwrap();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &recorded,
+        base_url,
+        31,
+        "inspect auth",
+        "done",
+    );
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let elsewhere = work.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("sub")).unwrap();
+    std::fs::rename(&session, work.path().join("session-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&elsewhere, &session) {
+        return;
+    }
+    let err = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect_err("a replaced session folder refuses a restored sub-agent");
+    assert!(err.contains("replaced since the session opened"), "{err}");
+}
+
+/// `contained_cwd` compares against the stored parent as given: once that
+/// folder has been swapped for a link elsewhere, a `cwd` inside the link's
+/// target is outside the stored parent and refused.
+#[test]
+fn contained_cwd_refuses_a_cwd_inside_a_stored_parent_swapped_for_a_link_elsewhere() {
+    use super::super::task_tool::contained_cwd;
+
+    let work = tempfile::tempdir().unwrap();
+    let root = hrdr_tools::canonicalize_nearest(work.path());
+    let session = root.join("session");
+    let child = session.join("sub");
+    std::fs::create_dir_all(&child).unwrap();
+    let stored_parent = hrdr_tools::canonicalize_nearest(&session);
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("sub")).unwrap();
+
+    contained_cwd(&child, &stored_parent).expect("a cwd inside the stored parent is accepted");
+
+    std::fs::rename(&session, root.join("session-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&elsewhere, &session) {
+        return;
+    }
+    contained_cwd(&child, &stored_parent)
+        .expect_err("a cwd reached through the swapped parent is outside the stored parent");
+}
+
+/// A session opened through a symlink keeps its resolved folder: sub-agents
+/// start inside it and a recorded sub-agent restores.
+#[tokio::test]
+async fn a_session_opened_through_a_symlink_starts_and_restores_subagents() {
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().join("real");
+    let sub = real.join("sub");
+    let sub_dir = work.path().join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    let link = work.path().join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: link.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let canonical_real = hrdr_tools::canonical_cwd(&real).unwrap();
+    let canonical_sub = hrdr_tools::canonical_cwd(&sub).unwrap();
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    assert_eq!(
+        resolve_subagent_cwd(
+            None,
+            &parent.ctx.cwd,
+            &parent.ctx.resolved_cwd,
+            hrdr_tools::SandboxMode::Write,
+            false,
+        )
+        .unwrap(),
+        canonical_real,
+        "starting without `cwd` resolves the symlinked session folder"
+    );
+    assert_eq!(
+        resolve_subagent_cwd(
+            Some("sub"),
+            &parent.ctx.cwd,
+            &parent.ctx.resolved_cwd,
+            hrdr_tools::SandboxMode::Write,
+            false,
+        )
+        .unwrap(),
+        canonical_sub,
+        "a relative `cwd` resolves through the symlinked session folder"
+    );
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &canonical_sub,
+        base_url,
+        33,
+        "inspect auth",
+        "done",
+    );
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("a session opened through a symlink restores its sub-agent")
+        .expect("restored run registers");
+    let restored = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is registered");
+    let restored = restored.lock().await;
+    assert_eq!(restored.ctx.cwd, canonical_sub);
+}
+
+/// After `/cwd` the new folder is the stored one: the old folder no longer
+/// matters, and swapping the new folder refuses starting or restoring.
+#[tokio::test]
+async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
+    let work = tempfile::tempdir().unwrap();
+    let old = work.path().join("old");
+    let new = work.path().join("new");
+    let new_sub = new.join("sub");
+    let sub_dir = work.path().join("subagents");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new_sub).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: hrdr_tools::canonical_cwd(&old).unwrap(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let canonical_new = hrdr_tools::canonical_cwd(&new).unwrap();
+    let canonical_new_sub = hrdr_tools::canonical_cwd(&new_sub).unwrap();
+    let mut parent = Agent::new(parent_cfg.clone()).unwrap();
+    parent.set_cwd(canonical_new.clone());
+    let old_elsewhere = work.path().join("old-elsewhere");
+    std::fs::create_dir_all(&old_elsewhere).unwrap();
+    std::fs::rename(&old, work.path().join("old-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&old_elsewhere, &old) {
+        return;
+    }
+    assert_eq!(
+        resolve_subagent_cwd(
+            None,
+            &parent.ctx.cwd,
+            &parent.ctx.resolved_cwd,
+            hrdr_tools::SandboxMode::Write,
+            false,
+        )
+        .unwrap(),
+        canonical_new,
+        "the old folder no longer bounds the session"
+    );
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &canonical_new_sub,
+        base_url,
+        35,
+        "inspect auth",
+        "done",
+    );
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("a sub-agent recorded in the new folder restores")
+        .expect("restored run registers");
+    let restored = parent
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is registered");
+    assert_eq!(restored.lock().await.ctx.cwd, canonical_new_sub);
+
+    let new_elsewhere = work.path().join("new-elsewhere");
+    std::fs::create_dir_all(new_elsewhere.join("sub")).unwrap();
+    std::fs::rename(&new, work.path().join("new-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&new_elsewhere, &new) {
+        return;
+    }
+    for requested in [None, Some(".")] {
+        let err = resolve_subagent_cwd(
+            requested,
+            &parent.ctx.cwd,
+            &parent.ctx.resolved_cwd,
+            hrdr_tools::SandboxMode::Write,
+            false,
+        )
+        .expect_err("a replaced new folder refuses a new sub-agent");
+        assert!(
+            err.to_string()
+                .contains("replaced since the session opened"),
+            "{requested:?}: {err}"
+        );
+    }
+    let err = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect_err("a replaced new folder refuses a restored sub-agent");
+    assert!(err.contains("replaced since the session opened"), "{err}");
+}
+
+/// A symlinked project folder is recorded canonical and restored as the
+/// folder it resolves to.
+#[tokio::test]
+async fn a_symlinked_project_folder_restores_as_the_resolved_folder() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let real = work.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = work.path().join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: link.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let canonical_real = hrdr_tools::canonical_cwd_or_nearest(&real);
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &canonical_real,
+        base_url,
+        23,
+        "inspect auth",
+        "done",
+    );
+    let restored = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &record,
+        &saved,
+    )
+    .expect("a canonical folder under a symlinked parent restores");
+    assert_eq!(restored.ctx.cwd, canonical_real);
+}
+
 /// A restored `explore` run under a `write` parent runs under the recorded
 /// `read` mode and announces nothing: it declared no mode, so no declaration
 /// displaced the parent's session.
@@ -627,8 +1225,13 @@ async fn a_restored_read_agent_under_a_write_parent_keeps_read_without_a_notice(
         "found bug in auth.rs",
     );
     assert_eq!(record.sandbox, hrdr_tools::SandboxMode::Read);
-    let mut restored = rebuild_restored_agent(&parent_cfg, &record, &saved)
-        .expect("a read record under a write parent restores");
+    let mut restored = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &record,
+        &saved,
+    )
+    .expect("a read record under a write parent restores");
     assert_eq!(restored.ctx.sandbox.mode, hrdr_tools::SandboxMode::Read);
     assert!(
         !restored
@@ -673,8 +1276,13 @@ async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent(
         "found bug in auth.rs",
     );
     record.sandbox = hrdr_tools::SandboxMode::Jail;
-    let mut restored = rebuild_restored_agent(&parent_cfg, &record, &saved)
-        .expect("recorded jail matches the declared parent jail");
+    let mut restored = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &record,
+        &saved,
+    )
+    .expect("recorded jail matches the declared parent jail");
     assert_eq!(restored.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
     assert!(
         !restored
@@ -686,9 +1294,14 @@ async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent(
 
     let mut weak = record.clone();
     weak.sandbox = hrdr_tools::SandboxMode::Write;
-    let err = rebuild_restored_agent(&parent_cfg, &weak, &saved)
-        .err()
-        .expect("weaker recorded mode still fails closed");
+    let err = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(&parent_cfg.cwd),
+        &weak,
+        &saved,
+    )
+    .err()
+    .expect("weaker recorded mode still fails closed");
     assert!(err.contains("sandbox"), "{err}");
 }
 

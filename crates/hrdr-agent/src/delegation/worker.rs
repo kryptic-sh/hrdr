@@ -144,9 +144,11 @@ pub(super) async fn spawn_background(
     let write_capable = !cfg_read_only;
     // The scope this run was spawned with, captured for its persisted pointer
     // (below) before `cfg` is moved: a resumed session rebuilds the run from
-    // what it was actually given, never from a default.
+    // what it was actually given, never from a default. Canonical, including
+    // when `cwd` was left out and came from the parent as given, so a restore
+    // can tell the recorded folder from a link swapped into its place.
     let cfg_allowed_tools = cfg.allowed_tools.clone();
-    let cfg_cwd = cfg.cwd.clone();
+    let cfg_cwd = hrdr_tools::canonical_cwd_or_nearest(&cfg.cwd);
     // The confinement this run will actually have, decided the same way
     // `Agent::new` decides it — from the config here, not read back off the built
     // agent. A `try_lock` on that agent can fail, and its fallback is the
@@ -165,7 +167,7 @@ pub(super) async fn spawn_background(
         read_only: cfg.read_only,
         model: cfg.model.clone(),
         base_url: cfg.base_url.clone(),
-        cwd: cfg.cwd.display().to_string(),
+        cwd: cfg_cwd.display().to_string(),
         unix_style_paths: cfg.unix_style_paths,
     };
     // Build and register synchronously so `session_message` can address the id as soon as

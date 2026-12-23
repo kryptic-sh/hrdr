@@ -130,12 +130,27 @@ fn canonicalize_nearest_bounded(path: &std::path::Path, budget: usize) -> PathBu
 /// string, so a session saved under the verbatim spelling is not found from
 /// it. Elsewhere `canonicalize` has no second spelling to choose between.
 pub fn canonical_cwd(path: &std::path::Path) -> std::io::Result<PathBuf> {
-    let canonical = path.canonicalize()?;
-    Ok(plain_spelling(&canonical).unwrap_or(canonical))
+    Ok(plain_spelling(&path.canonicalize()?))
+}
+
+/// The plain spelling of an already canonical `path`, when one exists: on
+/// Windows the `C:\…` form a process reports for the directory, dropping the
+/// `\\?\` prefix when that names the same folder. Never resolves `path` to
+/// another folder; a path with no distinct plain spelling is returned as given.
+pub fn plain_spelling(path: &std::path::Path) -> PathBuf {
+    plain_spelling_of(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The plain spelling handed to a sub-agent, recorded and shown:
+/// [`canonical_cwd`] when the path resolves, so a Windows sub-agent gets the
+/// plain spelling a process reports, and [`canonicalize_nearest`] for a path
+/// that is missing.
+pub fn canonical_cwd_or_nearest(path: &std::path::Path) -> PathBuf {
+    canonical_cwd(path).unwrap_or_else(|_| canonicalize_nearest(path))
 }
 
 #[cfg(windows)]
-fn plain_spelling(canonical: &std::path::Path) -> Option<PathBuf> {
+fn plain_spelling_of(canonical: &std::path::Path) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
 
     let mut components = canonical.components();
@@ -155,7 +170,7 @@ fn plain_spelling(canonical: &std::path::Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn plain_spelling(_canonical: &std::path::Path) -> Option<PathBuf> {
+fn plain_spelling_of(_canonical: &std::path::Path) -> Option<PathBuf> {
     None
 }
 
@@ -617,6 +632,25 @@ mod tests {
         // Returns *some* path — the point is it doesn't hang.
         let canon = canonicalize_nearest(&link);
         assert!(!canon.as_os_str().is_empty());
+    }
+
+    /// The plain spelling handed to a sub-agent uses `canonical_cwd`'s spelling
+    /// when the folder exists, and falls back to the nearest resolved path when
+    /// it is missing.
+    #[test]
+    fn canonical_cwd_or_nearest_resolves_existing_and_missing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = canonical_cwd(dir.path()).unwrap();
+        let nested = root.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert_eq!(
+            canonical_cwd_or_nearest(&nested),
+            canonical_cwd(&nested).unwrap()
+        );
+        assert_eq!(
+            canonical_cwd_or_nearest(&nested.join("missing/file")),
+            canonicalize_nearest(&nested).join("missing/file")
+        );
     }
 
     /// The directory `/cwd` records is spelled the way a process started there

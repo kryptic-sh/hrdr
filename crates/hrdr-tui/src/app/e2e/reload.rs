@@ -760,6 +760,7 @@ async fn stale_file_watcher_ready_message_is_discarded_after_cwd_change() {
 /// after a newer directory change.
 #[tokio::test]
 async fn extensions_discovered_populates_commands_and_skills_and_discards_stale_generation() {
+    let _env = shared_data_home();
     let tmp = tempfile::tempdir().unwrap();
     let cwd = tmp.path().to_path_buf();
     std::fs::create_dir_all(cwd.join(".hrdr/commands")).unwrap();

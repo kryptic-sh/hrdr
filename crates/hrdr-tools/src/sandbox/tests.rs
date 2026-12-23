@@ -52,6 +52,357 @@ fn refusal_labels_follow_path_style_without_changing_boundaries() {
     }
 }
 
+/// Every default `Write` root avoids hrdr's own data, config and state directories.
+#[test]
+fn default_write_roots_never_contain_hrdr_private_dirs() {
+    for case in "both-set data-set-cache-unset both-unset cache-is-home cache-parent-of-data \
+                 cache-inside-private temp-beside-private private-resolves-out-of-home"
+        .split_whitespace()
+    {
+        #[cfg(not(unix))]
+        if case == "private-resolves-out-of-home" {
+            continue;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sandbox::tests::private_dirs_roots_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("HRDR_PRIVATE_ROOTS_CASE", case)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{case}: stdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "{case}: the child test did not run:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "isolated sandboxed environment for private_dirs_roots_child"]
+fn private_dirs_roots_child() {
+    let case = std::env::var("HRDR_PRIVATE_ROOTS_CASE").unwrap();
+    let home = PathBuf::from(std::env::var_os("HOME").expect("the test sandbox sets HOME"));
+    let data = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    // SAFETY: the ignored child is filtered to this one test and no other
+    // thread touches the environment before it returns.
+    unsafe {
+        // Keep the temp root beside (not above) the private directories.
+        std::env::set_var("TMPDIR", tmp.path());
+        std::env::set_var("TMP", tmp.path());
+        std::env::set_var("TEMP", tmp.path());
+        match case.as_str() {
+            "both-set" | "temp-beside-private" => {
+                std::env::set_var("XDG_DATA_HOME", data.path());
+                std::env::set_var("XDG_CACHE_HOME", cache.path());
+            }
+            "data-set-cache-unset" => {
+                std::env::set_var("XDG_DATA_HOME", data.path());
+                std::env::remove_var("XDG_CACHE_HOME");
+            }
+            "both-unset" => {
+                std::env::remove_var("XDG_DATA_HOME");
+                std::env::remove_var("XDG_CACHE_HOME");
+            }
+            "cache-is-home" => {
+                std::env::remove_var("XDG_DATA_HOME");
+                std::env::set_var("XDG_CACHE_HOME", &home);
+            }
+            "cache-parent-of-data" => {
+                std::env::set_var("XDG_DATA_HOME", base.path().join("data"));
+                std::env::set_var("XDG_CACHE_HOME", base.path());
+            }
+            "cache-inside-private" => {
+                std::env::set_var("XDG_DATA_HOME", data.path());
+                let private = data.path().join("hrdr");
+                std::fs::create_dir_all(&private).unwrap();
+                std::env::set_var("XDG_CACHE_HOME", private.join("cache"));
+            }
+            #[cfg(unix)]
+            "private-resolves-out-of-home" => {
+                std::env::remove_var("XDG_DATA_HOME");
+                std::env::remove_var("XDG_CONFIG_HOME");
+                std::env::remove_var("XDG_STATE_HOME");
+                std::env::set_var("XDG_CACHE_HOME", &home);
+                for dir in [".local/share", ".config", ".local/state"] {
+                    let parent = home.join(dir);
+                    std::fs::create_dir_all(&parent).unwrap();
+                    std::os::unix::fs::symlink(base.path(), parent.join("hrdr")).unwrap();
+                }
+            }
+            other => panic!("unknown case {other}"),
+        }
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let policy = SandboxPolicy::for_agent(SandboxMode::Write, workspace.path(), &[]);
+    let private = hrdr_private_dirs();
+    for root in &policy.writable_roots {
+        for dir in &private {
+            assert!(
+                !dir.resolved.starts_with(root),
+                "{case}: {root:?} > {dir:?}"
+            );
+            assert!(
+                !root.starts_with(&dir.resolved),
+                "{case}: {root:?} < {dir:?}"
+            );
+        }
+    }
+    let temp = canonicalize_nearest(tmp.path());
+    assert!(
+        policy.writable_roots.contains(&temp),
+        "{case}: temp {} dropped",
+        temp.display()
+    );
+    check_write(&policy, &tmp.path().join("probe")).expect("kept temp writable");
+    if case == "cache-inside-private" {
+        let private = canonicalize_nearest(&data.path().join("hrdr"));
+        assert!(
+            !policy.writable_roots.contains(&private.join("cache")),
+            "{case}: cache inside data kept"
+        );
+    }
+    #[cfg(unix)]
+    if case == "private-resolves-out-of-home" {
+        let home = canonicalize_nearest(&home);
+        assert!(
+            !policy.writable_roots.iter().any(|r| r == &home),
+            "{case}: home kept"
+        );
+    }
+}
+
+/// A write-mode shell cannot create or change the trust store.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_write_mode_shell_cannot_create_or_change_the_trust_store() {
+    let Some(shell) = confined_shell() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::ToolContext::new(dir.path().to_path_buf());
+    ctx.sandbox = std::sync::Arc::new(SandboxPolicy::for_agent(
+        SandboxMode::Write,
+        dir.path(),
+        &[],
+    ));
+    let store_dir = hjkl_xdg::data_dir("hrdr").expect("a data directory");
+    let store = store_dir.join("trusted-dirs");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let _ = std::fs::remove_file(&store);
+
+    let refused =
+        |out: &str| out.contains("Read-only file system") || out.contains("Permission denied");
+
+    let out = run_shell(
+        shell,
+        &ctx,
+        &format!("printf 'x\\n' > '{}'", store.display()),
+    )
+    .await;
+    assert!(refused(&out), "{out}");
+    assert!(!store.exists(), "write-mode shell created the trust store");
+
+    std::fs::write(&store, "user-answer\n").unwrap();
+    let out = run_shell(
+        shell,
+        &ctx,
+        &format!("printf 'changed\\n' >> '{}'", store.display()),
+    )
+    .await;
+    assert!(refused(&out), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(&store).unwrap(),
+        "user-answer\n",
+        "trust store changed"
+    );
+}
+
+/// A root swapped for a symlink after the policy was built is left out with a notice.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn landlock_leaves_out_a_root_swapped_for_a_symlink_after_the_policy_was_built() {
+    let Some(shell) = confined_shell() else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let dir = canonicalize_nearest(temp.path());
+    let cwd = dir.join("cwd");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+    let policy = SandboxPolicy {
+        mode: SandboxMode::Write,
+        writable_roots: vec![canonicalize_nearest(&cwd), canonicalize_nearest(&root)],
+        readable_roots: Vec::new(),
+        cache_roots: Vec::new(),
+        wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
+    };
+    let private = canonicalize_nearest(
+        &hjkl_xdg::data_dir("hrdr").expect("the test sandbox sets a data dir"),
+    );
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::rename(&root, dir.join("root-moved")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&private, &root).unwrap();
+    let target = root.join("probe");
+    let mine = notices();
+    let mut cmd = shell_command_with_backend(
+        OsSandboxBackend::Landlock,
+        shell,
+        &format!("printf x > '{}'", target.display()),
+        &policy,
+        &mine,
+        true,
+    );
+    cmd.current_dir(&cwd);
+    let out = cmd.output().await.unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "swapped root granted: {stderr}");
+    assert!(!private.join("probe").exists(), "write landed in data dir");
+    let notice = mine.take().expect("a left-out root must be noticed");
+    assert!(notice.contains(&root.display().to_string()), "{notice}");
+}
+
+/// A working directory swapped into hrdr's private directory cannot write there.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_swapped_cwd_cannot_write_into_a_private_directory() {
+    let Some(shell) = confined_shell() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let policy = SandboxPolicy {
+        mode: SandboxMode::Write,
+        writable_roots: vec![
+            canonicalize_nearest(&workspace),
+            canonicalize_nearest(dir.path()),
+        ],
+        readable_roots: Vec::new(),
+        cache_roots: Vec::new(),
+        wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
+    };
+    let mut ctx = crate::ToolContext::new(workspace.clone());
+    ctx.sandbox = std::sync::Arc::new(policy);
+    let private = canonicalize_nearest(
+        &hjkl_xdg::data_dir("hrdr").expect("the test sandbox sets a data dir"),
+    );
+    std::fs::create_dir_all(&private).unwrap();
+    let probe = private.join("swapped-probe");
+    std::fs::write(&probe, "user-answer\n").unwrap();
+
+    let moved = dir.path().join("workspace-moved");
+    let out = run_shell(
+        shell,
+        &ctx,
+        &format!(
+            "mv '{}' '{}' && ln -s '{}' '{}'",
+            workspace.display(),
+            moved.display(),
+            private.display(),
+            workspace.display()
+        ),
+    )
+    .await;
+    assert!(!out.contains("[exit status"), "swap failed: {out}");
+    let out = run_shell(
+        shell,
+        &ctx,
+        &format!("printf hacked >> '{}'", probe.display()),
+    )
+    .await;
+    let refused =
+        |out: &str| out.contains("Permission denied") || out.contains("Read-only file system");
+    assert!(refused(&out), "write not refused: {out}");
+    assert_eq!(std::fs::read_to_string(&probe).unwrap(), "user-answer\n");
+}
+
+/// A session opened inside hrdr's config directory may write there.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_session_opened_in_hrdrs_config_directory_can_write_there() {
+    let Some(shell) = confined_shell() else {
+        return;
+    };
+    let config = canonicalize_nearest(
+        &hjkl_xdg::config_dir("hrdr").expect("the test sandbox sets a config dir"),
+    );
+    std::fs::create_dir_all(&config).unwrap();
+    let mut ctx = crate::ToolContext::new(config.clone());
+    ctx.sandbox = std::sync::Arc::new(SandboxPolicy::for_agent(SandboxMode::Write, &config, &[]));
+    let probe = config.join("edited.toml");
+    let out = run_shell(
+        shell,
+        &ctx,
+        &format!("printf 'x = 1\\n' > '{}'", probe.display()),
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(&probe).unwrap(),
+        "x = 1\n",
+        "config dir must stay writable: {out}"
+    );
+}
+
+/// A dropped temp root points `TMPDIR`/`TMP`/`TEMP` at the scratch dir with a notice.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_dropped_temp_root_uses_scratch_and_is_noticed() {
+    let Some(shell) = confined_shell() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::ToolContext::new(dir.path().to_path_buf());
+    let policy = SandboxPolicy::for_agent(SandboxMode::Write, dir.path(), &[]);
+    let temp = canonicalize_nearest(&std::env::temp_dir());
+    if !hrdr_private_dirs()
+        .iter()
+        .any(|p| p.resolved.starts_with(&temp))
+    {
+        return; // only the dropped-temp case is the subject here
+    }
+    assert!(
+        !policy.writable_roots.contains(&temp),
+        "temp root {} must be dropped",
+        temp.display()
+    );
+    ctx.sandbox = std::sync::Arc::new(policy);
+    let out = run_shell(
+        shell,
+        &ctx,
+        r#"printf '%s\n%s\n%s\n' "$TMPDIR" "$TMP" "$TEMP""#,
+    )
+    .await;
+    let scratch = session_scratch_dir().to_string_lossy().into_owned();
+    let lines: Vec<&str> = out.lines().map(str::trim).take(3).collect();
+    assert_eq!(
+        lines,
+        vec![scratch.as_str(), scratch.as_str(), scratch.as_str()],
+        "{out}"
+    );
+    let notice = ctx
+        .sandbox_notices
+        .take()
+        .expect("the dropped temp root must be noticed");
+    assert!(notice.contains(&temp.display().to_string()), "{notice}");
+    assert_eq!(ctx.sandbox_notices.take(), None, "one notice only");
+}
+
 /// The defaults have to make `cargo build` and `npm i` work with no
 /// configuration, which is the whole point of granting them: config and
 /// `--sandbox-writable-root` are the escape hatch for a bespoke layout, not
@@ -378,6 +729,7 @@ fn a_write_agent_scoped_below_the_repo_root_can_still_commit() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     for path in [
         scoped.join("src").join("lib.rs"),
@@ -496,20 +848,42 @@ fn session_scratch_dir_is_private_stable_and_under_temp() {
     }
 }
 
+/// A default root above hrdr's private dirs is dropped; one beside them is kept.
 #[test]
-fn policy_write_roots_cover_cwd_temp_scratch_and_tool_output() {
+fn policy_write_roots_cover_cwd_scratch_and_tool_output() {
     let dir = tempfile::tempdir().unwrap();
     let policy = SandboxPolicy::for_agent(SandboxMode::Write, dir.path(), &[]);
 
     check_write(&policy, &dir.path().join("out.txt")).unwrap();
-    check_write(&policy, &std::env::temp_dir().join("hrdr-write-probe")).unwrap();
     check_write(&policy, &session_scratch_dir().join("probe")).unwrap();
     check_write(&policy, &tool_output_dir().join("probe")).unwrap();
 
-    // The temp dir is a writable root by design, so a *sibling* of the
-    // test cwd is allowed — only paths outside the temp tree are refused.
+    let temp = canonicalize_nearest(&std::env::temp_dir());
     let sibling = dir.path().parent().unwrap().join("hrdr-sibling-probe");
-    check_write(&policy, &sibling).unwrap();
+    if hrdr_private_dirs()
+        .iter()
+        .any(|dir| dir.resolved.starts_with(&temp))
+    {
+        // A test sandbox under the temp dir puts hrdr's own directories
+        // inside it, so the broad temp root is dropped.
+        assert!(
+            !policy.writable_roots.contains(&temp),
+            "temp root {} must be dropped",
+            temp.display()
+        );
+        check_write(&policy, &temp.join("hrdr-write-probe")).unwrap_err();
+        check_write(&policy, &sibling).unwrap_err();
+        let widened =
+            SandboxPolicy::for_agent(SandboxMode::Write, dir.path(), std::slice::from_ref(&temp));
+        assert!(
+            widened.dropped_default_roots.is_empty(),
+            "a root kept as an extra must not be noticed as dropped"
+        );
+        check_write(&widened, &temp.join("hrdr-write-probe")).unwrap();
+    } else {
+        check_write(&policy, &temp.join("hrdr-write-probe")).unwrap();
+        check_write(&policy, &sibling).unwrap();
+    }
 
     let err = check_write(&policy, Path::new("/etc/passwd"))
         .unwrap_err()
@@ -635,6 +1009,7 @@ fn a_dangling_symlink_cannot_escape_the_writable_roots() {
         readable_roots: vec![root.clone()],
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
 
     // `root/link -> ../outside.txt`: parent exists, target file does not —
@@ -739,6 +1114,7 @@ fn git_metadata_roots_for_a_linked_worktree() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     for granted in [
         "index",
@@ -784,6 +1160,7 @@ fn git_metadata_roots_from_a_subdirectory_of_a_linked_worktree() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     for allowed in [
         scoped.join("src").join("lib.rs"),
@@ -811,10 +1188,27 @@ fn git_metadata_roots_from_a_subdirectory_of_a_linked_worktree() {
     }
 }
 
+/// Write git's back pointer from the worktree gitdir to its `.git` file.
+fn write_worktree_back_pointer(worktree_gitdir: &Path, wt: &Path) {
+    std::fs::write(
+        worktree_gitdir.join("gitdir"),
+        format!("{}\n", wt.join(".git").display()),
+    )
+    .unwrap();
+}
+
+/// Make `common` look like a git directory: `HEAD`, `objects`, `refs`.
+fn make_git_common(common: &Path) {
+    std::fs::create_dir_all(common.join("objects")).unwrap();
+    std::fs::create_dir_all(common.join("refs")).unwrap();
+    std::fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 #[test]
 fn git_metadata_roots_resolves_relative_gitdir_against_worktree_root() {
     let dir = tempfile::tempdir().unwrap();
     let repo_git = dir.path().join("repo").join(".git");
+    make_git_common(&repo_git);
     let worktree_gitdir = repo_git.join("worktrees").join("wt");
     std::fs::create_dir_all(&worktree_gitdir).unwrap();
     std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
@@ -824,6 +1218,7 @@ fn git_metadata_roots_resolves_relative_gitdir_against_worktree_root() {
     std::fs::create_dir_all(&scoped).unwrap();
     // Relative to `wt`, NOT to `wt/crates/foo`.
     std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+    write_worktree_back_pointer(&worktree_gitdir, &wt);
 
     let expected = vec![
         canonicalize_nearest(&repo_git),
@@ -834,6 +1229,9 @@ fn git_metadata_roots_resolves_relative_gitdir_against_worktree_root() {
         git_metadata_roots(&scoped.join("not_created_yet")),
         expected
     );
+    // Git 2.48's relative back pointer resolves against the gitdir.
+    std::fs::write(worktree_gitdir.join("gitdir"), "../../../../wt/.git\n").unwrap();
+    assert_eq!(git_metadata_roots(&scoped), expected);
 }
 
 #[test]
@@ -858,6 +1256,7 @@ fn a_gitdir_pointer_starting_with_a_tilde_is_not_resolved_under_home() {
 fn git_metadata_roots_stops_at_nested_normal_checkout_inside_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let repo_git = dir.path().join("repo").join(".git");
+    make_git_common(&repo_git);
     let worktree_gitdir = repo_git.join("worktrees").join("wt");
     std::fs::create_dir_all(&worktree_gitdir).unwrap();
     std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
@@ -865,6 +1264,7 @@ fn git_metadata_roots_stops_at_nested_normal_checkout_inside_worktree() {
     let wt = dir.path().join("wt");
     std::fs::create_dir_all(&wt).unwrap();
     std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+    write_worktree_back_pointer(&worktree_gitdir, &wt);
     // Sanity check: the outer worktree and plain subdirectories resolve.
     let plain_sub = wt.join("plain_sub");
     std::fs::create_dir_all(&plain_sub).unwrap();
@@ -889,6 +1289,7 @@ fn git_metadata_roots_stops_at_nested_normal_checkout_inside_worktree() {
 fn git_metadata_roots_stops_at_malformed_dot_git_file_inside_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let repo_git = dir.path().join("repo").join(".git");
+    make_git_common(&repo_git);
     let worktree_gitdir = repo_git.join("worktrees").join("wt");
     std::fs::create_dir_all(&worktree_gitdir).unwrap();
     std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
@@ -896,6 +1297,7 @@ fn git_metadata_roots_stops_at_malformed_dot_git_file_inside_worktree() {
     let wt = dir.path().join("wt");
     std::fs::create_dir_all(&wt).unwrap();
     std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+    write_worktree_back_pointer(&worktree_gitdir, &wt);
     // Sanity check: the outer worktree and plain subdirectories resolve.
     let plain_sub = wt.join("plain_sub");
     std::fs::create_dir_all(&plain_sub).unwrap();
@@ -973,6 +1375,7 @@ fn enclosing_git_dir_stops_at_nested_repo_or_worktree_root_inside_outer_checkout
     // A linked worktree root nested inside `outer` has a `.git` file;
     // `enclosing_git_dir` must stop there rather than granting `outer/.git`.
     let repo_git = dir.path().join("repo").join(".git");
+    make_git_common(&repo_git);
     let wt_gitdir = repo_git.join("worktrees").join("wt");
     std::fs::create_dir_all(&wt_gitdir).unwrap();
     std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
@@ -984,6 +1387,7 @@ fn enclosing_git_dir_stops_at_nested_repo_or_worktree_root_inside_outer_checkout
         format!("gitdir: {}\n", wt_gitdir.display()),
     )
     .unwrap();
+    write_worktree_back_pointer(&wt_gitdir, &wt);
     assert_eq!(enclosing_git_dir(&wt), None);
     assert_eq!(enclosing_git_dir(&wt_sub), None);
     let expected = vec![
@@ -992,6 +1396,165 @@ fn enclosing_git_dir_stops_at_nested_repo_or_worktree_root_inside_outer_checkout
     ];
     assert_eq!(git_metadata_roots(&wt), expected);
     assert_eq!(git_metadata_roots(&wt_sub), expected);
+}
+
+/// A `.git` pointer adds only a real worktree layout and matching back pointer.
+#[test]
+fn git_metadata_roots_refuses_a_pointer_that_does_not_point_back() {
+    let dir = tempfile::tempdir().unwrap();
+    // A bare repository is the common directory itself, with no `.git` parent.
+    let repo_git = dir.path().join("bare.git");
+    let worktree_gitdir = repo_git.join("worktrees").join("wt");
+    std::fs::create_dir_all(&worktree_gitdir).unwrap();
+    std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+    let wt = dir.path().join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), "gitdir: ../bare.git/worktrees/wt\n").unwrap();
+
+    assert!(
+        git_metadata_roots(&wt).is_empty(),
+        "a worktree gitdir with no back pointer must add no root"
+    );
+    write_worktree_back_pointer(&worktree_gitdir, &wt);
+    assert!(
+        git_metadata_roots(&wt).is_empty(),
+        "a common directory that is not a git directory must add no root"
+    );
+    make_git_common(&repo_git);
+    assert_eq!(git_metadata_roots(&wt).len(), 2);
+
+    // A back pointer naming another repository's `.git` is refused.
+    std::fs::write(
+        worktree_gitdir.join("gitdir"),
+        format!("{}\n", dir.path().join("elsewhere").join(".git").display()),
+    )
+    .unwrap();
+    assert!(
+        git_metadata_roots(&wt).is_empty(),
+        "a wrong back pointer must add no root"
+    );
+}
+
+/// A crafted `.git` pointer (`commondir` at private data, nested worktrees fake) adds no root.
+#[test]
+fn git_metadata_roots_refuses_a_forged_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = canonicalize_nearest(
+        &hjkl_xdg::data_dir("hrdr").expect("the test sandbox sets a data dir"),
+    );
+    std::fs::create_dir_all(&private).unwrap();
+    let fake = dir.path().join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(fake.join("commondir"), format!("{}\n", private.display())).unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join(".git"), "gitdir: ../fake\n").unwrap();
+    assert!(
+        git_metadata_roots(&sub).is_empty(),
+        "forged commondir added a root"
+    );
+
+    let dev = dir.path().join("dev");
+    make_git_common(&dev);
+    let workspace = dev.join("worktrees").join("proj");
+    let fake = workspace.join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(fake.join("commondir"), "../../..\n").unwrap();
+    let sub = workspace.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join(".git"), "gitdir: ../fake\n").unwrap();
+    std::fs::write(
+        fake.join("gitdir"),
+        format!("{}\n", sub.join(".git").display()),
+    )
+    .unwrap();
+    assert!(
+        git_metadata_roots(&sub).is_empty(),
+        "nested worktrees gitdir added a root"
+    );
+}
+
+/// A moved worktree's stale back pointer is refused with a conditional notice
+/// naming the repository and `git worktree repair`.
+#[test]
+fn a_moved_worktree_notice_names_git_worktree_repair() {
+    if which::which("git").is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wt) = repo_with_linked_worktree(dir.path());
+    let moved = dir.path().join("wt-moved");
+    std::fs::rename(&wt, &moved).unwrap();
+    assert!(
+        git_metadata_roots(&moved).is_empty(),
+        "stale pointer added a root"
+    );
+
+    let policy = SandboxPolicy::for_agent(SandboxMode::Write, &moved, &[]);
+    let mine = notices();
+    let _cmd = shell_command_with_backend(
+        OsSandboxBackend::None,
+        crate::Shell::Bash,
+        "true",
+        &policy,
+        &mine,
+        true,
+    );
+    let all: Vec<_> = std::iter::from_fn(|| mine.take()).collect();
+    let common = canonicalize_nearest(&repo.join(".git"));
+    assert!(
+        all.iter().any(|n| n.contains("git worktree repair")
+            && n.contains(&common.display().to_string())
+            && n.contains("if you moved this worktree")),
+        "{all:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dot_git_symlink_leading_out_of_its_repository_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let repo = dir.path().join("repo");
+    let sub = repo.join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join(".git")).unwrap();
+    assert_eq!(enclosing_git_dir(&sub), None);
+    assert_eq!(enclosing_git_dir(&repo), None);
+    assert!(git_metadata_roots(&sub).is_empty());
+
+    let outside_file = dir.path().join("outside.gitdir");
+    std::fs::write(&outside_file, "gitdir: nowhere\n").unwrap();
+    let repo2 = dir.path().join("repo2");
+    let sub2 = repo2.join("src");
+    std::fs::create_dir_all(&sub2).unwrap();
+    std::os::unix::fs::symlink(&outside_file, repo2.join(".git")).unwrap();
+    assert_eq!(enclosing_git_dir(&sub2), None);
+    assert!(git_metadata_roots(&sub2).is_empty());
+}
+
+/// A git root inside hrdr's private directories is dropped.
+#[test]
+fn a_git_root_inside_hrdr_private_dirs_is_dropped() {
+    let data = canonicalize_nearest(
+        &hjkl_xdg::data_dir("hrdr").expect("the test sandbox sets a data dir"),
+    );
+    let repo = data.join("sessions").join("repo");
+    std::fs::create_dir_all(repo.join(".git").join("refs")).unwrap();
+    let scoped = repo.join("crate");
+    std::fs::create_dir_all(&scoped).unwrap();
+    let policy = SandboxPolicy::for_agent(SandboxMode::Write, &scoped, &[]);
+    assert!(
+        !policy
+            .writable_roots
+            .contains(&canonicalize_nearest(&repo.join(".git"))),
+        "a git root inside hrdr's data directory must be dropped"
+    );
+    assert!(
+        check_write(&policy, &repo.join(".git").join("index")).is_err(),
+        "a gitdir inside hrdr's data directory must not be writable"
+    );
 }
 
 #[cfg(unix)]
@@ -1024,6 +1587,7 @@ fn dangling_dot_git_symlink_stops_both_git_root_resolvers() {
     // 2. Inside a linked worktree: a dangling `.git` symlink stops
     //    `git_metadata_roots` from climbing to the outer worktree's `.git`.
     let repo_git = dir.path().join("repo").join(".git");
+    make_git_common(&repo_git);
     let wt_gitdir = repo_git.join("worktrees").join("wt");
     std::fs::create_dir_all(&wt_gitdir).unwrap();
     std::fs::write(wt_gitdir.join("commondir"), "../..\n").unwrap();
@@ -1031,6 +1595,7 @@ fn dangling_dot_git_symlink_stops_both_git_root_resolvers() {
     let wt_plain = wt.join("plain_sub");
     std::fs::create_dir_all(&wt_plain).unwrap();
     std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+    write_worktree_back_pointer(&wt_gitdir, &wt);
     assert_eq!(git_metadata_roots(&wt_plain).len(), 2);
 
     let broken_in_wt = wt.join("broken");
@@ -1064,6 +1629,7 @@ fn a_writable_root_is_writable_all_the_way_down() {
         readable_roots: vec![root],
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
 
     for allowed in [
@@ -1118,6 +1684,7 @@ fn a_linked_worktree_commit_writes_only_inside_the_roots() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
 
     std::fs::write(wt.join("f.txt"), "hi").unwrap();
@@ -1182,6 +1749,7 @@ fn seatbelt_profile_lists_every_writable_root() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     assert_eq!(
         seatbelt_profile(SandboxMode::Write, &policy),
@@ -1216,6 +1784,7 @@ fn seatbelt_profile_lists_every_writable_root() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let profile = seatbelt_profile(SandboxMode::Write, &mac);
     assert!(
@@ -1231,6 +1800,7 @@ fn seatbelt_profile_lists_every_writable_root() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     assert_eq!(
         seatbelt_profile(SandboxMode::Write, &literal)
@@ -1247,6 +1817,7 @@ fn seatbelt_profile_lists_every_writable_root() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     assert!(
         seatbelt_profile(SandboxMode::Write, &odd)
@@ -1263,6 +1834,7 @@ fn seatbelt_profile_lists_every_writable_root() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     assert_eq!(
         seatbelt_profile(SandboxMode::Write, &empty)
@@ -1293,6 +1865,7 @@ fn every_seatbelt_profile_allows_the_network() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     assert_eq!(
         seatbelt_profile(SandboxMode::Write, &policy),
@@ -1329,6 +1902,7 @@ fn seatbelt_strict_profile_allows_no_writes_and_only_the_read_roots() {
         readable_roots: vec![PathBuf::from("/work/wt")],
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     assert_eq!(
         seatbelt_profile(SandboxMode::Jail, &policy),
@@ -1360,6 +1934,7 @@ fn seatbelt_args_pass_the_profile_then_the_shell_invocation() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let args = argv(&seatbelt_args(&policy, crate::Shell::Bash, "echo hi"));
     assert_eq!(args[0], "-p");
@@ -1498,6 +2073,7 @@ fn windows_write_mode_is_not_confined_yet_and_says_so() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let n = notices();
     let _ = shell_command_with_backend(
@@ -1542,6 +2118,7 @@ async fn shell_write_outside_roots_is_denied_under_seatbelt() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
 
     let target = canonicalize_nearest(outside.path()).join("escaped");
@@ -1705,6 +2282,7 @@ async fn a_linked_worktree_commits_but_the_parent_checkout_stays_blocked() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     });
 
     std::fs::write(wt.join("f.txt"), "hi").unwrap();
@@ -1771,6 +2349,7 @@ async fn a_linked_worktree_subdirectory_commits_while_parent_and_siblings_stay_b
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     });
 
     std::fs::write(scoped.join("f.txt"), "hi").unwrap();
@@ -2056,6 +2635,7 @@ async fn landlock_blocks_writes_outside_roots() {
         readable_roots: Vec::new(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
 
     let target = outside.path().join("escaped");
@@ -2099,7 +2679,10 @@ async fn landlock_blocks_writes_outside_roots() {
 #[test]
 fn no_backend_emits_the_not_confined_notice_once() {
     let dir = tempfile::tempdir().unwrap();
-    let policy = SandboxPolicy::for_agent(SandboxMode::Write, dir.path(), &[]);
+    let mut policy = SandboxPolicy::for_agent(SandboxMode::Write, dir.path(), &[]);
+    // The subject here is the backend notice; dropped-default-root notices are
+    // their own case.
+    policy.dropped_default_roots.clear();
     let mine = notices();
 
     let _cmd = shell_command_with_backend(

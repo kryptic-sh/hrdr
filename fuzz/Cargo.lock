@@ -1580,6 +1580,7 @@ dependencies = [
  "async-trait",
  "futures-util",
  "glob",
+ "hjkl-xdg",
  "hrdr-llm",
  "ignore",
  "jiff",

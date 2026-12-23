@@ -1,16 +1,19 @@
 #[test]
 fn presentation_path_refusals_and_identity() {
     use super::super::resolve_subagent_cwd;
-    use hrdr_tools::{SandboxMode, canonicalize_nearest, display_path, resolve_under};
+    use hrdr_tools::{
+        SandboxMode, canonical_cwd_or_nearest, canonicalize_nearest, display_path, resolve_under,
+    };
     let root = tempfile::tempdir().unwrap();
     let parent = root
         .path()
         .join(if cfg!(unix) { r"repo\literal" } else { "repo" });
     std::fs::create_dir_all(parent.join("vendor").join("child")).unwrap();
-    let canonical = canonicalize_nearest(&parent);
+    let canonical = canonical_cwd_or_nearest(&parent);
+    let parent_resolved = canonicalize_nearest(&parent);
     for style in [false, true] {
         let label = display_path(&parent, style);
-        let err = resolve_subagent_cwd(None, &parent, SandboxMode::Jail, style)
+        let err = resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Jail, style)
             .unwrap_err()
             .to_string();
         assert!(
@@ -18,10 +21,16 @@ fn presentation_path_refusals_and_identity() {
             "{err}"
         );
         for requested in [r"../outside\mixed/path", r"vendor/missing\mixed"] {
-            let resolved = canonicalize_nearest(&resolve_under(&parent, requested));
-            let err = resolve_subagent_cwd(Some(requested), &parent, SandboxMode::Jail, style)
-                .unwrap_err()
-                .to_string();
+            let resolved = canonical_cwd_or_nearest(&resolve_under(&parent, requested));
+            let err = resolve_subagent_cwd(
+                Some(requested),
+                &parent,
+                &parent_resolved,
+                SandboxMode::Jail,
+                style,
+            )
+            .unwrap_err()
+            .to_string();
             let resolved_label = display_path(&resolved, style);
             let parent_label = display_path(&canonical, style);
             if requested.starts_with("..") {
@@ -44,15 +53,30 @@ fn presentation_path_refusals_and_identity() {
             }
         }
         assert_eq!(
-            resolve_subagent_cwd(None, &parent, SandboxMode::Write, style).unwrap(),
-            parent
+            resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Write, style)
+                .unwrap(),
+            canonical
         );
         assert_eq!(
-            resolve_subagent_cwd(Some("vendor/child"), &parent, SandboxMode::Jail, style).unwrap(),
+            resolve_subagent_cwd(
+                Some("vendor/child"),
+                &parent,
+                &parent_resolved,
+                SandboxMode::Jail,
+                style
+            )
+            .unwrap(),
             canonical.join("vendor").join("child")
         );
         assert_eq!(
-            resolve_subagent_cwd(Some("."), &parent, SandboxMode::Jail, style).unwrap(),
+            resolve_subagent_cwd(
+                Some("."),
+                &parent,
+                &parent_resolved,
+                SandboxMode::Jail,
+                style
+            )
+            .unwrap(),
             canonical
         );
     }
@@ -69,11 +93,12 @@ fn a_jailed_delegation_requires_a_contained_cwd() {
     use hrdr_tools::SandboxMode;
 
     let root = tempfile::tempdir().unwrap();
-    let parent = hrdr_tools::canonicalize_nearest(root.path());
+    let parent = hrdr_tools::canonical_cwd_or_nearest(root.path());
+    let parent_resolved = hrdr_tools::canonicalize_nearest(&parent);
     std::fs::create_dir_all(parent.join("vendor").join("sketchy")).unwrap();
 
     // Omitted for a jailed agent: refused, and the error names both ways out.
-    let err = resolve_subagent_cwd(None, &parent, SandboxMode::Jail, false)
+    let err = resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Jail, false)
         .expect_err("a jailed agent must be scoped deliberately")
         .to_string();
     assert!(err.contains("`cwd` is required"), "{err}");
@@ -82,18 +107,32 @@ fn a_jailed_delegation_requires_a_contained_cwd() {
 
     // Omitted for anything else: inherit, as before.
     assert_eq!(
-        resolve_subagent_cwd(None, &parent, SandboxMode::Write, false).unwrap(),
+        resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Write, false).unwrap(),
         parent
     );
 
     // Narrowed: accepted, relative to the caller.
     assert_eq!(
-        resolve_subagent_cwd(Some("vendor/sketchy"), &parent, SandboxMode::Jail, false).unwrap(),
+        resolve_subagent_cwd(
+            Some("vendor/sketchy"),
+            &parent,
+            &parent_resolved,
+            SandboxMode::Jail,
+            false
+        )
+        .unwrap(),
         parent.join("vendor").join("sketchy")
     );
     // The caller's own cwd: the explicit "audit everything" answer.
     assert_eq!(
-        resolve_subagent_cwd(Some("."), &parent, SandboxMode::Jail, false).unwrap(),
+        resolve_subagent_cwd(
+            Some("."),
+            &parent,
+            &parent_resolved,
+            SandboxMode::Jail,
+            false
+        )
+        .unwrap(),
         parent
     );
 
@@ -101,7 +140,7 @@ fn a_jailed_delegation_requires_a_contained_cwd() {
     // makes "jail" mean whatever the model asked for.
     for escape in ["/", "..", "../..", "/etc"] {
         for mode in [SandboxMode::Jail, SandboxMode::Write] {
-            let err = resolve_subagent_cwd(Some(escape), &parent, mode, false)
+            let err = resolve_subagent_cwd(Some(escape), &parent, &parent_resolved, mode, false)
                 .expect_err("{escape} must not be reachable")
                 .to_string();
             assert!(err.contains("must be inside your own"), "{escape}: {err}");
@@ -111,17 +150,29 @@ fn a_jailed_delegation_requires_a_contained_cwd() {
     // …including through a symlink, which is why the check is on the canonical
     // path rather than on the string.
     if hrdr_test_support::symlink_or_skip(parent.parent().unwrap(), &parent.join("escape")) {
-        let err = resolve_subagent_cwd(Some("escape"), &parent, SandboxMode::Jail, false)
-            .expect_err("a symlink out is still out")
-            .to_string();
+        let err = resolve_subagent_cwd(
+            Some("escape"),
+            &parent,
+            &parent_resolved,
+            SandboxMode::Jail,
+            false,
+        )
+        .expect_err("a symlink out is still out")
+        .to_string();
         assert!(err.contains("must be inside your own"), "{err}");
     }
 
     // A missing path FAILS rather than falling back to the parent: a silent
     // fallback is exactly the widening this prevents.
-    let err = resolve_subagent_cwd(Some("vendor/typo"), &parent, SandboxMode::Jail, false)
-        .expect_err("a missing path is an error")
-        .to_string();
+    let err = resolve_subagent_cwd(
+        Some("vendor/typo"),
+        &parent,
+        &parent_resolved,
+        SandboxMode::Jail,
+        false,
+    )
+    .expect_err("a missing path is an error")
+    .to_string();
     assert!(err.contains("does not exist"), "{err}");
     assert!(err.contains("your own working directory"), "{err}");
 }

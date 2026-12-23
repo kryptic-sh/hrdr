@@ -3,6 +3,50 @@
 
 use super::*;
 
+/// Resolved `cwd` in its plain spelling when it lies inside the stored
+/// resolved `parent`, and that path with the parent when it escapes. Shared
+/// by `task`'s `cwd` argument and sub-agent restore.
+///
+/// `parent` is the stored form, resolved when the session opened, and is
+/// compared as given — resolving it again would follow a link swapped in
+/// since. `cwd` is resolved once, and the plain paths returned or refused are
+/// derived from that result.
+pub(super) fn contained_cwd(
+    cwd: &std::path::Path,
+    parent: &std::path::Path,
+) -> Result<PathBuf, (PathBuf, PathBuf)> {
+    let resolved = hrdr_tools::canonicalize_nearest(cwd);
+    if resolved.starts_with(parent) {
+        Ok(hrdr_tools::plain_spelling(&resolved))
+    } else {
+        Err((
+            hrdr_tools::plain_spelling(&resolved),
+            hrdr_tools::plain_spelling(parent),
+        ))
+    }
+}
+
+/// `parent`'s folder must still resolve to the form stored when the session
+/// opened in it; a folder swapped for a link would otherwise widen who a
+/// sub-agent's root belongs to.
+fn check_session_folder(
+    parent: &std::path::Path,
+    parent_resolved: &std::path::Path,
+    unix_style_paths: bool,
+) -> Result<()> {
+    let now = hrdr_tools::canonicalize_nearest(parent);
+    if now != parent_resolved {
+        let now_shown = hrdr_tools::plain_spelling(&now);
+        bail!(
+            "the session's working directory {} was replaced since the session opened — it now \
+             resolves to {}. Start a new session in the folder you mean to work in.",
+            hrdr_tools::display_path(parent, unix_style_paths),
+            hrdr_tools::display_path(&now_shown, unix_style_paths)
+        );
+    }
+    Ok(())
+}
+
 /// Resolve a `task` call's `cwd` argument into the sub-agent's working directory.
 ///
 /// **Required for a jailed agent, optional otherwise.** Required rather than
@@ -29,35 +73,38 @@ use super::*;
 pub(super) fn resolve_subagent_cwd(
     requested: Option<&str>,
     parent: &std::path::Path,
+    parent_resolved: &std::path::Path,
     mode: hrdr_tools::SandboxMode,
     unix_style_paths: bool,
 ) -> Result<PathBuf> {
     let jailed = mode == hrdr_tools::SandboxMode::Jail;
     let requested = requested.map(str::trim).filter(|s| !s.is_empty());
-    let Some(requested) = requested else {
-        if jailed {
-            bail!(
-                "this agent is jailed, so `cwd` is required: it decides what the agent may read                  at all. Pass the narrowest directory containing what needs auditing (e.g.                  `vendor/some-dep`), or `{}` — your own working directory — to let it read                  everything.",
-                hrdr_tools::display_path(parent, unix_style_paths)
-            );
-        }
-        return Ok(parent.to_path_buf());
-    };
-    let resolved = hrdr_tools::canonicalize_nearest(&hrdr_tools::resolve_under(parent, requested));
-    let parent_canon = hrdr_tools::canonicalize_nearest(parent);
-    if !resolved.starts_with(&parent_canon) {
+    if requested.is_none() && jailed {
         bail!(
+            "this agent is jailed, so `cwd` is required: it decides what the agent may read                  at all. Pass the narrowest directory containing what needs auditing (e.g.                  `vendor/some-dep`), or `{}` — your own working directory — to let it read                  everything.",
+            hrdr_tools::display_path(parent, unix_style_paths)
+        );
+    }
+    check_session_folder(parent, parent_resolved, unix_style_paths)?;
+    let requested = requested.unwrap_or(".");
+    let resolved = match contained_cwd(
+        &hrdr_tools::resolve_under(parent, requested),
+        parent_resolved,
+    ) {
+        Ok(resolved) => resolved,
+        Err((resolved, parent_canon)) => bail!(
             "`cwd` must be inside your own working directory: {requested:?} resolves to {} ,              which is outside {}. Pass a path within it, or {} itself.",
             hrdr_tools::display_path(&resolved, unix_style_paths),
             hrdr_tools::display_path(&parent_canon, unix_style_paths),
             hrdr_tools::display_path(&parent_canon, unix_style_paths)
-        );
-    }
+        ),
+    };
     if !resolved.is_dir() {
+        let parent_shown = hrdr_tools::plain_spelling(parent_resolved);
         bail!(
             "`cwd` {requested:?} does not exist (resolved to {}). Pass a directory that is              there — check the path with `ls` first — or your own working directory {} to use              the whole project.",
             hrdr_tools::display_path(&resolved, unix_style_paths),
-            hrdr_tools::display_path(&parent_canon, unix_style_paths)
+            hrdr_tools::display_path(&parent_shown, unix_style_paths)
         );
     }
     Ok(resolved)
@@ -434,6 +481,7 @@ impl hrdr_tools::Tool for SubagentTool {
         cfg.cwd = resolve_subagent_cwd(
             args.get("cwd").and_then(|v| v.as_str()),
             &ctx.cwd,
+            &ctx.resolved_cwd,
             crate::config::effective_sandbox(cfg.sandbox, cfg.read_only),
             ctx.unix_style_paths,
         )?;

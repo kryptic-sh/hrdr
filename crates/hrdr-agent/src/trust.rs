@@ -23,17 +23,19 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-/// The store, under the XDG cache dir: one directory per line.
+/// The store, under the XDG data dir: one directory per line.
 ///
-/// Cache rather than config because losing it is safe by construction — a
-/// cleared cache means the question is asked again, which is the same answer
-/// hrdr gives a directory it has never seen. Nothing here is worth restoring
-/// from a backup, and a stale entry is the only outcome worth avoiding.
+/// Data rather than cache: losing it is safe by construction (a cleared store
+/// means the question is asked again), but it is not disposable enough to sit
+/// where the package caches are writable — a `write`-mode shell must not be
+/// able to add a trusted folder. The data dir is the one the sandbox keeps
+/// default writable roots off. The old cache location is neither migrated nor
+/// read (pre-1.0): the user is asked again once.
 const TRUSTED_DIRS_FILE: &str = "trusted-dirs";
 
-/// Path to the trusted-directory store, or `None` when no cache dir resolves.
+/// Path to the trusted-directory store, or `None` when no data dir resolves.
 pub fn trusted_dirs_path() -> Option<PathBuf> {
-    hjkl_xdg::cache_dir("hrdr")
+    hjkl_xdg::data_dir("hrdr")
         .ok()
         .map(|d| d.join(TRUSTED_DIRS_FILE))
 }
@@ -149,7 +151,7 @@ pub fn is_trusted_for_session(dir: &Path) -> bool {
 /// safe direction. The file is created owner-only: it decides which
 /// directories may steer this user's agent.
 pub fn trust(dir: &Path, unix_style_paths: bool) -> Result<()> {
-    let path = trusted_dirs_path().context("no cache directory to store trusted directories in")?;
+    let path = trusted_dirs_path().context("no data directory to store trusted directories in")?;
     let k = key(dir);
     // A path containing a line break would split its own entry in the
     // newline-delimited store and could never match again — refuse to record
@@ -241,24 +243,32 @@ pub enum TrustChoice {
 mod tests {
     use super::*;
 
-    /// Serializes the tests below. `XDG_CACHE_HOME` is process-global, so two
-    /// of these running at once would read each other's store — and the failure
-    /// is a *passing* test reading a neighbour's entry, not an obvious crash.
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Restore the named env vars when dropped.
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
-    /// A private store for one test: its own `$XDG_CACHE_HOME`, held until the
-    /// returned guard drops.
-    ///
-    /// Returns the lock alongside the directory so a caller cannot take one
-    /// without the other — binding it to `_` would release the lock immediately
-    /// and reintroduce the race, so every caller binds both.
-    fn private_store() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let d = tempfile::tempdir().unwrap();
-        // SAFETY: the lock above makes this the only thread touching the
-        // environment, which is the condition `set_var` needs.
-        unsafe { std::env::set_var("XDG_CACHE_HOME", d.path()) };
-        (d, lock)
+    impl EnvRestore {
+        fn save(vars: &[&'static str]) -> Self {
+            let saved = vars
+                .iter()
+                .map(|var| (*var, std::env::var_os(var)))
+                .collect();
+            Self(saved)
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            // SAFETY: the guard is created inside `with_test_env`'s lock and
+            // drops before the lock guard.
+            unsafe {
+                for (var, value) in &self.0 {
+                    match value {
+                        Some(value) => std::env::set_var(var, value),
+                        None => std::env::remove_var(var),
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -333,31 +343,60 @@ mod tests {
         }
     }
 
+    /// The store is read from the data directory only (pre-1.0, no migration).
+    #[test]
+    fn the_store_is_read_from_the_data_directory_only() {
+        hrdr_test_support::with_test_env(|tmp| {
+            let _restore = EnvRestore::save(&["XDG_CACHE_HOME"]);
+            let cache = tempfile::tempdir().unwrap();
+            // SAFETY: created inside `with_test_env`'s lock, restored on drop
+            // before the lock is released.
+            unsafe {
+                std::env::set_var("XDG_CACHE_HOME", cache.path());
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let entry = format!("{}\n", key(dir.path()));
+            let old_dir = cache.path().join("hrdr");
+            std::fs::create_dir_all(&old_dir).unwrap();
+            std::fs::write(old_dir.join("trusted-dirs"), &entry).unwrap();
+            assert!(
+                !is_trusted(dir.path()),
+                "the old cache store must not be read"
+            );
+            let new_dir = tmp.path().join("data").join("hrdr");
+            std::fs::create_dir_all(&new_dir).unwrap();
+            std::fs::write(new_dir.join("trusted-dirs"), &entry).unwrap();
+            assert!(is_trusted(dir.path()), "the data-dir store is the one read");
+        });
+    }
+
     #[test]
     fn an_unknown_directory_is_not_trusted_and_trusting_it_sticks() {
-        let (_store, _lock) = private_store();
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!is_trusted(dir.path()), "nothing is trusted to begin with");
-        trust(dir.path(), true).unwrap();
-        assert!(is_trusted(dir.path()));
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(!is_trusted(dir.path()), "nothing is trusted to begin with");
+            trust(dir.path(), true).unwrap();
+            assert!(is_trusted(dir.path()));
+        });
     }
 
     /// The whole reason the match is exact: a directory cloned into a trusted
     /// parent is exactly the one nobody has read.
     #[test]
     fn trusting_a_parent_does_not_trust_a_child() {
-        let (_store, _lock) = private_store();
-        let parent = tempfile::tempdir().unwrap();
-        let child = parent.path().join("just-cloned");
-        std::fs::create_dir(&child).unwrap();
+        hrdr_test_support::with_test_env(|_| {
+            let parent = tempfile::tempdir().unwrap();
+            let child = parent.path().join("just-cloned");
+            std::fs::create_dir(&child).unwrap();
 
-        trust(parent.path(), true).unwrap();
+            trust(parent.path(), true).unwrap();
 
-        assert!(is_trusted(parent.path()));
-        assert!(
-            !is_trusted(&child),
-            "a child of a trusted directory must be answered on its own"
-        );
+            assert!(is_trusted(parent.path()));
+            assert!(
+                !is_trusted(&child),
+                "a child of a trusted directory must be answered on its own"
+            );
+        });
     }
 
     /// The store's directory is created owner-only, like the store file.
@@ -366,26 +405,28 @@ mod tests {
     fn the_store_directory_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (_store, _lock) = private_store();
-        let dir = tempfile::tempdir().unwrap();
-        trust(dir.path(), true).unwrap();
-        let parent = trusted_dirs_path().unwrap();
-        let mode = std::fs::metadata(parent.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            trust(dir.path(), true).unwrap();
+            let parent = trusted_dirs_path().unwrap();
+            let mode = std::fs::metadata(parent.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+        });
     }
 
     /// Trusting twice must not append twice — the store is a set.
     #[test]
     fn trusting_twice_records_one_entry() {
-        let (_store, _lock) = private_store();
-        let dir = tempfile::tempdir().unwrap();
-        trust(dir.path(), true).unwrap();
-        trust(dir.path(), true).unwrap();
-        let text = std::fs::read_to_string(trusted_dirs_path().unwrap()).unwrap();
-        assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), 1);
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            trust(dir.path(), true).unwrap();
+            trust(dir.path(), true).unwrap();
+            let text = std::fs::read_to_string(trusted_dirs_path().unwrap()).unwrap();
+            assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), 1);
+        });
     }
 
     /// A symlink into a trusted tree is not a way to borrow its answer: both
@@ -393,64 +434,68 @@ mod tests {
     /// one, not a second one.
     #[test]
     fn a_symlink_resolves_to_the_directory_it_points_at() {
-        let (_store, _lock) = private_store();
-        let real = tempfile::tempdir().unwrap();
-        let link_parent = tempfile::tempdir().unwrap();
-        let link = link_parent.path().join("link");
-        if !hrdr_test_support::symlink_or_skip(real.path(), &link) {
-            return;
-        }
+        hrdr_test_support::with_test_env(|_| {
+            let real = tempfile::tempdir().unwrap();
+            let link_parent = tempfile::tempdir().unwrap();
+            let link = link_parent.path().join("link");
+            if !hrdr_test_support::symlink_or_skip(real.path(), &link) {
+                return;
+            }
 
-        trust(&link, true).unwrap();
-        assert!(
-            is_trusted(real.path()),
-            "the link was stored as its target, so the target reads as trusted"
-        );
+            trust(&link, true).unwrap();
+            assert!(
+                is_trusted(real.path()),
+                "the link was stored as its target, so the target reads as trusted"
+            );
+        });
     }
 
     /// A link planted at the store's own path is refused, not written
     /// through: its target is neither created nor appended to.
     #[test]
     fn a_symlinked_store_is_not_written_through() {
-        let (_store, _lock) = private_store();
-        let path = trusted_dirs_path().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let target = elsewhere.path().join("target");
-        if !hrdr_test_support::symlink_or_skip(&target, &path) {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
+        hrdr_test_support::with_test_env(|_| {
+            let path = trusted_dirs_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            let target = elsewhere.path().join("target");
+            if !hrdr_test_support::symlink_or_skip(&target, &path) {
+                return;
+            }
+            let dir = tempfile::tempdir().unwrap();
 
-        assert!(trust(dir.path(), true).is_err());
-        assert!(!target.exists(), "the link's target was never created");
+            assert!(trust(dir.path(), true).is_err());
+            assert!(!target.exists(), "the link's target was never created");
+        });
     }
 
     /// A link planted at the store's path is not read through either: a list
     /// kept elsewhere, naming a directory, does not make it trusted.
     #[test]
     fn a_symlinked_store_is_not_read_through() {
-        let (_store, _lock) = private_store();
-        let path = trusted_dirs_path().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let target = elsewhere.path().join("target");
-        std::fs::write(&target, format!("{}\n", key(dir.path()))).unwrap();
-        if !hrdr_test_support::symlink_or_skip(&target, &path) {
-            return;
-        }
+        hrdr_test_support::with_test_env(|_| {
+            let path = trusted_dirs_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            let target = elsewhere.path().join("target");
+            std::fs::write(&target, format!("{}\n", key(dir.path()))).unwrap();
+            if !hrdr_test_support::symlink_or_skip(&target, &path) {
+                return;
+            }
 
-        assert!(!is_trusted(dir.path()));
+            assert!(!is_trusted(dir.path()));
+        });
     }
 
     /// No store yet is the same answer as an empty one, not an error.
     #[test]
     fn a_missing_store_trusts_nothing() {
-        let (_store, _lock) = private_store();
-        let dir = tempfile::tempdir().unwrap();
-        assert!(trusted_dirs_path().is_some_and(|p| !p.exists()));
-        assert!(!is_trusted(dir.path()));
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(trusted_dirs_path().is_some_and(|p| !p.exists()));
+            assert!(!is_trusted(dir.path()));
+        });
     }
 
     /// `--trust` is process-only: it writes nothing, and `trust()` (what a
@@ -458,40 +503,42 @@ mod tests {
     /// store afterwards.
     #[test]
     fn trusting_for_process_is_not_recorded_and_the_store_can_still_record_it() {
-        let (_store, _lock) = private_store();
-        let dir = tempfile::tempdir().unwrap();
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
 
-        assert!(!is_trusted(dir.path()));
-        trust_for_process(dir.path());
-        assert!(is_trusted_for_process(dir.path()));
-        assert!(is_trusted_for_session(dir.path()));
-        assert!(
-            !is_trusted(dir.path()),
-            "process trust writes nothing to the store"
-        );
-        assert!(trusted_dirs_path().is_some_and(|p| !p.exists()));
+            assert!(!is_trusted(dir.path()));
+            trust_for_process(dir.path());
+            assert!(is_trusted_for_process(dir.path()));
+            assert!(is_trusted_for_session(dir.path()));
+            assert!(
+                !is_trusted(dir.path()),
+                "process trust writes nothing to the store"
+            );
+            assert!(trusted_dirs_path().is_some_and(|p| !p.exists()));
 
-        trust(dir.path(), true).unwrap();
-        assert!(
-            is_trusted(dir.path()),
-            "the store still records a process-trusted directory"
-        );
-        assert!(is_trusted_for_process(dir.path()));
+            trust(dir.path(), true).unwrap();
+            assert!(
+                is_trusted(dir.path()),
+                "the store still records a process-trusted directory"
+            );
+            assert!(is_trusted_for_process(dir.path()));
+        });
     }
 
     /// Process trust is exact like the store: a child of a process-trusted
     /// directory is answered on its own.
     #[test]
     fn process_trust_is_not_inherited_by_a_child() {
-        let (_store, _lock) = private_store();
-        let parent = tempfile::tempdir().unwrap();
-        let child = parent.path().join("just-cloned");
-        std::fs::create_dir(&child).unwrap();
-        trust_for_process(parent.path());
+        hrdr_test_support::with_test_env(|_| {
+            let parent = tempfile::tempdir().unwrap();
+            let child = parent.path().join("just-cloned");
+            std::fs::create_dir(&child).unwrap();
+            trust_for_process(parent.path());
 
-        assert!(is_trusted_for_process(parent.path()));
-        assert!(!is_trusted_for_process(&child));
-        assert!(!is_trusted_for_session(&child));
+            assert!(is_trusted_for_process(parent.path()));
+            assert!(!is_trusted_for_process(&child));
+            assert!(!is_trusted_for_session(&child));
+        });
     }
 
     /// A path containing a line break would split its own entry in the
@@ -502,19 +549,20 @@ mod tests {
     /// the path string before any filesystem access either way.
     #[test]
     fn trusting_a_path_with_a_newline_is_refused() {
-        let (_store, _lock) = private_store();
-        let parent = tempfile::tempdir().unwrap();
-        let weird = parent.path().join("bad\nname");
+        hrdr_test_support::with_test_env(|_| {
+            let parent = tempfile::tempdir().unwrap();
+            let weird = parent.path().join("bad\nname");
 
-        let err = trust(&weird, true).unwrap_err();
-        assert!(
-            err.to_string().contains("newline"),
-            "the error should name the reason: {err}"
-        );
-        assert!(
-            !stored().contains(&key(&weird)),
-            "the refused path must not be recorded in the store"
-        );
+            let err = trust(&weird, true).unwrap_err();
+            assert!(
+                err.to_string().contains("newline"),
+                "the error should name the reason: {err}"
+            );
+            assert!(
+                !stored().contains(&key(&weird)),
+                "the refused path must not be recorded in the store"
+            );
+        });
     }
 
     /// Concurrent recordings must not interleave into one joined line: that
@@ -522,39 +570,40 @@ mod tests {
     /// approved. Each entry lands whole on its own line.
     #[test]
     fn concurrent_trusts_each_land_on_their_own_line() {
-        let (_store, _lock) = private_store();
-        let dirs: Vec<_> = (0..24).map(|_| tempfile::tempdir().unwrap()).collect();
-        let expected: std::collections::BTreeSet<String> =
-            dirs.iter().map(|d| key(d.path())).collect();
-        let path = trusted_dirs_path().unwrap();
-        // One race is timing-dependent; fresh synchronized attempts make the
-        // old two-write append fail here every run rather than by luck.
-        for attempt in 0..50 {
-            let _ = std::fs::remove_file(&path);
-            let barrier = std::sync::Barrier::new(dirs.len());
-            std::thread::scope(|scope| {
-                let barrier = &barrier;
-                for dir in &dirs {
-                    scope.spawn(move || {
-                        barrier.wait();
-                        trust(dir.path(), true).unwrap();
-                    });
-                }
-            });
-            let text = std::fs::read_to_string(&path).unwrap();
-            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-            assert_eq!(
-                lines.len(),
-                dirs.len(),
-                "attempt {attempt}: one line per folder: {text:?}"
-            );
-            let recorded: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
-            assert_eq!(
-                recorded,
-                expected.iter().map(String::as_str).collect(),
-                "attempt {attempt}: every folder, nothing else: {text:?}"
-            );
-        }
+        hrdr_test_support::with_test_env(|_| {
+            let dirs: Vec<_> = (0..24).map(|_| tempfile::tempdir().unwrap()).collect();
+            let expected: std::collections::BTreeSet<String> =
+                dirs.iter().map(|d| key(d.path())).collect();
+            let path = trusted_dirs_path().unwrap();
+            // One race is timing-dependent; fresh synchronized attempts make the
+            // old two-write append fail here every run rather than by luck.
+            for attempt in 0..50 {
+                let _ = std::fs::remove_file(&path);
+                let barrier = std::sync::Barrier::new(dirs.len());
+                std::thread::scope(|scope| {
+                    let barrier = &barrier;
+                    for dir in &dirs {
+                        scope.spawn(move || {
+                            barrier.wait();
+                            trust(dir.path(), true).unwrap();
+                        });
+                    }
+                });
+                let text = std::fs::read_to_string(&path).unwrap();
+                let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+                assert_eq!(
+                    lines.len(),
+                    dirs.len(),
+                    "attempt {attempt}: one line per folder: {text:?}"
+                );
+                let recorded: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
+                assert_eq!(
+                    recorded,
+                    expected.iter().map(String::as_str).collect(),
+                    "attempt {attempt}: every folder, nothing else: {text:?}"
+                );
+            }
+        });
     }
 
     /// A store left ending mid-line — by a crash or a full disk during the
@@ -563,33 +612,34 @@ mod tests {
     /// the old bug) is asked about again: the safe direction.
     #[test]
     fn a_torn_store_tail_does_not_swallow_the_next_entry() {
-        let (_store, _lock) = private_store();
-        let path = trusted_dirs_path().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // A real folder's path with its newline cut off: a cut-off path for its
-        // child, and an unterminated last entry for itself.
-        let cut_dir = tempfile::tempdir().unwrap();
-        let cut = key(cut_dir.path());
-        std::fs::write(&path, &cut).unwrap();
-        assert!(
-            !is_trusted(cut_dir.path()),
-            "an unterminated entry is not trusted"
-        );
-        assert_eq!(stored(), Vec::<String>::new());
-        let dir = tempfile::tempdir().unwrap();
+        hrdr_test_support::with_test_env(|_| {
+            let path = trusted_dirs_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // A real folder's path with its newline cut off: a cut-off path for its
+            // child, and an unterminated last entry for itself.
+            let cut_dir = tempfile::tempdir().unwrap();
+            let cut = key(cut_dir.path());
+            std::fs::write(&path, &cut).unwrap();
+            assert!(
+                !is_trusted(cut_dir.path()),
+                "an unterminated entry is not trusted"
+            );
+            assert_eq!(stored(), Vec::<String>::new());
+            let dir = tempfile::tempdir().unwrap();
 
-        trust(dir.path(), true).unwrap();
+            trust(dir.path(), true).unwrap();
 
-        assert!(is_trusted(dir.path()));
-        assert!(
-            !is_trusted(cut_dir.path()),
-            "the cut-off fragment must stay untrusted"
-        );
-        let k = key(dir.path());
-        let fragment = format!("{cut}\0");
-        let text = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines, [fragment.as_str(), k.as_str()], "{text:?}");
+            assert!(is_trusted(dir.path()));
+            assert!(
+                !is_trusted(cut_dir.path()),
+                "the cut-off fragment must stay untrusted"
+            );
+            let k = key(dir.path());
+            let fragment = format!("{cut}\0");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines, [fragment.as_str(), k.as_str()], "{text:?}");
+        });
     }
 
     /// A tail cut inside a multi-byte character is invalid UTF-8: reading the
@@ -597,25 +647,26 @@ mod tests {
     /// and reads back.
     #[test]
     fn a_tail_cut_inside_a_multibyte_character_keeps_earlier_entries() {
-        let (_store, _lock) = private_store();
-        let path = trusted_dirs_path().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let good = tempfile::tempdir().unwrap();
-        let mut bytes = format!("{}\n", key(good.path())).into_bytes();
-        bytes.extend_from_slice(&[0xe2, 0x82]);
-        std::fs::write(&path, &bytes).unwrap();
+        hrdr_test_support::with_test_env(|_| {
+            let path = trusted_dirs_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let good = tempfile::tempdir().unwrap();
+            let mut bytes = format!("{}\n", key(good.path())).into_bytes();
+            bytes.extend_from_slice(&[0xe2, 0x82]);
+            std::fs::write(&path, &bytes).unwrap();
 
-        assert!(
-            is_trusted(good.path()),
-            "the entry before the cut tail stays trusted"
-        );
-        let fresh = tempfile::tempdir().unwrap();
-        trust(fresh.path(), true).unwrap();
-        assert!(is_trusted(good.path()));
-        assert!(
-            is_trusted(fresh.path()),
-            "the new entry is recorded and reads back"
-        );
+            assert!(
+                is_trusted(good.path()),
+                "the entry before the cut tail stays trusted"
+            );
+            let fresh = tempfile::tempdir().unwrap();
+            trust(fresh.path(), true).unwrap();
+            assert!(is_trusted(good.path()));
+            assert!(
+                is_trusted(fresh.path()),
+                "the new entry is recorded and reads back"
+            );
+        });
     }
 
     /// Entries are paths, not tokens: trimming would make a store line for
@@ -623,11 +674,12 @@ mod tests {
     /// hand edit on Windows may leave before the newline is stripped.
     #[test]
     fn stored_entries_are_not_trimmed() {
-        let (_store, _lock) = private_store();
-        let path = trusted_dirs_path().unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "/foo \n /bar\n/baz\r\n").unwrap();
+        hrdr_test_support::with_test_env(|_| {
+            let path = trusted_dirs_path().unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "/foo \n /bar\n/baz\r\n").unwrap();
 
-        assert_eq!(stored(), ["/foo ", " /bar", "/baz"]);
+            assert_eq!(stored(), ["/foo ", " /bar", "/baz"]);
+        });
     }
 }

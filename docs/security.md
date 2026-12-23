@@ -34,7 +34,7 @@ redirection, but the transcript contains model output).
   (`a_symlinked_store_is_not_written_through`,
   `a_symlinked_store_is_not_read_through`); a symlinked parent directory is
   still traversed — `owner_only_options_no_follow` covers the final component
-  only, and the parent is the user's own 0700 cache directory. Accepted (see
+  only, and the parent is the user's own 0700 data directory. Accepted (see
   [declined findings](#declined-findings)).
 
 - Write-path TOCTOU is documented, not closed: `resolve_write` canonicalizes,
@@ -63,6 +63,15 @@ redirection, but the transcript contains model output).
   sticking; and the **default selection is cancel**, so a reflex Enter opens
   nothing. A caution-envelope around `AGENTS.md` was built first and reverted in
   favour of this — do not rebuild it.
+- **The trust store lives in `$XDG_DATA_HOME/hrdr/trusted-dirs`, not the cache**
+  (2026-12-24). The temp, cache and git default writable roots of `write` mode
+  drop any root that contains hrdr's data, config or state directory, and a
+  cache or git root that sits inside one; a linked worktree's `.git` pointer can
+  only add its own repository; the old `$XDG_CACHE_HOME/hrdr/trusted-dirs` is
+  neither migrated nor read (pre-1.0), so each folder is asked about once again.
+  A session's folder is kept in its resolved form from when it opens; if that
+  folder now resolves elsewhere, starting or restoring a sub-agent in it is
+  refused. See [sandbox.md](sandbox.md#hrdrs-own-directories).
 - **Headless `hrdr run` refuses an untrusted directory instead of jailing it**
   (owner, 2026-12-22). Nobody is at the keyboard to answer the gate, and a
   jailed run looked like success: it exited 0 after the model spent its steps on
@@ -100,7 +109,7 @@ redirection, but the transcript contains model output).
   contains `sandbox` keeps the session off project-scope profiles
   ([sandbox.md](sandbox.md#jail)).
 - **Revoking trust: `/trust` and `/trust revoke [path]`** (owner, 2026-12-21;
-  not built). `/trust` lists the store (`$XDG_CACHE_HOME/hrdr/trusted-dirs`);
+  not built). `/trust` lists the store (`$XDG_DATA_HOME/hrdr/trusted-dirs`);
   `/trust revoke [path]` removes a directory, defaulting to the current one. The
   running session keeps the trust it opened with until restart and says so:
   there is no mid-session downgrade, which would hit the same terminal-ownership

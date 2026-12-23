@@ -54,6 +54,7 @@ fn generated_prompt_path_labels_use_explicit_style() {
                     readable_roots: vec![path.to_path_buf()],
                     cache_roots: Vec::new(),
                     wrap_tool_results: false,
+                    dropped_default_roots: Vec::new(),
                 };
                 assert!(
                     sandbox_section(style, &policy)
@@ -401,6 +402,7 @@ fn the_sandbox_section_names_no_git_lockdown_and_groups_the_caches() {
         readable_roots: roots.clone(),
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let s = sandbox_section(true, &plain);
     assert!(
@@ -455,6 +457,7 @@ fn no_sandbox_section_claims_the_network_is_denied() {
                 readable_roots: roots.clone(),
                 cache_roots: Vec::new(),
                 wrap_tool_results: false,
+                dropped_default_roots: Vec::new(),
             },
         );
         // `jail` may state that it has no network — it holds no tool that could
@@ -485,6 +488,7 @@ fn sandbox_section_names_mode_and_every_writable_root() {
         readable_roots: vec![std::path::PathBuf::from("/work/wt-1")],
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let s = sandbox_section(true, &policy);
     assert!(
@@ -505,6 +509,7 @@ fn sandbox_section_names_mode_and_every_writable_root() {
         readable_roots: vec![std::path::PathBuf::from("/work/ro")],
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let s = sandbox_section(true, &ro);
     assert!(says(&s, "Mode: read"));
@@ -523,6 +528,7 @@ fn sandbox_section_names_mode_and_every_writable_root() {
         readable_roots: vec![std::path::PathBuf::from("/work/ro")],
         cache_roots: Vec::new(),
         wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
     };
     let s = sandbox_section(true, &strict);
     assert!(says(&s, "Mode: jail"));

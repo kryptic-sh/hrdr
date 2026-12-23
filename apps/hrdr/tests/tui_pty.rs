@@ -334,12 +334,12 @@ fn spawn_pty(
     (child, pty.master, reader, writer, home, project, runtime)
 }
 
-/// Record `project` as trusted in a throwaway `$XDG_CACHE_HOME`, the way the
+/// Record `project` as trusted in a throwaway `$XDG_DATA_HOME`, the way the
 /// user would have on their first launch. Mirrors `hrdr_agent::trust`'s format:
 /// one canonical directory per line.
-fn pre_trust(cache_home: &std::path::Path, project: &std::path::Path) {
-    let dir = cache_home.join("hrdr");
-    std::fs::create_dir_all(&dir).expect("cache dir");
+fn pre_trust(data_home: &std::path::Path, project: &std::path::Path) {
+    let dir = data_home.join("hrdr");
+    std::fs::create_dir_all(&dir).expect("data dir");
     let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
     std::fs::write(
         dir.join("trusted-dirs"),

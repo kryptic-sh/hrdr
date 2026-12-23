@@ -178,6 +178,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **The trust store moved to `$XDG_DATA_HOME/hrdr/trusted-dirs`**, and `write`
+  mode's temp, cache and git default writable roots no longer contain hrdr's
+  data, config or state directory (nor does a cache or git root sit inside one);
+  folders are asked about once again. A linked worktree's `.git` file can only
+  add its own repository's git directory, and a moved worktree's stale pointer
+  gets a notice naming `git worktree repair`. A session's folder is kept in its
+  resolved form from when it opens; a swapped folder refuses starting or
+  restoring a sub-agent in it. (`crates/hrdr-agent`, `crates/hrdr-tools`,
+  `docs`).
+
 - **A jailed session starts no language server, MCP server or ACP agent, runs no
   hook and probes no shell.** When the effective sandbox mode is `jail`, no
   `LspRegistry` is built (even with `[lsp] mode = "on"`), `connect_mcp` starts

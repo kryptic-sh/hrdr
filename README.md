@@ -158,7 +158,7 @@ cost-cap message is reported once with the status line's cost formatting.
 **Directory trust.** Before a session starts, hrdr decides whether the working
 directory's files may steer the agent (`AGENTS.md`, project commands and skills,
 and project agent files). The bare TUI asks in a directory not yet in the trust
-store and remembers a yes in `$XDG_CACHE_HOME/hrdr/trusted-dirs`; a decline is
+store and remembers a yes in `$XDG_DATA_HOME/hrdr/trusted-dirs`; a decline is
 not remembered, so the next start asks again. `--trust` or `--trust-always`
 skips the question. `hrdr models` runs no agent: without a trust flag it still
 proceeds, and the directory is not trusted, so its agent files are not read.
@@ -1768,7 +1768,10 @@ own permissions:
   the agent's working directory, the temp dir, a per-session scratch dir, the
   tool-output spill dir, in a linked worktree the parent repository's git
   directory, **the package-manager caches** (see below), and any
-  `sandbox_writable_roots` you configure.
+  `sandbox_writable_roots` you configure. If the temp dir contains hrdr's own
+  directories it is not writable; the shell's `TMPDIR`/`TMP`/`TEMP` then point
+  at the scratch dir, and a notice says so (one notice names each dropped
+  default root).
 - **`read`** — what a read-only agent or `--agent` profile gets automatically:
   reads are unrestricted, and **no writes are permitted anywhere** (there is no
   writable root at all). "Read-only" restricts writing, not reading — the same

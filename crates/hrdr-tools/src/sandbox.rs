@@ -43,7 +43,7 @@ pub use backend_windows::lower_current_process_to_low_integrity;
 #[cfg(windows)]
 use backend_windows::{detect_backend_uncached, low_integrity_args};
 pub use denial::sandbox_denial_note;
-use git_roots::{enclosing_git_dir, git_metadata_roots};
+use git_roots::{enclosing_git_dir, git_metadata_roots, worktree_repair_notice};
 pub use package_caches::package_cache_roots;
 pub use scratch::session_scratch_dir;
 pub(crate) use scratch::{rand_hex8, sweep_stale_session_dirs};
@@ -179,6 +179,9 @@ pub struct SandboxPolicy {
     /// Canonicalized (via [`canonicalize_nearest`]) writable roots. Empty when
     /// mode is `None` (meaning "everything") or `Read` (meaning "nothing").
     pub writable_roots: Vec<PathBuf>,
+    /// Canonicalized default roots left out of [`writable_roots`](Self::writable_roots)
+    /// for opening hrdr's own directories; kept for the notice and temp redirect.
+    pub dropped_default_roots: Vec<PathBuf>,
     /// Canonicalized readable roots; only consulted in `Read` mode.
     pub readable_roots: Vec<PathBuf>,
     /// Whether every tool result is wrapped in an untrusted-content envelope
@@ -220,6 +223,7 @@ impl SandboxPolicy {
         Self {
             mode: SandboxMode::None,
             writable_roots: Vec::new(),
+            dropped_default_roots: Vec::new(),
             readable_roots: Vec::new(),
             cache_roots: Vec::new(),
             wrap_tool_results: false,
@@ -234,8 +238,10 @@ impl SandboxPolicy {
     /// `git_metadata_roots`), an enclosing repository's `.git` directory when
     /// `cwd` sits below a normal checkout root (`enclosing_git_dir`), the
     /// package-manager caches ([`package_cache_roots`]), then the caller's
-    /// configured `extras`. Every root is run through [`canonicalize_nearest`]
-    /// and deduped (a root already under an earlier root is dropped).
+    /// configured `extras`. Every default root that would contain hrdr's own
+    /// data, config or state directory is dropped — an `XDG_*` override must not
+    /// open the trust store or credentials; `cwd` and `extras` are the user's
+    /// choices and stay. Roots are canonicalized and deduped under earlier ones.
     ///
     /// Readable roots (`cwd`, scratch, tool-output) are only ever CONSULTED in
     /// [`SandboxMode::Jail`] — the one mode that confines reads. `Read` and
@@ -252,30 +258,59 @@ impl SandboxPolicy {
         let output = tool_output_dir();
         let readable_roots =
             canonical_roots(vec![cwd.to_path_buf(), scratch.clone(), output.clone()]);
-        let (writable_roots, cache_roots) = if matches!(mode, SandboxMode::Read | SandboxMode::Jail)
-        {
-            (Vec::new(), Vec::new())
-        } else {
-            let caches = package_cache_roots();
-            let mut roots = vec![cwd.to_path_buf(), std::env::temp_dir(), scratch, output];
-            roots.extend(git_metadata_roots(cwd));
-            roots.extend(enclosing_git_dir(cwd));
-            roots.extend(caches.iter().cloned());
-            roots.extend(extras.iter().filter(|p| p.exists()).cloned());
-            let roots = canonical_roots(roots);
-            // Labelled *after* canonicalization and intersected with what
-            // survived it, so a cache root that a broader root swallowed (a
-            // session whose cwd is `$HOME`) is not claimed as a separate root
-            // the prompt then omits.
-            let caches = canonical_roots(caches)
+        let (writable_roots, dropped_default_roots, cache_roots) =
+            if matches!(mode, SandboxMode::Read | SandboxMode::Jail) {
+                (Vec::new(), Vec::new(), Vec::new())
+            } else {
+                let caches = package_cache_roots();
+                let git_roots: Vec<PathBuf> = git_metadata_roots(cwd)
+                    .into_iter()
+                    .chain(enclosing_git_dir(cwd))
+                    .collect();
+                let private = hrdr_private_dirs();
+                let mut dropped: Vec<PathBuf> = Vec::new();
+                let mut defaults: Vec<PathBuf> = Vec::new();
+                // The temp, scratch and tool-output roots only get the
+                // contains check; a git or cache root can come from a model
+                // file, so it is also dropped when inside a private directory.
+                let sources = [
+                    (std::env::temp_dir(), false),
+                    (scratch.clone(), false),
+                    (output.clone(), false),
+                ]
                 .into_iter()
-                .filter(|c| roots.contains(c))
-                .collect();
-            (roots, caches)
-        };
+                .chain(git_roots.into_iter().map(|root| (root, true)))
+                .chain(caches.iter().cloned().map(|root| (root, true)));
+                for (root, check_inside) in sources {
+                    if root_touches_private(&root, &private)
+                        || (check_inside && root_inside_private(&root, &private))
+                    {
+                        push_dropped(&mut dropped, &root);
+                    } else {
+                        defaults.push(root);
+                    }
+                }
+                let mut roots = vec![cwd.to_path_buf()];
+                roots.extend(defaults);
+                roots.extend(extras.iter().filter(|p| p.exists()).cloned());
+                let roots = canonical_roots(roots);
+                let dropped = dropped
+                    .into_iter()
+                    .filter(|root| !roots.iter().any(|kept| root.starts_with(kept)))
+                    .collect();
+                // Labelled *after* canonicalization and intersected with what
+                // survived it, so a cache root a broader root swallowed (cwd is
+                // `$HOME`) is not claimed as a separate root the prompt omits.
+                let caches = canonical_roots(caches)
+                    .into_iter()
+                    .filter(|c| roots.contains(c))
+                    .collect();
+                (roots, dropped, caches)
+            };
         Self {
             mode,
             writable_roots,
+            dropped_default_roots,
             readable_roots,
             cache_roots,
             // Jail always wraps: the content it reads is the thing being distrusted.
@@ -329,6 +364,13 @@ impl SandboxPolicy {
             ", plus this machine's package-manager caches (cargo, npm, pip, go, … \
              — so dependency fetches and builds work without asking)"
         }
+    }
+
+    /// Whether the temp root was dropped, so the child gets the scratch dir in
+    /// `TMPDIR`/`TMP`/`TEMP`.
+    fn temp_root_dropped(&self) -> bool {
+        let temp = canonicalize_nearest(&std::env::temp_dir());
+        self.dropped_default_roots.iter().any(|root| root == &temp)
     }
 
     /// Err unless `canon` (already run through [`canonicalize_nearest`]) is under
@@ -406,6 +448,91 @@ fn canonical_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// A private directory as the environment spells it and as it resolves, so an
+/// existing ancestor of either spelling can be matched by identity too.
+#[derive(Clone, Debug)]
+struct PrivateDir {
+    spelled: PathBuf,
+    resolved: PathBuf,
+}
+
+/// Hrdr's own data, config and state directories — what a `write`-mode shell
+/// must not reach by default.
+fn hrdr_private_dirs() -> Vec<PrivateDir> {
+    [
+        hjkl_xdg::data_dir("hrdr"),
+        hjkl_xdg::config_dir("hrdr"),
+        hjkl_xdg::state_dir("hrdr"),
+    ]
+    .into_iter()
+    .filter_map(Result::ok)
+    .map(|spelled| PrivateDir {
+        resolved: canonicalize_nearest(&spelled),
+        spelled,
+    })
+    .collect()
+}
+
+/// A file's device and inode on Unix, or `None` where absent or off Unix.
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Whether `reachable` is the same file as an existing ancestor of `private`
+/// (spelled or resolved) — catches aliases `canonicalize` does not fold.
+fn aliases_private_ancestor(reachable: &Path, private: &PrivateDir) -> bool {
+    let Some(root_id) = file_identity(reachable) else {
+        return false;
+    };
+    [&private.spelled, &private.resolved].iter().any(|path| {
+        path.ancestors()
+            .any(|ancestor| file_identity(ancestor) == Some(root_id))
+    })
+}
+
+/// Whether `root` would expose a private directory: one under its canonical
+/// path, or an alias of its ancestor.
+fn root_touches_private(root: &Path, private: &[PrivateDir]) -> bool {
+    let canon = canonicalize_nearest(root);
+    private
+        .iter()
+        .any(|dir| dir.resolved.starts_with(&canon) || aliases_private_ancestor(&canon, dir))
+}
+
+/// Whether `root` sits inside a private directory (after resolving symlinks).
+fn root_inside_private(root: &Path, private: &[PrivateDir]) -> bool {
+    let canon = canonicalize_nearest(root);
+    private.iter().any(|dir| canon.starts_with(&dir.resolved))
+}
+
+fn push_dropped(dropped: &mut Vec<PathBuf>, root: &Path) {
+    let canon = canonicalize_nearest(root);
+    if !dropped.contains(&canon) {
+        dropped.push(canon);
+    }
+}
+
+/// The one notice naming every dropped default root.
+fn dropped_roots_notice(dropped: &[PathBuf]) -> String {
+    let label = if dropped.len() == 1 { "root" } else { "roots" };
+    let names = dropped
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "sandbox: dropped default writable {label} {names} — a default root that would open \
+         hrdr's own directories is not writable"
+    )
 }
 
 /// Whether `canon` sits under any of `roots`. Both sides have been through
@@ -644,9 +771,9 @@ fn shell_command_with_backend(
 ) -> tokio::process::Command {
     #[cfg(not(windows))]
     let _ = unix_style_paths;
-    match backend {
+    let mut cmd = match backend {
         #[cfg(target_os = "linux")]
-        OsSandboxBackend::Landlock => landlock_command(shell, cmd_str, policy),
+        OsSandboxBackend::Landlock => landlock_command(shell, cmd_str, policy, notices),
         // `Landlock` is unreachable off Linux (detection never returns it),
         // but the variant exists on every platform, so the arm must too.
         #[cfg(not(target_os = "linux"))]
@@ -698,7 +825,25 @@ fn shell_command_with_backend(
             notices.set(NO_OS_SANDBOX_NOTICE.to_string());
             shell.command(cmd_str)
         }
+    };
+    if policy.mode != SandboxMode::None && !policy.dropped_default_roots.is_empty() {
+        notices.set(dropped_roots_notice(&policy.dropped_default_roots));
     }
+    if policy.mode == SandboxMode::Write
+        && let Some(notice) = policy
+            .writable_roots
+            .first()
+            .and_then(|cwd| worktree_repair_notice(cwd))
+    {
+        notices.set(notice);
+    }
+    if policy.mode == SandboxMode::Write && policy.temp_root_dropped() {
+        let scratch = session_scratch_dir();
+        cmd.env("TMPDIR", scratch)
+            .env("TMP", scratch)
+            .env("TEMP", scratch);
+    }
+    cmd
 }
 
 /// A [`crate::ToolContext`] rooted at `dir` and confined to it *alone*, for
@@ -714,6 +859,7 @@ pub(crate) fn confined_ctx(dir: &Path, mode: SandboxMode) -> crate::ToolContext 
     ctx.sandbox = std::sync::Arc::new(SandboxPolicy {
         mode,
         writable_roots: vec![root.clone()],
+        dropped_default_roots: Vec::new(),
         readable_roots: vec![root],
         cache_roots: Vec::new(),
         wrap_tool_results: false,

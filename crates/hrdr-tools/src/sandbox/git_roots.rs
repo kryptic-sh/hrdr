@@ -25,7 +25,7 @@ enum NearestDotGit {
         dot_git: PathBuf,
         strict_ancestor: bool,
     },
-    /// `<dir>/.git` is a regular file (linked worktree or submodule pointer).
+    /// `<dir>/.git` is a regular file (a linked worktree pointer).
     File {
         repo_root: PathBuf,
         dot_git: PathBuf,
@@ -35,12 +35,33 @@ enum NearestDotGit {
     Other,
 }
 
+/// Whether `<dir>/.git` is a symlink whose target lies outside `dir` — a
+/// pointer leading out of its own repository is refused rather than followed.
+fn dot_git_leads_out(dir: &Path, dot_git: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dot_git) else {
+        return false;
+    };
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    let Ok(target) = std::fs::canonicalize(dot_git) else {
+        return true; // dangling symlink: the boundary fallback below handles it
+    };
+    let Ok(base) = std::fs::canonicalize(dir) else {
+        return true;
+    };
+    !target.starts_with(base)
+}
+
 /// Find the nearest `.git` entry walking from `cwd` through its ancestors,
 /// stopping at the first one encountered regardless of kind.
 fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
     let start = canonical_walk_start(cwd);
     for dir in start.ancestors() {
         let dot_git = dir.join(".git");
+        if dot_git_leads_out(dir, &dot_git) {
+            return Some(NearestDotGit::Other);
+        }
         match std::fs::metadata(&dot_git) {
             Ok(meta) if meta.is_dir() => {
                 return Some(NearestDotGit::Dir {
@@ -70,10 +91,15 @@ fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
 /// Extra writable roots a linked git worktree needs for git to work in it.
 /// Walks `cwd` and its ancestors via [`find_nearest_dot_git`], stopping at the
 /// first `.git` entry found. Empty when the nearest `.git` is a directory (a
-/// normal checkout — either under `cwd` or handled by [`enclosing_git_dir`],
-/// never walking past it into an enclosing worktree), when no `.git` exists in
-/// any ancestor (not a repo), or when the `.git` file is malformed or lacks a
-/// valid `commondir`.
+/// normal checkout — either under `cwd` or handled by
+/// [`enclosing_git_dir`], never walking past it into an enclosing worktree),
+/// when no `.git` exists in any ancestor (not a repo), or when the `.git` file
+/// does not describe a real worktree layout.
+///
+/// **The pointer is checked, not trusted:** a worktree pointer is accepted
+/// only when its gitdir is a direct `<common>/worktrees/<name>` child, `common`
+/// is a git directory (`HEAD`, `objects`, `refs`), and its back pointer names
+/// this worktree's `.git` file; a crafted `.git` adds nothing.
 ///
 /// In a linked worktree `<root>/.git` is a *file* pointing at
 /// `<repo>/.git/worktrees/<name>/` (resolved relative to `<root>`, not `cwd`),
@@ -91,13 +117,38 @@ fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
 /// so the gitdir — normally inside it — is deduped away rather than listed
 /// twice.
 pub(super) fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
+    git_metadata(cwd).0
+}
+
+/// A worktree whose `.git` file has a stale back pointer, and the repository
+/// git directory it points into.
+struct StaleWorktree {
+    worktree: PathBuf,
+    common: PathBuf,
+}
+
+/// A notice for a moved worktree whose stale back pointer lost its git root.
+pub(super) fn worktree_repair_notice(cwd: &Path) -> Option<String> {
+    let (_, stale) = git_metadata(cwd);
+    stale.map(|stale| {
+        format!(
+            "sandbox: the linked worktree at {} points to {}, whose gitdir back pointer names \
+             another folder, so its git directory is not writable — if you moved this worktree, \
+             run `git worktree repair` there",
+            stale.worktree.display(),
+            stale.common.display()
+        )
+    })
+}
+
+fn git_metadata(cwd: &Path) -> (Vec<PathBuf>, Option<StaleWorktree>) {
     let Some(NearestDotGit::File { repo_root, dot_git }) = find_nearest_dot_git(cwd) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     // Malformed pointers fail closed to "no extras": worse ergonomics for a
     // broken worktree, never a wider boundary or climbing past this `.git`.
     let Ok(text) = std::fs::read_to_string(&dot_git) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let Some(target) = text
         .lines()
@@ -106,26 +157,55 @@ pub(super) fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
         .map(str::trim)
         .filter(|t| !t.is_empty())
     else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     // A plain join, not `resolve_under`: the pointer resolves where git resolves
     // it, and git never expands `~` in a `gitdir:` or `commondir` pointer.
     let gitdir = canonicalize_nearest(&repo_root.join(target));
     if !gitdir.is_dir() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let Ok(commondir) = std::fs::read_to_string(gitdir.join("commondir")) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let commondir = commondir.trim();
     if commondir.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let common = canonicalize_nearest(&gitdir.join(commondir));
     if !common.is_dir() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
-    vec![common, gitdir]
+    let worktrees = common.join("worktrees");
+    if gitdir.parent() != Some(worktrees.as_path())
+        || !common.join("HEAD").is_file()
+        || !common.join("objects").is_dir()
+        || !common.join("refs").is_dir()
+    {
+        return (Vec::new(), None);
+    }
+    if !worktree_back_pointer_matches(&gitdir, &dot_git) {
+        return (
+            Vec::new(),
+            Some(StaleWorktree {
+                worktree: repo_root,
+                common,
+            }),
+        );
+    }
+    (vec![common, gitdir], None)
+}
+
+/// Whether the back pointer git writes in `<common>/worktrees/<name>/gitdir`
+/// names `dot_git` (the worktree's `.git` file), resolved against the gitdir.
+fn worktree_back_pointer_matches(gitdir: &Path, dot_git: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(gitdir.join("gitdir")) else {
+        return false;
+    };
+    let Some(target) = text.lines().next().map(str::trim).filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    canonicalize_nearest(&gitdir.join(target)) == canonicalize_nearest(dot_git)
 }
 
 /// The `.git` directory of the repository `cwd` sits **inside**, when it is above

@@ -15,14 +15,18 @@ accepted risks that shaped it.
     most once per agent, through `SandboxNotices`). `read` degrading to
     write-confinement under Landlock is decided and allowed — being quiet about
     it is not.
-  - _The writable set is all of it:_ cwd + `env::temp_dir()` + session scratch +
-    tool-output + in a linked worktree the parent repo's whole git directory +
-    configured extras. Drop temp and compilers die; drop scratch/tool-output and
-    overflow spill breaks; drop the git directory and a commit from a linked
-    worktree fails. Granting all of it, not just objects and branch refs, was
-    the owner's call on 2026-11-29: it is what a plain checkout already has, and
-    what a user opening hrdr in their own worktree expects. The parent's working
-    tree stays out.
+  - _The writable set is all of it, minus any default root dropped because it
+    would open hrdr's own directories (see
+    [Hrdr's own directories](#hrdrs-own-directories)):_ cwd +
+    `env::temp_dir()` + session scratch + tool-output + in a linked worktree the
+    parent repo's whole git directory + configured extras. Drop temp and
+    compilers die (so a dropped temp root points the shell's
+    `TMPDIR`/`TMP`/`TEMP` at the scratch dir, with a notice); drop
+    scratch/tool-output and overflow spill breaks; drop the git directory and a
+    commit from a linked worktree fails. Granting all of it, not just objects
+    and branch refs, was the owner's call on 2026-11-29: it is what a plain
+    checkout already has, and what a user opening hrdr in their own worktree
+    expects. The parent's working tree stays out.
   - _`ToolContext::new` stays unconfined._ Only `Agent::new` installs a real
     policy; hundreds of tool tests build a bare context against tempdirs.
   - _Guard model-supplied paths only._ Memory storage, overflow-spill writes and
@@ -55,17 +59,64 @@ accepted risks that shaped it.
   "confined" agent holding them had a working network egress. Jail's boundary is
   its tool set as much as its roots.
 
+## Hrdr's own directories
+
+The temp, cache and git default writable roots never contain hrdr's data, config
+or state directory (`$XDG_DATA_HOME/hrdr`, `$XDG_CONFIG_HOME/hrdr`,
+`$XDG_STATE_HOME/hrdr`), and a git or cache root never sits inside one: the
+trust store, sessions, memory, `config.toml`, `auth.json` and the log live
+there. When a default root would contain one (`XDG_CACHE_HOME=$HOME`, `HOME`
+under the temp dir), or an existing ancestor of one — spelled or resolved — is
+the same file (device and inode on Unix), the whole root is dropped: Landlock
+and Seatbelt rules only add paths. The temp, scratch and tool-output roots are
+dropped only when they contain one. A dropped temp root points
+`TMPDIR`/`TMP`/`TEMP` at the session scratch dir, and one notice names each
+dropped default root.
+
+A linked worktree's `.git` pointer must be a direct `<common>/worktrees/<name>`
+gitdir, `common` holding `HEAD`, `objects` and `refs`, with a back pointer
+naming the worktree's `.git`; a `.git` symlink out of its repository is refused,
+and a moved worktree's stale back pointer gets no git root and a conditional
+notice naming the repository and `git worktree repair`.
+
+The workspace and `sandbox_writable_roots` / `--sandbox-writable-root` are the
+user's choice and are kept as given.
+
+Paths are canonicalized before comparison: `check_write` canonicalizes the
+target, Landlock opens each root per shell command and checks `/proc/self/fd`
+against the policy's path (leaving a swapped root out with a notice), and
+Seatbelt builds its profile from the policy's root paths per command. A symlink
+inside a writable root pointing at hrdr's directories is outside a kept default
+root once resolved.
+
+`$XDG_CACHE_HOME/hrdr` stays writable because the package caches grant
+`$XDG_CACHE_HOME` whole. It holds only the models.dev catalog (`models.json`:
+model metadata), the ChatGPT account catalog (`chatgpt_models.json`: model
+metadata and request framing flags for the same endpoint) and per-provider model
+lists (`providers/<name>.json`). Changing them cannot send a credential or
+prompt to another address, weaken the sandbox or run anything.
+
 ## Backends
 
 - Landlock grants full `AccessFs::from_all` (incl. `REFER`) on writable roots —
   safe only because the `/` rule lacks REFER on the source side of a cross-root
-  rename; the `NotEnforced` → refuse-spawn check is the backstop.
+  rename; the `NotEnforced` → refuse-spawn check is the backstop. A default root
+  dropped by the private-dir rule has no write rule, and a root swapped after
+  the policy was built is opened, checked and left out before the ruleset is
+  built, so the kernel refuses a write there.
 
-Seatbelt profiles are author-written (`seatbelt_profile`,
-`sandbox/backend_macos.rs`). The `write` profile is validated by the kernel on
-macOS CI — `shell_write_outside_roots_is_denied_under_seatbelt` runs a real
-`sandbox-exec` and passed in run `39411371973` (checked 2026-10-20). The `read`
-(strict) profile and the network allowance are only compared as text.
+- Seatbelt profiles are author-written (`seatbelt_profile`,
+  `sandbox/backend_macos.rs`). The `write` profile is validated by the kernel on
+  macOS CI — `shell_write_outside_roots_is_denied_under_seatbelt` runs a real
+  `sandbox-exec` and passed in run `39411371973` (checked 2026-10-20). The
+  `read` (strict) profile and the network allowance are only compared as text. A
+  dropped default root has no `file-write*` subpath, so Seatbelt's
+  `(deny default)` refuses writes there.
+
+- Windows `write` mode is the exception: its shell is unconfined (see
+  [Where shell runs unconfined](#where-shell-runs-unconfined)), so nothing
+  OS-level keeps a write-mode shell off hrdr's own directories there; the
+  in-process file tools still refuse through `check_write`.
 
 ## Jail
 
@@ -270,4 +321,6 @@ Do not "fix" these: each was checked and is correct as it stands.
 - **Package caches are writable and shared across projects.** Content-addressed
   and integrity-checked, which is what makes it acceptable, but poisoning
   `~/.cargo/registry` affects builds the user later runs by hand. Revisit if a
-  per-project cache overlay ever gets cheap.
+  per-project cache overlay ever gets cheap. Hrdr's own cache directory stays
+  under the same grant; see [Hrdr's own directories](#hrdrs-own-directories) for
+  what it holds and why that is not trust or credentials.

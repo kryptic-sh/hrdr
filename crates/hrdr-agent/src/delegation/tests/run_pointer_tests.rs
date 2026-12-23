@@ -85,7 +85,11 @@ async fn a_spawn_records_the_transcript_it_opened() {
         Some(subagents.join(format!("{}.json", run.transcript_stem))),
         "and the snapshot beside it"
     );
-    assert_eq!(run.cwd, dir.path(), "scoped to the cwd it was spawned with");
+    assert_eq!(
+        run.cwd,
+        hrdr_tools::canonical_cwd_or_nearest(dir.path()),
+        "scoped to the cwd it was spawned with"
+    );
     assert!(run.read_only, "a read-only run is recorded as one");
     assert_eq!(
         run.sandbox,
@@ -193,6 +197,74 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
         live: live.clone(),
     }
     .execute(serde_json::json!({"id": 3}), &ctx)
+    .await
+    .expect("the run cancels");
+}
+
+/// A sub-agent spawned through a symlinked folder records the folder it
+/// resolves to, so a later restore can tell the record from a link swapped in.
+#[tokio::test]
+async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let subagents = dir.path().join("subagents");
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.path().join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let live = AgentRegistry::new();
+    let tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> = Arc::new(Mutex::new(Vec::new()));
+    let handles = bg_handles();
+    let cfg = AgentConfig {
+        cwd: link,
+        base_url: "http://127.0.0.1:9/v1".to_string(),
+        read_only: true,
+        sandbox: hrdr_tools::SandboxMode::Read,
+        ..Default::default()
+    };
+    let slots = Arc::new(SubagentSlots::default());
+    let slot = slots.acquire(false, 1).expect("a free read-only slot");
+    let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
+
+    spawn_background(
+        cfg,
+        "look".to_string(),
+        Vec::new(),
+        "sub-task".to_string(),
+        None,
+        slot,
+        Arc::clone(&slots),
+        1,
+        &tasks,
+        &handles,
+        Arc::new(std::sync::Mutex::new(0.0)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        cell,
+        live.clone(),
+    )
+    .await
+    .expect("the spawn returns its acknowledgement");
+
+    let runs = live.subagent_runs();
+    assert_eq!(runs.len(), 1, "the spawn recorded exactly one run");
+    assert_eq!(
+        runs[0].cwd,
+        hrdr_tools::canonical_cwd_or_nearest(&real),
+        "the recorded folder is canonical, not the symlink that named it"
+    );
+
+    let ctx = hrdr_tools::ToolContext {
+        background_tasks: Arc::clone(&tasks),
+        ..hrdr_tools::ToolContext::new(dir.path())
+    };
+    TaskCancelTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    }
+    .execute(serde_json::json!({"id": runs[0].spawn_bg_id}), &ctx)
     .await
     .expect("the run cancels");
 }

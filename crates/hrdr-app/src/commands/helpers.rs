@@ -593,54 +593,56 @@ mod reload_message_tests {
 
     #[test]
     fn resume_path_style_preserves_state_and_notices() {
-        let dir = tempfile::tempdir().unwrap();
-        let prev = dir.path().join("previous");
-        let target = dir.path().join(if cfg!(unix) {
-            r"literal\name"
-        } else {
-            "target"
-        });
-        std::fs::create_dir(&target).unwrap();
-        // The session was saved where hrdr was opened, and opening it there
-        // asked about the directory.
-        hrdr_agent::trust::trust(&target, true).unwrap();
-        for cwd in [&target, &dir.path().join("missing/child")] {
-            let session = crate::SessionState {
-                cwd: cwd.display().to_string(),
-                name: r"user\name/unchanged".to_string(),
-                base_url: r"https://example.invalid/user\text".to_string(),
-                ..Default::default()
-            };
-            let before = serde_json::to_string(&session).unwrap();
-            let slug = hrdr_agent::cwd_slug(&session.cwd);
-            for style in [true, false] {
-                let plan = super::resume_plan(&session, &prev, "current", style);
-                assert_eq!(plan.lines[0], r"resumed 'user\name/unchanged' (0 messages)");
-                if cwd == &target {
-                    assert_eq!(plan.new_cwd.as_ref(), Some(&target));
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let prev = dir.path().join("previous");
+            let target = dir.path().join(if cfg!(unix) {
+                r"literal\name"
+            } else {
+                "target"
+            });
+            std::fs::create_dir(&target).unwrap();
+            // The session was saved where hrdr was opened, and opening it there
+            // asked about the directory.
+            hrdr_agent::trust::trust(&target, true).unwrap();
+            for cwd in [&target, &dir.path().join("missing/child")] {
+                let session = crate::SessionState {
+                    cwd: cwd.display().to_string(),
+                    name: r"user\name/unchanged".to_string(),
+                    base_url: r"https://example.invalid/user\text".to_string(),
+                    ..Default::default()
+                };
+                let before = serde_json::to_string(&session).unwrap();
+                let slug = hrdr_agent::cwd_slug(&session.cwd);
+                for style in [true, false] {
+                    let plan = super::resume_plan(&session, &prev, "current", style);
+                    assert_eq!(plan.lines[0], r"resumed 'user\name/unchanged' (0 messages)");
+                    if cwd == &target {
+                        assert_eq!(plan.new_cwd.as_ref(), Some(&target));
+                        assert_eq!(
+                            plan.lines[1],
+                            format!("cwd → {}", hrdr_tools::display_path(cwd, style))
+                        );
+                    } else {
+                        assert!(plan.new_cwd.is_none());
+                        assert_eq!(
+                            plan.lines[1],
+                            format!(
+                                "note: session cwd {} no longer exists; staying in {}",
+                                hrdr_tools::display_path(cwd, style),
+                                hrdr_tools::display_path(&prev, style)
+                            )
+                        );
+                    }
                     assert_eq!(
-                        plan.lines[1],
-                        format!("cwd → {}", hrdr_tools::display_path(cwd, style))
+                        plan.lines[2],
+                        r"note: session endpoint was https://example.invalid/user\text (current: current)"
                     );
-                } else {
-                    assert!(plan.new_cwd.is_none());
-                    assert_eq!(
-                        plan.lines[1],
-                        format!(
-                            "note: session cwd {} no longer exists; staying in {}",
-                            hrdr_tools::display_path(cwd, style),
-                            hrdr_tools::display_path(&prev, style)
-                        )
-                    );
+                    assert_eq!(serde_json::to_string(&session).unwrap(), before);
+                    assert_eq!(hrdr_agent::cwd_slug(&session.cwd), slug);
                 }
-                assert_eq!(
-                    plan.lines[2],
-                    r"note: session endpoint was https://example.invalid/user\text (current: current)"
-                );
-                assert_eq!(serde_json::to_string(&session).unwrap(), before);
-                assert_eq!(hrdr_agent::cwd_slug(&session.cwd), slug);
             }
-        }
+        });
     }
 }
 
@@ -672,21 +674,23 @@ mod resume_trust_tests {
     /// tools there: the resume stays put and says why, as `/cwd` would.
     #[test]
     fn resuming_into_an_untrusted_directory_stays_put() {
-        let dir = tempfile::tempdir().unwrap();
-        let prev = dir.path().join("previous");
-        let untrusted = dir.path().join("never-answered");
-        std::fs::create_dir(&untrusted).unwrap();
-        let session = crate::SessionState {
-            cwd: untrusted.display().to_string(),
-            ..Default::default()
-        };
-        let plan = super::resume_plan(&session, &prev, "", true);
-        assert!(plan.new_cwd.is_none(), "{:?}", plan.lines);
-        assert!(
-            plan.lines[1].contains("is not a trusted directory"),
-            "{:?}",
-            plan.lines
-        );
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().unwrap();
+            let prev = dir.path().join("previous");
+            let untrusted = dir.path().join("never-answered");
+            std::fs::create_dir(&untrusted).unwrap();
+            let session = crate::SessionState {
+                cwd: untrusted.display().to_string(),
+                ..Default::default()
+            };
+            let plan = super::resume_plan(&session, &prev, "", true);
+            assert!(plan.new_cwd.is_none(), "{:?}", plan.lines);
+            assert!(
+                plan.lines[1].contains("is not a trusted directory"),
+                "{:?}",
+                plan.lines
+            );
+        });
     }
 }
 

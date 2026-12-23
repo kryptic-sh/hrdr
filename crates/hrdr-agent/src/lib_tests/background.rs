@@ -853,9 +853,13 @@ async fn task_cancel_stops_a_watch_and_says_so() {
         return;
     };
     const WATCH_TIMEOUT_SECS: u64 = 60;
-    let mut agent = Agent::new(AgentConfig::default()).unwrap();
-    agent.ctx.enforce_timeout_floor = false;
     let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    agent.ctx.enforce_timeout_floor = false;
     let counter = dir.path().join("count");
     // Writes "2" immediately, then sleeps 30s before writing "3" — we
     // cancel while it sleeps and confirm "3" is never written.

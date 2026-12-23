@@ -5,9 +5,11 @@ use super::*;
 
 /// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
 /// settled snapshot, failing closed (`Err(reason)`) whenever any scope
-/// invariant cannot be verified and reconstructed verbatim.
+/// invariant cannot be verified and reconstructed verbatim. `parent_resolved`
+/// is the session's stored folder, compared as given.
 pub fn rebuild_restored_agent(
     parent_cfg: &AgentConfig,
+    parent_resolved: &std::path::Path,
     record: &crate::PersistedSubagentRun,
     saved: &crate::Session,
 ) -> std::result::Result<Agent, String> {
@@ -26,6 +28,26 @@ pub fn rebuild_restored_agent(
             record.cwd.display()
         ));
     }
+    // A recorded folder is stored canonical. When it no longer resolves to
+    // itself — a link was put in its place, or an older record kept an
+    // uncanonical spell — it is accepted only when it resolves inside the
+    // session's stored folder.
+    let record_resolved = hrdr_tools::canonical_cwd_or_nearest(&record.cwd);
+    let resolved_cwd = if record_resolved == record.cwd {
+        record.cwd.clone()
+    } else {
+        match super::task_tool::contained_cwd(&record.cwd, parent_resolved) {
+            Ok(resolved) => resolved,
+            Err((resolved, parent_canon)) => {
+                return Err(format!(
+                    "recorded working directory '{}' resolves to {} outside parent {}",
+                    record.cwd.display(),
+                    resolved.display(),
+                    parent_canon.display()
+                ));
+            }
+        }
+    };
     if record.base_url.trim().is_empty() {
         return Err("recorded endpoint base_url is empty".to_string());
     }
@@ -125,7 +147,7 @@ pub fn rebuild_restored_agent(
 
     cfg.model = record.model.clone();
     cfg.base_url = record.base_url.clone();
-    cfg.cwd = record.cwd.clone();
+    cfg.cwd = resolved_cwd;
     cfg.unix_style_paths = record.unix_style_paths;
     cfg.read_only = record.read_only;
     cfg.allowed_tools = record.allowed_tools.clone();
@@ -213,6 +235,16 @@ impl Agent {
         saved: &crate::Session,
         target_transcript_dir: Option<&std::path::Path>,
     ) -> std::result::Result<Option<(u64, u64)>, String> {
+        let parent_now = hrdr_tools::canonicalize_nearest(&self.ctx.cwd);
+        if parent_now != self.ctx.resolved_cwd {
+            let parent_now_shown = hrdr_tools::plain_spelling(&parent_now);
+            return Err(format!(
+                "the session's working directory '{}' was replaced since the session opened — it \
+                 now resolves to {}",
+                self.ctx.cwd.display(),
+                parent_now_shown.display()
+            ));
+        }
         let already_live = self.registry.with(|v| {
             v.iter().any(|e| {
                 e.agent.is_some()
@@ -255,8 +287,12 @@ impl Agent {
         if self.sandbox_mode.confinement_rank() > effective_parent.sandbox.confinement_rank() {
             effective_parent.sandbox = self.sandbox_mode;
         }
-
-        let mut sub = rebuild_restored_agent(&effective_parent, record, saved)?;
+        // The fallback containment rule judges an uncanonical record against
+        // the session's stored folder, which `/cwd` and resume move on the live
+        // agent, not the config hrdr was launched with.
+        let mut sub =
+            rebuild_restored_agent(&effective_parent, &self.ctx.resolved_cwd, record, saved)?;
+        let restored_cwd = sub.ctx.cwd.clone();
         sub.cost_total = Arc::clone(&self.cost_total);
         sub.cost_partial = Arc::clone(&self.cost_partial);
         // A restored jailed sub-agent gets no language servers either.
@@ -370,7 +406,7 @@ impl Agent {
             read_only: record.read_only,
             model: record.model.clone(),
             base_url: record.base_url.clone(),
-            cwd: record.cwd.display().to_string(),
+            cwd: restored_cwd.display().to_string(),
             unix_style_paths: record.unix_style_paths,
         };
         let write_capable = !record.read_only;

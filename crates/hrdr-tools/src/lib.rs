@@ -83,7 +83,10 @@ pub(crate) use output::{
     save_overflow,
 };
 pub(crate) use paths::hardlink_count;
-pub use paths::{canonical_cwd, canonicalize_nearest, guard_not_swapped, resolve_under};
+pub use paths::{
+    canonical_cwd, canonical_cwd_or_nearest, canonicalize_nearest, guard_not_swapped,
+    plain_spelling, resolve_under,
+};
 pub use presentation::display_path;
 pub use proc::{
     CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
@@ -170,6 +173,18 @@ pub const SPOOL_MEMORY: usize = 8;
 pub struct ToolContext {
     /// Working directory tool paths resolve against.
     pub cwd: PathBuf,
+    /// The resolved form [`cwd`](Self::cwd) had when this context was pointed at
+    /// it, kept beside the spelling callers gave so a folder swapped for a link
+    /// later can be told from the one the session opened in. Set only by
+    /// [`ToolContext::set_cwd`].
+    ///
+    /// Held as [`crate::canonicalize_nearest`] gives it — on Windows the `\\?\`
+    /// verbatim spelling for a path on an existing drive — because that is the
+    /// one form every parent check compares against (`contained_cwd`,
+    /// `check_session_folder`, restore). The plain spelling
+    /// [`crate::canonical_cwd_or_nearest`] gives is handed out separately where
+    /// a child or a message shows it.
+    pub resolved_cwd: PathBuf,
     /// Windows path-label separators; ignored on Unix. Defaults to `true`.
     pub unix_style_paths: bool,
     /// Shared TODO list, mutated by `todo_create` / `todo_update`, surfaced to the UI.
@@ -306,8 +321,9 @@ pub struct ToolContext {
 
 impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self {
-            cwd: cwd.into(),
+        let mut ctx = Self {
+            cwd: PathBuf::new(),
+            resolved_cwd: PathBuf::new(),
             unix_style_paths: true,
             todos: Arc::new(Mutex::new(Vec::new())),
             goal: Arc::new(Mutex::new(None)),
@@ -336,7 +352,17 @@ impl ToolContext {
             background_shell_failures: Default::default(),
             ask: None,
             enforce_timeout_floor: true,
-        }
+        };
+        ctx.set_cwd(cwd.into());
+        ctx
+    }
+
+    /// Point the context at `cwd`, storing the resolved comparison form
+    /// ([`canonicalize_nearest`]) it has at
+    /// this moment beside the spelling the caller gave.
+    pub fn set_cwd(&mut self, cwd: PathBuf) {
+        self.resolved_cwd = paths::canonicalize_nearest(&cwd);
+        self.cwd = cwd;
     }
 
     /// Send a chunk of live output to the streaming sink, if one is attached.
