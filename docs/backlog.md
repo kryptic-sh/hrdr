@@ -643,23 +643,19 @@ only the list. Delete a line when its question is answered.
   - **Do the memory rules in [prompt.md](prompt.md#memory-placement) apply to
     our own agent sessions on hrdr too?** That is, a "Lessons learned" section
     in `AGENTS.md` for what holds on any machine. Working assumption: no change
-    until answered. _Memory: self-discovered facts are not saved._
+    until answered. _Memory: stated facts and recall scope._
 - **Startup entitlement pre-flight beyond ChatGPT** — whether to probe
   non-ChatGPT providers at startup to catch revoked keys / model `403`s in the
   picker or keep startup network-free. _Behaviour decisions waiting on the
   owner._
 
-## Memory: self-discovered facts are not saved — requested 2026-12-22
+## Memory: stated facts and recall scope — requested 2026-12-22
 
 The placement rule and the measurements behind the prompt rewrite are in
 [prompt.md](prompt.md#memory-placement).
 
-**Open:** facts the model discovers itself (a setup step nobody documented, a
-limit of the machine or sandbox) are still not saved. Corrections about the
-project and machine facts are saved in about half of the runs (3/6 each). Next
-to try: a short note on the first failing command result of a turn, seen by the
-model only; measure with the same scripted scenarios. An end-of-turn reminder is
-the fallback: it costs a model call and shows the user a second closing message.
+**Open:** corrections about the project and stated machine facts are saved in
+about half of the runs (3/6 each).
 
 **Proposal (not the owner's):** recall leaves out facts about other machines,
 since the global memory folder can be copied between them.
@@ -1365,7 +1361,7 @@ backlog (owner, 2026-12-21: log each, discuss later).
 - **A brief's machine facts are forgotten between runs** (2026-12-23). A run
   formatted markdown with the `prettier` on PATH, an older version that adds
   stray blank lines, although earlier briefs named the right one. A project
-  memory would have carried it. _Memory: self-discovered facts are not saved._
+  memory would have carried it. _Memory: stated facts and recall scope._
 
 ## Behaviour decisions waiting on the owner
 

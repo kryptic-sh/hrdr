@@ -1561,6 +1561,132 @@ async fn a_grep_tail_that_matched_nothing_is_annotated() {
     );
 }
 
+/// The shell tool records a failure as a signal on its context — exit code,
+/// timeout, sandbox — and records nothing for a success or a grep tail that
+/// matched nothing. The agent reads this signal instead of parsing result
+/// text, so the marker and the signal stay in one place.
+#[tokio::test]
+async fn shell_failure_is_a_signal_not_a_marker_match() {
+    let Some(shell) = test_env::shell() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ToolContext::new(dir.path());
+    ctx.enforce_timeout_floor = false;
+    let tool = ShellTool::new(shell);
+
+    let out = tool
+        .execute(json!({"command": "exit 3"}), &ctx)
+        .await
+        .unwrap();
+    assert!(out.contains("exit status: 3"), "{out}");
+    assert!(ctx.shell_failure());
+
+    let ok_cmd = match shell {
+        Shell::Bash | Shell::Posix => "true",
+        Shell::PowerShell => "$true",
+    };
+    tool.execute(json!({"command": ok_cmd}), &ctx)
+        .await
+        .unwrap();
+    assert!(
+        !ctx.shell_failure(),
+        "a successful command records no shell failure"
+    );
+
+    if !shell.is_powershell() {
+        let out = tool
+            .execute(json!({"command": "printf 'ok\\n' | grep zzz"}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.contains("matched nothing"), "{out}");
+        assert!(
+            !ctx.shell_failure(),
+            "a grep tail that matched nothing is not a shell failure"
+        );
+    }
+
+    let timeout_cmd = match shell {
+        Shell::Bash | Shell::Posix => "sleep 30",
+        Shell::PowerShell => "Start-Sleep -Seconds 30",
+    };
+    let err = tool
+        .execute(json!({"command": timeout_cmd, "timeout_secs": 1}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("timed out"), "{err}");
+    assert!(ctx.shell_failure());
+}
+
+/// A trailing echo whose non-zero status is reported in a displayed line is
+/// still a shell failure, while the tool's result text and `Ok` stay unchanged.
+#[tokio::test]
+async fn an_echoed_nonzero_status_is_a_shell_failure() {
+    use crate::Tool;
+    let Some(shell) = test_env::shell() else {
+        return;
+    };
+    let command = match shell {
+        super::Shell::Bash | super::Shell::Posix => "false; echo \"exit=$?\"",
+        super::Shell::PowerShell => "$global:LASTEXITCODE = 1; echo \"exit=$LASTEXITCODE\"",
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::ToolContext::new(dir.path());
+    ctx.enforce_timeout_floor = false;
+    let tool = super::ShellTool::new(shell);
+    let out = tool
+        .execute(
+            serde_json::json!({"command": command, "description": "check"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(out.contains("exit=1"), "{out}");
+    assert!(
+        !out.contains("exit status:"),
+        "the shell call itself exited 0: {out}"
+    );
+    assert!(
+        ctx.shell_failure(),
+        "the printed status is the failure signal"
+    );
+}
+
+/// The echoed status line is matched as it is ingested, so display caps and a
+/// spill file cannot hide it from the failure signal.
+#[tokio::test]
+async fn an_echoed_nonzero_status_survives_spill_limits() {
+    use crate::Tool;
+    let Some(shell) = test_env::shell() else {
+        return;
+    };
+    if shell.is_powershell() {
+        return;
+    }
+    let command = "i=0; while [ \"$i\" -lt 100 ]; do echo \"filler $i\"; \
+                   i=$((i+1)); done; sh -c 'exit 1'; echo \"exit=$?\"; \
+                   i=0; while [ \"$i\" -lt 100 ]; do echo \"tail $i\"; \
+                   i=$((i+1)); done";
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::ToolContext::new(dir.path());
+    ctx.enforce_timeout_floor = false;
+    ctx.max_output = 200;
+    ctx.max_output_lines = 10;
+    let tool = super::ShellTool::new(shell);
+    let out = tool
+        .execute(
+            serde_json::json!({"command": command, "description": "spill"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !out.contains("exit=1"),
+        "the echoed failure line is hidden by the display caps: {out}"
+    );
+    assert!(ctx.shell_failure(), "ingest still saw the hidden line");
+}
+
 /// A command whose output spilled to a file is remembered by its base (the
 /// command minus its trailing filter), so re-running it under a different
 /// `grep` is answered with the spool path instead of paying for the run

@@ -2743,6 +2743,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         } else {
             match hrdr_tools::cancel_background_task(&ctx.background_tasks, id, cancelled_at) {
                 Some(hrdr_tools::CancelOutcome::Cancelled(row)) => {
+                    ctx.take_background_shell_failure(id);
                     (row.kind, row.finished_on_its_own)
                 }
                 // The row ended between the snapshot above and the cancel: it
@@ -3428,6 +3429,11 @@ impl Agent {
         for notify in notifies {
             notify.notify_waiters();
         }
+        self.ctx
+            .background_shell_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.registry.with(|v| {
             v.retain(|e| e.key == 0 || e.bg_id.is_none());
         });

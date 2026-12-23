@@ -94,6 +94,7 @@ pub use budget::{BudgetCapReached, UnpricedBudgetRefusal};
 mod config;
 mod hooks;
 pub use hooks::UserPromptHookBlocked;
+mod shell_failure_note;
 pub mod trust;
 mod turn_loop;
 pub(crate) use turn_loop::{drain_stream, is_context_overflow};
@@ -506,6 +507,9 @@ pub struct Agent {
     /// Why the last completed turn ended (`AgentEvent::TurnDone`); reset at the
     /// start of every [`Agent::run`].
     last_turn_end: TurnEndReason,
+    /// Reminder on the first failing `shell` results of a turn (see
+    /// `shell_failure_note`). Reset at the start of every [`Agent::run`].
+    shell_failure_note: shell_failure_note::ShellFailureNote,
     /// When this agent last issued a model request — the start of the current
     /// provider prompt-cache window. `None` before the first request and on a
     /// fresh resume, which keeps the cache-expiry trigger off until a request

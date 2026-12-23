@@ -59,6 +59,15 @@ pub(crate) fn base_command(command: &str) -> &str {
     }
 }
 
+/// Programs whose exit status 1 means the pattern found nothing — not that the
+/// work failed.
+pub(super) const GREP_PROGRAMS: &[&str] = &["grep", "egrep", "fgrep", "rg"];
+
+/// The program name at the end of a path (the last component after `/` or `\`).
+pub(super) fn program_name(word: &str) -> &str {
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
+}
+
 /// True when the command's last pipeline stage is a grep. `grep` exits 1 purely
 /// because nothing matched, which is not a failure of anything upstream — see
 /// [`GREP_TAIL_NOTE`].
@@ -69,8 +78,7 @@ pub(super) fn has_grep_tail(command: &str) -> bool {
     let Some(word) = tail.split_whitespace().next() else {
         return false;
     };
-    let program = word.rsplit('/').next().unwrap_or(word);
-    matches!(program, "grep" | "egrep" | "fgrep" | "rg")
+    GREP_PROGRAMS.contains(&program_name(word))
 }
 
 /// Appended when a pipeline ending in `grep` exits 1 with nothing on stdout.
@@ -222,11 +230,15 @@ pub(crate) async fn run_streamed_command(
     // The per-line verdicts of `SecretLineMemo` are memoized per path token, so a
     // match-heavy run canonicalizes each distinct path once instead of per line.
     let mut secret_lines = crate::SecretLineMemo::default();
+    // Lines a status-echoing `echo`/`printf` in the command prints are matched
+    // as they are ingested, before any display cap or spill can hide them.
+    let mut status_echoes = super::echoed_status::EchoedStatus::for_command(command);
 
     macro_rules! ingest_line {
         ($line:expr) => {{
             let owned: String = $line;
             let line: &str = &owned;
+            status_echoes.observe(line);
             // Drop a line that names a credential file before it reaches anything —
             // the UI, the in-memory head/tail, or the spool. `rg -n "token" .` and
             // `grep -R secret` are how a broad search spills `.env` into the model's
@@ -463,6 +475,7 @@ pub(crate) async fn run_streamed_command(
             );
             msg.push('\n');
             ingest_line!(msg);
+            ctx.record_shell_failure();
             None
         }
     };
@@ -479,6 +492,13 @@ pub(crate) async fn run_streamed_command(
     // and `status` is consumed by the exit-code notes in between.
     let timed_out = status.is_none();
     let exit_code = status.as_ref().and_then(|s| s.code());
+    // A grep tail that matched nothing: exit 1 is grep's verdict, not the
+    // upstream command's. Computed once here so the note below and the
+    // shell-failure signal cannot agree on one and not the other. Gated on
+    // empty stdout — if grep printed matches and something else still failed,
+    // exit 1 means what it says.
+    let grep_no_match =
+        status.and_then(|s| s.code()) == Some(1) && stdout_bytes == 0 && has_grep_tail(command);
     if let Some(s) = status
         && !s.success()
     {
@@ -492,6 +512,13 @@ pub(crate) async fn run_streamed_command(
         };
         msg.push('\n');
         ingest_line!(msg);
+        if !grep_no_match {
+            ctx.record_shell_failure();
+        }
+    }
+    // An echoed status counts too when the shell call itself exited 0.
+    if status_echoes.failed() {
+        ctx.record_shell_failure();
     }
 
     // Flush the overflow file (drop closes it).
@@ -501,10 +528,7 @@ pub(crate) async fn run_streamed_command(
 
     // ---- result notes: appended to whichever body is returned below ----
     let mut notes = String::new();
-    // A grep tail that matched nothing: exit 1 is grep's verdict, not the
-    // upstream command's. Gated on empty *stdout* — if grep printed matches and
-    // something else still failed, exit 1 means what it says.
-    if status.and_then(|s| s.code()) == Some(1) && stdout_bytes == 0 && has_grep_tail(command) {
+    if grep_no_match {
         notes.push('\n');
         notes.push_str(GREP_TAIL_NOTE);
     }

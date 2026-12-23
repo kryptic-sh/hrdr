@@ -137,6 +137,7 @@ impl Agent {
                 .filter_map(|e| e.bg_id)
                 .collect()
         });
+        let mut cancelled_ids = Vec::new();
         let finished: Vec<Finished> = {
             let window = self.registry.retention_window();
             let command_window = self.registry.command_retention_window();
@@ -178,23 +179,28 @@ impl Agent {
             // one more prompt can be steered to the agent that has the context.
             // A detached tool call is pruned like a cron for now.
             let now = std::time::SystemTime::now();
-            v.retain(|t| match t.kind {
-                hrdr_tools::BackgroundKind::Command => {
-                    let finished = t.done || t.cancelled;
-                    !finished || !retention_expired(t.finished_at, now, command_window)
+            v.retain(|t| {
+                if t.cancelled {
+                    cancelled_ids.push(t.id);
                 }
-                hrdr_tools::BackgroundKind::Task => {
-                    // A cancelled sub-agent cannot be steered and its report is
-                    // never delivered, so there is nothing left to manage: it goes
-                    // at once, as it did before the retention window existed.
-                    !t.cancelled
-                        && (addressable.contains(&t.id)
-                            || !t.done
-                            || hrdr_tools::report_is_owed(t)
-                            || !retention_expired(t.finished_at, now, window))
-                }
-                hrdr_tools::BackgroundKind::Cron | hrdr_tools::BackgroundKind::Tool => {
-                    !(t.delivered || t.cancelled)
+                match t.kind {
+                    hrdr_tools::BackgroundKind::Command => {
+                        let finished = t.done || t.cancelled;
+                        !finished || !retention_expired(t.finished_at, now, command_window)
+                    }
+                    hrdr_tools::BackgroundKind::Task => {
+                        // A cancelled sub-agent cannot be steered and its report is
+                        // never delivered, so there is nothing left to manage: it goes
+                        // at once, as it did before the retention window existed.
+                        !t.cancelled
+                            && (addressable.contains(&t.id)
+                                || !t.done
+                                || hrdr_tools::report_is_owed(t)
+                                || !retention_expired(t.finished_at, now, window))
+                    }
+                    hrdr_tools::BackgroundKind::Cron | hrdr_tools::BackgroundKind::Tool => {
+                        !(t.delivered || t.cancelled)
+                    }
                 }
             });
             // The main agent now has these answers, so the live entries are no
@@ -215,6 +221,9 @@ impl Agent {
             });
             out
         };
+        for id in cancelled_ids {
+            self.ctx.take_background_shell_failure(id);
+        }
         for f in finished {
             let Finished {
                 id,
@@ -233,6 +242,11 @@ impl Agent {
             )));
             let body =
                 format!("[Background task #{id} ({label}) {settled} — its result:]\n{result}");
+            let failed = self.ctx.take_background_shell_failure(id);
+            let shell_note = self
+                .shell_failure_note
+                .on_shell_failure(failed)
+                .unwrap_or_default();
             let dependents = hrdr_tools::watch_dependents_note(
                 &self
                     .ctx
@@ -247,8 +261,10 @@ impl Agent {
             } else {
                 ""
             };
+            // The shell note is guidance, so it must come after the reminder
+            // that says nothing above it is an instruction.
             let body = format!(
-                "{body}{dependents}{}{retention_note}",
+                "{body}{dependents}{}{retention_note}{shell_note}",
                 Self::BACKGROUND_ARRIVAL_REMINDER
             );
             // A report is context, not a turn: the tool origin records it as

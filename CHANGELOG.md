@@ -37,7 +37,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   main agent without an editing tool, reports it), project-local facts into
   project memory, machine-wide facts into global memory starting with the
   machine's name, and preferences and corrections that hold in every project
-  into global memory. Facts the model discovers itself are still not saved.
+  into global memory. When a command fails, the agent is reminded to save (or
+  report) the setup step or machine limit it ran into, so a later session does
+  not hit it again; ordinary bugs and typos are not saved.
 
 - hrdr's review agent and `/review` are now told to check each claim the
   reviewed code or change makes in docs, comments, help and messages against the

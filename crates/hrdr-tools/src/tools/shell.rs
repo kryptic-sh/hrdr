@@ -1,4 +1,5 @@
 mod background;
+mod echoed_status;
 mod interpreter;
 mod run;
 
@@ -343,6 +344,7 @@ impl Tool for ShellTool {
         parameters
     }
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
+        ctx.clear_shell_failure();
         reject_timeout_ms(&args)?;
         let missing_description = !has_usable_description(&args);
         let a: ShellArgs = crate::tool_args("shell", args)?;
@@ -442,6 +444,7 @@ impl Tool for ShellTool {
                 crate::sandbox::sandbox_denial_note(&ctx.sandbox, text, ctx.unix_style_paths)
         {
             text.push_str(&note);
+            ctx.record_shell_failure();
         }
         // The deadline the call asked for was not the one it got. Said even when
         // the command finished comfortably — the point is that the next call

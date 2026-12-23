@@ -134,6 +134,9 @@ pub fn start_background_command(
     // immediately when this returns.
     let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<String>(128);
     let mut bg_ctx = ctx.clone();
+    // The detached run reports its own failure; it must not write into the
+    // per-call slot the foreground ack is read from.
+    bg_ctx.shell_failure = Default::default();
     bg_ctx.stream = Some(log_tx);
     let log_tasks = std::sync::Arc::clone(&bg_ctx.background_tasks);
     tokio::spawn(async move {
@@ -225,6 +228,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
                 crate::sandbox::sandbox_denial_note(&bg_ctx.sandbox, &text, bg_ctx.unix_style_paths)
             {
                 text.push_str(&note);
+                bg_ctx.record_shell_failure();
             }
             // Non-zero exits already carry `[exit status: N]` from
             // `run_streamed_command`; include `[exit status: 0]` for clean exits
@@ -252,6 +256,9 @@ async fn run_background_command(job: BackgroundCommandJob) {
     if let Some(entry) = v.iter_mut().find(|t| t.id == id)
         && !entry.cancelled
     {
+        if bg_ctx.shell_failure() {
+            bg_ctx.record_background_shell_failure(id);
+        }
         entry.done = true;
         entry.result = Some(result);
         entry.finished_at = Some(std::time::SystemTime::now());

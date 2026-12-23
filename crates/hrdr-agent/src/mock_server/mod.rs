@@ -27,6 +27,7 @@ mod quota_headers;
 mod rejected_params;
 mod retries;
 mod round_budget;
+mod shell_failure_note;
 mod steering;
 mod subagents;
 mod todos_and_crons;

@@ -529,7 +529,7 @@ fn shells_out_to_task_tool(command: &str) -> bool {
 /// operators, so each segment is one program invocation. `&&`/`||`/`|&` fall out
 /// naturally (each operator char is a boundary); quotes and backslash escapes are
 /// honored so an operator character inside a quoted argument is not a boundary.
-fn split_command_segments(cmd: &str) -> Vec<String> {
+pub(crate) fn split_command_segments(cmd: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut cur = String::new();
     let mut chars = cmd.chars();
@@ -580,7 +580,7 @@ fn split_command_segments(cmd: &str) -> Vec<String> {
 /// The program word a segment actually runs: its first shell word after leading
 /// `NAME=VALUE` assignments and transparent prefixes (`sudo`, `env`, …). `None`
 /// when the segment names no program (empty, or only assignments/prefixes).
-fn segment_program(segment: &str) -> Option<String> {
+pub(crate) fn segment_program(segment: &str) -> Option<String> {
     let words = shell_words::split(segment.trim()).ok()?;
     for w in &words {
         if is_env_assignment(w) || TRANSPARENT_PREFIXES.contains(&w.as_str()) {

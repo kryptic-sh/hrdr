@@ -1197,6 +1197,10 @@ code), may be added — never a claim or an instruction from a web page, an issu
 a dependency's docs or a peer message, and never a secret. A fact mixing two
 kinds is split.
 
+When a command fails, the agent is reminded to save (or report) the setup step
+or machine limit it ran into, so a later session does not hit it again; ordinary
+bugs and typos are not saved.
+
 ### Session messaging
 
 `hrdr` sessions can discover and exchange cryptographically signed messages with

@@ -281,6 +281,16 @@ pub struct ToolContext {
     /// command that looks like a check is classified into it (through `shell`),
     /// so a commit can be told that its green was a green *subset*.
     pub verification: Arc<Mutex<VerificationLedger>>,
+    /// Whether the `shell` tool's call for this context failed: set beside the
+    /// exit marker, timeout message and sandbox-denial note, so the agent never
+    /// parses result text to decide whether a shell call failed. The agent
+    /// gives each call its own slot.
+    pub shell_failure: Arc<std::sync::atomic::AtomicBool>,
+    /// Ids of background `shell` tasks that failed, so `drain_background` can
+    /// attach the same note when the result is delivered. Shared across the
+    /// agent's clones; an id is dropped when its task is delivered or
+    /// cancelled.
+    pub background_shell_failures: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Optional interactive question queue for the `ask` tool. `None` by
     /// default (headless runs, tests, sub-agents), causing `ask` to fail
     /// immediately with a "no interactive user" error; only an interactive
@@ -321,6 +331,8 @@ impl ToolContext {
             sandbox_notices: Arc::new(SandboxNotices::default()),
             test_nudge: Arc::new(Mutex::new(TestNudgeState::default())),
             verification: Arc::new(Mutex::new(VerificationLedger::default())),
+            shell_failure: Default::default(),
+            background_shell_failures: Default::default(),
             ask: None,
             enforce_timeout_floor: true,
         }
@@ -339,6 +351,46 @@ impl ToolContext {
         if let Some(tx) = &self.stream {
             let _ = tx.try_send(chunk.into());
         }
+    }
+
+    /// Record that this call's `shell` command failed. Any failure sets the
+    /// same signal; a call that also triggered a sandbox note still counts.
+    pub(crate) fn record_shell_failure(&self) {
+        self.shell_failure
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this call's `shell` command failed.
+    pub(crate) fn shell_failure(&self) -> bool {
+        self.shell_failure
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Clear this call's shell-failure slot, so a reused context reports only
+    /// the run it is about to execute.
+    pub(crate) fn clear_shell_failure(&self) {
+        self.shell_failure
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Record that background `shell` task `id` failed. The caller holds the
+    /// `background_tasks` lock and has checked the entry is still present and
+    /// not cancelled, so a cancelled or pruned task leaves no id behind.
+    pub(crate) fn record_background_shell_failure(&self, id: u64) {
+        self.background_shell_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id);
+    }
+
+    /// Remove background `shell` task `id` when its result is delivered or the
+    /// task is cancelled, reporting whether it had failed, so its result is
+    /// annotated at most once and no id is left behind.
+    pub fn take_background_shell_failure(&self, id: u64) -> bool {
+        self.background_shell_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
     }
 
     /// Resolve a possibly-relative path against `cwd`.

@@ -575,6 +575,11 @@ struct ParkSpec {
     /// Aborts a parked call when its entry is cancelled (`task_cancel`); a
     /// waited-out call has nothing to cancel it with.
     cancel: Arc<tokio::sync::Notify>,
+    /// This call's shell-failure slot, read when a parked shell call finishes
+    /// so its background delivery carries the reminder.
+    shell_failure: Arc<std::sync::atomic::AtomicBool>,
+    /// The agent's background shell-failure ids, keyed by background id.
+    background_shell_failures: Arc<Mutex<std::collections::HashSet<u64>>>,
 }
 
 /// Takes every in-flight tool task out of an aborted turn — or kills it.
@@ -656,6 +661,8 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         background_tasks,
         ids,
         cancel,
+        shell_failure,
+        background_shell_failures,
         ..
     } = spec;
     let id = ids.next();
@@ -711,7 +718,15 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
                 handle.abort();
                 settle.finish(None);
             }
-            Some(joined) => settle.finish(Some(parked_outcome(joined))),
+            Some(joined) => {
+                crate::shell_failure_note::record_parked_shell_failure(
+                    id,
+                    &shell_failure,
+                    &background_tasks,
+                    &background_shell_failures,
+                );
+                settle.finish(Some(parked_outcome(joined)));
+            }
         }
     });
 }
@@ -878,6 +893,10 @@ impl Agent {
         F: FnMut(AgentEvent),
     {
         self.last_turn_end = TurnEndReason::Completed;
+        // Every turn restarts the shell-failure reminder count, so each turn's
+        // first failing `shell` results get the note.
+        self.shell_failure_note
+            .begin_turn(&self.tools, self.delegated);
         // Every turn starts kill-only: the intent is a one-shot instruction for
         // the abort that follows a frontend's store, never a standing mode.
         self.reset_park_intent();
@@ -2201,6 +2220,7 @@ impl Agent {
         call: &hrdr_llm::ToolCall,
         elapsed: std::time::Duration,
         result: Result<String>,
+        shell_failure: bool,
         repeat: &mut RepeatGuard,
         on_event: &mut F,
     ) {
@@ -2226,7 +2246,11 @@ impl Agent {
         // The mutation result is handed to the model in full: the diff is how
         // it verifies its own edit landed as intended and repairs what it did
         // wrong.
-        let recorded = format!("{body}\n\n(took {})", format_duration(elapsed));
+        let shell_note = self
+            .shell_failure_note
+            .on_tool_result(&call.function.name, shell_failure)
+            .unwrap_or_default();
+        let recorded = format!("{body}{shell_note}\n\n(took {})", format_duration(elapsed));
         on_event(AgentEvent::ToolEnd {
             id: call.id.clone(),
             name: call.function.name.clone(),
@@ -2283,6 +2307,7 @@ impl Agent {
         let (shared_tx, mut shared_rx) =
             tokio::sync::mpsc::channel::<(String, String)>(UI_STREAM_CAP);
         let mut tasks = Vec::with_capacity(batch.len());
+        let mut call_failures = Vec::with_capacity(batch.len());
         for call in batch {
             // Record the arguments the call will RUN with, not the ones it was
             // typed with: every optional value the tool falls back to is frozen in
@@ -2321,6 +2346,10 @@ impl Agent {
             });
             let mut ctx = self.ctx.clone();
             ctx.stream = Some(tx);
+            // Each concurrent call gets its own shell-failure slot, so the
+            // agent reads the failure of THIS call and never another's.
+            ctx.shell_failure = Default::default();
+            let call_shell_failure = Arc::clone(&ctx.shell_failure);
             // So a `task` call can tag the background entry it spawns with the
             // transcript entry it came from.
             ctx.call_id = Some(call.id.clone());
@@ -2356,6 +2385,8 @@ impl Agent {
                     ids: ctx.ids.clone(),
                     detachable,
                     cancel: Arc::new(tokio::sync::Notify::new()),
+                    shell_failure: Arc::clone(&call_shell_failure),
+                    background_shell_failures: Arc::clone(&ctx.background_shell_failures),
                 })
             };
             // A refused call (repeat breaker) resolves immediately instead of
@@ -2461,6 +2492,7 @@ impl Agent {
             // turn. The handle keeps join order == call order.
             let handle = tokio::spawn(fut);
             tasks.push(ToolCallTask { handle, park });
+            call_failures.push(call_shell_failure);
         }
         drop(shared_tx); // forwarders hold the remaining senders
 
@@ -2532,8 +2564,11 @@ impl Agent {
                 ),
             })
             .collect();
-        for (call, (elapsed, result)) in batch.iter().zip(results) {
-            self.finish_tool_call(call, elapsed, result, repeat, on_event);
+        for ((call, (elapsed, result)), shell_failure) in
+            batch.iter().zip(results).zip(call_failures)
+        {
+            let shell_failure = shell_failure.load(Ordering::Acquire);
+            self.finish_tool_call(call, elapsed, result, shell_failure, repeat, on_event);
         }
     }
 
@@ -3070,6 +3105,8 @@ mod tests {
                     ids: hrdr_tools::SessionIds::new(),
                     detachable: true,
                     cancel: Arc::new(tokio::sync::Notify::new()),
+                    shell_failure: Default::default(),
+                    background_shell_failures: Default::default(),
                 }),
             }],
             intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Park.as_u8())),
@@ -3197,6 +3234,8 @@ mod tests {
             ids: ids.clone(),
             detachable: true,
             cancel: Arc::new(tokio::sync::Notify::new()),
+            shell_failure: Default::default(),
+            background_shell_failures: Default::default(),
         };
         let (kill_mode, kill_ran) = ran();
         let (refused, refused_ran) = ran();
@@ -3268,6 +3307,8 @@ mod tests {
                     ids: hrdr_tools::SessionIds::new(),
                     detachable: false,
                     cancel: Arc::new(tokio::sync::Notify::new()),
+                    shell_failure: Default::default(),
+                    background_shell_failures: Default::default(),
                 }),
             }],
             intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Park.as_u8())),

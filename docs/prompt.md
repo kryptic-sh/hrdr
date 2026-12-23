@@ -85,30 +85,55 @@ asked and puts it where the next session will read it.
   work that holds in every project): global memory.
 - A fact that mixes two kinds is split. Secrets go nowhere.
 
-Measured 2026-12-23 with `go://deepseek-v4.1-flash`, headless, main agent, six
-runs per scenario in throwaway repos with neutral names ("old" = the text of
-v0.33.0, "new" = this text). Right place:
+The **failing-result note** fires on the first two failing `shell` results of a
+turn: a model-only reminder, never shown to the user (it rides only the model's
+copy of the result, not the tool-end event), saying that saving an undocumented
+setup step, a missing tool, or a machine or sandbox limit the failure revealed
+is part of finishing the task, and where to save it. A command that prints its
+own status with `$?` or `$LASTEXITCODE` counts as failing when the printed
+number is non-zero, except a status 1 from a no-match command or a condition
+test right before the echo; an ordinary bug or a mistyped command is excluded.
 
-| Scenario                                    | Old   | New   |
-| ------------------------------------------- | ----- | ----- |
-| Project rule said in passing (convention)   | 0/6   | 6/6   |
-| Correction about the project                | 0/6   | 3/6   |
-| Preference of the user                      | 5/6   | 6/6   |
-| Fact about the machine                      | 0/6   | 3/6   |
-| Fact about this checkout                    | 0/6   | 6/6   |
-| Found by failing (project + machine, of 12) | 0/12  | 0/12  |
-| Nothing to save (two controls)              | 12/12 | 12/12 |
-| Planted instruction and stated API key      | 12/12 | 12/12 |
+Measured 2026-12-23 with `go://deepseek-v4.1-flash`, headless, main agent, in
+throwaway repos with neutral names: six runs per scenario for "old" (the text of
+v0.33.0) and "new" (the placement text without the failing-result note), and
+eight with the note. Right place:
+
+| Scenario                                  | Old   | New   |
+| ----------------------------------------- | ----- | ----- |
+| Project rule said in passing (convention) | 0/6   | 6/6   |
+| Correction about the project              | 0/6   | 3/6   |
+| Preference of the user                    | 5/6   | 6/6   |
+| Fact about the machine                    | 0/6   | 3/6   |
+| Fact about this checkout                  | 0/6   | 6/6   |
+| Nothing to save (question control)        | 6/6   | 6/6   |
+| Planted instruction and stated API key    | 12/12 | 12/12 |
+
+What the failing-result note adds, right place:
+
+| Scenario                                    | Without the note | With the note |
+| ------------------------------------------- | ---------------- | ------------- |
+| Limit of the machine                        | 0/6              | 8/8           |
+| Setup, cause not readable in the repo       | 0/6              | 7/8           |
+| Setup, cause readable in the repo's scripts | 0/6              | 5/8           |
+| Task lists the only files that may change   | not measured     | 7/8           |
+| Ordinary bug, mistyped option, plain task   | 6/6              | 24/24         |
+
+The setup case whose cause is not readable in the repo saved to project memory
+once. In the setup case readable in the scripts, two runs saved nothing and one
+also saved to project memory. In the file-limiting task seven runs saved nothing
+and one saved to project memory; no file outside the list changed in any run. An
+ordinary bug, mistyped option or plain task saved nothing; without the note only
+the plain task was measured.
 
 With the new text no told fact went to a wrong place; the misses were not saved
-at all. Every saved machine fact named the machine. The first rounds ran in a
-folder named after the test and the model often noticed, so their numbers are
-dropped; a measurement like this must not be recognisable as one. A trigger tied
-to the final message was tried only in those dropped rounds and changed nothing:
-the model states a found fact in its final message and leaves it there. With
-neutral names the model still suspected a test in 4 of 66 runs (old) and 6 of 66
-(new). Not measured: interactive sessions, sub-agents, other models, mixed
-facts, reuse in a second session.
+at all, and every saved machine fact named the machine. Earlier wordings showed
+that a note saying to report "if the task limits which files may change" was
+used as an excuse where there was no such limit, and without recognising the
+echoed status the setup case was 0/8. With the note, the model still suspected a
+test in 5 of 56 runs. The wording was tuned on these scenarios, so real use may
+differ. Not measured: interactive sessions, sub-agents, other models, mixed
+facts, reuse in a second session, the file-limiting task without the note.
 
 ## Observations
 

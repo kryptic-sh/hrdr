@@ -632,6 +632,8 @@ impl Agent {
         // agent's gauge, while the session's own agent — whose frontend seeded the
         // entry with zeroed counters — showed a bare number until its first reply.
         let context_window = config.context_window.or_else(|| resolved.context_window());
+        let shell_failure_note =
+            crate::shell_failure_note::ShellFailureNote::for_agent(&tools, config.delegated);
         Ok(Self {
             client,
             prompt_cache_key,
@@ -651,6 +653,7 @@ impl Agent {
             gate,
             last_prompt_tokens: None,
             last_turn_end: TurnEndReason::Completed,
+            shell_failure_note,
             last_request_at: None,
             cache_compacted_at: None,
             cache_ttl_override: None,
