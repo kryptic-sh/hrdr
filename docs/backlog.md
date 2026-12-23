@@ -700,30 +700,12 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Older open items
 
-- **`apps/hrdr/src/main.rs` becomes a thin entry point** (owner, 2026-12-21;
-  plan 31's `main.rs` row). After the headless move it is still ~2,300 lines
-  holding at least six jobs. Target: `main` parses the CLI and dispatches;
-  everything else lives in a module named for what it owns. Move-only commits
-  first, one per seam (verbatim; visibility and `use` lines only), then one
-  behaviour-neutral commit splitting `run_main`:
-  - `cli.rs`: `Cli`, `Command`, `CompletionShell`, `RetentionCliArgs` (and its
-    `impl`), `ui_launch_overrides`, `apply_ui_flags`, with `cli_tests` and
-    `retention_cli_tests`.
-  - `startup.rs`: `settle_identity`, `startup_checks`, `StartupFailure`,
-    `StartupPlan`, `plan_startup_failure`, with `refused_model_tests`.
-  - `chrome.rs` (stderr chrome and error output): `colour_stderr`,
-    `colour_wanted`, `chrome_line`, `print_error`, with `colour_tests`;
-    `emit_run_json_error`, `setup_failure` and `run_exit_help` join
-    `run_exit.rs`.
-  - `sandbox_exec.rs`: `run_sandbox_exec_wrapper` (the Windows `__sandbox-exec`
-    path; cfg-gated, so the windows-gnu clippy cross-check and CI).
-  - `list_models` and `LOGO_ART` go with the command or the UI code that uses
-    them.
-  - Then `run_main` (~520 lines: setup, hub/peer dispatch, config and flag
-    application, startup checks, the trust gate, and the per-command `match`) is
-    split at its steps into named functions, one per command arm, so `run_main`
-    reads as the sequence. Not a move: reviewed as a refactor, with the existing
-    CLI, trust-gate and headless tests unchanged and green.
+- **`apps/hrdr/src/main.rs` becomes a thin entry point** (owner, 2026-12-21).
+  Left: `run_main` is split at its steps (setup, hub/peer dispatch, config and
+  flag application, startup checks, the trust gate, and the per-command `match`)
+  into named functions, one per command arm, so `run_main` reads as the
+  sequence. Not a move: one behaviour-neutral commit, reviewed as a refactor,
+  with the existing CLI, trust-gate and headless tests unchanged and green.
 - **`config/mod.rs` is still ~2,000 production lines** after plan 31's split.
   Split it at the `FileConfig` and its impl (`FileConfig::validate`) seam (~370
   lines); the plan-31 split kept the config types in `config/mod.rs` on purpose,
@@ -913,7 +895,7 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   clap_complete does not skip `hide = true`. gatr had the same with `__hold`
   (its fix: gatr `219db6b`). Fix with a test over every shell.
 - **`hrdr --help` prints a maintainer note.** The `--sandbox-writable-root` doc
-  comment in `apps/hrdr/src/main.rs` (clap long help) includes "The 'repeat' is
+  comment in `apps/hrdr/src/cli.rs` (clap long help) includes "The 'repeat' is
   load-bearing documentation, not a stylistic note: …" and the "…would silently
   break `cargo build`" aside, which explain the wording to a developer, not the
   flag to a user. Move them to a plain `//` comment.
@@ -1391,9 +1373,9 @@ backlog (owner, 2026-12-21: log each, discuss later).
   third piece of id-reuse machinery.
 
 - **A refused launch identity is only detected for ChatGPT entitlements.**
-  `startup_checks` (`apps/hrdr/src/main.rs`) recovers from exactly one refusal:
-  `hrdr_agent::NotEntitled`, whose only producer is the ChatGPT account catalog
-  (`confirm_identity`). A revoked API key, or a model-level `403` on
+  `startup_checks` (`apps/hrdr/src/startup.rs`) recovers from exactly one
+  refusal: `hrdr_agent::NotEntitled`, whose only producer is the ChatGPT account
+  catalog (`confirm_identity`). A revoked API key, or a model-level `403` on
   OpenAI/OpenRouter/Anthropic or a `[providers.*]` of your own, is not detected
   at startup — nothing probes the endpoint for access before the first turn — so
   it surfaces as a failed turn instead of the picker. Detection would mean a

@@ -112,7 +112,7 @@ feeds it, its `MAX_SEQUENCE_BYTES` / `MAX_PASTE_BYTES` caps and the
 fragmented sequences. `hrdr-tui`'s `windows-sys` dependency exists for this
 module only.
 
-**Headless output** (`apps/hrdr`). `main.rs`: `chrome_line`; `headless.rs`:
+**Headless output** (`apps/hrdr`). `chrome.rs`: `chrome_line`; `headless.rs`:
 `chrome_fragment` write coloured chrome to stderr through `crossterm::execute!`
 (`SetForegroundColor`, `ResetColor`), with `crossterm::style::Color` values at
 each call site and in `headless_messaging.rs`; `colour_wanted` is hrdr's own

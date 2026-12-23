@@ -1,3 +1,6 @@
+use std::io::Write;
+
+use crate::chrome::print_error;
 use crate::run_exit;
 
 /// The run completed normally (`--json`: `done.reason` is `completed`).
@@ -126,6 +129,44 @@ pub(crate) fn classify_run_error(error: &anyhow::Error) -> RunExitClass {
         RunExitClass::Other
     } else {
         RunExitClass::Provider
+    }
+}
+
+/// `hrdr run --help`'s exit-code table, generated from [`run_exit::TABLE`].
+pub(super) fn run_exit_help() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from("Exit codes:\n");
+    for (code, meaning, event, label) in run_exit::TABLE {
+        if event.is_empty() {
+            let _ = writeln!(out, "  {code}  {meaning}");
+        } else {
+            let _ = writeln!(out, "  {code}  {meaning} — {event} `{label}`");
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Emit the `--json` `error` event for a failed headless run.
+pub(super) fn emit_run_json_error(class: RunExitClass, message: &str) {
+    println!(
+        "{}",
+        serde_json::json!({"type": "error", "kind": class.label(), "message": message})
+    );
+    let _ = std::io::stdout().flush();
+}
+
+/// Finish a failure while setting up the command: the config/usage class for
+/// `hrdr run` (with the `--json` `error` event), preserving the old exit code
+/// for the other commands.
+pub(super) fn setup_failure(error: anyhow::Error, is_run: bool, run_json: bool) -> u8 {
+    if run_json {
+        emit_run_json_error(RunExitClass::Config, &format!("{error:#}"));
+    }
+    print_error(&error);
+    if is_run {
+        run_exit::CONFIG
+    } else {
+        run_exit::OTHER
     }
 }
 

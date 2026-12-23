@@ -4,7 +4,7 @@
 //! parts worth testing are the parts a unit test cannot reach — that it renders at
 //! all in a terminal, that the selection **starts on cancel**, that `j`/`k` and the
 //! arrows move it, and that a stray Enter therefore opens nothing. The decision
-//! table itself is covered in `main.rs`; this covers the keyboard.
+//! table itself is covered in `trust_gate.rs`; this covers the keyboard.
 //!
 //! Nothing here talks to a model unless it scripts one on `common::MockServer`:
 //! the store is answered (or not) and the process either exits or opens a

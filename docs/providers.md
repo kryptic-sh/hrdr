@@ -182,7 +182,7 @@ provider on direct Google AI Studio API keys.
 
 ## Startup identity checks
 
-`startup_checks` (`apps/hrdr/src/main.rs`) recovers only from
+`startup_checks` (`apps/hrdr/src/startup.rs`) recovers only from
 `hrdr_agent::NotEntitled`, the ChatGPT account catalog's refusal. A resumed
 session sitting on the refused model is also asked rather than failed loudly;
 that is deliberate — asking never substitutes a model.

@@ -3,9 +3,9 @@
 //!
 //! The unit tests in `hrdr-agent` already drive `Agent::run` below the process
 //! boundary. These run the *built binary* instead, so they exercise everything
-//! `main.rs` adds on top: identity settling, config loading, the startup
-//! checks, and — the point of the file — the stdout/stderr/exit-code contract
-//! that scripts and CI depend on.
+//! `main.rs` and `startup.rs` add on top: identity settling, config loading, the
+//! startup checks, and — the point of the file — the stdout/stderr/exit-code
+//! contract that scripts and CI depend on.
 //!
 //! ## Observed stdout / stderr / exit contract (`hrdr run`)
 //!

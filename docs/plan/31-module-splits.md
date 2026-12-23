@@ -33,7 +33,7 @@ declares them (`delegation/mod.rs`). `e2e.rs` is itself a test module.
 | `hrdr-tools/src/sandbox.rs`           | 1,635 / 0     | OS backends to `sandbox/backend_*.rs` (cfg-gated: CI-only check)                           |
 | `hrdr-agent/src/messaging/network.rs` | 118 / 0       | split into `network/`; leave. Largest part: `listener.rs`, 732 / 0                         |
 | `hrdr-agent/src/compaction.rs`        | 1,908 / 1,344 | leave: one responsibility                                                                  |
-| `apps/hrdr/src/main.rs`               | 1,503 / 903   | the move-only seams in [`apps/hrdr/src/main.rs` becomes a thin entry point](../backlog.md) |
+| `apps/hrdr/src/main.rs`               | 670 / 0       | leave: splitting `run_main` is a refactor, [in the backlog](../backlog.md)                 |
 
 ## Slices, in order
 

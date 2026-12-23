@@ -117,7 +117,7 @@ fn chrome_on_a_terminal_is_coloured() {
 ///
 /// This asserts the BEHAVIOUR, and two layers provide it: hrdr's own check, and
 /// crossterm, which suppresses colour under `NO_COLOR` on its own. So forcing
-/// hrdr's decision on does not turn this red; `colour_tests` in `main.rs` is
+/// hrdr's decision on does not turn this red; `colour_tests` in `chrome.rs` is
 /// what guards hrdr's own check. This one stays because the user cares that the
 /// variable works, not which layer honoured it.
 #[test]
