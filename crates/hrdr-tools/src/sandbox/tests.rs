@@ -1,3 +1,7 @@
+use super::backend_macos::{SEATBELT_PROGRAM, seatbelt_args, seatbelt_profile};
+use super::backend_windows::low_integrity_args;
+use super::denial::is_access_denied;
+use super::package_caches::{ensure_cache_root, env_dir, tool_home};
 use super::*;
 
 #[test]

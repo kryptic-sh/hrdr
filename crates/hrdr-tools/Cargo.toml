@@ -26,8 +26,8 @@ reqwest.workspace = true
 async-trait = "0.1"
 futures-util = { workspace = true }
 which = "8"
-# Randomizes the per-session scratch-dir name (src/sandbox.rs) so a recycled
-# pid cannot land on a directory another local user created first.
+# Randomizes the per-session scratch-dir name (src/sandbox/scratch.rs) so a
+# recycled pid cannot land on a directory another local user created first.
 rand.workspace = true
 serde_path_to_error = "0.1.20"
 shell-words = "1"
@@ -38,8 +38,8 @@ serde-saphyr.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Linux sandbox backend: a filesystem ruleset the shell child applies to
-# itself between fork and exec (see `src/sandbox.rs`). Version tracks Codex's
-# pin.
+# itself between fork and exec (see `src/sandbox/backend_linux.rs`). Version
+# tracks Codex's pin.
 landlock = "0.4"
 
 [target.'cfg(unix)'.dependencies]

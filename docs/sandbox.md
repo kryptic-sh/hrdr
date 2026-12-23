@@ -6,7 +6,7 @@ accepted risks that shaped it.
 ## The sandbox is a boundary
 
 - **The sandbox is a boundary, not a hint** (the code is
-  `crates/hrdr-tools/src/sandbox.rs`).
+  `crates/hrdr-tools/src/sandbox.rs` and `sandbox/`).
   - _Never confine the hrdr process itself._ No Landlock `restrict_self`, no
     prctl, outside a child `pre_exec`. hrdr does its own session/config/memory
     I/O in-process; confining it breaks the app.
@@ -61,11 +61,11 @@ accepted risks that shaped it.
   safe only because the `/` rule lacks REFER on the source side of a cross-root
   rename; the `NotEnforced` → refuse-spawn check is the backstop.
 
-Seatbelt profiles are author-written (`seatbelt_profile`, `sandbox.rs`). The
-`write` profile is validated by the kernel on macOS CI —
-`shell_write_outside_roots_is_denied_under_seatbelt` runs a real `sandbox-exec`
-and passed in run `39411371973` (checked 2026-10-20). The `read` (strict)
-profile and the network allowance are only compared as text.
+Seatbelt profiles are author-written (`seatbelt_profile`,
+`sandbox/backend_macos.rs`). The `write` profile is validated by the kernel on
+macOS CI — `shell_write_outside_roots_is_denied_under_seatbelt` runs a real
+`sandbox-exec` and passed in run `39411371973` (checked 2026-10-20). The `read`
+(strict) profile and the network allowance are only compared as text.
 
 ## Jail
 
@@ -216,11 +216,11 @@ as hardening below.
 
 Do not "fix" these: each was checked and is correct as it stands.
 
-- `git_metadata_roots` (`sandbox.rs`) serves hrdr **itself** being launched
-  inside a user's linked worktree, where the agent must still commit. Its
-  sibling `enclosing_git_dir` does the same for an agent scoped _below_ a repo
-  root (a `task` with a narrow `cwd`). Both are pinned by tests; neither is dead
-  code left over from the removed sub-agent worktrees.
+- `git_metadata_roots` (`sandbox/git_roots.rs`) serves hrdr **itself** being
+  launched inside a user's linked worktree, where the agent must still commit.
+  Its sibling `enclosing_git_dir` does the same for an agent scoped _below_ a
+  repo root (a `task` with a narrow `cwd`). Both are pinned by tests; neither is
+  dead code left over from the removed sub-agent worktrees.
 
 ## Accepted risks
 

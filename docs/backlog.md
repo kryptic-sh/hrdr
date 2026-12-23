@@ -1703,10 +1703,10 @@ covered is in [audits.md](audits.md).
   or keep treating them as operator-trusted config?
 - **macOS end-to-end tests for the strict Seatbelt profile.** Seatbelt profiles
   are the macOS sandbox profiles hrdr writes itself (`seatbelt_profile` in
-  `sandbox.rs`) for `sandbox-exec`; only the `write` profile is validated by the
-  kernel ([sandbox.md](sandbox.md#backends)). **Question:** add macOS end-to-end
-  tests for the strict profile's read refusal and a confined network call
-  (CI-only, since no Mac is here), or keep the text checks?
+  `sandbox/backend_macos.rs`) for `sandbox-exec`; only the `write` profile is
+  validated by the kernel ([sandbox.md](sandbox.md#backends)). **Question:** add
+  macOS end-to-end tests for the strict profile's read refusal and a confined
+  network call (CI-only, since no Mac is here), or keep the text checks?
 - **Completion identity: the unix old-code red/green never ran.** The unix
   collision tests passed CI; local verification was Windows-only
   ([testing.md](testing.md#completion-identity-coverage)). **Question:** worth

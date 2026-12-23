@@ -81,9 +81,9 @@ with zero call-site branching), `Transport` (`mcp/types.rs`), `ModelRef`,
 **Dropped as not-tidy:** `agent_dirs`/`command_dirs` and
 `read_dir_profiles`/`discover_commands` shape differences (change for different
 reasons); the `sandbox.rs` `home_dir` copy (wrong dependency direction); the
-`split_whitespace().join(" ")` idiom; `sandbox.rs` `low_integrity_args`'s
-`#[cfg_attr(not(windows), allow(dead_code))]` is a Windows-only backend in real
-use.
+`split_whitespace().join(" ")` idiom; `sandbox/backend_windows.rs`
+`low_integrity_args`'s `#[cfg_attr(not(windows), allow(dead_code))]` is a
+Windows-only backend in real use.
 
 - **Slash-command dispatch is mirrored** between `hrdr-tui/src/app/commands.rs`
   and `hrdr-app/src/commands/dispatch.rs`. Intentional: the TUI handler
