@@ -612,16 +612,9 @@ only the list. Delete a line when its question is answered.
   `1..=9` alongside the options up to nine without being returned as a numbered
   choice; decide whether it should be unnumbered at every size.
 - **Added 2026-12-22:**
-  - **Plan 31 or the older queue first?** Whether the module splits keep
-    priority over plans 24, 26, 27, 28 and 30. Working assumption: plan 31
-    first.
   - **Internal commands in the man pages?** Whether `__peer` and its subcommands
     get pages although they are hidden. Working assumption: no. _Owed right now
     → "One man page per subcommand"._
-  - **The local gate's windows-gnu clippy step needs a mingw C compiler**
-    (`aws-lc-sys` builds C code). Install it on every machine that runs the
-    gate, or leave that step to CI where it is missing. Working assumption:
-    leave it to CI, and say so for each push.
   - **Open Dependabot PRs on the workflows:** #27 (`actions/upload-artifact`
     7.0.1 to 7.0.2), #41 (`taiki-e/install-action` 2.90.11 to 2.91.4), #30
     (`actions/download-artifact` 4.3.0 to 8.0.2) and #34
@@ -706,56 +699,98 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   into named functions, one per command arm, so `run_main` reads as the
   sequence. Not a move: one behaviour-neutral commit, reviewed as a refactor,
   with the existing CLI, trust-gate and headless tests unchanged and green.
-- **Two stranded doc comments in the delegation module** (2026-12-21, found
-  during the plan-31 move, present at HEAD before it): the doc for
-  `WORKSPACE_MAP_MAX` ("Hard cap on the injected workspace map…") sits merged
-  above `short_file_list` in `delegation/workspace_map.rs`, and the doc for
-  `spawn_background` sits merged above `BACKGROUND_REPORT_MAX_BYTES` in
-  `delegation/background.rs`. Put each back on its own item.
+- **Comments and docs on the wrong item, or outdated.** One wording-only commit
+  to put each back on its own item and drop stale claims:
+  - `crates/hrdr-agent/src/delegation/workspace_map.rs`: `WORKSPACE_MAP_MAX`'s
+    doc sits above `short_file_list`.
+  - `crates/hrdr-agent/src/delegation/background.rs`: `spawn_background`'s doc
+    sits above `BACKGROUND_REPORT_MAX_BYTES`.
+  - `crates/hrdr-agent/src/delegation/task_tool.rs`: the `resolve_subagent_cwd`
+    error messages hold long runs of spaces where a `\` line continuation was
+    lost.
+  - `crates/hrdr-agent/src/delegation/mod.rs`: the module doc names `task*`
+    tools (now `agent*`) and lists removed tools.
+  - `crates/hrdr-tui/src/ui/status.rs`: `header_lines`'s doc opens
+    `splash_grid`'s doc; `header_lines` has none.
+  - `crates/hrdr-tui/src/ui/mod.rs`: the `INC_HL` comment cites `BLOCK_CACHE`
+    below, which moved to `ui/assembly.rs`.
+  - `crates/hrdr-agent/src/lib_tests/config.rs`: the
+    `is_transient / is_context_overflow (additional variants)` section header
+    heads nothing at the end of the file.
+  - `crates/hrdr-agent/src/lib_tests/messages.rs`: the `timestamps + durations`
+    header no longer covers `format_duration_is_magnitude_relative` (now in
+    `turn_loop.rs`).
+  - `crates/hrdr-agent/src/usage.rs`
+    (`an_unpriced_call_makes_the_agents_own_cost_unknown_not_zero`) and
+    `crates/hrdr-agent/src/usage_report.rs` (`fmt_own_cost`): docs say every ACP
+    turn is unpriced; a metered ACP agent reporting USD is priced now
+    (`AcpTurnCost::settle`).
+  - `crates/hrdr-tui/src/app/turn_msg.rs`: `RoundCursor` carries `EventSender`'s
+    doc; `EventSender` has none.
+  - `crates/hrdr-tui/src/app/transcript.rs` (`App::transcript`) and
+    `crates/hrdr-tui/src/app/alerts.rs` (`App::system`): each starts with a
+    paragraph describing a function that no longer exists (a "busy" variant of
+    `with_agent`; masked input) — delete those paragraphs, do not move them.
+  - `crates/hrdr-agent/src/agent_impl/refresh.rs`: `project_docs_changed` starts
+    with a line of `project_docs`; `project_docs` has no doc.
+  - `crates/hrdr-agent/src/agent_impl/model.rs`: `set_model_ref`'s doc has two
+    merged summaries; `adopt_resolved`'s comment says "as at HEAD", meaningless
+    once committed.
+  - `crates/hrdr-agent/src/turn_loop/history.rs`: `repair_dangling_tool_calls`'s
+    doc is fused above `UNPARSED_TOOL_CALL_NOTICE`.
+  - `crates/hrdr-llm/src/client.rs`: `set_system_cache_split` carries
+    `set_api_version`'s doc line.
+  - `crates/hrdr-tui/src/app/commands/model_catalog.rs`: `on_chatgpt_oauth`
+    carries `spawn_model_catalog_load`'s doc.
+  - `docs/architecture.md`: names `Agent::new_inner` (it is `Agent::new`) and
+    its `CommandHost` list lacks `AcpTestHost`.
+  - Broken doc links: `crates/hrdr-tools/src/sandbox/backend_linux.rs`
+    (`STRICT_DEGRADES_UNDER_LANDLOCK_NOTICE` does not exist) and
+    `crates/hrdr-tools/src/sandbox/package_caches.rs` (`sandbox_denial` should
+    be `sandbox_denial_note`); a comment in
+    `crates/hrdr-tools/src/tools/shell.rs` also says "see `sandbox_denial`"
+    (`sandbox_denial_note`).
+  - Private rustdoc in `hrdr-tui` and `hrdr-agent` is broken:
+    `cargo doc --document-private-items` with `-Dwarnings` fails on unresolved
+    links in `app.rs` and the modules under `app/` (`completion.rs` and
+    `messaging.rs` among them; more docs moved out of `app.rs` into `app/`
+    since), `trust_prompt.rs`, `tui.rs`, `ui/mod.rs` (`SPINNER_FRAME_MS`'
+    [`tui`]) and an unclosed `<text>` tag in `app/send.rs`, and on unresolved
+    diagnostics in `hrdr-agent`; CI documents public items only. Fix them, then
+    decide whether CI adds `--document-private-items`.
 - **`list_provider_models` (`provider_catalog.rs`) has no caller in the
   workspace** and largely repeats the private `list_models` there. Delete it
   with its re-export in `lib.rs`, or merge the two if an outside user of the
   crate needs it.
-- **Stale wording in the delegation module** (found in the plan-31 split): the
-  error messages in `resolve_subagent_cwd` (`delegation/task_tool.rs`) hold long
-  runs of spaces, a lost `\` line continuation; the module doc of
-  `delegation/mod.rs` names the tools `task*` although they are `agent*` now,
-  and lists tools that are gone.
-- **`header_lines`' doc is fused onto `splash_grid`** (pre-existing, found in
-  the plan-31 ui move): the three lines "The session banner: the animated logo
-  on the left…" describe `header_lines` but open `splash_grid`'s doc, and
-  `header_lines` has none. Move them to `header_lines` (a wording commit).
-- **Stale `INC_HL` comment in `hrdr-tui` `ui/mod.rs`**: it says rows are "cached
-  per entry by BLOCK_CACHE below", but `BLOCK_CACHE` now lives in
-  `ui/assembly.rs` (plan-31 move). Reword in a wording commit.
-- **Two `hrdr-agent` test section headers are off** (carried by the plan-31
-  lib.rs move):
-  `// ---- is_transient / is_context_overflow (additional variants) ----` heads
-  nothing at the end of `lib_tests/config.rs`, and
-  `// ---- timestamps + durations ----` in `lib_tests/messages.rs` no longer
-  covers `format_duration_is_magnitude_relative` (now in `turn_loop.rs`). Delete
-  or move them in a wording commit.
-- **Two doc comments still say every ACP turn is unpriced** (found in the
-  v0.33.0 changelog audit, 2026-12-22): the doc on
-  `an_unpriced_call_makes_the_agents_own_cost_unknown_not_zero`
-  (`crates/hrdr-agent/src/usage.rs`) and on `fmt_own_cost`
-  (`crates/hrdr-agent/src/usage_report.rs`). A metered ACP agent that reports
-  USD is priced now (`AcpTurnCost::settle`). Reword both.
-- **Private rustdoc in `hrdr-tui` and `hrdr-agent` is broken** (pre-existing,
-  found 2026-12-22): `cargo doc -p hrdr-tui --document-private-items` with
-  `-Dwarnings` fails on unresolved intra-doc links in `app.rs`, the modules
-  under `app/` (`completion.rs` and `messaging.rs` among them),
-  `trust_prompt.rs`, `tui.rs` and `ui/mod.rs` (`SPINNER_FRAME_MS`' [`tui`]),
-  plus an unclosed `<text>` tag in an `app/send.rs` doc;
-  `cargo doc -p hrdr-agent --document-private-items` with `-Dwarnings` fails on
-  21 diagnostics (counted 2026-12-22). CI documents public items only, so
-  nothing catches either. Fix both crates' diagnostics, then decide whether CI
-  should add `--document-private-items`.
+- **Seven files just under the 1,500-line production limit have not been checked
+  for a second responsibility.** Production lines excluding inline test modules
+  (measured 2026-12-23): `crates/hrdr-tui/src/app/session.rs` 1472;
+  `crates/hrdr-agent/src/messaging/identity.rs` 1469;
+  `crates/hrdr-tools/src/memory.rs` 1451;
+  `crates/hrdr-agent/src/messaging/mod.rs` 1444;
+  `crates/hrdr-agent/src/prompt.rs` 1438; `crates/hrdr-tui/src/ui/mod.rs` 1435;
+  `crates/hrdr-agent/src/hub/client.rs` 1396. Read each for a second seam; split
+  any that has one. `apps/hrdr/tests/headless.rs` is 3347 lines (measured
+  2026-12-23), past the 3,000-line test-file limit: split it by feature area.
+- **`handle_connection` is too long, and bounded TTL eviction is written
+  twice.** `handle_connection` in
+  `crates/hrdr-agent/src/messaging/network/listener.rs` is 367 lines (measured
+  2026-12-23); the eviction logic (`evict_expired` plus the capacity loop) is
+  duplicated between `TokenStoreInner` (`network/loopback.rs`) and
+  `ForwardedTransferMap` (`network/transfers.rs`). Split `handle_connection` at
+  its payload/response steps and extract one shared bounded-TTL eviction helper
+  both maps use.
 - **Plan 20's audit claims are stale.** `docs/plan/20-hub-remote.md` says the
   hub runs with `allowed_node_fingerprints: None`
   (`HubServerConfig::allowed_node_fingerprints` is a `HashSet`) and names a
-  `POST /api/sessions/:id/approval/:req` route that does not exist. Re-verify
-  the plan's claims against the tree.
+  `POST /api/sessions/:id/approval/:req` route that does not exist. Item 8 says
+  local cancel paths (`cancel_turn`/`abort_in_flight_turn`) do not notify the
+  hub and that registration is emitted before `autosave` assigns the id; both
+  are reversed now (`abort_in_flight_turn` calls `notify_hub_turn_end`, and
+  `turn_events.rs`'s `Done` arm calls `autosave` before `notify_hub_turn_end`).
+  It also says `StatusUpdate` is never emitted; `App::sync_hub_registration`
+  (`crates/hrdr-tui/src/app/hub.rs`) sends it. Re-verify the plan's claims
+  against the tree, in particular "changes do not push updates".
 
 - **`two_live_tuis_message_each_other` fails intermittently on Windows CI.** The
   receiver is live on the same endpoint and never makes its wake request; not
@@ -843,12 +878,13 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 - **A shell timeout test fails its `TimedOut` kind assertion or its
   descendant-kill marker assertion:**
   `proc::tests::git_runner_deadline_covers_readers_after_the_leader_exits`
-  (`proc.rs`). Seen 2026-12-21 under the leak guard's workspace run as
-  `SpawnFailed` with no status or output, so the script it had just written
-  never started; the same test passed in that gate's nextest run. It failed a
-  second way on macOS (the v0.33.0 tag run's leak guard, 2026-12-22): kind was
-  `TimedOut` but "the descendant holding the pipes was not killed". From reading
-  the code (2026-12-22), not reproduced, both point at the test, not the runner:
+  (`proc.rs`). Seen 2026-12-21 under the leak guard's workspace run and once
+  under plain `cargo test` as `SpawnFailed` with no status or output, so the
+  script it had just written never started; it passed alone and in every nextest
+  run. It failed a second way on macOS (the v0.33.0 tag run's leak guard,
+  2026-12-22): kind was `TimedOut` but "the descendant holding the pipes was not
+  killed". From reading the code (2026-12-22), not reproduced, both point at the
+  test, not the runner:
   - `SpawnFailed`: `ETXTBSY`, a sibling test's fork still holding the script
     open for writing when it is executed. Fix to try: run `/bin/sh` with the
     script as its argument, so the new file is never executed.

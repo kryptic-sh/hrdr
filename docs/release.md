@@ -64,7 +64,10 @@ goes before `gatr job`):
   `gatr job -- bash -c 'for s in bash zsh fish powershell elvish nushell; do cargo run --locked -q -p hrdr -- --completions "$s" > /dev/null; done'`
   and `cargo run --locked -q -p hrdr -- --man > /dev/null`
 - the windows-gnu clippy cross-check (local only; CI compiles Windows natively):
-  `cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets --all-features --locked -- -D warnings`
+  `cargo clippy --target x86_64-pc-windows-gnu --workspace --all-targets --all-features --locked -- -D warnings`;
+  `aws-lc-sys` (via `aws-lc-rs` for rustls) builds C code and needs a C compiler
+  for the target, but clippy never links, so a stand-in C compiler that writes
+  empty files is enough to lint for Windows and macOS targets on Linux
 - the hub PWA's `npm run check:build`, `npm test` and (after
   `npx playwright install --with-deps chromium`) `npm run test:e2e` when the PWA
   changes: the npm commands run in `crates/hrdr-agent/web/hub` after `npm ci`,

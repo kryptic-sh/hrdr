@@ -71,9 +71,7 @@ on the tree before changing code.
    timeouts/504s.
 8. **TUI registration state goes stale.** Local cancel paths
    (`cancel_turn`/`abort_in_flight_turn`) do not notify hub; registration is
-   emitted before `autosave` mints/assigns the real `state.id`
-   (`App::notify_hub_turn_end` vs `App::autosave` in `App::on_turn_msg`'s `Done`
-   arm, `crates/hrdr-tui/src/app/turn_events.rs`; `session/mod.rs`), leaving
+   emitted before `autosave` mints/assigns the real `state.id`, leaving
    provisional `new-<pid>` entries. `/rename`, model/provider/cwd changes and
    ask changes do not push updates; `StatusUpdate` is defined but never emitted.
    `ask_prompt` does not update PWA state locally.

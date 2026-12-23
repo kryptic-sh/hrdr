@@ -1,6 +1,5 @@
-//! `Agent`'s construction, settings and accessors: settings, tool registration and
-//! read accessors here; `new`, MCP, prompt refresh, history, registry ties, model,
-//! ACP, context window and notices in the child modules.
+//! `Agent`'s settings, tool registration, cron arming and read accessors here;
+//! `new` and the rest in the child modules.
 
 mod acp_session;
 mod construction;
