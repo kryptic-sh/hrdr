@@ -1000,7 +1000,7 @@ async fn new_after_a_pending_cwd_change_keeps_the_new_cwd() {
     let a = h.app.agent.lock().await;
     assert_eq!(
         a.cwd(),
-        target.path(),
+        hrdr_tools::canonical_cwd(target.path()).unwrap(),
         "/new dropped the /cwd the user gave before it"
     );
 }

@@ -543,6 +543,9 @@ async fn path_style_reload_updates_cwd_chrome_and_warm_session_picker() {
                 + unicode_width::UnicodeWidthStr::width(expected.as_str()),
         )
         .expect("test terminal width");
+        // The `/cwd` toast and the manual-reload toast (`reloaded config (theme,
+        // effort, toggles)`) sit over the header path.
+        h.app.toasts = hjkl_holler::HollerBus::new();
         let screen = h.render_w(width);
         assert!(screen.contains(&expected), "{screen}");
         h.app.session_selector = selector;

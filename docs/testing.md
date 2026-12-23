@@ -72,6 +72,21 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   deliberate pub-surface decision. The shared helper `assistant_with_calls`
   lives there as `pub(crate)` and is imported back into `mod tests`.
 
+- **The temp folder may not be spelled canonically.** Windows CI gives a short
+  name (`RUNNER~1`), macOS a path through the `/var` symlink. Compare a path
+  hrdr canonicalises (`/cwd`) with `hrdr_tools::canonical_cwd` of the temp path;
+  a resume keeps the saved spelling. Give the app the path as spelled;
+  canonicalise only the expected value. Clear `app.toasts` before asserting on a
+  path in the header. Run the whole workspace with a temp directory that is a
+  symlink to a long path, as on macOS and Windows CI:
+
+  ```bash
+  long=$HOME/.cache/hrdr-longtmp/real/a-rather-long-directory-name-like-the-ones-on-ci-runners/T
+  mkdir -p "$long"
+  ln -sfn "$long" "$HOME/.cache/hrdr-longtmp/link"
+  TMPDIR=$HOME/.cache/hrdr-longtmp/link cargo nextest run --workspace --all-features --locked
+  ```
+
 ## Test-binary traps
 
 - **A `-p hrdr` build and a `--workspace` build write the same
