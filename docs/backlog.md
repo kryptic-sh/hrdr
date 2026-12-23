@@ -706,10 +706,6 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   into named functions, one per command arm, so `run_main` reads as the
   sequence. Not a move: one behaviour-neutral commit, reviewed as a refactor,
   with the existing CLI, trust-gate and headless tests unchanged and green.
-- **`config/mod.rs` is still ~2,000 production lines** after plan 31's split.
-  Split it at the `FileConfig` and its impl (`FileConfig::validate`) seam (~370
-  lines); the plan-31 split kept the config types in `config/mod.rs` on purpose,
-  and this split would move `FileConfig` out.
 - **Two stranded doc comments in the delegation module** (2026-12-21, found
   during the plan-31 move, present at HEAD before it): the doc for
   `WORKSPACE_MAP_MAX` ("Hard cap on the injected workspace map…") sits merged
@@ -1745,7 +1741,7 @@ covered is in [audits.md](audits.md).
   swapped in, so it could rewrite this test's file mid-test. What was ruled out:
   [testing.md](testing.md#config-mutation-flake).
 - **`compaction_tail_start` charges the always-kept newest turn against the
-  preserve budget** (`hrdr-agent/src/compaction.rs`). `tokens` accumulates
+  preserve budget** (`hrdr-agent/src/compaction/cut.rs`). `tokens` accumulates
   newest-first, so once the newest turn alone exceeds `preserve_recent_tokens`
   the walk breaks at the first older turn — no older turns are kept even if each
   is tiny, and the tail can be far smaller than the budget suggests. Matches the

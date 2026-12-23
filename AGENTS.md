@@ -151,8 +151,8 @@ the conventions in use.
   pre-1.0 and carries no back-compat, so an old name is refused as the unknown
   key or flag it now is. Two legacy spellings are exceptions and stay:
   `[lsp] enabled` is still accepted (`legacy_lsp_mode` in
-  `crates/hrdr-agent/src/config/mod.rs`), and the old fractional `auto_compact`
-  spelling still works in config and CLI (`de_bool_or_num`,
+  `crates/hrdr-agent/src/config/tables.rs`), and the old fractional
+  `auto_compact` spelling still works in config and CLI (`de_bool_or_num`,
   `parse_toggle_or_num`).
 
 When a name does not fit these, the reviewer sends it back like any other nit.

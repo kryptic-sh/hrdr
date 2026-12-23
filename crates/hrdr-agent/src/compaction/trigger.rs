@@ -1,0 +1,506 @@
+//! When compaction fires: the thresholds, the policy, and the agent's proactive
+//! and cache-expiry passes.
+
+use std::time::{Duration, Instant};
+
+use hrdr_llm::{CompactionReason, TokenTarget};
+
+use super::CompactionReport;
+use super::estimate::{estimate_tokens_in_messages, estimate_tokens_in_tools};
+use crate::config::{AutoCompactSize, auto_compact_floor};
+use crate::{Agent, AgentEvent};
+
+/// The context-usage token count at which proactive compaction fires when no
+/// [`AutoCompactSize`] is configured: `context_window − reserved`. The reserve is
+/// clamped to a quarter of the window so a `reserved` larger than a small model's
+/// context still leaves a sane trigger (a trigger of 0 would compact every turn).
+///
+/// The agent resolves it through its [`CompactionPolicy`] and publishes the result
+/// as [`AgentEntry::auto_compact_at`](crate::AgentEntry::auto_compact_at), so a
+/// frontend draws the gauge from the same figure the agent actually decides with —
+/// a configured size included — rather than recomputing a threshold of its own.
+pub fn compaction_trigger(window: u32, reserved: u32) -> u32 {
+    window.saturating_sub(reserved.min(window / 4))
+}
+
+/// How much of the provider prompt-cache lifetime may remain when the idle
+/// cache-expiry compaction starts. A whole minute leaves room for the
+/// summarization request to reach the provider before the prefix lapses.
+const CACHE_EXPIRY_LEAD: Duration = Duration::from_secs(60);
+
+/// Anthropic's default prompt-cache lifetime (`prompt_cache_ttl` unset).
+const ANTHROPIC_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// The lifetime selected by `prompt_cache_ttl = "1h"`.
+const ANTHROPIC_CACHE_TTL_1H: Duration = Duration::from_secs(60 * 60);
+
+/// The share of the context window below which a cache-expiry compaction is
+/// not worth its summary: the re-read is cheap enough to skip. A fifth is the
+/// owner's 20% rule.
+const CACHE_EXPIRY_MIN_SHARE: u32 = 5;
+
+/// Whether an idle session's warm prompt cache is close enough to expiry, with
+/// a large enough context, to summarize now. Pure so both the agent method and
+/// its boundary tests read the same arithmetic.
+pub(super) fn cache_expiry_due(
+    now: Instant,
+    last_request_at: Option<Instant>,
+    compacted_at: Option<Instant>,
+    ttl: Option<Duration>,
+    window: Option<u32>,
+    estimate: u32,
+) -> bool {
+    let (Some(ttl), Some(last)) = (ttl, last_request_at) else {
+        return false;
+    };
+    // This warm window was already summarized; a new request starts the next.
+    if compacted_at == Some(last) {
+        return false;
+    }
+    let elapsed = now.saturating_duration_since(last);
+    // Only while the prefix is still cached: before expiry, inside the lead
+    // window. Past expiry the summary would read the history at full price.
+    if elapsed + CACHE_EXPIRY_LEAD < ttl || elapsed >= ttl {
+        return false;
+    }
+    let Some(window) = window else {
+        return false;
+    };
+    estimate >= window / CACHE_EXPIRY_MIN_SHARE
+}
+
+/// Where proactive compaction fires for a configured
+/// [`AutoCompactSize`], resolved against the model's own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCompactThreshold {
+    /// Fire at this token count.
+    At(u32),
+    /// Requested above the context-full trigger; this is what it fires at.
+    Clamped { at: u32, requested: u32 },
+    /// Requested below the floor; ignored.
+    BelowFloor { resolved: u32, floor: u32 },
+    /// The window leaves no safe threshold above the floor.
+    NoRoom { trigger: u32, floor: u32 },
+    /// A share was requested but the window is not known yet.
+    Defer,
+}
+
+impl AutoCompactThreshold {
+    /// The token count at which a proactive compaction fires, when there is one.
+    pub fn at(self) -> Option<u32> {
+        match self {
+            Self::At(at) | Self::Clamped { at, .. } => Some(at),
+            Self::BelowFloor { .. } | Self::NoRoom { .. } | Self::Defer => None,
+        }
+    }
+
+    /// The one-line explanation for a configured size that cannot be used as
+    /// written, or `None` when it is used exactly as written (or deferred until
+    /// a window is known). The agent latches it per decision — window, reserve
+    /// and floor — so a model switch or a reload that changes the answer reports
+    /// once more.
+    pub fn notice(self, size: AutoCompactSize, window: Option<u32>) -> Option<String> {
+        match self {
+            Self::At(_) | Self::Defer => None,
+            Self::Clamped { at, .. } => Some(format!(
+                "auto_compact_size = {} is above this model's context-full trigger — \
+                 compacting at {at} of {} tokens instead",
+                size.as_str(),
+                window.unwrap_or_default(),
+            )),
+            Self::BelowFloor { resolved, floor } => Some(format!(
+                "auto_compact_size = {} resolves to {resolved} tokens, below the {floor}-token \
+                 minimum — ignored; compaction keeps the context-full trigger{}",
+                size.as_str(),
+                if window.is_some() {
+                    ""
+                } else {
+                    " once the window is known"
+                },
+            )),
+            Self::NoRoom { trigger, .. } => Some(format!(
+                "auto_compact_size cannot apply to this {}-token window: no safe threshold \
+                 exists below its context-full trigger ({trigger} tokens) — leaving compaction \
+                 at the context-full trigger",
+                window.unwrap_or_default(),
+            )),
+        }
+    }
+}
+
+/// Everything the single auto-compaction decision reads: the toggle, the
+/// configured size, the model's window, the reserve and the floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionPolicy {
+    pub enabled: bool,
+    pub size: Option<AutoCompactSize>,
+    pub window: Option<u32>,
+    pub reserved: u32,
+    pub floor: u32,
+}
+
+impl CompactionPolicy {
+    /// Where this policy would compact, or `None` when it cannot decide yet (an
+    /// unset size and an unknown window) — the same "unknown means don't" rule
+    /// the context-full trigger has always had.
+    pub fn threshold(&self) -> Option<AutoCompactThreshold> {
+        match self.size {
+            None => self
+                .window
+                .filter(|window| *window > 0)
+                .map(|window| AutoCompactThreshold::At(compaction_trigger(window, self.reserved))),
+            Some(size) => Some(auto_compact_threshold(
+                size,
+                self.window,
+                self.reserved,
+                self.floor,
+            )),
+        }
+    }
+}
+
+/// Resolve a configured size against a window: an absolute count works without
+/// one, a share waits for it. Anything below the floor is refused, anything
+/// above the context-full trigger is clamped to it, and a window whose trigger
+/// itself falls below the floor has no room for a threshold at all.
+pub fn auto_compact_threshold(
+    size: AutoCompactSize,
+    window: Option<u32>,
+    reserved: u32,
+    floor: u32,
+) -> AutoCompactThreshold {
+    let Some(requested) = size.tokens(window) else {
+        return AutoCompactThreshold::Defer;
+    };
+    if requested < floor {
+        return AutoCompactThreshold::BelowFloor {
+            resolved: requested,
+            floor,
+        };
+    }
+    let Some(window) = window else {
+        return AutoCompactThreshold::At(requested);
+    };
+    let trigger = compaction_trigger(window, reserved);
+    if trigger < floor {
+        return AutoCompactThreshold::NoRoom { trigger, floor };
+    }
+    if requested > trigger {
+        return AutoCompactThreshold::Clamped {
+            at: trigger,
+            requested,
+        };
+    }
+    AutoCompactThreshold::At(requested)
+}
+
+impl CompactionPolicy {
+    /// The token count a proactive pass actually fires at: a configured size
+    /// that cannot be used — below the floor, or in a window with no room above
+    /// it — falls back to the context-full trigger, which is what its notice
+    /// says happens. `None` when there is nothing to decide against (a share
+    /// with no window yet, or no window and no size).
+    pub fn fire_at(&self) -> Option<u32> {
+        match self.threshold() {
+            Some(AutoCompactThreshold::At(at) | AutoCompactThreshold::Clamped { at, .. }) => {
+                Some(at)
+            }
+            Some(AutoCompactThreshold::BelowFloor { .. } | AutoCompactThreshold::NoRoom { .. }) => {
+                self.window
+                    .filter(|window| *window > 0)
+                    .map(|window| compaction_trigger(window, self.reserved))
+            }
+            Some(AutoCompactThreshold::Defer) | None => None,
+        }
+    }
+}
+
+/// Whether context usage warrants compacting before the next request.
+/// `last_prompt_tokens` is the latest model call's prompt size; `policy` owns
+/// the toggle, the configured size and the window it resolves against.
+pub fn should_auto_compact(last_prompt_tokens: Option<u32>, policy: &CompactionPolicy) -> bool {
+    if !policy.enabled {
+        return false;
+    }
+    let Some(prompt) = last_prompt_tokens else {
+        return false;
+    };
+    policy.fire_at().is_some_and(|at| prompt >= at)
+}
+
+impl Agent {
+    /// Whether this agent compacts itself when its context fills, and the buffer it
+    /// keeps below its window — which is also the threshold its context gauge turns
+    /// red at.
+    ///
+    /// Live-changeable (`/reload`). Before this the frontend kept its own copies and
+    /// a reload updated only those: the gauge moved, while the agent went on
+    /// compacting (or not) exactly as it had at launch.
+    pub fn set_auto_compact(&mut self, on: bool) {
+        self.auto_compact = on;
+        self.publish_chrome();
+    }
+
+    pub fn set_compaction_reserved(&mut self, tokens: u32) {
+        self.compaction_reserved = tokens;
+        self.publish_chrome();
+    }
+
+    /// Test hook: pin the prompt-cache lifetime and the request timestamps so
+    /// the idle cache-expiry trigger can be driven without waiting minutes.
+    /// Production code never calls this; `None` restores the provider-derived
+    /// TTL, and the timestamps behave as after a real request.
+    #[doc(hidden)]
+    pub fn set_cache_expiry_for_test(
+        &mut self,
+        ttl: Option<Duration>,
+        last_request_at: Option<Instant>,
+        compacted_at: Option<Instant>,
+    ) {
+        self.cache_ttl_override = ttl;
+        self.last_request_at = last_request_at;
+        self.cache_compacted_at = compacted_at;
+    }
+
+    /// Set the configured proactive-compaction size. Clears the notice latch so
+    /// a new value is judged afresh — but only when it changed: a config reload
+    /// hands over the same value on every unrelated edit, and repeating an
+    /// identical notice then would be noise.
+    pub fn set_auto_compact_size(&mut self, size: Option<AutoCompactSize>) {
+        if self.auto_compact_size != size {
+            self.auto_compact_size_noted = None;
+        }
+        self.auto_compact_size = size;
+        // The resolved threshold this publishes moves with the size, so a reload
+        // that changes only `auto_compact_size` moves the gauge with it.
+        self.publish_chrome();
+    }
+
+    /// Compact this agent's own history when it is close to filling its context
+    /// window — *before* the next request, rather than after one has failed.
+    ///
+    /// Every agent does this for itself — main, sub-agent, headless. Context
+    /// management is the agent's own business, not a feature of whatever is
+    /// watching it: an agent driven by no UI at all (the CLI, a delegated task)
+    /// fills its window exactly like one with a frontend, and a 64k local model
+    /// reading its way through a codebase gets there fast. Without this, such an
+    /// agent's only safety net is overflow recovery, which fires *after* a request
+    /// has already been rejected — paying for the round trip and risking the task.
+    ///
+    /// Failure is non-fatal: if the summarising call fails, the turn proceeds and
+    /// overflow recovery is still there to catch it.
+    pub(crate) async fn maybe_self_compact<F: FnMut(AgentEvent)>(
+        &mut self,
+        tool_tokens: u32,
+        on_event: &mut F,
+    ) {
+        if !self.auto_compact {
+            return;
+        }
+        // Judge the request that is about to be sent, not only the preceding
+        // server reading. History can grow substantially between rounds, and a
+        // resumed session has no reading at all. Keep a larger server count as
+        // the floor because it includes tokenizer and prefix overhead the rough
+        // local estimate cannot see.
+        let current_estimate =
+            estimate_tokens_in_messages(&self.messages, self.client.token_target())
+                .saturating_add(tool_tokens);
+        let effective_prompt_tokens = Some(
+            self.last_prompt_tokens
+                .unwrap_or_default()
+                .max(current_estimate),
+        );
+        // Learn our own window before judging how full it is. Without this the
+        // trigger is `None` for most agents and this whole path is dead code —
+        // exactly for the small-context models it exists to protect.
+        self.ensure_context_window();
+        let policy = CompactionPolicy {
+            enabled: self.auto_compact,
+            size: self.auto_compact_size,
+            window: self.context_window,
+            reserved: self.compaction_reserved,
+            floor: auto_compact_floor(self.preserve_recent_tokens),
+        };
+        let threshold = policy.threshold();
+        // Report a configured size that cannot be used as written — clamped,
+        // below the floor, or with no room — once per decision. The latch covers
+        // every input to that decision (window, reserve, floor), so a model
+        // switch or a reload reports again exactly when the answer changes.
+        let noted = (policy.window, policy.reserved, policy.floor);
+        if let Some(size) = self.auto_compact_size
+            && self.auto_compact_size_noted != Some(noted)
+            && let Some(notice) = threshold.and_then(|t| t.notice(size, policy.window))
+        {
+            self.auto_compact_size_noted = Some(noted);
+            on_event(AgentEvent::Notice(notice));
+        }
+        if !should_auto_compact(effective_prompt_tokens, &policy) {
+            return;
+        }
+        if self.self_compact_suppressed(effective_prompt_tokens) {
+            return;
+        }
+        // `compact` clears `last_prompt_tokens` on entry whatever the outcome, so
+        // the effective reading the failure happened at has to be captured before
+        // the call — read it afterwards and it is always `None`, the suppression
+        // never engages, and a failing summarizer is retried on every single round.
+        let attempted_at = effective_prompt_tokens;
+        match self
+            .compact(CompactionReason::ContextFilling, None, on_event)
+            .await
+        {
+            // `compact` clears `last_prompt_tokens` itself: the reading described
+            // the history we just replaced, and leaving it set would re-trigger on
+            // the next round against a history that is already small.
+            Ok(report) if report.shrank() => {
+                let notice = match (self.auto_compact_size, threshold) {
+                    (Some(size), Some(AutoCompactThreshold::At(at))) => format!(
+                        "auto_compact_size = {} reached ({at} tokens)\n{}",
+                        size.as_str(),
+                        report.notice(),
+                    ),
+                    (Some(size), Some(AutoCompactThreshold::Clamped { at, .. })) => format!(
+                        "auto_compact_size = {} clamped — compacting at {at} tokens\n{}",
+                        size.as_str(),
+                        report.notice(),
+                    ),
+                    _ => report.notice(),
+                };
+                on_event(AgentEvent::Notice(notice));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                // Don't retry a summariser that failed for a reason a retry won't
+                // fix: it would burn a model call and a notice on every round.
+                // Overflow recovery is still there if the context really is too big.
+                self.self_compact_failed_at = attempted_at;
+                on_event(AgentEvent::Notice(format!(
+                    "could not compact a filling context ({e}) — continuing"
+                )));
+            }
+        }
+    }
+
+    /// Whether the session's warm prompt cache is about to lapse while its
+    /// context is large enough to be worth summarizing. Cheap and pure: a
+    /// frontend polls it under a `try_lock` on an idle tick, and only a `true`
+    /// answer spends a model call.
+    pub fn cache_expiry_compaction_due(&self) -> bool {
+        if !self.auto_compact {
+            return false;
+        }
+        let estimate = estimate_tokens_in_messages(&self.messages, self.client.token_target())
+            .saturating_add(estimate_tokens_in_tools(&self.tools.defs()));
+        cache_expiry_due(
+            Instant::now(),
+            self.last_request_at,
+            self.cache_compacted_at,
+            self.prompt_cache_ttl(),
+            self.context_window,
+            estimate,
+        )
+    }
+
+    /// Compact while the idle session's prompt cache is still warm, so the next
+    /// turn sends a summary instead of re-reading the whole history at full
+    /// price. Returns the report when it fired; `None` means not due, refused
+    /// by the budget, or nothing to shrink.
+    ///
+    /// Called by a frontend on its idle tick. A headless run has no idle period
+    /// and never calls it; a turn's own compaction is
+    /// `Self::maybe_self_compact`. The two triggers cannot fire for the same
+    /// history: `compact` replaces it and clears the readings both judge.
+    pub async fn maybe_compact_expiring_cache<F: FnMut(AgentEvent)>(
+        &mut self,
+        on_event: &mut F,
+    ) -> Option<CompactionReport> {
+        if !self.cache_expiry_compaction_due() {
+            return None;
+        }
+        // Proactive compaction is optional optimization: a budget refusal should
+        // not spend a call it will only reject, and must not be reported as a
+        // failure. The next idle tick re-checks if the budget changes.
+        if self.budget_preflight().await.is_err() {
+            return None;
+        }
+        let result = self
+            .compact(CompactionReason::CacheExpiry, None, on_event)
+            .await;
+        // The window is handled whatever came of it: a failed or empty summary
+        // must not be retried on every idle tick until the cache lapses.
+        self.cache_compacted_at = self.last_request_at;
+        match result {
+            Ok(report) if report.shrank() => {
+                on_event(AgentEvent::Notice(format!(
+                    "prompt cache about to expire — {}",
+                    report.notice()
+                )));
+                Some(report)
+            }
+            _ => None,
+        }
+    }
+
+    /// The provider's explicit prompt-cache lifetime, when it publishes one.
+    /// Only the native Anthropic backend exposes a TTL to the client; an
+    /// OpenAI-style endpoint documents none, so the trigger stays off there
+    /// rather than guessing a timer.
+    fn prompt_cache_ttl(&self) -> Option<Duration> {
+        if let Some(ttl) = self.cache_ttl_override {
+            return Some(ttl);
+        }
+        (self.client.token_target() == TokenTarget::Anthropic).then(|| {
+            if self.client.cache_ttl_1h() {
+                ANTHROPIC_CACHE_TTL_1H
+            } else {
+                ANTHROPIC_CACHE_TTL
+            }
+        })
+    }
+
+    /// Whether an earlier proactive-compaction failure still suppresses this
+    /// attempt.
+    ///
+    /// Bounded, unlike the flag it replaces. A failure used to disable proactive
+    /// compaction for the entire session, and the only thing that could re-enable
+    /// it was a *successful* `compact` — which nothing else would call, because
+    /// the caller that would have was the one just disabled. The suppression
+    /// therefore lifted only after the context had actually overflowed and
+    /// reactive recovery had cleaned up, which is the event proactive compaction
+    /// exists to prevent.
+    ///
+    /// Now the failure is remembered against the context reading it happened at,
+    /// and a re-probe is allowed once usage has grown by
+    /// [`Self::self_compact_retry_growth`] since — so a summarizer that failed
+    /// for a passing reason gets another chance while the window is still
+    /// filling, and one that is genuinely broken costs a bounded handful of
+    /// calls rather than one per round.
+    fn self_compact_suppressed(&self, effective_prompt_tokens: Option<u32>) -> bool {
+        let (Some(failed_at), Some(now)) = (self.self_compact_failed_at, effective_prompt_tokens)
+        else {
+            return false;
+        };
+        now < failed_at.saturating_add(self.self_compact_retry_growth())
+    }
+
+    /// How much the context must grow after a failed proactive compaction before
+    /// another is attempted.
+    ///
+    /// A sixteenth of the window, against a headroom above the trigger that
+    /// [`compaction_trigger`] caps at a quarter of it — so at most four further
+    /// attempts before the request overflows and reactive recovery takes the
+    /// wheel. Without a window an absolute configured size supplies the same
+    /// unit; only a share that cannot resolve keeps the indefinite sentinel.
+    pub(super) fn self_compact_retry_growth(&self) -> u32 {
+        match self.context_window {
+            Some(window) => window / 16,
+            // An absolute configured size still gives a meaningful growth unit
+            // without a window; a share cannot resolve one, so it keeps the
+            // old "don't re-probe" sentinel.
+            None => self
+                .auto_compact_size
+                .and_then(|size| size.tokens(None))
+                .map_or(u32::MAX, |tokens| (tokens / 16).max(1)),
+        }
+    }
+}
