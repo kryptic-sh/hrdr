@@ -1,0 +1,169 @@
+# Backlog
+
+## Waiting on the owner
+
+- [Switching sessions leaves background sub-agents running](session-switch-leaves-subagents-running.md)
+- [Headless `hrdr run` hub client decision](headless-hub-client-decision.md)
+- [Speech: speech-to-text and text-to-speech](speech-stt-tts.md)
+- [`/buddy` companion](buddy-companion.md)
+- [Image generation/editing scope undecided](image-generation-scope.md)
+- [Which peer-comparison features to build](peer-comparison-features.md)
+- [Open Dependabot PRs on the workflows](dependabot-prs.md)
+- [`ask` tool follow-ups](ask-tool-followups.md)
+- [Jail scope: skill and git log](jail-scope.md)
+- [Write-mode boundaries: temp dir, reads outside workspace, pre-flight](write-mode-boundaries.md)
+- [Should a sandbox flag cap delegated agent profiles](sandbox-flag-caps-delegated-agents.md)
+- [Memory drift detection](memory-drift-detection.md)
+- [Clipboard: PNG wins over text and UI-thread calls](clipboard-prefers-image-over-text.md)
+- [A build under `gatr` outlives the shell tool's default timeout](gatr-job-outlives-shell-timeout.md)
+- [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
+- [Live-provider smoke tests: DeepSeek, images/PDF, head-only summarization](live-provider-smoke-tests.md)
+- [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)
+- [Do the memory placement rules apply to hrdr's own agent sessions](memory-rules-for-own-sessions.md)
+- [Man pages for internal commands](man-pages-for-internal-commands.md)
+- [Hub parity open decisions](hub-parity-open-decisions.md)
+- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
+- [`/limit` default scope: session or global?](slash-limit-default-scope.md)
+- [Selectable shells for hooks](selectable-shells-for-hooks.md)
+- [Memory recall excludes facts about other machines (proposal)](memory-recall-exclude-other-machines.md)
+
+## Next
+
+- [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
+- [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
+- [Session jail means jail](session-jail-means-jail.md)
+- [Release gate for v0.34.0](next-release-v0-34-0.md)
+- [One unified message router (plan 26)](unified-message-router.md)
+- [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
+- [A transport-agnostic agent seam (plan 28)](agent-seam-transport-agnostic.md)
+- [Shared transcript core across TUI, hub PWA and future renderers (plan 24)](shared-transcript-core.md)
+- [Group thinking and tool calls into transcript sections in TUI and hub PWA](thinking-tool-grouping.md)
+- [Hub child-session follow-ups (plan 21 Slice 6)](hub-child-session-followups.md)
+- [Terminal migration from crossterm to ttyr (plan 30)](terminal-migration-ttyr.md)
+- [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
+- [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
+- [ACP tool calls carry backend shapes into the transcript](acp-tool-call-canonical-kind.md)
+
+## CI and dependencies
+
+- [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
+- [Dependency majors waiting for their own change: `windows-sys` 0.61 → 0.101](windows-sys-major-upgrade.md)
+
+## CLI and completions
+
+- [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
+- [One man page per subcommand](man-page-per-subcommand.md)
+- [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
+
+## Commands and skills
+
+- [Command-agnostic sub-argument completions for all slash commands](command-agnostic-completions.md)
+- [Move `cli`, `deps`, `ci` and `tickets` to skill bundles](commands-cli-deps-ci-tickets-to-skills.md)
+- [Refuse a project command or skill that shadows a built-in](refuse-project-command-shadowing-builtin.md)
+- [Slash command to change sub-agent concurrency limits](slash-limit-subagent-caps.md)
+- [`/memories` slash command to view saved memories](slash-memories.md)
+
+## Docs and plans
+
+- [Comments, docs and private rustdoc on the wrong item; whether CI documents private items](comments-and-rustdoc-cleanup.md)
+- [Plan cleanups: delete shipped plans 04 and 05, and stale plan 20 claims](plan-cleanups.md)
+
+## Hub
+
+- [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
+- [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
+- [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
+- [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
+- [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
+- [Hub transcript logic that belongs elsewhere](hub-transcript-logic-out-of-hub.md)
+
+## Messaging and transcript
+
+- [One canonical transcript event: four `AgentEvent` copies, dead `HubEvent::UserMessage`, dropped hub forwards](canonical-agent-events.md)
+- [Steer naming and the two wire formats](steer-naming-and-wire-formats.md)
+
+## Performance and research
+
+- [Truncation caps: one experiment](truncation-caps-second-round-trip-experiment.md)
+
+## Prompt and memory
+
+- [Prompt introspection is missing](prompt-introspection-missing.md)
+- [Saving facts: stated facts land half the time, and machine facts are forgotten between runs](saving-stated-and-machine-facts.md)
+
+## Providers and usage
+
+- [Detect an ACP agent's billing when `billing` is unset, and label Command Code's cost](acp-billing-detection.md)
+- [Enforce `max_cost` on a metered ACP agent: refuse one that reports no cost, and stop a turn at the cap](acp-metered-cap.md)
+- [An ACP quota push that arrives mid-turn shows only after the turn](acp-quota-push-delayed-mid-turn.md)
+- [Command Code cache-auto](command-code-cache-auto.md)
+- [A failed ACP model probe is cached as “no models”](failed-acp-model-probe-cached-empty.md)
+- [Full ACP support for every ACP provider](full-acp-provider-support.md)
+- [Grok (xAI) provider and `grok-acp` preset](grok-xai-provider-and-grok-acp.md)
+- [`list_provider_models` has no caller in the workspace](list-provider-models-has-no-caller.md)
+- [Native `gemini://` API-key provider](native-gemini-provider.md)
+- [OAuth refresh-save failure is silent; drop unused re-exports](oauth-refresh-save-warning-and-reexport-removal.md)
+- [Read OpenCode Go's usage route](opencode-go-usage-route.md)
+- [Provider-named replay fields in session JSON](provider-replay-fields.md)
+- [Full review of the provider seams](provider-seam-review.md)
+- [Key the `reasoning_content` replay on the field](reasoning-content-keyed-on-field.md)
+- [`/usage` rows: hide cost when nothing is priced; label OpenRouter calendar periods correctly](usage-rows-and-labels.md)
+
+## Refactors and file sizes
+
+- [File-size and duplication cleanups: seven files near 1,500 lines, headless tests past 3,000, `handle_connection` and TTL eviction](file-size-cleanups.md)
+- [`apps/hrdr/src/main.rs` becomes a thin entry point](main-rs-thin-entry-point.md)
+- [Storage leaks for a future database backend](storage-leaks-db-backend.md)
+
+## Sandbox and security
+
+- [`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under `--sandbox write`](cargo-audit-advisory-db-writable-root.md)
+- [`/trust` and `/trust revoke`; no way to answer the trust question mid-session](trust-commands-and-modal.md)
+- [Owner-only DACL on Windows credential and session files](windows-owner-only-dacl.md)
+
+## Sessions and persistence
+
+- [Run state split across overlapping fields](background-task-state-enums.md)
+- [A fork starts auto-named](fork-starts-auto-named.md)
+- [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
+- [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
+- [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
+- [Session search is missing](session-search-missing.md)
+- [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
+
+## TUI and editor
+
+- [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
+- [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
+- [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
+- [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
+- [Headless `hrdr run` drops background command reports](headless-run-drops-background-reports.md)
+- [hudr status row: compatibility shapes, wrap layout, config refresh, and a panicking runner](hudr-status-row.md)
+- [The single `turn_handle` slot: late `Done`, a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
+- [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
+- [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
+- [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
+- [Vim mode — proper support](vim-mode-ux.md)
+
+## Testing and flakes
+
+- [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
+- [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
+- [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
+- [`git_runner_deadline_covers_readers_after_the_leader_exits` is flaky](proc-git-runner-deadline-test-flaky.md)
+- [One shared env lock for tests; hold the guard in the last-model test](test-env-locks.md)
+- [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
+- [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
+
+## Tools and capabilities
+
+- [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
+- [A cron fire is late after a clock jump or a suspend](cron-late-after-clock-jump.md)
+- [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
+- [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)
+- [Image and document input: pasted file paths become `@path` mentions and `read` supports media](image-document-input.md)
+- [LSP `auto` recovery and a `/lsp restart` command](lsp-restart-command.md)
+- [Profile tool checks at load: alias other harnesses' names, refuse no-search-tool profiles](profile-tool-checks.md)
+- [Main-agent tool to switch the model on a sub-agent](subagent-model-switch-tool.md)
+- [`todo_update` without `evidence` is repeated instead of corrected](todo-update-missing-evidence-repeated.md)
+- [Tool renames and splitting messaging tools by destination](tool-renames-and-messaging-split.md)
