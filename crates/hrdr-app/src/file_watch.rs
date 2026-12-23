@@ -1271,16 +1271,14 @@ mod tests {
         let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
         tracker.begin_turn();
 
+        let started = Instant::now();
+        let t0 = started + Duration::from_millis(10);
+        let t1 = t0 + Duration::from_millis(50);
+        let t2 = t1 + Duration::from_millis(50);
+
         // Native `edit` modifies `app.rs`.
-        tracker.on_tool_start(
-            PaneId::MAIN,
-            "e1",
-            "edit",
-            r#"{"path":"app.rs"}"#,
-            Instant::now(),
-        );
+        tracker.on_tool_start(PaneId::MAIN, "e1", "edit", r#"{"path":"app.rs"}"#, started);
         std::fs::write(&file, "fn b() {}\n").unwrap();
-        let t0 = Instant::now();
         tracker.record_paths([file.clone()], t0);
         // Suppressed while `edit` is still in flight.
         assert!(tracker.flush_due(t0 + WATCH_DEBOUNCE).is_empty());
@@ -1292,12 +1290,11 @@ mod tests {
                     "edit",
                     "Replaced 1 occurrence in app.rs",
                     true,
-                    Instant::now()
+                    t0
                 )
                 .is_empty()
         );
         // A delayed OS watcher event arriving after `ToolEnd` is also deduped.
-        let t1 = t0 + Duration::from_millis(50);
         tracker.record_paths([file.clone()], t1);
         assert!(tracker.flush_due(t1 + WATCH_DEBOUNCE).is_empty());
 
@@ -1307,24 +1304,16 @@ mod tests {
             "r1",
             "replace",
             r#"{"pattern":"b","replace":"c"}"#,
-            Instant::now(),
+            t1,
         );
         std::fs::write(&file, "fn c() {}\n").unwrap();
         tracker.record_paths([file.clone()], t1);
         let replace_result = "Replaced 1 occurrence across 1 file\n--- a/app.rs\n+++ b/app.rs\n@@ -1 +1 @@\n-fn b() {}\n+fn c() {}\n";
         assert!(
             tracker
-                .on_tool_end(
-                    PaneId::MAIN,
-                    "r1",
-                    "replace",
-                    replace_result,
-                    true,
-                    Instant::now()
-                )
+                .on_tool_end(PaneId::MAIN, "r1", "replace", replace_result, true, t1)
                 .is_empty()
         );
-        let t2 = t1 + Duration::from_millis(50);
         tracker.record_paths([file.clone()], t2);
         assert!(tracker.flush_due(t2 + WATCH_DEBOUNCE).is_empty());
 
@@ -1334,12 +1323,11 @@ mod tests {
             "s1",
             "shell",
             r#"{"command":"sed -i 's/c/d/' app.rs"}"#,
-            Instant::now(),
+            t2,
         );
         std::fs::write(&file, "fn d() {}\n").unwrap();
         tracker.record_paths([file], t2);
-        let changes =
-            tracker.on_tool_end(PaneId::MAIN, "s1", "shell", "exit 0", true, Instant::now());
+        let changes = tracker.on_tool_end(PaneId::MAIN, "s1", "shell", "exit 0", true, t2);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].notice, "[shell] changed app.rs (+1 −1)");
         let diff = changes[0].diff.as_deref().expect("shell diff");
