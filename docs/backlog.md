@@ -392,18 +392,15 @@ Larger refactors that stay below these until one of them is chosen: parse shell
 commands instead of regex-matching them, and one permission evaluator in place
 of four ([Peer comparison](peer-comparison.md#ideas-gated-on-a-trigger)).
 
-10. **Backlog and docs follow infr's rules** (owner, 2026-12-20; source:
-    `kryptic-sh/infr` `AGENTS.md` "How the docs are organized"). The rules are
-    in hrdr's `AGENTS.md` and `docs/README.md`; left: deleting plans 04 and 05,
-    which are shipped and still on disk (leftovers to the backlog, what they
-    established to the owning doc). **Then the release** (owner, 2026-12-20).
-    The next BCTP cut waits until tiers 1 and 2 have all landed — the owner
-    confirmed that includes the thinking/tool grouping, the hub child-session
-    follow-ups and the `ttyr` migration, so it carries every bug fix (the
-    context-window fixes, the todo rework and the rest of tier 1) and every seam
-    refactor (tier 2, plans 24–28 and the seam review's slices). After the cut,
-    update the local install with `paru` (`hrdr-bin`, already the only install)
-    without restarting the running session or hub (the owner restarts it).
+10. [Plan 32](plan/32-org-rules.md) slice 1 — the docs layout conversion and the
+    plan 04/05 deletions. **Then the release** (owner, 2026-12-20). The next
+    BCTP cut waits until tiers 1 and 2 have all landed — the owner confirmed
+    that includes the thinking/tool grouping, the hub child-session follow-ups
+    and the `ttyr` migration, so it carries every bug fix (the context-window
+    fixes, the todo rework and the rest of tier 1) and every seam refactor (tier
+    2, plans 24–28 and the seam review's slices). After the cut, update the
+    local install with `paru` (`hrdr-bin`, already the only install) without
+    restarting the running session or hub (the owner restarts it).
 
 **Tier 3 — features, after tiers 1 and 2** (order inside the tier is still the
 2026-12-18 one where it set one):
@@ -1578,6 +1575,12 @@ What the redesign taught is in
   prune or only flag?
 
 ## Consistency / robustness
+
+- **Peer-harness clone paths in docs vs the block's Docs rule** (owner,
+  2026-12-23). The backlog convention keeps
+  `~/Projects/harness/{codex,hermes-agent,opencode,pi}` paths; the block says
+  never cite a file that is not in the repository. Decide whether these are
+  public upstream citations or must be replaced by what they showed.
 
 - **A sub-agent's queued `/compact` can be overrun by a main turn.** The TUI
   queues every busy `/compact` on the session agent's queue

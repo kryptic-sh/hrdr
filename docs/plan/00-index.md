@@ -161,3 +161,8 @@ phase file says what is intended, in what order, and what is still open; the
   crossterm leaves the workspace; the cursor-flicker re-check rides on it
 - 31 — Split large files into modules — shipped 2026-12-23 — the move-only
   slices along each large file's existing seams
+- [32 — Shared organisation rules for existing code](32-org-rules.md) — planned
+  — slice 1 (docs layout) can start now; the rest starts after the jail work;
+  the refactor slices the shared kryptic-sh rules ask of existing code (clippy
+  lint tables, one module file style, naming violations, `#[allow]` reasons,
+  stale plan/slice citations)

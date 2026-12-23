@@ -4,155 +4,399 @@ Project instructions for agents working on hrdr itself. The global
 `~/.config/agents/AGENTS.md` still applies; this file adds what a session
 working **on** hrdr needs to know and the harness cannot infer.
 
-## Project bookkeeping
+<!-- org-rules:start -->
+<!-- This block comes from kryptic-sh/template: edit it there, not here. -->
 
-- Open work and the decisions it waits on: `docs/backlog.md`.
-- Intended work, in order: `docs/plan/00-index.md` and one file per phase.
-- Every other doc, and how they are laid out: `docs/README.md`. Its "How these
-  docs are organized" section states the rules below in brief; read it before
-  moving or adding a doc.
+## Organisation rules
 
-A topic has one owning doc. Facts, measurements, decisions already made and
-declined ideas live there, not in the backlog or a plan, and other docs link to
-it.
+These rules are for everyone who changes a kryptic-sh repository, people and
+agents alike. Text outside the two `org-rules` markers adds to them; where it
+says otherwise, it wins for that repository. Where a rule names a Rust
+construct, other languages use their equivalent.
 
-This overrides the global file's Backlog and Coder and reviewer rules for hrdr:
-declined ideas (a declined review finding among them), behaviour that surprised
-us and coverage gaps go to the doc that owns the topic, not to the backlog. When
-no doc owns the topic yet, the change creates `docs/<kebab-topic>.md` and adds
-it to the index in `docs/README.md` in the same commit.
+### File size
 
-### The backlog is open work only
+- Keep one responsibility per file. Size is the signal to look for a second one;
+  the seam, not the line count, decides the split.
+- Count production and test lines apart: inline tests can double a file.
+- Production code: comfortable under about 500 lines, fine up to about 1,000
+  with one responsibility. From there, look for a second one; past about 1,500,
+  split it. At any size, split once you can name a second responsibility.
+- Tests: split a test file past about 3,000 lines by feature area into a
+  directory of modules, with the shared harness in its own module.
+- A split-out test file defaults to `<module>/tests.rs`
+  (`#[cfg(test)] mod tests;`). A repository already using `<module>_tests.rs`
+  keeps that. One style per repository.
+- Split a long function at its steps, whatever the size of its file.
+- Exempt: lookup tables, an enum that must stay whole, purely declarative lists.
+- Put new code in the module it belongs to. A change that would push production
+  code past about 1,500 lines or a test file past about 3,000, or give a file a
+  second responsibility, puts the new code in its own module; the reviewer sends
+  it back like any other nit.
 
-- **An entry holds only what is still open:** the work, what it would take, the
-  evidence in a line or two (a symbol, a test name, a sha), and the decision it
-  waits on, with the options. A decision waiting on the owner is open work; one
-  already made is not.
-- **No lab notebook.** Measurements, diagnosis narratives, history, decisions
-  already made and declined ideas go to the doc that owns the topic, linked from
-  the entry in one line.
-- **Delete, never annotate.** A slice that ships or closes an item deletes its
-  entry in the same commit. A partly done item is cut down to what is left. No
-  "done", "fixed", "closed" or "landed" text stays behind: `git log` is the
-  history.
-- **Re-verify before carrying an entry forward.** Whoever touches an entry
-  checks its claims against the tree and deletes what no longer holds.
-- **Prune as you go, without being asked.** When the backlog has grown past what
-  one read can take in, the orchestrator runs a pruning pass: a reader proposes
-  delete, move or trim for each entry, a writer applies it, and a reviewer
-  checks that nothing open was lost.
+### Finding a seam
 
-### Plans are deleted when they ship
+- Read the whole file and list its responsibilities first.
+- Good seams: one format, protocol, backend, OS, screen or command; a type with
+  its `impl`; a piece of state with its methods; the phases of a function.
+- Name a module for what it owns, in one or two words, and give it a short `//!`
+  doc. A name like "part 2", "misc" or "utils", or a doc that needs "and also",
+  means it is not a seam.
+- Keep a big struct in the parent module and give each child module its own
+  `impl` block for it.
+- Cut at a step with few inputs and one result. Keep together only code that has
+  no such cut.
 
-When a phase ships, its leftovers go to the backlog, what it established goes to
-the doc that owns the topic, the phase file is deleted, and its line in
-`docs/plan/00-index.md` is marked done without a link. A topic doc never cites a
-plan's slice ids ("plan 21 Slice 6a"): the plan file is deleted when it ships,
-and the citation dies with it.
+### Splitting is a move
 
-### Moves land apart from wording edits
+- One move or one cut per commit. A move changes no behaviour, renames nothing,
+  reorders nothing and fixes no wording beyond the references it makes wrong.
+- Move by script or by line range; never retype code.
+- Re-export from the old path, and widen visibility no further than the crate:
+  `pub(super)`, `pub(crate)`, or `pub` in a private module, as
+  `redundant_pub_crate` asks.
+- A refactor that a move needs lands before it, on its own. A long function
+  moves whole and is cut afterwards, in a commit of its own.
+- A refactor already planned in `docs/plan/` goes before new work in its area,
+  so nothing is tested twice.
+- Plan a split of several files in `docs/plan/` first, with one source file per
+  slice. A single split needs no plan file.
+- Agree with whoever has open work in the file: they land it, or park it, or the
+  split is a script that can be rerun after them, driven by item names and
+  stopping at any item it does not know.
 
-A move changes no wording and lands in its own commit, with the links and
-indexes that point at it updated in that same commit.
+Prove that it is only a move:
 
-## File size
+- Compare old and new lines. Only these may differ: `mod` and `use` lines,
+  module docs, `impl` headers and the attributes copied to a split `impl`,
+  visibility, braces, formatter wraps, and the references that the move makes
+  wrong (listed below).
+- List the tests before and after: the same function names, duplicates counted,
+  since a forgotten `mod x;` drops tests and the run stays green. Leave module
+  paths out, as a move can change them, and update every exact-name filter.
+- The reviewer repeats the line comparison with a script, shown first to catch a
+  planted change.
 
-A Rust file holds one responsibility. Size is the signal to look for a second
-one; the seam, not the line count, decides the split (owner, 2026-12-21).
+A cut is not a move and has its own proof: the reviewer puts the pieces back in
+place and compares them with the old function.
 
-- **Count production and test lines apart.** Inline `#[cfg(test)]` modules often
-  double a file; judge the production code on its own.
-- **Production code:** comfortable under about 500 lines; fine up to about 1,000
-  when it is one responsibility; past about 1,500, or as soon as you can name a
-  second responsibility in it, split it. A file past about 2,000 lines almost
-  always holds several modules.
-- **Tests:** a test module past about 3,000 lines is split by feature area into
-  a directory of modules (`e2e/goal.rs`, `e2e/queue.rs`, …) with the shared
-  harness in its own module. Inline tests that outgrow their file move to a
-  sibling `tests.rs` (`#[cfg(test)] mod tests;`).
-- **Functions matter as much as files:** a long function is split at its steps,
-  whatever the file's size.
-- **New code lands in the module it belongs to.** A change that would push a
-  file past these limits, or add a new responsibility to it, puts the new code
-  in its own module instead; the reviewer sends it back like any other nit.
-- **Splitting existing code is a move**, so it follows "Moves land apart from
-  wording edits" above: split along seams the code already has, keep the public
-  surface (re-export from the old path), and change no behaviour in the same
-  commit.
+Check what a move breaks silently:
 
-## Naming
+- `include_str!` and `#[path]`, which resolve relative to the file;
+- `module_path!`, `file!`, log targets and profiler sites, which follow the
+  code;
+- `cfg` attributes and comments left on the wrong item;
+- tests and CI filters that read source or test names by path;
+- docs that name the old file, and comments that say "above" or "below".
 
-Name new things the way the code and config around them already are; these are
-the conventions in use.
+Lint each step on every OS the moved code is gated for, where the machine can;
+where it cannot, say it is unchecked and let CI decide before it lands. Run the
+full build, lint and tests on the final tree before any of it reaches the
+default branch, with splits that are in flight together combined on one branch
+first. Tests that need special hardware may follow the landing when the owner
+says so.
 
-- **Rust:** rustc's casing lints (`non_snake_case`, `non_camel_case_types`,
-  `non_upper_case_globals`): `snake_case` functions and modules, `CamelCase`
-  types, `SCREAMING_SNAKE_CASE` constants; clippy adds e.g.
-  `upper_case_acronyms`.
-- **Config keys:** flat `snake_case` in `config.toml`, grouped by family
-  (`retention_*`, `statusline_*`, `max_*`). A table is for a structured or
-  repeatable value: `[lsp]` (with `[[lsp.servers]]`), `[[hooks]]`,
-  `[[guardrails]]`, `[[mcp]]`, `[[subagent]]`, `[providers.<name>]`,
-  `[tool_output]`, and `[hudr]`, which is hudr's own schema passed through.
-- **Units and shape:** a duration or size names its unit
-  (`statusline_interval_secs`, `lsp.wait_secs`, `max_attachment_bytes`);
-  `request_timeout` and `retention_sweep_interval` are the older bare-seconds
-  keys, and `max_cost` is USD without saying so. A threshold reads `*_after`,
-  and the `retention_*_after` family is bare seconds by design — the suffix
-  carries the unit, so `retention_session_compress_after` is not a `_secs` key.
-  A ceiling is `max_*` (`max_readonly_subagents`), and a family prefix wins over
-  position (`retention_keep_recent` is a count without `max_`). A boolean states
-  the positive (`auto_resume`, `allow_unpriced`, `stream_usage`) — the negation
-  lives in the CLI (`--no-bell`, `--no-auto-resume`).
-- **Environment variables:** every name hrdr reads itself starts `HRDR_`, with
-  one exception it owns the meaning of: `SEARXNG_URL`. A config-backed one is
-  its key in upper snake (`HRDR_GOAL_NUDGE_TIMEOUT_SECS`,
-  `HRDR_STATUSLINE_INTERVAL_SECS`); a knob with no key keeps the prefix
-  (`HRDR_MODELS_PATH`, `HRDR_LOG_REQUESTS`). A name another tool owns keeps its
-  own, whether hrdr reads it or scrubs it from a child's environment: the
-  platform's (`HOME`, `USERPROFILE`, `PATH`, `LOGNAME`, `USER`, `XDG_*`, `TERM`,
-  `NO_COLOR`, `COLORTERM`, `WT_SESSION`, `SystemRoot`), the editor's (`VISUAL`,
-  `EDITOR`), the locale's (`LC_ALL`, `LC_CTYPE`, `LANG`), CI's (`CI`), Cargo's
-  (`CARGO_*`, and the `OUT_DIR` / `TARGET` a build script is given —
-  `apps/hrdr/build.rs`), `RUST_LOG` (`apps/hrdr/src/logging.rs`), the `GIT_*`
-  injection variables `sanitize_git_environment` removes
-  (`crates/hrdr-tools/src/proc.rs`: `GIT_DIR`, `GIT_WORK_TREE`,
-  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` and the rest),
-  and the provider keys `OPENAI_API_KEY`, `OPENCODE_API_KEY`,
-  `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`,
-  `COMMAND_CODE_API_KEY`.
-- **CLI flags:** the config key in kebab-case (`--statusline-interval-secs`,
-  `--retention-session-compress-after`, `--max-readonly-subagents`), with a
-  `value_name` where the value's shape is not obvious
-  (`--model <PROVIDER://MODEL|MODEL>`). A repeatable flag is singular even where
-  its config key is plural (`--sandbox-writable-root` extends
-  `sandbox_writable_roots`); a switch that turns something off is
-  `--no-<thing>`.
-- **Constants:** a config key's default is `DEFAULT_<KEY>`
-  (`DEFAULT_GOAL_NUDGE_TIMEOUT_SECS`,
-  `DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER`); a new size is `*_MAX_BYTES` /
-  `*_MAX_CHARS` (`COMMAND_OUTPUT_MAX_BYTES`, `LISTING_DESCRIPTION_MAX_CHARS`) —
-  `DEFAULT_MAX_OUTPUT` (bytes) and `DEFAULT_READ_LIMIT` (lines) predate the rule
-  and keep their names; a wait `*_RETRY_DELAY` (`LOCK_RETRY_DELAY`), a bounded
-  buffer `*_CAPACITY` (`RING_CAPACITY`; `MESSAGE_CAP` is now
-  `MESSAGE_MAX_BYTES`). A bare `CAP`/`LIMIT`/`RETRY` for something with a unit
-  is wrong.
+### Rust
+
+Rust code is always idiomatic.
+
+- Write code that rustfmt and clippy leave alone, and follow the Rust API
+  Guidelines. Use the newest stable edition the MSRV allows.
+- The shared clippy lints go in `[workspace.lints.clippy]`, with
+  `lints.workspace = true` in each member (`[lints.clippy]` for a single crate),
+  beside any the repository adds: `deny` for `or_fun_call` and
+  `unused_peekable`; `warn` for `assigning_clones`, `format_push_string`,
+  `manual_let_else`, `map_unwrap_or`, `use_self` and `redundant_pub_crate`. An
+  existing repository turns them on in a refactor of its own that fixes what
+  they find.
+- Give every member its `[lints]` in the change that adds the workspace table:
+  cargo warns about one without it (`missing_lints_inheritance`), and CI denies
+  warnings. A member that isn't clean yet gets an empty `[lints]`. Cargo refuses
+  `workspace = true` beside a member's own lint settings, so those, such as
+  `check-cfg`, go in the workspace table.
+- Silence a lint only on the smallest item, with
+  `#[expect(lint, reason = "…")]`. Use `#[allow]`, with a reason, only where the
+  lint fires in some builds and not others (a platform, a feature, tests).
+- A library meant for other projects returns a typed error that implements
+  `Error` and keeps its `source`, with the derive the project already uses. A
+  binary, and a crate that exists only for its own app, may use `anyhow`.
+- Propagate with `?`, adding context. Discard a `Result` only where it cannot
+  fail (`write!` into a `String`) or nothing can act on the failure (cleanup in
+  `Drop`, a send to a receiver that is gone), and say why where it isn't
+  obvious.
+- No `unwrap`, `expect`, `panic!` or panicking index on anything that comes from
+  input, files, the network or the OS. `expect("why this cannot fail")` is for
+  invariants. Tests and build scripts may unwrap.
+- Types carry the rules: an enum instead of several `bool`s or a magic value, a
+  newtype for an ID or a unit, `Option` instead of a sentinel. Leave `_` out of
+  a match on your own enum where a new variant needs a decision.
+- Borrow in parameters (`&str`, `&[T]`, `&Path`) unless the function keeps the
+  value, and don't clone to quiet the borrow checker.
+- Paths, and environment values that hold one, are `Path` and `OsStr`, not
+  `String`.
+- Implement standard traits instead of home-made methods (`From`, `TryFrom`,
+  `FromStr`, `Display`, `Default`, `Iterator`). Conversions are `as_`, `to_` or
+  `into_`, and getters have no `get_`.
+- Clean up in `Drop`, which neither fails nor panics; a close that can fail is
+  also a method.
+- Use `let … else`, `matches!` and iterator chains where they read more simply,
+  and a plain loop where they don't.
+- Where `std` is available, use `LazyLock` and `OnceLock` rather than a crate.
+  No `static mut`.
+- `unsafe` goes in the smallest block, with a `// SAFETY:` comment, behind a
+  safe function that enforces its conditions. Where none can, an `unsafe fn`
+  documents them under `# Safety`.
+- Hold no blocking lock across `.await`, and make no blocking call in async
+  code.
+- Items in a library's public API have `///` docs, with `# Errors`, `# Panics`
+  and `# Safety` where they apply.
+- One module file style per repository: `x.rs` or `x/mod.rs`, except shared
+  helpers under `tests/`, which need `mod.rs`.
+- Existing code that breaks these rules is fixed where a change touches it, and
+  otherwise by a refactor plan, never mixed into a move.
+
+### Naming
+
+Name new things the way the code and config around them already are. A name
+fixed from outside, by another tool, a format or a protocol, keeps its spelling
+(`HOME`, `CARGO_*`, the flags of a tool being matched). Where the surrounding
+names and these rules differ, these rules win, unless the repository's own
+section says otherwise. These rules, and the shader names below, bind existing
+names too: before 1.0, one that breaks them is renamed, by a refactor plan or
+when its area is worked on. From 1.0 on, an existing public name changes only in
+a breaking release.
+
+- Rust: `snake_case` functions and modules, `CamelCase` types,
+  `SCREAMING_SNAKE_CASE` constants.
+- A test is a sentence stating the property, so a failure reads as the broken
+  claim (`a_short_table_is_refused`), never `test_…`. A runner that needs the
+  prefix (Python's `unittest`) gets it, and vendored or forked code keeps its
+  upstream names.
+- A bare number that holds a duration or size names its unit (`_secs`,
+  `_bytes`); a typed value such as `Duration` needs none.
+- Constants: `DEFAULT_<KEY>` for a key's default, `*_MAX_BYTES`,
+  `*_RETRY_DELAY`, `*_CAPACITY`. No bare `CAP` or `LIMIT` for something with a
+  unit.
+- Config keys: flat `snake_case`, grouped by a family prefix (`retention_*`),
+  with a table for a structured or repeatable value. A repository with dotted
+  keys keeps them. A ceiling is `max_*`, but a family prefix wins
+  (`retention_keep_recent` is a count without it). A boolean states the
+  positive; the negation lives in the CLI (`--no-…`).
+- Environment variables: every variable the project defines carries its prefix,
+  without exception, test knobs, probes and scripts included.
+- CLI flags: a flag for a config key is that key in kebab-case. A repeatable
+  flag is singular, even where its key is plural.
+- Docs: `docs/<kebab-topic>.md`. A plan is `docs/plan/NN-kebab-name.md`,
+  numbered in build order; a backlog item is `docs/backlog/<kebab-name>.md`,
+  with no number in the file name. The list or index of a docs directory is
+  always its `README.md`, which GitHub shows when the directory is opened.
+- A branch handed between machines is `<machine>/<slice>`.
+- A rename gets its own commit and, where users can see it, a `Breaking` entry
+  with the old and the new name. Before 1.0 it keeps no alias.
+
+### Shaders
+
+For repositories that have them.
+
+- Name a shader for its operation or purpose first, then its variant suffixes,
+  with one spelling for each variant across a family.
+- An experimental variant puts `exp_` in front of that name and is off by
+  default.
+- Name an include for its topic.
+- Where the language has no namespaces, a helper function carries its domain as
+  a prefix (`rope_sincos`).
+- Variants share one body, built with defines or the language's own mechanism,
+  not copied files. Where the build needs each artifact to be one self-contained
+  source, a copy is allowed only with a test that fails when it drifts from its
+  original.
+- A change aimed at one variant shows that the others compile to the same
+  output, or pass their own checks.
+- The line limits under "File size" do not apply to a shader body. Split one
+  only when one build can no longer be followed through its conditionals.
+
+### Backlog and plans
+
+- The backlog holds only open work: whatever a session raised and did not
+  finish, a deferred finding, a parked branch, a check somebody should still
+  make, a decision waiting on the owner. Each gets its item before the session
+  ends.
+- `docs/backlog/README.md` is the list, one line per item: its title, linked to
+  its file, and the number of its GitHub issue where it has one
+  (`- [Title](kebab-name.md) (#123)`). Nothing else goes there, since a status
+  or a reason drifts from the file. Decisions waiting on the owner and the work
+  queue (what to pick up next) come first; the rest is grouped by area and
+  sorted by file name.
+- Each item is a file, `docs/backlog/<kebab-name>.md`, and its name is its id.
+  It has a title and a date and makes sense to somebody who wasn't there: what
+  is open, what it would take, the evidence in a line or two (a symbol, a test
+  name, a commit; no line numbers), and the options where it waits on a
+  decision. Past about 40 lines, part of it belongs in a topic doc or a plan.
+- The change that closes an item deletes its file and its line in the same
+  commit, and cuts a partly done one down to what is left. No item is marked
+  done. What is worth keeping moves to the topic doc first. Search code, tests
+  and docs for the name, and fix what cites it.
+- Topic docs hold everything else worth keeping: measurements, diagnosis, known
+  limits, decisions made, and ideas declined with the reason. Where no doc owns
+  the topic, create `docs/<kebab-topic>.md`, and list it in `docs/README.md`,
+  the main list, if there is one; declined ideas without a topic go to
+  `docs/declined.md`. Each fact has one home, and other places link to it. A
+  topic doc keeps what still binds or explains the code today; the rest is in
+  `git log`.
+- AGENTS.md links the topic docs an agent needs, from the rule each explains, or
+  in a line of its own that says when to read it (`docs/<topic>.md`: before
+  changing …), and `docs/README.md` where there is one. The links go in the
+  repository's own part, and the change that adds, moves or renames such a doc
+  updates them.
+- Check an item against the tree before carrying it forward, and delete what no
+  longer holds.
+- The session that orchestrates the work prunes the backlog at each release, and
+  when its list no longer fits on a page or two: a reader checks each item
+  against the tree and proposes delete, move or trim; a writer applies it, moves
+  first; a reviewer checks that nothing open was lost, above all in long items
+  with one open point at the end. Moves, deletes and trims land in separate
+  commits.
+- `docs/plan/README.md` lists each plan, linked to its file, with its status.
+  Delete a plan when it is completed, and retire it the same way when only a few
+  of its items are still open, which move to the backlog first. Either way, what
+  it established goes to the topic's doc, and its line in the list is marked
+  done, without the link.
+- A repository still on `docs/backlog.md` or `docs/plan/00-index.md` is
+  converted in a change of its own: each open item gets a file, facts worth
+  keeping move to topic docs, the rest is deleted, and `00-index.md` becomes
+  `README.md`. Until then, new items go in the old file.
+- Only the backlog and open plans cite a plan's slice ids: code, tests, names
+  and lasting docs outlive the plan. Existing citations go when their file is
+  touched.
+
+### Docs
+
+- Update every doc that describes what a change touched, in the same commit.
+- A move changes no wording beyond the references it makes wrong, and lands
+  apart from content edits.
+- Never cite a file that is not in the repository, such as a log, script or
+  capture on one machine: put what it showed in the doc. A path the software
+  itself uses and a public upstream source are fine.
+- Run markdown through prettier.
+
+### Changes
+
+- One person or agent writes a change and another reviews it, until there are no
+  blockers and no nits. One independent review is the minimum; a repository may
+  ask for two.
+- History stays linear: land by rebase, squash or fast-forward, with no merge
+  commits, and delete the branch once it is in. A fork may merge its upstream.
+- A fix comes with a test that has been seen to fail without it.
+- Fix every site with the same defect: search for the pattern before committing.
+- Comments say why. Measurements and history go in commit messages and the
+  changelog.
+- Conventional Commits: `type(scope): subject`, aiming for 50 characters and
+  never over 72, then a blank line and a body wrapped at 72 columns saying what
+  changed and why.
+- In a repository that keeps a changelog, a change users would notice adds its
+  `CHANGELOG.md` entry under `[Unreleased]` in the same change, naming what
+  changed. A changed public API goes under `Breaking`.
+- A new dependency is the owner's decision. Check first what the project already
+  provides.
+
+<!-- org-rules:end -->
+
+## This project
+
+Where the block and the global file differ, the block wins.
+
+The docs index is [docs/README.md](docs/README.md); the plans are listed in
+[docs/plan/00-index.md](docs/plan/00-index.md), and open work is in
+[docs/backlog.md](docs/backlog.md). Coverage gaps nobody will close, and
+behaviour that surprised us but is not a bug, go in the doc that owns the topic.
+
+Two independent reviews are required for every change.
+
+### Read before you change
+
+- [docs/architecture.md](docs/architecture.md): before changing crate ownership,
+  threading or the transcript model, adding a frontend or migration, or before a
+  refactor (its declined refactors are listed).
+- [docs/security.md](docs/security.md): before simplifying or changing a
+  hardening check, the trust gate or a guardrail.
+- [docs/testing.md](docs/testing.md): before writing or debugging a test (pty
+  traps, known flakes, CI behaviour, coverage gaps).
+- [docs/sandbox.md](docs/sandbox.md): before changing confinement, a sandbox
+  backend or its accepted risks.
+- [docs/messaging.md](docs/messaging.md): before changing session messaging,
+  peer trust, discovery or delivery.
+- [docs/sessions.md](docs/sessions.md): before changing session persistence,
+  locks, accounting or naming.
+- [docs/compaction.md](docs/compaction.md): before changing compaction
+  constraints or summarization.
+- [docs/transcript-core.md](docs/transcript-core.md): before changing transcript
+  behaviour or the shared core and WebAssembly seam.
+- [docs/tools.md](docs/tools.md): before adding or changing a tool's interface
+  or behaviour.
+- [docs/providers.md](docs/providers.md): before changing provider streaming,
+  retries, caching or attachments.
+- [docs/prompt.md](docs/prompt.md): before changing a template or the system
+  prompt.
+- [docs/release.md](docs/release.md): before changing CI or the release
+  pipeline.
+- [docs/tui.md](docs/tui.md): before changing TUI behaviour, vim hosting or
+  terminal handling.
+- [docs/agents.md](docs/agents.md): before changing sub-agent delegation or
+  deliberate sub-agent behaviour.
+- [docs/performance.md](docs/performance.md): before optimizing (measurements
+  and declined optimizations are recorded there).
+- [docs/hub.md](docs/hub.md): before changing the hub or the PWA.
+- [docs/README.md](docs/README.md): before moving or adding a doc; it indexes
+  the rest.
+
+### Naming
+
+A name that does not fit these rules is sent back by the reviewer like any other
+nit.
+
+- **Config tables:** hrdr's `config.toml` structured and repeatable values are
+  tables: `[providers.<name>]`, `[[subagent]]`, `[[guardrails]]`, `[[hooks]]`,
+  `[[mcp]]`, `[[peers]]`, `[tool_output]`, `[lsp]` (with `[[lsp.servers]]`),
+  `[hub]`, and `[hudr]` (hudr's own schema passed through).
+- **Bare seconds, USD and key exceptions:** `request_timeout` and
+  `retention_sweep_interval` are the older bare-seconds keys. A threshold reads
+  `*_after`, and the `retention_*_after` family is bare seconds by design — the
+  suffix carries the unit, so `retention_session_compress_after` is not a
+  `_secs` key. `max_cost` is USD without saying so. The `disabled` key of
+  `[[mcp]]` is a negative boolean and stays.
+- **Environment variables:** hrdr's own are its keys in upper snake
+  (`HRDR_GOAL_NUDGE_TIMEOUT_SECS`, `HRDR_STATUSLINE_INTERVAL_SECS`) and its
+  config-less knobs (`HRDR_MODELS_PATH`, `HRDR_LOG_REQUESTS`), plus
+  `SEARXNG_URL`, the one exception whose meaning hrdr owns. A name another tool
+  owns keeps its own, whether hrdr reads it or scrubs it from a child's
+  environment: the platform's (`HOME`, `USERPROFILE`, `PATH`, `LOGNAME`, `USER`,
+  `HOSTNAME` (`crates/hrdr-tui/src/app/hub.rs`), `XDG_*`, `TERM`, `NO_COLOR`,
+  `COLORTERM`, `WT_SESSION`, `SystemRoot`, `TMPDIR`, `TMP`, `TEMP`), the
+  editor's (`VISUAL`, `EDITOR`), the locale's (`LC_ALL`, `LC_CTYPE`, `LANG`),
+  CI's (`CI`), Cargo's (`CARGO_*`, and the `OUT_DIR` / `TARGET` a build script
+  is given — `apps/hrdr/build.rs`), `RUST_LOG` (`apps/hrdr/src/logging.rs`),
+  `CLICOLOR` (`crates/hrdr-tools/src/tools/shell/run.rs`), codex's `CODEX_HOME`
+  (`crates/hrdr-agent/src/skills.rs`), `GH_TOKEN`
+  (`crates/hrdr-tools/src/proc.rs`), rustup's `RUSTUP_HOME`
+  (`crates/hrdr-tools/src/sandbox/package_caches.rs`), the `GIT_*` injection
+  variables `sanitize_git_environment` removes (`crates/hrdr-tools/src/proc.rs`:
+  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`,
+  `GIT_CONFIG_VALUE_*` and the rest), and the provider keys `OPENAI_API_KEY`,
+  `OPENCODE_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`,
+  `DEEPSEEK_API_KEY`, `COMMAND_CODE_API_KEY`.
+- **CLI flags:** a value's shape is named when it is not obvious
+  (`--model <PROVIDER://MODEL|MODEL>`).
+- **Constants:** `COMMAND_OUTPUT_MAX_BYTES` and `LISTING_DESCRIPTION_MAX_CHARS`
+  show the forms hrdr uses; `DEFAULT_MAX_OUTPUT` (bytes) and
+  `DEFAULT_READ_LIMIT` (lines) predate the rule and keep their names. A bare
+  `RETRY` for something with a unit is wrong.
 - **Status-line JSON:** flat `snake_case` with the unit in the name where it is
   not obvious (`cost_usd`, `tokens_out`, `cache_read_tokens`; `ttft` is seconds,
   `ctx_used` and `context_window` are tokens), and hudr's compatibility shapes
   nested beside the flat ones (`cost`, `vim`, `subagents`, `quota`).
-- **Tests:** the property in a sentence, so a failure reads as the broken claim
-  (`a_finished_run_is_kept_for_its_retention_window`), never `test_...` — the
-  vendored crossterm VT parser in `vt_input/parse.rs` keeps its upstream names.
-- **Backlog and plans:** a new backlog entry names symbols, not line numbers; a
-  plan is `docs/plan/NN-kebab-name.md`, listed in `docs/plan/00-index.md`; a
-  topic doc is `docs/<kebab-topic>.md`, listed in `docs/README.md`.
-- **Renaming** any name above is a breaking change with no alias kept: hrdr is
-  pre-1.0 and carries no back-compat, so an old name is refused as the unknown
-  key or flag it now is. Two legacy spellings are exceptions and stay:
-  `[lsp] enabled` is still accepted (`legacy_lsp_mode` in
-  `crates/hrdr-agent/src/config/tables.rs`), and the old fractional
-  `auto_compact` spelling still works in config and CLI (`de_bool_or_num`,
+- **Legacy names:** hrdr is pre-1.0 with no back-compat, so an old name is
+  refused as the unknown key or flag it now is. Two legacy spellings are
+  exceptions and stay: `[lsp] enabled` / `$HRDR_LSP` is still accepted
+  (`legacy_lsp_mode` in `crates/hrdr-agent/src/config/tables.rs`, `HRDR_LSP` in
+  `crates/hrdr-agent/src/config/env.rs`), and the old fractional `auto_compact`
+  spelling still works in config and CLI (`de_bool_or_num`,
   `parse_toggle_or_num`).
-
-When a name does not fit these, the reviewer sends it back like any other nit.

@@ -304,9 +304,8 @@ runners.
    `read_console`), the slice-3 adapters and crossterm's `event-stream` feature
    go; `modern_console_host` stays. Both readers go in one slice because
    `VtInput` produces crossterm events and is the only Windows paste path:
-   deleting one without the other leaves Windows CI red. `AGENTS.md`'s naming
-   note on the vendored parser and `docs/testing.md`'s crossterm inbox-console
-   line are updated here. Tests:
+   deleting one without the other leaves Windows CI red. `docs/testing.md`'s
+   crossterm inbox-console line is updated here. Tests:
    `the_reader_thread_stops_when_woken_for_shutdown`,
    `a_parked_reader_reads_nothing_until_resumed` (over a pty on Unix); PTY
    `ctrl_g_returns_from_the_editor_to_a_live_tui` (no keys stolen while the
