@@ -46,8 +46,8 @@ use crate::types::{ChatMessage, Role};
 /// claude.ai". The direct-API number is the one that applies: hrdr speaks the
 /// native Messages API only to `*.anthropic.com` and to Command Code
 /// (`api.commandcode.ai`) for its Claude models
-/// (`crate::client::detect_backend_for_model`), never to a Bedrock or Vertex
-/// endpoint.
+/// (`crate::client::backend::detect_backend_for_model`), never to a Bedrock or
+/// Vertex endpoint.
 ///
 /// Decimal MB rather than MiB: the docs say "10 MB" without saying which, and
 /// the smaller reading is the one that can only ever refuse early rather than
@@ -2006,7 +2006,7 @@ pub(crate) mod tests {
         assert_eq!(uhd.estimated_tokens(TokenTarget::OpenAi), 120 * 68);
 
         // Which endpoint gets which target is
-        // `client::tests::the_token_target_follows_the_detected_backend`.
+        // `client::tests::backend::the_token_target_follows_the_detected_backend`.
     }
 
     /// An attachment carries what reading its bytes settled, and prices it on

@@ -131,7 +131,7 @@ mod tests {
 
     // ── Helper: in-process HTTP server that returns a fixed body ──────────
     //
-    // Mirrors `serve_once` in client.rs's test module but parameterised so
+    // Mirrors `serve_once` in client/mock_server.rs but parameterised so
     // the body, status, and content-type are controllable.
 
     async fn serve(body: &'static [u8], status: u16, content_type: &'static str) -> String {

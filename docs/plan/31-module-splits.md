@@ -27,7 +27,7 @@ declares them (`delegation/mod.rs`). `e2e.rs` is itself a test module.
 | `hrdr-tui/src/app/e2e.rs`             | 0 / 25,544    | split by area into `e2e/` (precedent: `e2e/{ask,messaging,…}.rs`)                          |
 | `hrdr-agent/src/delegation/mod.rs`    | 3,484 / 31    | `delegation/{background,restore,task_tool,cancel,release,peer_access}.rs`                  |
 | `hrdr-tui/src/app.rs`                 | 5,814 / 1,927 | `app/{types,startup,keys,input,mouse,panes,config_reload,turn_events,file_watch,tests}.rs` |
-| `hrdr-llm/src/client.rs`              | 2,352 / 0     | `wire_log`, `errors`, `backend`; `impl Client` stays                                       |
+| `hrdr-llm/src/client.rs`              | 600 / 0       | leave: the client, its construction and settings                                           |
 | `hrdr-agent/src/turn_loop.rs`         | 719 / 39      | leave: `run` stays; the rest is in `turn_loop/`                                            |
 | `hrdr-tui/src/app/commands.rs`        | 2,603 / 562   | `usage_view.rs`, `pickers.rs`; `TuiHost` waits for plan 28                                 |
 | `hrdr-tools/src/sandbox.rs`           | 1,635 / 0     | OS backends to `sandbox/backend_*.rs` (cfg-gated: CI-only check)                           |

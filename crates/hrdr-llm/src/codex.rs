@@ -1952,7 +1952,7 @@ mod tests {
     /// came out: the chunks, then the error that terminated the stream (if any —
     /// `try_stream` stops at the first `Err`, so there is at most one).
     ///
-    /// The forced backend is the whole point. [`crate::client::detect_backend`]
+    /// The forced backend is the whole point. [`crate::client::backend::detect_backend`]
     /// keys on the HOST *and* the path, so a mock bound to `127.0.0.1` is
     /// `Backend::OpenAi` and `Client::chat_stream` would dispatch to the
     /// chat-completions path — none of this module would run. Everything after

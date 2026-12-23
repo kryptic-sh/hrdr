@@ -105,7 +105,7 @@ local; no base64 text is dumped into history or session JSON.
     mock server.
   - Responses/Codex: map to its `input_image`/`input_file` tool-output form or
     the same following-message fallback; keep the dialect rule in one place
-    (modelled on `backend`/`is_openrouter` helpers in `client.rs`).
+    (modelled on `backend`/`is_openrouter` helpers in `client/backend.rs`).
 - Session/transcript: persist tool-result attachments through the existing
   content-addressed `attachment_store` (extend `MessageAttachments` indexing to
   tool messages), restore them on resume with the same `AttachmentLoss`

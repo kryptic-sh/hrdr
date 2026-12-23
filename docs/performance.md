@@ -101,7 +101,7 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
 - SSE-drain refactor is cost-parity with the old loops: per-chunk `drain()`
   Vec + per-event JSON parse are the wire itself; `trim()` and `from_utf8_lossy`
   borrow on valid UTF-8. Verified all three loops (the `chat_stream` loops in
-  `client.rs`, `anthropic.rs` and `codex.rs`).
+  `client/stream.rs`, `anthropic.rs` and `codex.rs`).
 
 - **The 08-30 "not settled" event-retention question resolves as bounded.**
   `PaneSet::sync` (`hrdr-agent/src/pane.rs`) drains AND compacts every live
@@ -217,10 +217,10 @@ deliberate per-request base64 tradeoff is an open question in the backlog.
   showing it.
 
 - **Declined 2026-10-14 — per-event `data.contains("\"error\"")` pre-scan**
-  (`hrdr-llm/src/client.rs`). A substring scan before the O(len) parse is far
-  cheaper than the parse itself and documented in place as deliberate; removing
-  it means giving the shared `ChatChunk` an `error` field for a gain nobody has
-  measured. Revisit only with a profile showing it.
+  (`hrdr-llm/src/client/stream.rs`). A substring scan before the O(len) parse is
+  far cheaper than the parse itself and documented in place as deliberate;
+  removing it means giving the shared `ChatChunk` an `error` field for a gain
+  nobody has measured. Revisit only with a profile showing it.
 
 - **`replace`'s literal path counts matches before replacing** (performance
   review 2026-08-30, finding #12, carried by the 2026-09-04 pass; declined

@@ -1527,7 +1527,7 @@ mod tests {
         // `ChatRequest` serializes its messages straight, so no endpoint can
         // see the field from the struct alone. (DeepSeek is the one exception
         // to that, and it is grafted later, host-gated, in `Client::body_json`
-        // — client.rs — never here.)
+        // — client/request.rs — never here.)
         let request = ChatRequest {
             model: Some("deepseek-v4-pro".to_string()),
             messages: vec![msg.clone(), ChatMessage::user("continue")],

@@ -5,11 +5,11 @@ vendor-doc facts.
 
 ## Streaming paths
 
-- **`hrdr-llm` has three streaming paths** (`client.rs`, `anthropic.rs`,
+- **`hrdr-llm` has three streaming paths** (`client/stream.rs`, `anthropic.rs`,
   `codex.rs`), and an invariant added to one does not reach the other two. This
   produced security finding O4 (duplicate auth header) and a wire log that
-  silently covered only one backend. Anything cross-cutting added to
-  `client.rs`'s request path must be checked against the other two.
+  silently covered only one backend. Anything cross-cutting added to the
+  client's request path must be checked against the other two.
 
 ## Anthropic cache breakpoints
 

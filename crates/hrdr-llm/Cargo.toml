@@ -35,7 +35,7 @@ sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # O_NOFOLLOW for `owner_only_options_no_follow` (src/fs.rs, used by the wire-log
-# open in src/client.rs) so a final-component symlink swapped in at open time
+# open in src/client/wire_log.rs) so a final-component symlink swapped in at open time
 # fails with ELOOP instead of being followed — closing the check→open TOCTOU
 # window atomically.
 libc = "0.2"

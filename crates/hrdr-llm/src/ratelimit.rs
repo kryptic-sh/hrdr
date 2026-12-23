@@ -123,8 +123,9 @@ pub(crate) fn reset_in_seconds(raw: &str, now: u64) -> Option<u64> {
 ///
 /// Hand-rolled because this crate carries no date library; the civil-date
 /// arithmetic is Howard Hinnant's, the same algorithm the `Retry-After` parser
-/// in `client` uses. Accepts the RFC 3339 variants a provider may send:
-/// lowercase `t`/`z`, a fractional second, and a `±HH:MM` offset instead of `Z`.
+/// in `client/retry_after.rs` uses. Accepts the RFC 3339 variants a provider
+/// may send: lowercase `t`/`z`, a fractional second, and a `±HH:MM` offset
+/// instead of `Z`.
 ///
 /// The day is not range-checked against the month's length, so `2025-02-31`
 /// decodes as if February had 31 days rather than being rejected. The input is
