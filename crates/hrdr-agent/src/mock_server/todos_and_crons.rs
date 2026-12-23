@@ -203,7 +203,7 @@ async fn agent_run_resume_re_arms_restored_crons() {
 
     // The turn start armed the restored cron.
     assert!(
-        agent.cron_armed_for_test().contains(&7),
+        agent.armed_crons_for_test().contains(&7),
         "the resumed cron's scheduler was re-armed"
     );
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));

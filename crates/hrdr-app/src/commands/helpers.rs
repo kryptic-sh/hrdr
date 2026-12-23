@@ -1,9 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::SessionState;
-use hrdr_agent::Agent;
-use tokio::sync::Mutex;
 
 pub fn busy_guard(action: &str) -> String {
     format!("can't {action} while a turn is running")
@@ -437,18 +434,17 @@ fn clipboard_file_uri(
 
 /// The tools' working directory: the agent's cwd when the lock is free
 /// (a turn may hold it), else the process cwd.
-pub fn agent_cwd(agent: &Arc<Mutex<Agent>>) -> PathBuf {
+pub fn agent_cwd(agent: &hrdr_agent::AgentHandle) -> PathBuf {
     agent
         .try_lock()
         .map(|a| a.cwd())
-        .ok()
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default()
 }
 
 /// The names of sub-agents the live agent can delegate to (for `@name` mention
 /// routing). Empty when the lock is held (a turn is running) or delegation is off.
-pub fn agent_names(agent: &Arc<Mutex<Agent>>) -> Vec<String> {
+pub fn agent_names(agent: &hrdr_agent::AgentHandle) -> Vec<String> {
     agent
         .try_lock()
         .map(|a| a.agent_names().to_vec())
@@ -458,7 +454,7 @@ pub fn agent_names(agent: &Arc<Mutex<Agent>>) -> Vec<String> {
 /// The live agent's TODO list, for `todo#N` / `task#N` expansion in the send
 /// path. Empty when the lock is held (a turn is running) or the list's own lock
 /// is poisoned.
-pub fn agent_todos(agent: &Arc<Mutex<Agent>>) -> Vec<hrdr_tools::TodoItem> {
+pub fn agent_todos(agent: &hrdr_agent::AgentHandle) -> Vec<hrdr_tools::TodoItem> {
     agent
         .try_lock()
         .map(|a| a.todos_owned())
@@ -474,13 +470,13 @@ pub fn agent_todos(agent: &Arc<Mutex<Agent>>) -> Vec<hrdr_tools::TodoItem> {
 /// delivered elsewhere, use [`prepare_outgoing_relayed`] so `todo#N` is not
 /// expanded from the wrong agent's list.
 ///
-/// `project` is [`Agent::project_instructions`], which the caller has to supply
-/// rather than have this read: the path that needs it most is the *steer*, and
-/// there a turn is running and holding the very lock every `try_lock` in this
-/// module goes through. The value is fixed for the agent's life, so a frontend
-/// reads it once at construction and keeps it.
+/// `project` is `hrdr_agent::Agent::project_instructions`, which the caller has
+/// to supply rather than have this read: the path that needs it most is the
+/// *steer*, and there a turn is running and holding the very lock every
+/// `try_lock` in this module goes through. The value is fixed for the agent's
+/// life, so a frontend reads it once at construction and keeps it.
 pub fn prepare_outgoing_via(
-    agent: &Arc<Mutex<Agent>>,
+    agent: &hrdr_agent::AgentHandle,
     input: &str,
     project: hrdr_agent::ProjectInstructions,
     unix_style_paths: bool,
@@ -507,7 +503,7 @@ pub fn prepare_outgoing_via(
 /// against `agent`'s list (the expansion runs against the *receiving* agent's
 /// list, not this one's).
 pub fn prepare_outgoing_relayed(
-    agent: &Arc<Mutex<Agent>>,
+    agent: &hrdr_agent::AgentHandle,
     input: &str,
     project: hrdr_agent::ProjectInstructions,
     unix_style_paths: bool,

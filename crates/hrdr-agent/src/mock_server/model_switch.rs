@@ -8,6 +8,13 @@ fn switch_candidate(base_url: &str) -> crate::ProviderConfig {
     }
 }
 
+fn adopted_report(outcome: SwitchOutcome) -> Option<crate::CompactionReport> {
+    match outcome {
+        SwitchOutcome::Adopted(report) => report,
+        SwitchOutcome::Superseded => panic!("unexpected superseded switch"),
+    }
+}
+
 fn fill_switch_history(agent: &mut Agent) {
     agent.compaction_tail_turns = 0;
     agent.preserve_recent_tokens = 0;
@@ -71,7 +78,12 @@ async fn unnamed_native_interactive_switch_preserves_history_without_requesting(
     let history_before = Arc::clone(&agent.messages);
 
     let error = agent
-        .switch_model_ref("native://default".parse().unwrap(), Some(1), &mut |_| {})
+        .switch_model_ref(
+            "native://default".parse().unwrap(),
+            Some(1),
+            &mut |_| {},
+            || true,
+        )
         .await
         .expect_err("the native backend requires an explicit model");
     assert!(error.to_string().contains("explicit model"), "{error:#}");
@@ -118,8 +130,9 @@ async fn model_switch_compacts_only_on_the_outgoing_identity_before_adoption() {
     let incoming: crate::ModelRef = "incoming://small".parse().unwrap();
     let before = agent.estimated_context_for(hrdr_llm::TokenTarget::OpenAi);
     let report = agent
-        .switch_model_ref(incoming.clone(), Some(before), &mut |_| {})
+        .switch_model_ref(incoming.clone(), Some(before), &mut |_| {}, || true)
         .await
+        .map(adopted_report)
         .expect("switch compaction succeeds")
         .expect("the smaller target requires compaction");
 
@@ -179,8 +192,10 @@ async fn model_switch_accepts_equal_message_count_when_incoming_tokens_fit() {
             "incoming://small".parse().unwrap(),
             Some(before),
             &mut |_| {},
+            || true,
         )
         .await
+        .map(adopted_report)
         .expect("the compacted token estimate fits")
         .expect("the oversized message requires compaction");
 
@@ -226,6 +241,7 @@ async fn failed_switch_compaction_keeps_the_outgoing_identity_and_runtime() {
             "incoming://small".parse().unwrap(),
             Some(before),
             &mut |_| {},
+            || true,
         )
         .await
         .expect_err("a failed outgoing summary refuses adoption");
@@ -269,11 +285,11 @@ async fn model_switch_skips_compaction_when_it_is_not_required_or_disabled() {
         let mut agent = Agent::new(cfg).unwrap();
         fill_switch_history(&mut agent);
         let incoming: crate::ModelRef = "incoming://next".parse().unwrap();
-        let report = agent
-            .switch_model_ref(incoming.clone(), window, &mut |_| {})
+        let outcome = agent
+            .switch_model_ref(incoming.clone(), window, &mut |_| {}, || true)
             .await
             .expect("immediate switch succeeds");
-        assert!(report.is_none());
+        assert!(matches!(outcome, SwitchOutcome::Adopted(None)));
         assert_eq!(agent.model_ref(), &incoming);
     }
 }
@@ -309,6 +325,7 @@ async fn switch_refuses_adoption_when_the_compacted_history_still_does_not_fit()
             "incoming://tiny".parse().unwrap(),
             Some(before),
             &mut |_| {},
+            || true,
         )
         .await
         .expect_err("an oversized rebuilt history refuses adoption");
@@ -381,16 +398,93 @@ async fn switch_threshold_prices_attachments_for_the_incoming_backend() {
     assert!(openai < crate::compaction::compaction_trigger(window, reserved));
     assert!(anthropic >= crate::compaction::compaction_trigger(window, reserved));
 
-    let report = agent
+    let outcome = agent
         .switch_model_ref(
             "claude://claude-sonnet-4-5".parse().unwrap(),
             Some(window),
             &mut |_| {},
+            || true,
         )
         .await
         .expect("Anthropic-priced switch succeeds");
     assert!(
-        report.is_some(),
-        "incoming Anthropic pricing triggers compaction"
+        matches!(outcome, SwitchOutcome::Adopted(Some(_))),
+        "incoming Anthropic pricing triggers compaction: {outcome:?}"
+    );
+}
+
+/// A superseded switch undoes its compaction — the pre-compaction history,
+/// model and the notices `refresh_system()` queued stay as they were.
+#[tokio::test]
+async fn a_superseded_switch_restores_history_model_and_queued_notices() {
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&requests);
+    let server = MockServer::start_with_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("s1", "Summary of the conversation so far."),
+            stop_chunk("s1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        },
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agents = dir.path().join("AGENTS.md");
+    std::fs::write(&agents, "keep it short").unwrap();
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.auto_compact = true;
+    cfg.providers
+        .insert("incoming".to_string(), switch_candidate(&server.base_url()));
+    let mut agent = Agent::new(cfg).unwrap();
+    fill_switch_history(&mut agent);
+    assert!(
+        !agent
+            .take_pending_notices()
+            .iter()
+            .any(|n| n.contains("AGENTS.md")),
+        "control: the launch file fits and says nothing"
+    );
+
+    let pending_before = agent.pending_notices.clone();
+    let announced_before = agent.announced_notices.clone();
+    let messages_before = Arc::clone(&agent.messages);
+    let outgoing = agent.model_ref().clone();
+    // Crossing the project-instructions cap makes the compaction's
+    // `refresh_system()` queue a skipped-file notice.
+    std::fs::write(&agents, "x".repeat(140 * 1024)).unwrap();
+    let window = agent.estimated_context_for(hrdr_llm::TokenTarget::OpenAi);
+
+    let outcome = agent
+        .switch_model_ref(
+            "incoming://next".parse().unwrap(),
+            Some(window),
+            &mut |_| {},
+            || false,
+        )
+        .await
+        .expect("the checked switch completes");
+    assert!(
+        matches!(outcome, SwitchOutcome::Superseded),
+        "the superseded switch adopted instead of restoring: {outcome:?}"
+    );
+    assert_eq!(
+        requests.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the switch never asked the model for a compaction summary"
+    );
+    assert!(
+        Arc::ptr_eq(&agent.messages, &messages_before),
+        "the superseded switch kept its compacted history"
+    );
+    assert_eq!(agent.model_ref(), &outgoing);
+    assert_eq!(
+        agent.pending_notices, pending_before,
+        "the superseded switch left the compaction's queued notice behind"
+    );
+    assert_eq!(
+        agent.announced_notices, announced_before,
+        "the superseded switch left the compaction's notice announced"
     );
 }

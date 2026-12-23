@@ -52,6 +52,7 @@ mod quota;
 mod refused_default;
 mod reload;
 mod resume;
+mod resume_busy;
 mod scroll;
 mod startup;
 mod statusline;
@@ -72,7 +73,7 @@ use harness::{
 use mock_hub::{
     TestHub, connect_to_test_hub, pump_until_hub_ack, save_hub_test_session, wait_hub_event,
 };
-use mock_server::{MOCK_CONTEXT_WINDOW, MockReply, MockServer};
+use mock_server::{GatedMcpServer, HeldEndpoint, MOCK_CONTEXT_WINDOW, MockReply, MockServer};
 
 /// The process-wide lock over `XDG_DATA_HOME` / `XDG_CONFIG_HOME`.
 ///

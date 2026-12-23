@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
-use hrdr_agent::{Agent, CompactionReason, CompactionReport};
-use tokio::sync::Mutex;
+use hrdr_agent::{CompactionReason, CompactionReport};
 
 /// The shared compaction core for `/compact`: lock the agent and summarize. A
 /// report whose `before == after` means there was nothing to compact.
@@ -15,7 +12,7 @@ use tokio::sync::Mutex;
 /// events, so a `/compact` is accounted like a turn. A frontend that drops them
 /// is a frontend whose token counters quietly omit its largest model calls.
 pub async fn run_compaction<F: FnMut(hrdr_agent::AgentEvent)>(
-    agent: Arc<Mutex<Agent>>,
+    agent: hrdr_agent::AgentHandle,
     instructions: Option<String>,
     on_event: &mut F,
 ) -> Result<CompactionReport, String> {

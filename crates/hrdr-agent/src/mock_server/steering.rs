@@ -397,9 +397,7 @@ async fn a_queued_message_reaches_the_model_at_the_next_round_boundary() {
         .await
     };
     live.register_session(
-        Arc::new(tokio::sync::Mutex::new(
-            Agent::new(test_cfg(server.base_url(), dir.path())).unwrap(),
-        )),
+        AgentHandle::new(Agent::new(test_cfg(server.base_url(), dir.path())).unwrap()),
         Mailbox::new(),
         "m".to_string(),
         None,

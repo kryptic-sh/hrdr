@@ -105,7 +105,7 @@ fn app_viewing_a_sub_agent() -> (App, u64, tempfile::TempDir) {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        agent: Some(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,
@@ -1084,6 +1084,61 @@ fn the_statusline_payload_has_no_quota_without_a_provider_report() {
     assert_eq!(payload["product"], "hrdr", "the document was still built");
 }
 
+/// A refused switch completion carries what the agent stayed on and the chrome
+/// is put back on it — the proof that `SwitchCompletion::stayed_on` is read
+/// when the refusal happens.
+#[tokio::test]
+async fn a_refused_switch_completion_puts_the_chrome_back_on_stayed_on() {
+    let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+    app.adoption_switch = Some(11);
+    app.state_mut().model = "zen://kimi-k2".parse().unwrap();
+    app.state_mut().base_url = "https://saved.example/v1".into();
+    app.state_mut().usage.context_window = Some(999);
+    app.registry.update(hrdr_agent::MAIN_KEY, |e| {
+        e.model = "kimi-k2".into();
+        e.provider = Some("zen".into());
+        e.base_url = "https://saved.example/v1".into();
+    });
+    let stayed_on = hrdr_app::AgentIdentity {
+        model: "local://stayed-model".parse().unwrap(),
+        base_url: "http://127.0.0.1:9/v1".into(),
+        context_window: Some(1234),
+    };
+    app.on_turn_msg(TurnMsg::SwitchComplete(
+        PaneId::MAIN,
+        11,
+        hrdr_app::SwitchCompletion {
+            succeeded: false,
+            usage_emitted: false,
+            history_changed: false,
+            stayed_on: Some(stayed_on),
+        },
+    ));
+
+    assert_eq!(
+        app.state().model.to_string(),
+        "local://stayed-model",
+        "the chrome was not put back on the identity the agent stayed on"
+    );
+    assert_eq!(app.state().base_url, "http://127.0.0.1:9/v1");
+    assert_eq!(app.state().usage.context_window, Some(1234));
+    let entry = app.registry.with(|v| {
+        v.iter()
+            .find(|e| e.key == hrdr_agent::MAIN_KEY)
+            .map(|e| (e.model.clone(), e.provider.clone(), e.base_url.clone()))
+    });
+    assert_eq!(
+        entry,
+        Some((
+            "stayed-model".to_string(),
+            Some("local".to_string()),
+            "http://127.0.0.1:9/v1".to_string()
+        )),
+        "the registry entry was not put back either"
+    );
+    assert!(app.adoption_switch.is_none(), "the switch settled");
+}
+
 #[tokio::test]
 async fn switch_compaction_autosave_reads_the_authoritative_agent_history() {
     // A completion autosave runs under the XDG roots; hold them shared against a sibling's root.
@@ -1668,7 +1723,7 @@ async fn adopting_a_session_replaces_the_registrys_subagent_runs() {
         subagent_runs: vec![adopted.clone()],
         ..Default::default()
     };
-    app.adopt_state_inner(state, None, false, false);
+    app.adopt_state_inner(state, None, false, false, None);
 
     assert_eq!(
         app.registry.subagent_runs(),
@@ -1700,7 +1755,7 @@ async fn a_resumed_sessions_first_cost_line_counts_on_from_its_own_total() {
         },
         ..Default::default()
     };
-    app.adopt_state_inner(state, Some("resumed-cost".to_string()), false, false);
+    app.adopt_state_inner(state, Some("resumed-cost".to_string()), false, false, None);
 
     // One priced call, accounted the way `Agent::account_usage` does it.
     let total = {
@@ -1758,7 +1813,7 @@ async fn a_resumed_session_mints_ids_above_every_persisted_id() {
         }],
         ..Default::default()
     };
-    app.adopt_state_inner(state, None, false, false);
+    app.adopt_state_inner(state, None, false, false, None);
 
     let next = app.registry.next_id();
     assert!(
@@ -1810,7 +1865,7 @@ async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record(
         }],
         ..Default::default()
     };
-    app.adopt_state_inner(state, None, false, false);
+    app.adopt_state_inner(state, None, false, false, None);
 
     // The main agent's own lists, minting from the session's counter as its
     // tools do (`Agent::new` points the agent's context at its registry's).

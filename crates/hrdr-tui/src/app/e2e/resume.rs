@@ -434,7 +434,7 @@ async fn resuming_a_session_repoints_the_agent_to_its_provider() {
         if h.app
             .agent
             .try_lock()
-            .is_ok_and(|a| a.provider_name() == "zen")
+            .is_some_and(|a| a.provider_name() == "zen")
         {
             break;
         }

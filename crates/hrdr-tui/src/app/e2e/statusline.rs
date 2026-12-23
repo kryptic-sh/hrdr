@@ -821,7 +821,7 @@ fn register_sub(h: &Harness, label: &str, provider: &str) -> u64 {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
+        agent: Some(hrdr_agent::AgentHandle::new(agent)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: false,
         compacting: false,

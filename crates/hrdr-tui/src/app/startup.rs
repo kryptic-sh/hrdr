@@ -206,7 +206,7 @@ impl App {
         let file_watch =
             hrdr_app::FileWatchTracker::new(cwd_for_commands.clone(), cfg.unix_style_paths);
         let mut app = Self {
-            agent: Arc::new(tokio::sync::Mutex::new(agent)),
+            agent: hrdr_agent::AgentHandle::new(agent),
             subagent_dir,
             session_name,
             registry,
@@ -259,6 +259,7 @@ impl App {
             deferred_startup_checks: false,
             adoption_switch: None,
             switch_tokens: AtomicU64::new(0),
+            switches_in_flight: AtomicU64::new(0),
             config_mtime,
             config_len,
             clipboard: Clipboard::new().ok(),
@@ -445,7 +446,7 @@ impl App {
         // Adopt the entry (idempotent) so every later change republishes into it.
         let agent = self.agent.clone();
         let live = self.registry.clone();
-        if let Ok(mut a) = agent.try_lock() {
+        if let Some(mut a) = agent.try_lock() {
             a.attach_live(live, hrdr_agent::MAIN_KEY);
         } else {
             tokio::spawn(async move {
@@ -564,7 +565,7 @@ impl App {
     pub(crate) async fn run_session_end_hooks(&self) {
         // The quit path reaped any turn first, so the lock should be free; if
         // something still holds it, skipping beats hanging the exit.
-        if let Ok(a) = self.agent.try_lock() {
+        if let Some(a) = self.agent.try_lock() {
             let _ = a.run_session_hooks(hrdr_tools::HookEvent::SessionEnd).await;
         }
     }

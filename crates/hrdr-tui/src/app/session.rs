@@ -198,7 +198,7 @@ impl super::App {
         // The view-only rows and any live rebuilt restored runs from the
         // session just left are not this one's.
         self.registry.clear_restored();
-        if let Ok(parent) = self.agent.try_lock() {
+        if let Some(parent) = self.agent.try_lock() {
             parent.prune_stale_restored_runs(&runs);
         }
         if runs.is_empty() {
@@ -210,7 +210,7 @@ impl super::App {
             match run.load(unix_style_paths) {
                 Ok(Some(saved)) => {
                     let rebuild_error = match self.agent.try_lock() {
-                        Ok(parent) => match parent.restore_subagent_run(
+                        Some(parent) => match parent.restore_subagent_run(
                             &self.cfg,
                             &run,
                             &saved,
@@ -219,7 +219,7 @@ impl super::App {
                             Ok(_) => continue,
                             Err(reason) => Some(reason),
                         },
-                        Err(_) => Some("main agent is busy during restore".to_string()),
+                        None => Some("main agent is busy during restore".to_string()),
                     };
                     self.registry.register_restored_run_with_reason(
                         run,
@@ -256,14 +256,15 @@ impl super::App {
         }
     }
 
-    /// Reassert the durable session id on the main agent when it is idle.
+    /// Reassert the durable session id on the main agent.
     ///
     /// This deliberately only updates the live agent: it neither persists state
-    /// nor attaches transcripts, and skips rather than waiting while a turn owns
-    /// the mutex. The turn-end path retries after that lock is released.
+    /// nor attaches transcripts. It goes through the handle's pending handover,
+    /// so a busy lock never drops it: whoever takes the agent next applies it
+    /// before using the agent.
     pub(super) fn reassert_session_id(&self) {
         if let Some(id) = self.state().id.clone() {
-            self.with_agent(|agent| agent.set_session_id(id));
+            self.agent.patch_session_id(id);
         }
     }
 
@@ -392,23 +393,20 @@ impl super::App {
         path: &std::path::Path,
         from_hub: bool,
     ) -> Result<(), String> {
+        // Refuse before cancelling the pending auto-resume or taking a lock: a
+        // refused resume leaves the current session and startup state alone.
+        if let Some(message) = self.resume_refusal() {
+            if from_hub {
+                self.run_deferred_startup_work();
+                return Err(message);
+            }
+            self.system(message);
+            self.run_deferred_startup_work();
+            return Ok(());
+        }
         self.cancel_pending_auto_resume();
         match hrdr_app::Session::open_path(path, self.unix_style_paths()) {
             Ok((session, lock)) => {
-                // A running turn holds the agent lock; `apply_session` would
-                // reject the swap. Drop the freshly-taken lock and keep the
-                // current session rather than releasing its lock for nothing.
-                if self.running() {
-                    drop(lock);
-                    let message = hrdr_app::RESUME_BUSY_MSG.to_string();
-                    if from_hub {
-                        self.run_deferred_startup_work();
-                        return Err(message);
-                    }
-                    self.system(message);
-                    self.run_deferred_startup_work();
-                    return Ok(());
-                }
                 self.active_lock = Some(lock); // releases the previous session's lock
                 self.pending_fork = None; // a normal resume clears any stale offer
                 self.apply_session(id, session);
@@ -453,12 +451,12 @@ impl super::App {
     /// turn holds the agent lock and `apply_session` would reject the swap, so
     /// refuse up front rather than mint a fork we can't use.
     pub(super) fn fork_session(&mut self, source_id: String, path: &std::path::Path) {
-        self.cancel_pending_auto_resume();
-        if self.running() {
-            self.system(hrdr_app::RESUME_BUSY_MSG);
+        if let Some(message) = self.resume_refusal() {
+            self.system(message);
             self.run_deferred_startup_work();
             return;
         }
+        self.cancel_pending_auto_resume();
         match hrdr_app::Session::fork(&self.current_cwd(), path, self.unix_style_paths()) {
             Ok((new_id, session, lock)) => {
                 self.active_lock = Some(lock); // releases the previous session's lock
@@ -479,7 +477,7 @@ impl super::App {
     pub(super) fn auto_resume_state(&mut self, state: hrdr_app::SessionState, id: String) {
         let name = state.name.clone();
         let messages = state.messages.len();
-        self.adopt_state_inner(state, Some(id), true, self.explicit_model);
+        self.adopt_state_inner(state, Some(id), true, self.explicit_model, None);
         self.sync_hub_registration();
         self.system(format!(
             "resumed most recent session '{name}' ({messages} messages) — /new to start fresh"
@@ -688,7 +686,7 @@ impl super::App {
     fn autosave_checked(&mut self) -> Result<(), String> {
         // A running turn holds the agent lock; skip this save rather than block
         // the UI thread (the next one will catch up).
-        let Some((msgs, cwd, acp_session)) = self.agent.try_lock().ok().map(|a| {
+        let Some((msgs, cwd, acp_session)) = self.agent.try_lock().map(|a| {
             (
                 a.messages_owned(),
                 a.cwd().display().to_string(),
@@ -1065,22 +1063,33 @@ impl super::App {
         }
     }
 
+    /// Why a resume is refused right now — the same condition the typed
+    /// `/resume` command's `is_busy` applies: a running turn or a compaction.
+    fn resume_refusal(&self) -> Option<String> {
+        if self.running() {
+            Some(hrdr_app::RESUME_BUSY_MSG.to_string())
+        } else if self.compacting() {
+            Some(hrdr_app::busy_generic())
+        } else {
+            None
+        }
+    }
+
     /// Restore a resolved session (the shared `/resume` command calls this via
     /// [`hrdr_app::CommandHost::resume`]): adopt its state and follow its
     /// working directory.
     pub(super) fn apply_session(&mut self, id: String, session: hrdr_app::Session) {
-        self.cancel_pending_auto_resume();
-        // A running turn holds the agent mutex: the message swap below would
-        // silently no-op while the transcript + session id still switched, and
-        // the in-flight turn's autosave would then overwrite the resumed
-        // session's file with the old conversation.
-        if self.running() {
-            // Defense in depth: the shared dispatcher already guards /resume,
-            // but auto-resume/other callers reach this directly.
-            self.system(hrdr_app::RESUME_BUSY_MSG);
+        // A running turn or a compaction holds the agent lock: the message swap
+        // below would silently no-op while the transcript + session id still
+        // switched, and the in-flight work's autosave would then overwrite the
+        // resumed session's file with the old conversation.
+        if let Some(message) = self.resume_refusal() {
+            // Defense in depth: the shared dispatcher and the picker both guard.
+            self.system(message);
             self.run_deferred_startup_work();
             return;
         }
+        self.cancel_pending_auto_resume();
         let plan = hrdr_app::resume_plan(
             &session.state,
             std::path::Path::new(&self.current_cwd()),
@@ -1092,23 +1101,14 @@ impl super::App {
         if let Some(target) = &plan.new_cwd {
             self.dir_cwd = target.clone();
         }
-        self.adopt_state(session.state, Some(id));
+        self.adopt_state_inner(session.state, Some(id), true, false, plan.new_cwd.clone());
         self.scroll_offset = 0;
         // Switch hrdr's tools to the session's working directory (in-process
-        // only — the parent shell is untouched).
+        // only — the parent shell is untouched). The handover already carries
+        // the directory and applies it before the ACP binding, so the view is
+        // all that is left here.
         if let Some(target) = plan.new_cwd {
-            self.apply_cwd(target);
-            // `apply_cwd` clears `pending_acp_resume` on a user `/cwd` change,
-            // but `plan.new_cwd` is the resumed session's own saved directory:
-            // re-apply the resumed session's remote ACP binding when it matches
-            // the active provider.
-            let acp_session = {
-                let s = self.state();
-                s.acp_session
-                    .clone()
-                    .filter(|binding| binding.provider == s.model.provider().as_str())
-            };
-            self.with_agent(|a| a.set_acp_session_binding(acp_session));
+            self.apply_cwd_view(&target);
         }
         for line in plan.lines {
             self.system(line);
@@ -1144,16 +1144,13 @@ impl super::App {
     /// talking to the launch endpoint — where that model does not exist and the key
     /// is not valid. The bar said one thing; the socket did another. A conversation's
     /// provider is part of the conversation.
-    fn adopt_state(&mut self, state: hrdr_app::SessionState, id: Option<String>) {
-        self.adopt_state_inner(state, id, true, false);
-    }
-
     pub(super) fn adopt_state_inner(
         &mut self,
         state: hrdr_app::SessionState,
         id: Option<String>,
         restore_crons: bool,
         preserve_model: bool,
+        new_cwd: Option<std::path::PathBuf>,
     ) {
         // Attachments the load could not restore. Taken before the state is
         // adopted, and reported below once the swap is done — a resumed message
@@ -1250,6 +1247,7 @@ impl super::App {
         // call by any agent writes the counter's reading into that transcript,
         // and one landing in between must not record the session we just left.
         let (spent, partial) = (self.state().usage.cost_usd, self.state().usage.cost_partial);
+        self.agent.note_spend_seeded();
         self.registry.seed_session_spend(spent, partial);
         // Drop the outgoing session's transcript writer before pointing the dirs
         // at the incoming one: `refresh_subagent_dir` then re-attaches against the
@@ -1263,7 +1261,7 @@ impl super::App {
         // the next draw quietly restores the ones we just replaced.
         self.publish_main_agent();
 
-        let (messages, todos, goal, crons, acp_session) = {
+        let (messages, todos, goal, crons, acp_session, session_id) = {
             let s = self.state();
             let acp_session = s
                 .acp_session
@@ -1275,12 +1273,23 @@ impl super::App {
                 s.goal.clone(),
                 s.crons.clone(),
                 acp_session,
+                s.id.clone(),
             )
         };
-        self.with_agent(|a| {
-            a.set_messages(messages);
-            a.set_acp_session_binding(acp_session);
-        });
+        // The lock may be held by something that started at launch (MCP server
+        // connections) or by a model switch. Queue the handover rather than
+        // skipping it: whoever takes the agent next applies it before using it.
+        let mut handover = hrdr_agent::AgentHandover::new()
+            .with_messages(messages)
+            .with_acp_session(acp_session)
+            .with_spend(spent, partial);
+        if let Some(cwd) = new_cwd {
+            handover = handover.with_cwd(cwd);
+        }
+        if let Some(id) = session_id {
+            handover = handover.with_session_id(id);
+        }
+        self.agent.hand_over(handover);
 
         // The conversation's IDENTITY comes back with it — provider and model
         // together, which is the only way either of them means anything: resuming a
@@ -1301,7 +1310,16 @@ impl super::App {
                 reference.provider().to_string(),
                 reference.model().to_string(),
             ));
-        let switching = !preserve_model && !unchanged && !reference.model().is_empty();
+        // The registry entry is not proof while a switch is unsettled: an
+        // adoption wrote the resumed identity into the chrome before the agent
+        // took it, and a user's pick or another resume's switch may be between
+        // its last check and its adoption. Start this resume's own switch then
+        // (a switch to the current identity is harmless).
+        let any_switch_unsettled =
+            self.adoption_switch.is_some() || self.switches_in_flight.load(Ordering::Relaxed) > 0;
+        let switching = !preserve_model
+            && !reference.model().is_empty()
+            && (!unchanged || any_switch_unsettled);
         if switching {
             let name = reference.provider().to_string();
             let model = reference.model().to_string();
@@ -1312,12 +1330,20 @@ impl super::App {
                 .map(|(p, _)| p.clone())
                 .unwrap_or_else(|| in_force.provider().to_string());
             let tokens_before = self.switch_tokens.load(Ordering::Relaxed);
+            let agent = self.agent.clone();
             let mut host = commands::TuiHost {
                 app: self,
                 from_hub: false,
                 hub_error: None,
             };
-            if let Err(e) = hrdr_app::restore_session_provider(&mut host, &name, model, fallback) {
+            if let Err(e) = hrdr_app::restore_session_provider(
+                &mut host,
+                agent,
+                hrdr_app::PaneId::MAIN,
+                &name,
+                model,
+                fallback,
+            ) {
                 self.system(format!(
                     "this session ran on provider '{name}', which isn't usable here ({e}) — \
                      staying on the current endpoint; /model to switch"
@@ -1345,7 +1371,7 @@ impl super::App {
                         .map(|p| p.base_url)
                         .unwrap_or_default();
                     if !now.is_empty() {
-                        self.set_active_base_url(now);
+                        self.update_chrome(hrdr_app::PaneId::MAIN, |s| s.base_url = now);
                     }
                 }
             }
@@ -1374,8 +1400,9 @@ impl super::App {
         if restore_crons {
             // A resumed session's crons must keep firing: the scheduler tasks die
             // with the old process, so re-arm every restored cron. Idempotent — a
-            // cron whose scheduler is already live is skipped.
-            self.with_agent(|a| a.arm_crons());
+            // cron whose scheduler is already live is skipped. Routed through the
+            // pending handover so a busy lock does not lose the arming.
+            self.agent.patch_arm_crons();
         }
         // A resumed session is a different transcript — every index-based view
         // state (opened thoughts and tools) from the session we left is meaningless here.

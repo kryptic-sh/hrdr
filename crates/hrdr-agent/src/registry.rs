@@ -48,7 +48,7 @@ pub(crate) use record::{flush_transcript_events, record_event_on_entry};
 pub use retention::{DeclineReason, ReleaseOutcome, Retention, TurnEnd};
 pub use turns::RunGuard;
 
-use crate::{Agent, Mailbox};
+use crate::{AgentHandle, Mailbox};
 
 /// The session's own agent, in the same registry as every delegated one.
 ///
@@ -231,7 +231,7 @@ impl AgentRegistry {
     /// other's. Idempotent.
     pub fn register_session(
         &self,
-        agent: Arc<tokio::sync::Mutex<Agent>>,
+        agent: AgentHandle,
         mailbox: Arc<Mailbox>,
         model: String,
         provider: Option<String>,
@@ -373,11 +373,11 @@ impl AgentRegistry {
     /// (view-only) row: such a row has no `Agent` of its own, and handing out
     /// anything else — the session's agent, a freshly built one — would run a turn
     /// on the wrong agent, or on one with a tool scope the restored run never had.
-    pub fn handle(&self, key: u64) -> Option<(Arc<tokio::sync::Mutex<Agent>>, Arc<Mailbox>)> {
+    pub fn handle(&self, key: u64) -> Option<(AgentHandle, Arc<Mailbox>)> {
         self.with(|v| {
             v.iter()
                 .find(|e| e.key == key)
-                .and_then(|e| Some((Arc::clone(e.agent.as_ref()?), Arc::clone(&e.mailbox))))
+                .and_then(|e| Some((e.agent.clone()?, Arc::clone(&e.mailbox))))
         })
     }
 

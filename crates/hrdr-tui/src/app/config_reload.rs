@@ -108,8 +108,7 @@ impl App {
             cfg.unix_style_paths,
         );
         let agent = self.agent.clone();
-        tokio::spawn(async move {
-            let mut a = agent.lock().await;
+        agent.mutate_process(move |a| {
             a.set_effort(effort);
             a.set_auto_compact(auto_compact);
             a.set_compaction_reserved(reserved);
@@ -148,7 +147,8 @@ impl App {
             .reconfigure(ui.statusline_command.clone(), ui.statusline_interval_secs);
         self.icon_mode = icon_mode_for(&ui, self.glyphs);
         if let Some(t) = cfg.temperature {
-            self.with_agent(|a| a.set_temperature(Some(t)));
+            self.agent
+                .mutate_process(move |a| a.set_temperature(Some(t)));
         }
         // The save path reads the naming policy (and the rest) straight from
         // `self.cfg`, so a reload has to land here, not only in the caller.

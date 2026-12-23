@@ -262,6 +262,47 @@ running from the session left does charge the adopted one, through the shared
 counter: that is open work, the backlog entry "Switching sessions leaves
 background sub-agents running".
 
+**A resume hands its state to the agent even when the agent lock is busy.**
+`App::adopt_state_inner` and `apply_session` do not skip on a busy lock: they
+queue work on the `AgentHandle` (`crates/hrdr-agent/src/agent_handle.rs`), an
+ordered queue every lock acquirer drains before using the agent: turn,
+compaction, save, model switch or clear. Conversation-scoped work dies when a
+resume supersedes it: the resume's `AgentHandover` (messages, ACP session
+binding, session id, cron arming, and the session's spent total with its partial
+flag), hidden notes, a cancelled `!command`'s note and an ACP mode set. `/new`
+clears the conversation and its notes and keeps the picked model; only a resume
+supersedes a model switch. Process-scoped work (the working directory,
+temperature, effort, config reload) stays in the user's order across both, and a
+handover's cwd survives a newer resume that brings none of its own. A newer
+resume replaces the pending handover; a pending `/new` clear stays ahead of a
+handover queued after it. A queued `/cwd` set and its report are dropped when a
+newer cwd (a `/cwd` or a resume's own) supersedes them, so no stale `cwd →`
+toast lands. The handover restores the resumed spend only when that clear
+actually ran before it, never over what was charged between the resume and the
+drain. Asynchronous work that holds the lock across an await (a model switch
+waiting to confirm its identity, compact or probe) reads the handle's switch
+generation, bumped by a resume only, and gives up when it has moved — before
+adopting the new identity or reporting its `Identity` and compaction report. A
+switch that is given up posts a refused completion naming the identity the agent
+stayed on, so the chrome is put back on what the agent is actually running; a
+pick the user made says it was cancelled, a resume's own switch gives up
+silently. A resume onto the identity the agent already runs on is a no-op switch
+only when its context window is already known; otherwise it probes and derives
+one. A resume's own switch addresses the session's main agent and its pane, not
+whichever pane is on screen: a focused sub-agent keeps its own model and
+history, and a view-only pane does not read as an unusable provider. A resume's
+switch also skips the busy refusal a user pick gets and queues on the handle
+instead. A `/new` while a switch compacts keeps the picked identity but drops
+the old conversation's report and usage events. `autosave_checked` reads the
+agent only through a successful lock, so an exit while the handover is still
+pending never writes the unhanded short history over the resumed file. `/resume`
+from the picker refuses on the same condition as the typed command (a running
+turn or a compaction — a switch's own compaction sets the same flag through
+`CompactingGuard` in `compact()`), and the switch generation check above still
+keeps a resume accepted before that flag was set safe. This keeps a launch
+auto-resume, `/resume`, a fork or a hub resume correct while an MCP server is
+still holding the lock at startup.
+
 **A settled sub-agent run is stamped when it settles.**
 `AgentRegistry::continue_or_finish` stamps the run's persisted
 `PersistedSubagentRun::finished_at` with the settle time as the run starts its

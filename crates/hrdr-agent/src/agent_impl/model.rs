@@ -49,6 +49,14 @@ pub(super) fn preflight_unnamed_model(resolved: &ResolvedModel) -> Result<()> {
     );
 }
 
+/// What an interactive switch did: adopted the identity, or gave up because a
+/// resume superseded its conversation while it compacted or probed.
+#[derive(Debug)]
+pub enum SwitchOutcome {
+    Adopted(Option<CompactionReport>),
+    Superseded,
+}
+
 impl Agent {
     /// **Switch what this agent is running on.** The one mutator.
     ///
@@ -91,12 +99,23 @@ impl Agent {
     /// including OAuth-derived routing, before its token target is used for the
     /// estimate, but neither it nor its client settings are adopted until any
     /// required outgoing-model compaction succeeds and fits the target.
-    pub async fn switch_model_ref<F: FnMut(AgentEvent)>(
+    ///
+    /// `still_current` is asked before anything is adopted — including again
+    /// after the outgoing-model compaction has finished. A superseded switch
+    /// restores the pre-compaction history, its window bookkeeping and the
+    /// pending and announced notices, and adopts nothing, so a resume that
+    /// landed while it compacted owns the agent.
+    pub async fn switch_model_ref<F, K>(
         &mut self,
         reference: ModelRef,
         target_window: Option<u32>,
         on_event: &mut F,
-    ) -> Result<Option<CompactionReport>> {
+        still_current: K,
+    ) -> Result<SwitchOutcome>
+    where
+        F: FnMut(AgentEvent),
+        K: Fn() -> bool,
+    {
         let resolved = oauth_derived(resolve_in(&self.providers, &reference, None)?);
         preflight_unnamed_model(&resolved)?;
         let target_window = target_window.or_else(|| resolved.context_window());
@@ -127,27 +146,38 @@ impl Agent {
                 let last_prompt_tokens_before = self.last_prompt_tokens;
                 let self_compact_failed_at_before = self.self_compact_failed_at;
                 let system_cache_split_before = self.client.system_cache_split();
+                let pending_notices_before = self.pending_notices.clone();
+                let announced_notices_before = self.announced_notices.clone();
+                let restore = move |agent: &mut Self| {
+                    agent.messages = messages_before;
+                    agent.last_prompt_tokens = last_prompt_tokens_before;
+                    agent.self_compact_failed_at = self_compact_failed_at_before;
+                    agent
+                        .client
+                        .set_system_cache_split(system_cache_split_before);
+                    agent.pending_notices = pending_notices_before;
+                    agent.announced_notices = announced_notices_before;
+                };
                 let compacted = match self
                     .compact(CompactionReason::ModelSwitch, None, on_event)
                     .await
                 {
                     Ok(compacted) => compacted,
                     Err(error) => {
-                        self.messages = Arc::clone(&messages_before);
-                        self.last_prompt_tokens = last_prompt_tokens_before;
-                        self.self_compact_failed_at = self_compact_failed_at_before;
-                        self.client
-                            .set_system_cache_split(system_cache_split_before);
+                        restore(self);
+                        if !still_current() {
+                            return Ok(SwitchOutcome::Superseded);
+                        }
                         return Err(error);
                     }
                 };
+                if !still_current() {
+                    restore(self);
+                    return Ok(SwitchOutcome::Superseded);
+                }
                 let after = self.estimated_context_for(target);
                 if after >= trigger {
-                    self.messages = messages_before;
-                    self.last_prompt_tokens = last_prompt_tokens_before;
-                    self.self_compact_failed_at = self_compact_failed_at_before;
-                    self.client
-                        .set_system_cache_split(system_cache_split_before);
+                    restore(self);
                     bail!(
                         "cannot switch to {reference}: compacted context is still {after} tokens, at or above the {trigger}-token trigger"
                     );
@@ -158,9 +188,12 @@ impl Agent {
             }
         }
 
+        if !still_current() {
+            return Ok(SwitchOutcome::Superseded);
+        }
         self.adopt_resolved(resolved, true);
         self.set_context_window(target_window);
-        Ok(report)
+        Ok(SwitchOutcome::Adopted(report))
     }
 
     /// Would `reference` be a real identity on this agent's providers? — the

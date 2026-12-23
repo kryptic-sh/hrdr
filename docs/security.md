@@ -196,11 +196,10 @@ does **not** answer is what a trusted directory's files may then do:
   `a_skipped_project_expands_neither_its_commands_nor_its_skills`
   (`hrdr-app/src/util.rs`) covers the send-path seam directly.
   `a_jailed_session_moved_by_a_resume_reads_no_project_names` (2026-10-18)
-  covers `App::apply_cwd`, reached from `apply_session` when a resumed session
-  names a different cwd — the path that moves a jailed session without asking
-  the trust store, and `a_jailed_session_moved_by_cwd_reads_no_project_names`
-  (2026-10-20) covers `TuiHost::cwd_changed` (`/cwd` into a directory the user
-  _has_ trusted); both go through `App::rediscover`.
+  covers `apply_session` with a saved session naming a different, trusted cwd
+  and `a_jailed_session_moved_by_cwd_reads_no_project_names` (2026-10-20) covers
+  `TuiHost::cwd_changed` (`/cwd` into a directory the user _has_ trusted); both
+  go through `App::rediscover`.
 
 - **A project command or skill may not shadow a built-in by name** (owner,
   2026-12-21; not built). `command_dirs` and `skill_dirs` start with the working

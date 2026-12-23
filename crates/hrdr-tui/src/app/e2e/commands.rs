@@ -248,9 +248,11 @@ async fn the_tools_cwd_survives_a_held_agent_lock() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
     let moved = tempfile::tempdir().unwrap();
-    let moved = moved.path().to_path_buf();
+    let moved = hrdr_tools::canonical_cwd(moved.path()).unwrap();
+    hrdr_agent::trust::trust(&moved, true).expect("trust the moved directory");
     assert_ne!(Some(moved.clone()), std::env::current_dir().ok());
-    h.app.apply_cwd(moved.clone());
+    h.type_str(&format!("/cwd {}", moved.display()));
+    h.press(KeyCode::Enter);
     let agent = h.app.agent.clone();
     let _turn = agent.lock().await;
     assert_eq!(h.app.tools_cwd(), moved);
@@ -701,25 +703,37 @@ async fn a_jailed_session_neither_offers_nor_expands_the_projects_own_names() {
 }
 
 /// A jailed session moved to another directory — as resuming a session saved
-/// elsewhere does, through `App::apply_cwd`, which asks the trust store nothing
-/// — still reads none of that directory's commands or skills.
+/// elsewhere does, through `apply_session` — still reads none of that
+/// directory's commands or skills.
 #[tokio::test]
 async fn a_jailed_session_moved_by_a_resume_reads_no_project_names() {
     let mut h = Harness::jailed(vec![]).await;
     let other = tempfile::tempdir().unwrap();
-    let commands_dir = other.path().join(".hrdr/commands");
+    let other_path = hrdr_tools::canonical_cwd(other.path()).unwrap();
+    let commands_dir = other_path.join(".hrdr/commands");
     std::fs::create_dir_all(&commands_dir).unwrap();
     std::fs::write(commands_dir.join("ship.md"), "PROJECT-COMMAND-BODY").unwrap();
-    let bundle = other.path().join(".hrdr/skills/proj-skill");
+    let bundle = other_path.join(".hrdr/skills/proj-skill");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::write(
         bundle.join("SKILL.md"),
         "---\nname: proj-skill\ndescription: the project's own skill\n---\nBODY",
     )
     .unwrap();
+    hrdr_agent::trust::trust(&other_path, true).expect("trust the resume target");
+    let saved = hrdr_app::SessionState {
+        cwd: other_path.display().to_string(),
+        model: h.app.state().model.clone(),
+        base_url: h.app.state().base_url.clone(),
+        messages: vec![hrdr_agent::Message::user("resume here")],
+        ..Default::default()
+    };
 
-    h.app.apply_cwd(other.path().to_path_buf());
-    assert_eq!(h.app.dir_cwd, other.path(), "the move happened");
+    h.app.apply_session(
+        "resume-elsewhere".to_string(),
+        hrdr_app::Session::new(saved),
+    );
+    assert_eq!(h.app.dir_cwd, other_path, "the move happened");
     assert!(
         !h.app.commands.iter().any(|c| c.name == "ship"),
         "an untrusted directory's command must not be discovered"
@@ -823,6 +837,7 @@ async fn the_session_cwd_follows_cwd_while_a_turn_holds_the_agent() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 
-    let _turn = h.app.agent.clone().lock_owned().await;
+    let agent = h.app.agent.clone();
+    let _turn = agent.lock().await;
     assert_eq!(h.app.current_cwd(), new_path.display().to_string());
 }

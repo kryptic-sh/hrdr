@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(doc)]
 use super::AgentRegistry;
 use super::{EventLog, MAIN_KEY, Retention};
-use crate::{Agent, Mailbox};
+use crate::{AgentHandle, Mailbox};
 
 /// A sub-agent run that came back from a saved session: the durable record it was
 /// spawned with, and the transcript it was showing when the process ended.
@@ -119,7 +119,7 @@ pub struct AgentEntry {
     /// tool set is decided at construction, so "we only hold it, never run it" is
     /// not a guarantee, and the run is view-only until the scope can be rebuilt
     /// exactly.
-    pub agent: Option<Arc<tokio::sync::Mutex<Agent>>>,
+    pub agent: Option<AgentHandle>,
     /// The mailbox its `run` is draining. Push here to inject a message into the
     /// turn already in flight.
     pub mailbox: Arc<Mailbox>,
@@ -189,8 +189,8 @@ impl AgentEntry {
     }
 
     /// Whether this entry is a **view-only** restored run — history from a
-    /// previous session with no live [`Agent`] behind it. A restored run that
-    /// rebuilt into a live steerable agent still keeps its [`Self::restored`]
+    /// previous session with no live [`crate::Agent`] behind it. A restored run
+    /// that rebuilt into a live steerable agent still keeps its [`Self::restored`]
     /// history for initial pane seeding, so `agent.is_none()` is what
     /// distinguishes view-only history from a live rebuilt run.
     pub fn is_view_only_restored(&self) -> bool {

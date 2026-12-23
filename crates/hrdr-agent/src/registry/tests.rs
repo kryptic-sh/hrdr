@@ -1,5 +1,6 @@
 use super::events::{Events, OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES, OpenTool};
 use super::*;
+use crate::Agent;
 use crate::AgentConfig;
 use crate::messaging::SendStatus;
 use crate::{Envelope, Origin};
@@ -98,7 +99,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
+        agent: Some(AgentHandle::new(agent)),
         mailbox: Mailbox::new(),
         running: true,
         compacting: false,
@@ -2288,7 +2289,7 @@ async fn handle_exposes_the_retained_agent_and_its_mailbox() {
     mailbox.send(crate::Envelope::user(crate::Steer::plain("steer me")));
     assert_eq!(mailbox.len(), 1);
     // And the agent itself is reachable for a further turn.
-    assert!(agent.try_lock().is_ok());
+    assert!(agent.try_lock().is_some());
     assert!(live.handle(999).is_none(), "an unknown key is not a handle");
 }
 
@@ -2526,9 +2527,7 @@ fn peer_access_is_off_by_default_and_refuses_sibling_dm() {
 #[test]
 fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice() {
     let live = AgentRegistry::new();
-    let main_agent = Arc::new(tokio::sync::Mutex::new(
-        Agent::new(AgentConfig::default()).unwrap(),
-    ));
+    let main_agent = AgentHandle::new(Agent::new(AgentConfig::default()).unwrap());
     let main_mailbox = Mailbox::new();
     live.register_session(
         main_agent,
@@ -2715,9 +2714,7 @@ async fn relay_sibling_dm_wakes_retained_target_and_rejects_empty_and_self_dm() 
 #[tokio::test]
 async fn relay_subagent_to_main_delivers_verified_envelope_and_wakes_without_peer_access() {
     let live = AgentRegistry::new();
-    let main_agent = Arc::new(tokio::sync::Mutex::new(
-        Agent::new(AgentConfig::default()).unwrap(),
-    ));
+    let main_agent = AgentHandle::new(Agent::new(AgentConfig::default()).unwrap());
     let main_mailbox = Mailbox::new();
     live.register_session(
         main_agent,
@@ -2787,9 +2784,7 @@ async fn relay_subagent_to_main_delivers_verified_envelope_and_wakes_without_pee
 #[test]
 fn sibling_peers_excludes_main_caller_and_view_only_restored_rows() {
     let live = AgentRegistry::new();
-    let main_agent = Arc::new(tokio::sync::Mutex::new(
-        Agent::new(AgentConfig::default()).unwrap(),
-    ));
+    let main_agent = AgentHandle::new(Agent::new(AgentConfig::default()).unwrap());
     live.register_session(
         main_agent,
         Mailbox::new(),

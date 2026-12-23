@@ -465,10 +465,10 @@ fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
             ..Default::default()
         })
         .unwrap();
-        let shared = Arc::new(tokio::sync::Mutex::new(agent));
+        let shared = AgentHandle::new(agent);
         let live = AgentRegistry::new();
         live.register_session(
-            Arc::clone(&shared),
+            shared.clone(),
             crate::Mailbox::new(),
             "m".to_string(),
             None,
@@ -496,10 +496,10 @@ fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
         ..Default::default()
     })
     .unwrap();
-    let shared = Arc::new(tokio::sync::Mutex::new(agent));
+    let shared = AgentHandle::new(agent);
     let live = AgentRegistry::new();
     live.register_session(
-        Arc::clone(&shared),
+        shared.clone(),
         crate::Mailbox::new(),
         "m".to_string(),
         None,

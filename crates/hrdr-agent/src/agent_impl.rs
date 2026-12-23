@@ -8,6 +8,7 @@ mod conversation;
 mod live;
 mod mcp;
 mod model;
+pub use model::SwitchOutcome;
 mod notices;
 mod refresh;
 
@@ -173,10 +174,9 @@ impl Agent {
         self.ctx.crons.clone()
     }
 
-    /// The ids of crons whose scheduler tasks are armed — test-only observable
-    /// for the resume/re-arm path (the field is `pub(crate)` in hrdr-tools).
-    #[cfg(test)]
-    pub fn cron_armed_for_test(&self) -> std::collections::HashSet<u64> {
+    /// Test hook: the ids of crons whose scheduler tasks are armed.
+    #[doc(hidden)]
+    pub fn armed_crons_for_test(&self) -> std::collections::HashSet<u64> {
         self.ctx
             .cron_armed
             .lock()

@@ -584,7 +584,7 @@ async fn esc_cancels_a_running_user_shell_command() {
         h.app.state().id.is_some(),
         "a cancelled !command still leaves a saved session"
     );
-    let noted = h.app.agent.try_lock().is_ok_and(|a| {
+    let noted = h.app.agent.try_lock().is_some_and(|a| {
         a.messages_owned().iter().any(|m| {
             m.content
                 .as_deref()

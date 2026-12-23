@@ -110,6 +110,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`/new` during a model switch no longer shows the old conversation's context
+  size.** The switch that `/new` interrupted keeps its picked model but drops
+  the old conversation's compaction report and usage events, so the fresh
+  session starts with no context figure or token counts from the one it
+  replaced. (`crates/hrdr-agent`, `crates/hrdr-tui`)
+
+- **Resuming a session while a sub-agent's pane is on screen switches the
+  session's main agent.** Before, the resume repointed the focused sub-agent to
+  the resumed session's model while the main agent kept its old one, and on a
+  view-only pane the user was told the session's provider "isn't usable here".
+  Now a resume's own switch targets the main agent and its pane, and it queues
+  behind a running compaction instead of being refused. (`crates/hrdr-app`,
+  `crates/hrdr-tui`)
+
+- **A resume while hrdr is busy no longer loses the conversation.** Before, a
+  resume while hrdr was still busy (at startup, or with a model switch in
+  flight) could show the resumed session while replies came from the old
+  conversation and the next save overwrote the resumed session's file, losing it
+  on exit. Now the resumed history, working directory and settings are in effect
+  for the first request, the saved file survives an exit in between, and `/new`
+  starts a clean conversation while keeping the picked model. A resumed session
+  also keeps its own model when a switch was in flight, and `/new` followed by a
+  resume keeps the resumed session's cost. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`, `crates/hrdr-app`)
+
 - **A skipped `AGENTS.md` notice is not repeated for the same session state.** A
   file over a cap is announced once; compaction, a server connect, a resume,
   startup and an explicit model switch do not repeat it, while a new

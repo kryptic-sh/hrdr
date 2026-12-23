@@ -180,7 +180,7 @@ impl super::App {
             self.toasts.warn(message);
             return Ok(());
         }
-        let Ok(agent_guard) = self.agent.try_lock() else {
+        let Some(agent_guard) = self.agent.try_lock() else {
             let message = "agent is busy — try again in a moment".to_string();
             if from_hub {
                 return Err(message);
@@ -270,10 +270,21 @@ impl super::App {
         }
         drop(agent_guard);
         let mode_id = mode_id.to_string();
-        let agent = std::sync::Arc::clone(&self.agent);
+        let agent = self.agent.clone();
         let tx = self.tx.clone();
+        let generation = agent.conversation();
         tokio::spawn(async move {
-            let result = agent.lock().await.set_acp_mode(&mode_id).await;
+            let result = {
+                let mut a = agent.lock().await;
+                if !agent.is_current_conversation(generation) {
+                    return;
+                }
+                let result = a.set_acp_mode(&mode_id).await;
+                if !agent.is_current_conversation(generation) {
+                    return;
+                }
+                result
+            };
             let msg = match result {
                 Ok(()) => format!("ACP mode set to `{mode_id}`"),
                 Err(err) => format!("failed to set ACP mode `{mode_id}`: {err}"),
@@ -295,8 +306,8 @@ impl super::App {
             return Ok(());
         }
         let (is_acp, available) = match self.agent.try_lock() {
-            Ok(agent) => (agent.is_acp(), agent.acp_available_commands()),
-            Err(_) => {
+            Some(agent) => (agent.is_acp(), agent.acp_available_commands()),
+            None => {
                 // While a turn is running the agent lock is held; allow queuing
                 // an explicit `/acp <cmd>` only when non-empty.
                 if arg.is_empty() {
@@ -359,7 +370,7 @@ impl super::App {
         if needle.is_empty() {
             return false;
         }
-        let Ok(agent) = self.agent.try_lock() else {
+        let Some(agent) = self.agent.try_lock() else {
             return false;
         };
         if !agent.is_acp() {
@@ -420,47 +431,51 @@ impl super::App {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .generation;
-        let reloaded = if let Ok(mut a) = self.agent.try_lock() {
-            a.clear();
-            // Reset the rename tool's cell here without the generation guard:
-            // this branch runs on the UI thread with no await between capturing
-            // the generation and this reset, so nothing can pin the name in
-            // between. The spawned branch below is where the guard matters.
-            let mut cell = self
-                .session_name
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cell.named_by_user = false;
-            cell.pending = None;
-            a.project_docs_changed()
-        } else {
-            // The just-aborted turn still holds the lock until its task drops;
-            // clear through an awaited lock.
-            let agent = self.agent.clone();
-            let tx = self.tx.clone();
-            let session_name = self.session_name.clone();
-            tokio::spawn(async move {
-                let mut a = agent.lock().await;
-                a.clear();
-                {
+        let session_name = self.session_name.clone();
+        let queued_name = self.session_name.clone();
+        let queued_tx = self.tx.clone();
+        let reloaded = self
+            .agent
+            .clear_or_queue(
+                move |a| {
+                    a.clear();
+                    // Reset the rename tool's cell without the generation guard:
+                    // this branch runs on the UI thread with no await between
+                    // capturing the generation and this reset, so nothing can pin
+                    // the name in between. The queued branch below is where the
+                    // guard matters.
                     let mut cell = session_name
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if cell.generation == generation {
-                        cell.named_by_user = false;
-                        cell.pending = None;
+                    cell.named_by_user = false;
+                    cell.pending = None;
+                    a.project_docs_changed()
+                },
+                move |a| {
+                    a.clear();
+                    {
+                        let mut cell = queued_name
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if cell.generation == generation {
+                            cell.named_by_user = false;
+                            cell.pending = None;
+                        }
                     }
-                }
-                if a.project_docs_changed() {
-                    let _ = tx
-                        .send(TurnMsg::System(
-                            hrdr_app::PROJECT_DOCS_RELOADED_MSG.to_string(),
-                        ))
-                        .await;
-                }
-            });
-            false
-        };
+                    if a.project_docs_changed()
+                        && let Ok(handle) = tokio::runtime::Handle::try_current()
+                    {
+                        handle.spawn(async move {
+                            let _ = queued_tx
+                                .send(TurnMsg::System(
+                                    hrdr_app::PROJECT_DOCS_RELOADED_MSG.to_string(),
+                                ))
+                                .await;
+                        });
+                    }
+                },
+            )
+            .unwrap_or(false);
         self.clear_transcript();
         // `/clear` starts a new session, so it opens with the banner again.
         self.push_entry(Entry::header());

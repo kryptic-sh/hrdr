@@ -747,6 +747,7 @@ fn apply_replayed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AgentHandle;
     use crate::EntryKind;
 
     fn tool_start(id: &str, name: &str) -> AgentEvent {
@@ -1041,12 +1042,12 @@ mod tests {
     fn the_main_agent_is_built_from_its_own_record_like_any_other() {
         let live = AgentRegistry::new();
         let agent = || {
-            std::sync::Arc::new(tokio::sync::Mutex::new(
+            AgentHandle::new(
                 crate::Agent::new(crate::AgentConfig {
                     ..Default::default()
                 })
                 .unwrap(),
-            ))
+            )
         };
         live.register_session(
             agent(),
@@ -1274,7 +1275,7 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
+            agent: Some(AgentHandle::new(agent)),
             mailbox: crate::Mailbox::new(),
             running: false,
             compacting: false,
@@ -1335,7 +1336,7 @@ mod tests {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
-                agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
+                agent: Some(AgentHandle::new(agent)),
                 mailbox: crate::Mailbox::new(),
                 running: false,
                 compacting: false,

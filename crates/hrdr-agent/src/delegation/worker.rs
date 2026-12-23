@@ -71,7 +71,7 @@ impl RunSnapshot {
 /// whose registry entry was released underneath it (`TurnEnd::Gone`) — so no exit
 /// can leave a transcript open or a snapshot unwritten.
 async fn close_run_stretch(
-    sub: &Arc<tokio::sync::Mutex<Agent>>,
+    sub: &AgentHandle,
     snapshot: &RunSnapshot,
     usage: AgentUsage,
     transcript: Option<&Arc<Mutex<transcript_log::TranscriptLog>>>,
@@ -199,7 +199,7 @@ pub(super) async fn spawn_background(
     let live_key = id;
     register_subagent_peer_tools(&mut sub, live.clone(), live_key);
     let mailbox = Mailbox::new();
-    let sub = Arc::new(tokio::sync::Mutex::new(sub));
+    let sub = AgentHandle::new(sub);
     let transcript_path = transcript
         .as_ref()
         .and_then(|ts| ts.lock().ok().map(|g| g.path().to_path_buf()));
@@ -234,7 +234,7 @@ pub(super) async fn spawn_background(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(Arc::clone(&sub)),
+        agent: Some(sub.clone()),
         mailbox: Arc::clone(&mailbox),
         running: true,
         compacting: false,
@@ -263,7 +263,7 @@ pub(super) async fn spawn_background(
     //
     // Nothing else holds the lock yet — the run task below is not spawned — so the
     // `try_lock` cannot fail; it is used only because this function is sync.
-    if let Ok(mut g) = sub.try_lock() {
+    if let Some(mut g) = sub.try_lock() {
         g.attach_live(live.clone(), live_key);
     }
     // The agent's `SessionState` snapshot lives next to its `.jsonl` crash-trail:
@@ -383,7 +383,7 @@ pub(super) fn spawn_retained_worker(
     rt_handle: &tokio::runtime::Handle,
     id: u64,
     live_key: u64,
-    sub: Arc<tokio::sync::Mutex<Agent>>,
+    sub: AgentHandle,
     mailbox: Arc<Mailbox>,
     snapshot: RunSnapshot,
     ts_inner: Option<Arc<Mutex<transcript_log::TranscriptLog>>>,

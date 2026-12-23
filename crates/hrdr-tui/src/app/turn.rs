@@ -89,20 +89,12 @@ impl App {
     }
 
     fn push_hidden_note(&mut self, prompt: String) {
-        // The command guard ensured no turn is running, so the lock is free; push
-        // the note synchronously so it precedes the request the opener-less turn
-        // issues. On the off chance the lock is momentarily held, fall back to a
-        // task — it still lands before `run`'s first request, which waits on the
-        // same lock.
-        match self.agent.try_lock() {
-            Ok(mut a) => a.push_user_note(prompt),
-            Err(_) => {
-                let agent = self.agent.clone();
-                tokio::spawn(async move {
-                    agent.lock().await.push_user_note(prompt);
-                });
-            }
-        }
+        // A conversation-scoped note: queued behind a busy lock it lands only if
+        // this conversation is still current when the lock is taken — a resume
+        // or `/new` drops it — and a turn's own lock acquisition applies it
+        // before the request, so the note precedes the opener-less turn's call.
+        self.agent
+            .mutate_conversation(move |a| a.push_user_note(prompt));
     }
 
     /// Run whatever the session's input queue says is due now that a turn or a

@@ -394,7 +394,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        agent: Some(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,

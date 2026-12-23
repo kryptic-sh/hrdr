@@ -129,6 +129,7 @@ async fn the_preflight_flags_a_typod_model_at_construction_and_on_every_switch()
             "openai://gpt-5-turbonium".parse().unwrap(),
             None,
             &mut |_| {},
+            || true,
         )
         .await
         .unwrap();
@@ -142,6 +143,7 @@ async fn the_preflight_flags_a_typod_model_at_construction_and_on_every_switch()
             "claude://claude-sonet-4-5".parse().unwrap(),
             None,
             &mut |_| {},
+            || true,
         )
         .await
         .unwrap();

@@ -2193,7 +2193,8 @@ async fn hub_cancelling_compaction_syncs_idle_without_unmatched_turn_end() {
     connect_to_test_hub(&mut h, &mut hub).await;
 
     // Hold the agent lock so the compaction task stays pending while we cancel.
-    let _lock = h.app.agent.clone().lock_owned().await;
+    let agent = h.app.agent.clone();
+    let _lock = agent.lock().await;
     let before = hub.registration_count();
     h.app.spawn_compaction(None);
     hub.wait_registration_count(before + 1).await;

@@ -106,7 +106,7 @@ fn register_bg_subagent(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
-        agent: Some(Arc::new(tokio::sync::Mutex::new(agent))),
+        agent: Some(AgentHandle::new(agent)),
         mailbox: crate::Mailbox::new(),
         running,
         compacting: false,
@@ -1017,9 +1017,9 @@ fn register_peer_test_entry(live: &AgentRegistry, bg_id: u64, label: &str) -> u6
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
-        agent: Some(Arc::new(tokio::sync::Mutex::new(
+        agent: Some(AgentHandle::new(
             Agent::new(AgentConfig::default()).unwrap(),
-        ))),
+        )),
         mailbox: Mailbox::new(),
         running: true,
         compacting: false,
@@ -1352,9 +1352,7 @@ fn subagent_peer_tools_are_registered_for_non_jailed_and_omitted_for_jailed_suba
 }
 
 fn register_main_for_peer_test(live: &AgentRegistry) -> Arc<Mailbox> {
-    let main_agent = Arc::new(tokio::sync::Mutex::new(
-        Agent::new(AgentConfig::default()).unwrap(),
-    ));
+    let main_agent = AgentHandle::new(Agent::new(AgentConfig::default()).unwrap());
     let main_mailbox = Mailbox::new();
     live.register_session(
         main_agent,

@@ -87,7 +87,7 @@ use hrdr_agent::EntryId;
 pub(crate) use hrdr_app::{Entry, EntryKind};
 
 pub(crate) struct App {
-    agent: Arc<tokio::sync::Mutex<Agent>>,
+    agent: hrdr_agent::AgentHandle,
     /// Every agent this session can show: the main one, plus each retained
     /// sub-agent. The main agent's transcript lives in its pane — `state`'s copy
     /// is a serialization shape, refreshed from the pane at save time.
@@ -254,6 +254,11 @@ pub(crate) struct App {
     /// poster takes the next one, so a [`TurnMsg::SwitchComplete`] names the
     /// switch it ends even while another is in flight.
     switch_tokens: AtomicU64,
+    /// How many switches have made their completion poster and not yet reported
+    /// [`TurnMsg::SwitchComplete`]: a resume checks this, not only its own
+    /// adoption switch, because any switch still unsettled may be about to
+    /// adopt (or have adopted) an identity the registry entry already names.
+    switches_in_flight: AtomicU64,
     /// Last-seen mtime of the config file, for hot-reload polling.
     config_mtime: Option<SystemTime>,
     /// Last-seen byte length of the config file, paired with `config_mtime` so

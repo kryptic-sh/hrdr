@@ -84,14 +84,15 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   minimal child wire is v4 ahead of the full Slice 3 transcript-entry wire,
   which must extend v4 or bump the protocol again.
 - **Switching sessions leaves background sub-agents running.**
-  `App::apply_session` refuses `/resume` only while the main agent runs
-  (`App::running`), and `App::adopt_state_inner` aborts no background task. A
-  sub-agent from the session left keeps running: its spend goes into the adopted
-  session's shared counter (`AgentRegistry` `cost_total`, which
-  `seed_session_spend` has just set to the adopted total), and its report and
-  pane outlive the switch. Read from code, not observed. Decision for the owner:
-  abort them on a switch, refuse the switch while any run, or carry them with
-  their own session (their own counter and transcript).
+  `App::apply_session` refuses `/resume` only while the main agent runs or
+  compacts, and `App::adopt_state_inner` aborts no background task. A sub-agent
+  from the session left keeps running: its spend goes into the adopted session's
+  shared counter (`AgentRegistry` `cost_total`, which `seed_session_spend` has
+  just set to the adopted total), and its report and pane outlive the switch. A
+  model switch superseded by a resume during its compaction also leaves that
+  summarization's charge on the adopted counter. Read from code, not observed.
+  Decision for the owner: abort them on a switch, refuse the switch while any
+  run, or carry them with their own session (their own counter and transcript).
 - **The main session's tail-first resume never skips anything.**
   `read_transcript_tail` counts `Record::Start` lines to find the newest turns,
   but only `delegation/worker.rs` writes one; the main session's jsonl has none,
@@ -893,14 +894,24 @@ README's vim section (under Keybindings) describes the behaviour as it is,
 
 ## Owed right now
 
-- **`/temp` and `/effort` report before their spawned change has run**
+- **`/temp` and `/effort` report before their queued change has run**
   (2026-12-23). In `dispatch.rs` the `"temp"` arm with a value and the
-  `"effort"` arm call `set_temperature`/`set_effort` behind the agent lock and
-  report `temperature → …`/`effort → …` at once (the TUI's `TuiHost::set_effort`
-  also spawns `Agent::set_effort`); a prompt sent right after can take the lock
-  first. The same pattern `/cwd` had, low harm; two `/cwd` moves waiting for the
-  lock at once can also land in the other order. Read from the code, not
-  observed. Fix: make the next turn wait for it, or report after the change ran.
+  `"effort"` arm report `temperature → …`/`effort → …` at once while the change
+  is queued behind a busy lock, and the `/effort` picker
+  (`apply_selected_effort`) reports immediately too; `TuiHost::set_effort`
+  itself reports nothing. The next turn now waits for the queued change, so only
+  the report can run ahead of its effect. Read from the code, not observed. Fix:
+  post the line from inside the queued mutation (as `/cwd` now does with
+  `AgentHandle::mutate_cwd`).
+- **A resume while the agent lock is busy leaves that session's restored
+  sub-agent runs view-only for good** (2026-12-23). `restore_subagent_rows`
+  (`crates/hrdr-tui/src/app/session.rs`) rebuilds each saved run only under
+  `self.agent.try_lock()`; a lock held by an MCP connect or a model switch
+  answers `None` and the row is registered with
+  `main agent is busy during restore`, though its saved scope could rebuild once
+  the lock frees. Read from the code, not observed. Fix: queue the rebuild on
+  the `AgentHandle` (conversation-scoped, so a newer resume drops it) or retry
+  after the lock frees and replace the reason row.
 - **One man page per subcommand in every package** (owner via dotfiles,
   2026-12-22). Every channel already ships the completions and the root man page
   (v0.33.0 checked 2026-12-22: file lists of the .deb, .rpm and .apk; the AUR
@@ -1464,9 +1475,9 @@ backlog (owner, 2026-12-21: log each, discuss later).
   submit** (`hrdr-app/src/util.rs`), on top of the copies the TUI caches for the
   popup (`App::commands` / `App::skills`). Reading the caches instead saves the
   walk, but a command file written mid-session would then stay `:foo` verbatim
-  until `/reload`, `/cwd` or `apply_cwd` refreshes them; the caches already
-  honour the trust gate. **Question:** keep re-walking (immediacy) or use the
-  cached sets (less I/O)?
+  until `/reload`, `/cwd` or a resume refreshes them; the caches already honour
+  the trust gate. **Question:** keep re-walking (immediacy) or use the cached
+  sets (less I/O)?
 
 ## Media attachments: open questions
 

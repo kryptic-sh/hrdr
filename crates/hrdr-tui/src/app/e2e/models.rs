@@ -498,7 +498,7 @@ async fn switched_identity_reaches_autosave_after_agent_unlock() {
         let completed = matches!(msg, TurnMsg::SwitchComplete(..));
         if completed {
             assert!(
-                h.app.agent.try_lock().is_ok(),
+                h.app.agent.try_lock().is_some(),
                 "completion must not be posted while the agent lock is held"
             );
         }

@@ -770,9 +770,9 @@ async fn drain_background_keeps_the_row_of_a_still_addressable_run() {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),
-            agent: Some(Arc::new(tokio::sync::Mutex::new(
+            agent: Some(AgentHandle::new(
                 Agent::new(AgentConfig::default()).unwrap(),
-            ))),
+            )),
             mailbox: crate::Mailbox::new(),
             running: false,
             compacting: false,
@@ -1218,9 +1218,9 @@ fn background_abort_cleans_up_registry_and_live() {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: TurnStats::default(),
-                agent: Some(Arc::new(tokio::sync::Mutex::new(
+                agent: Some(AgentHandle::new(
                     Agent::new(AgentConfig::default()).unwrap(),
-                ))),
+                )),
                 mailbox: crate::Mailbox::new(),
                 running: true,
                 compacting: false,
@@ -1237,9 +1237,7 @@ fn background_abort_cleans_up_registry_and_live() {
         });
         // Also register the main entry so we can verify it survives.
         agent.registry.register_session(
-            Arc::new(tokio::sync::Mutex::new(
-                Agent::new(AgentConfig::default()).unwrap(),
-            )),
+            AgentHandle::new(Agent::new(AgentConfig::default()).unwrap()),
             crate::Mailbox::new(),
             String::new(),
             None,
@@ -1344,9 +1342,9 @@ fn clear_removes_all_background_entries_keeps_main() {
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: TurnStats::default(),
-                agent: Some(Arc::new(tokio::sync::Mutex::new(
+                agent: Some(AgentHandle::new(
                     Agent::new(AgentConfig::default()).unwrap(),
-                ))),
+                )),
                 mailbox: crate::Mailbox::new(),
                 running: bg_id == id1,
                 compacting: false,
@@ -1368,9 +1366,7 @@ fn clear_removes_all_background_entries_keeps_main() {
 
         // Register the main entry.
         agent.registry.register_session(
-            Arc::new(tokio::sync::Mutex::new(
-                Agent::new(AgentConfig::default()).unwrap(),
-            )),
+            AgentHandle::new(Agent::new(AgentConfig::default()).unwrap()),
             crate::Mailbox::new(),
             String::new(),
             None,

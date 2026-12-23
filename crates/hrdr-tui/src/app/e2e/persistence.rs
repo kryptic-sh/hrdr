@@ -795,7 +795,8 @@ async fn done_reasserts_the_durable_session_id_after_a_busy_refresh() {
     let mut h = Harness::new(vec![]).await;
 
     // The reservation refreshes the durable id while a turn owns the agent mutex,
-    // so `with_agent` must skip it rather than waiting on the running turn.
+    // so the refresh is queued on the pending handover rather than waiting on
+    // the running turn.
     let agent = h.app.agent.clone();
     let guard = agent.lock().await;
     h.app.reserve_session_id("keep this conversation together");

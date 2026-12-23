@@ -510,6 +510,7 @@ pub(crate) async fn send_via_outbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AgentHandle;
     use crate::registry::TurnEnd;
     use crate::registry::tests::entry;
     use crate::{AgentConfig, MAIN_KEY, Mailbox, Steer};
@@ -519,9 +520,7 @@ mod tests {
     fn session(main_mailbox: &Arc<Mailbox>) -> AgentRegistry {
         let live = AgentRegistry::new();
         live.register_session(
-            Arc::new(tokio::sync::Mutex::new(
-                crate::Agent::new(AgentConfig::default()).unwrap(),
-            )),
+            AgentHandle::new(crate::Agent::new(AgentConfig::default()).unwrap()),
             Arc::clone(main_mailbox),
             "m".into(),
             None,

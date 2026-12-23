@@ -22,6 +22,11 @@ impl App {
                 self.sync_panes();
             }
             TurnMsg::SwitchComplete(pane, token, mut completion) => {
+                let _ =
+                    self.switches_in_flight
+                        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                            Some(n.saturating_sub(1))
+                        });
                 if self.adoption_switch == Some(token) {
                     self.adoption_switch = None;
                     // The adoption wrote the saved session's identity into the

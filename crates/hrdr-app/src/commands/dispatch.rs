@@ -13,9 +13,7 @@ use super::types::ExpandMode;
 /// showing a run **restored** from a saved session has none
 /// ([`CommandHost::agent`]) — substituting the session's own would act on a
 /// different conversation, so the command refuses and says why.
-fn screen_agent(
-    host: &mut dyn CommandHost,
-) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+fn screen_agent(host: &mut dyn CommandHost) -> Option<hrdr_agent::AgentHandle> {
     let agent = host.agent();
     if agent.is_none() {
         let notice = host.no_agent_notice();
@@ -223,10 +221,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 let Some(agent) = screen_agent(host) else {
                     return true;
                 };
-                host.spawn_line(Box::pin(async move {
-                    agent.lock().await.set_temperature(None);
-                    String::new()
-                }));
+                agent.mutate_process(|a| a.set_temperature(None));
                 host.unpersist_setting("temperature");
                 host.info("temperature → default".to_string());
             } else {
@@ -235,10 +230,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                         let Some(agent) = screen_agent(host) else {
                             return true;
                         };
-                        host.spawn_line(Box::pin(async move {
-                            agent.lock().await.set_temperature(Some(t));
-                            String::new()
-                        }));
+                        agent.mutate_process(move |a| a.set_temperature(Some(t)));
                         host.persist_setting(
                             "temperature",
                             hrdr_agent::ConfigValue::Float(t as f64),
@@ -366,17 +358,19 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             // take the lock first and run in the old directory. Only when
             // something else holds it, such as MCP servers still connecting
             // (a running turn is refused above by `is_busy`), does the move
-            // wait for the lock and report afterwards; `cwd_changed` stays
-            // synchronous so the chrome moves at once.
-            if let Ok(mut guard) = agent.try_lock() {
+            // queue as a process-scoped pending change — ordered with a later
+            // resume's own cwd, never landing after it — and report once it has
+            // run; `cwd_changed` stays synchronous so the chrome moves at once.
+            if let Some(mut guard) = agent.try_lock() {
                 guard.set_cwd(target);
                 host.cwd_changed(&new);
                 host.info(format!("cwd → {display}"));
             } else {
-                host.spawn_line(Box::pin(async move {
-                    agent.lock().await.set_cwd(target);
-                    format!("cwd → {display}")
-                }));
+                let poster = host.line_poster();
+                let report = display.clone();
+                agent.mutate_cwd(target, move || {
+                    poster(super::types::LineKind::System, format!("cwd → {report}"));
+                });
                 host.cwd_changed(&new);
             }
         }
@@ -723,7 +717,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
 
 /// The `/doctor` LSP block: whether post-edit diagnostics are enabled, and one
 /// line per configured server with its lifecycle status.
-async fn lsp_status_text(agent: &std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>) -> String {
+async fn lsp_status_text(agent: &hrdr_agent::AgentHandle) -> String {
     let agent = agent.lock().await;
     let jailed = agent.sandbox_policy().mode == hrdr_tools::SandboxMode::Jail;
     match agent.lsp_statuses().await {
@@ -918,7 +912,6 @@ mod tests {
     use crate::commands::with_isolated_config;
     use hrdr_agent::{Agent, AgentConfig};
     use std::sync::Arc;
-    use tokio::sync::Mutex;
 
     /// The endpoint `TestHost` reports and its agent is built against. A remote
     /// host with no credential, so `/doctor`'s probe stops at the missing-key
@@ -934,7 +927,7 @@ mod tests {
     /// tests don't accidentally exercise more than they mean to.
     struct TestHost {
         cwd: std::path::PathBuf,
-        agent: Arc<Mutex<Agent>>,
+        agent: hrdr_agent::AgentHandle,
         info_log: Vec<String>,
         /// `/help`, `/status`, `/cost`, … — the data commands that popup.
         popup_log: Vec<String>,
@@ -960,7 +953,7 @@ mod tests {
         /// What `/paste` reads back, when a test sets it.
         clipboard: Option<String>,
         /// Whether the agent on screen is a sub-agent (`viewing_sub_agent`).
-        sub_agent: Option<Arc<Mutex<Agent>>>,
+        sub_agent: Option<hrdr_agent::AgentHandle>,
         /// Whether the pane on screen is a **restored** transcript — history with
         /// no agent behind it, the TUI's view-only row.
         view_only: bool,
@@ -984,7 +977,7 @@ mod tests {
             .unwrap();
             Self {
                 cwd,
-                agent: Arc::new(Mutex::new(agent)),
+                agent: hrdr_agent::AgentHandle::new(agent),
                 info_log: Vec::new(),
                 popup_log: Vec::new(),
                 async_log: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1018,7 +1011,7 @@ mod tests {
         fn session_cache(&self) -> Option<(f64, usize, usize)> {
             self.cache
         }
-        fn agent(&self) -> Option<Arc<Mutex<Agent>>> {
+        fn agent(&self) -> Option<hrdr_agent::AgentHandle> {
             // The agent on screen, as the TUI's host returns it. A `None` here
             // stands for the TUI's restored (view-only) pane, which this host
             // models with `sub_agent: None` and a flag below.
@@ -1894,8 +1887,8 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let sub = Arc::new(Mutex::new(sub));
-        host.sub_agent = Some(Arc::clone(&sub));
+        let sub = hrdr_agent::AgentHandle::new(sub);
+        host.sub_agent = Some(sub.clone());
 
         assert!(dispatch(&mut host, "/cwd"));
         let reported = host.info_log.last().unwrap().clone();
@@ -2301,7 +2294,7 @@ mod tests {
             settle(|| {
                 host.agent
                     .try_lock()
-                    .is_ok_and(|a| a.temperature() == Some(0.7))
+                    .is_some_and(|a| a.temperature() == Some(0.7))
             })
             .await;
             assert_eq!(host.agent.lock().await.temperature(), Some(0.7));
@@ -2332,7 +2325,7 @@ mod tests {
             settle(|| {
                 host.agent
                     .try_lock()
-                    .is_ok_and(|a| a.temperature() == Some(0.5))
+                    .is_some_and(|a| a.temperature() == Some(0.5))
             })
             .await;
 
@@ -2340,7 +2333,7 @@ mod tests {
             settle(|| {
                 host.agent
                     .try_lock()
-                    .is_ok_and(|a| a.temperature().is_none())
+                    .is_some_and(|a| a.temperature().is_none())
             })
             .await;
             assert!(
@@ -2596,7 +2589,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        host.agent = Arc::new(Mutex::new(jailed));
+        host.agent = hrdr_agent::AgentHandle::new(jailed);
 
         assert!(dispatch(&mut host, "/doctor"));
         settle(|| !host.async_log.lock().unwrap().is_empty()).await;

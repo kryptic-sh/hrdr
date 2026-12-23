@@ -470,7 +470,10 @@ async fn path_style_reload_updates_cwd_chrome_and_warm_session_picker() {
     assert_eq!(h.app.dir, initial_expected);
     let cwd = h._tmp.path().join("nested");
     std::fs::create_dir(&cwd).unwrap();
-    h.app.apply_cwd(cwd.clone());
+    let cwd = hrdr_tools::canonical_cwd(&cwd).unwrap();
+    hrdr_agent::trust::trust(&cwd, true).expect("trust the nested directory");
+    h.type_str(&format!("/cwd {}", cwd.display()));
+    h.press(KeyCode::Enter);
     let raw_cwd = cwd.to_string_lossy().into_owned();
     assert_eq!(
         h.app.dir,
@@ -663,7 +666,10 @@ async fn stale_file_watcher_ready_message_is_discarded_after_cwd_change() {
     let stale_gen = h.app.file_watcher_generation;
 
     let next_dir = tempfile::tempdir().unwrap();
-    h.app.apply_cwd(next_dir.path().to_path_buf());
+    let next_path = hrdr_tools::canonical_cwd(next_dir.path()).unwrap();
+    hrdr_agent::trust::trust(&next_path, true).expect("trust the next directory");
+    h.type_str(&format!("/cwd {}", next_path.display()));
+    h.press(KeyCode::Enter);
     let current_gen = h.app.file_watcher_generation;
     assert!(
         current_gen > stale_gen,
@@ -785,7 +791,19 @@ async fn extensions_discovered_populates_commands_and_skills_and_discards_stale_
     );
 
     let other = tempfile::tempdir().unwrap();
-    app.apply_cwd(other.path().to_path_buf());
+    let other = hrdr_tools::canonical_cwd(other.path()).unwrap();
+    hrdr_agent::trust::trust(&other, true).expect("trust the other directory");
+    {
+        let mut host = super::super::commands::TuiHost {
+            app: &mut app,
+            from_hub: false,
+            hub_error: None,
+        };
+        assert!(hrdr_app::dispatch(
+            &mut host,
+            &format!("/cwd {}", other.display())
+        ));
+    }
     assert!(
         app.extensions_generation > first_gen,
         "cwd change must advance extensions_generation"
@@ -844,5 +862,26 @@ async fn spawn_connect_mcp_delivers_reports_without_blocking_startup() {
             .iter()
             .any(|e| matches!(&e.kind, EntryKind::System(s) if s.contains("MCP 'stub' skipped"))),
         "McpConnected notice should be surfaced in the transcript"
+    );
+}
+
+/// A config reload while the agent lock is busy still applies its temperature:
+/// the change is process-scoped pending work, not a `try_lock` that skips.
+#[tokio::test]
+async fn a_config_reload_while_the_agent_lock_is_busy_still_sets_temperature() {
+    let mut h = Harness::new(vec![]).await;
+    let mut cfg = h.app.cfg.clone();
+    cfg.temperature = Some(0.4);
+    let ui = hrdr_app::UiConfig::load();
+
+    let agent = h.app.agent.clone();
+    let guard = agent.lock().await;
+    h.app.apply_runtime_config(&cfg, &ui);
+    drop(guard);
+
+    assert_eq!(
+        h.app.agent.lock().await.temperature(),
+        Some(0.4),
+        "the queued config reload was dropped by the busy lock"
     );
 }

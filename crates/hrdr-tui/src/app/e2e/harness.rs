@@ -6,6 +6,9 @@ use super::*;
 /// Stand-in for the binary's `art.txt` (the TUI takes the art from its caller).
 pub(super) const TEST_LOGO: &str = "██   ██ ██████  ██████  ██████\n██   ██ ██   ██ ██   ██ ██   ██\n███████ ██████  ██   ██ ██████\n██   ██ ██   ██ ██   ██ ██   ██\n██   ██ ██   ██ ██████  ██   ██";
 
+/// Bound on waiting for a model switch to settle or report its completion.
+const SWITCH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Drives an [`App`] against a [`MockServer`] without the crossterm event loop.
 pub(super) struct Harness {
     pub(super) app: App,
@@ -254,19 +257,24 @@ impl Harness {
     /// the agent, one message later. The real event loop drains that message; a test
     /// that switches has to as well.
     pub(super) async fn settle_switch(&mut self) {
-        let mut failed = false;
-        while let Some(msg) = self.rx.recv().await {
-            let completion = match &msg {
-                TurnMsg::SwitchComplete(_, _, completion) => Some(completion.succeeded),
-                _ => None,
-            };
-            let error = failed && matches!(msg, TurnMsg::System(_));
-            self.app.on_turn_msg(msg);
-            if completion == Some(true) || error {
-                return;
+        let wait = async {
+            let mut failed = false;
+            while let Some(msg) = self.rx.recv().await {
+                let completion = match &msg {
+                    TurnMsg::SwitchComplete(_, _, completion) => Some(completion.succeeded),
+                    _ => None,
+                };
+                let error = failed && matches!(msg, TurnMsg::System(_));
+                self.app.on_turn_msg(msg);
+                if completion == Some(true) || error {
+                    return;
+                }
+                failed |= completion == Some(false);
             }
-            failed |= completion == Some(false);
-        }
+        };
+        tokio::time::timeout(SWITCH_WAIT, wait)
+            .await
+            .expect("timed out waiting for the switch to complete or report an error");
     }
 
     /// Hand the app one agent event as a running turn would.
@@ -279,6 +287,28 @@ impl Harness {
     pub(super) fn inject(&mut self, ev: hrdr_agent::AgentEvent) {
         self.app.registry.record(hrdr_agent::MAIN_KEY, &ev);
         self.app.on_turn_msg(TurnMsg::Event(ev));
+    }
+
+    /// Drain turn messages through the next `SwitchComplete`, applying each as
+    /// it goes, and return its completion. One helper for tests that assert on
+    /// the completion a switch posted rather than only on the state it left.
+    pub(super) async fn await_switch_completion(&mut self) -> hrdr_app::SwitchCompletion {
+        let wait = async {
+            loop {
+                let msg = self.rx.recv().await.expect("turn channel closed");
+                let completion = match &msg {
+                    TurnMsg::SwitchComplete(_, _, completion) => Some(completion.clone()),
+                    _ => None,
+                };
+                self.app.on_turn_msg(msg);
+                if let Some(completion) = completion {
+                    return completion;
+                }
+            }
+        };
+        tokio::time::timeout(SWITCH_WAIT, wait)
+            .await
+            .expect("timed out waiting for a switch completion")
     }
 
     /// Drain the turn channel until the agent is idle **and** nothing it sent is
@@ -510,7 +540,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        agent: Some(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running,
         compacting: false,

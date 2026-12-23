@@ -819,6 +819,7 @@ fn format_outbox_outcome(peer_name: &str, outcome: OutboxDeliveryOutcome) -> Str
 mod tests {
     use super::*;
     use crate::AgentConfig;
+    use crate::AgentHandle;
     use hrdr_tools::Tool;
 
     fn tool_ctx(dir: &std::path::Path) -> hrdr_tools::ToolContext {
@@ -1054,9 +1055,7 @@ mod tests {
         let live = AgentRegistry::new();
         let main_mailbox = crate::Mailbox::new();
         live.register_session(
-            Arc::new(tokio::sync::Mutex::new(
-                crate::Agent::new(AgentConfig::default()).unwrap(),
-            )),
+            AgentHandle::new(crate::Agent::new(AgentConfig::default()).unwrap()),
             Arc::clone(&main_mailbox),
             "m".into(),
             None,
@@ -1357,9 +1356,7 @@ mod tests {
     async fn main_session_list_maps_live_sibling_peers_to_task_ids_and_details() {
         let dir = tempfile::tempdir().unwrap();
         let live = AgentRegistry::new();
-        let main_agent = std::sync::Arc::new(tokio::sync::Mutex::new(
-            crate::Agent::new(AgentConfig::default()).unwrap(),
-        ));
+        let main_agent = AgentHandle::new(crate::Agent::new(AgentConfig::default()).unwrap());
         live.register_session(
             main_agent,
             crate::Mailbox::new(),
@@ -1390,9 +1387,9 @@ mod tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
-            agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(
+            agent: Some(AgentHandle::new(
                 crate::Agent::new(AgentConfig::default()).unwrap(),
-            ))),
+            )),
             mailbox: crate::Mailbox::new(),
             running: true,
             compacting: false,

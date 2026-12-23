@@ -1077,7 +1077,7 @@ mod retention_tests {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: hrdr_agent::TurnStats::default(),
-            agent: Some(Arc::new(tokio::sync::Mutex::new(sub))),
+            agent: Some(hrdr_agent::AgentHandle::new(sub)),
             mailbox: hrdr_agent::Mailbox::new(),
             running: false,
             compacting: false,

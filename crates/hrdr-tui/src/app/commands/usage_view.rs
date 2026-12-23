@@ -160,7 +160,7 @@ impl super::App {
     /// turn holds the lock, and its quota shows once the turn ends.
     fn live_acp_quota(&self, pane: &hrdr_app::Pane) -> Option<hrdr_agent::acp::AcpQuota> {
         let agent = self.agent_for(pane.id)?;
-        let guard = agent.try_lock().ok()?;
+        let guard = agent.try_lock()?;
         guard.acp_quota()
     }
 

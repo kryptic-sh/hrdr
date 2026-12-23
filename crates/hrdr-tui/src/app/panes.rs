@@ -176,7 +176,7 @@ impl App {
     /// currently holds the lock. For fire-and-forget mutations (ignore the
     /// `None`) or optional reads.
     pub(super) fn with_agent<T>(&self, f: impl FnOnce(&mut Agent) -> T) -> Option<T> {
-        self.agent.try_lock().ok().map(|mut a| f(&mut a))
+        self.agent.try_lock().map(|mut a| f(&mut a))
     }
 
     /// The agent behind the pane on screen. `/compact` and anything else that acts
@@ -188,7 +188,7 @@ impl App {
     /// saved session is view-only history. Callers refuse rather than act, and
     /// none may fall back to the session's agent — that is a different
     /// conversation.
-    pub(crate) fn active_agent(&self) -> Option<Arc<tokio::sync::Mutex<Agent>>> {
+    pub(crate) fn active_agent(&self) -> Option<hrdr_agent::AgentHandle> {
         self.agent_for(self.panes.active())
     }
 
@@ -199,7 +199,7 @@ impl App {
     /// ([`hrdr_agent::AgentEntry::agent`] is `None`) and a released one is gone
     /// from the registry: both answer `None`, and the caller says so instead of
     /// substituting another conversation's agent.
-    pub(crate) fn agent_for(&self, id: hrdr_app::PaneId) -> Option<Arc<tokio::sync::Mutex<Agent>>> {
+    pub(crate) fn agent_for(&self, id: hrdr_app::PaneId) -> Option<hrdr_agent::AgentHandle> {
         self.registry.handle(id.key()).map(|(a, _)| a)
     }
 

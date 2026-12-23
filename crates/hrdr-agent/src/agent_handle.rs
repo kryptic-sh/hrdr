@@ -1,0 +1,662 @@
+//! The shared handle to an agent: its mutex plus the pending work the next
+//! lock acquirer applies before handing the agent out.
+//!
+//! A resume swaps the session state and the transcript on the UI thread, but
+//! the agent may be busy with something that holds its mutex (MCP server
+//! connections at launch, a model switch confirming its identity). Skipping the
+//! handover then leaves the screen showing one conversation and the agent
+//! holding another. Instead the work is kept as one ordered queue beside the
+//! mutex, and every holder — turn, compaction, save, model switch, clear —
+//! takes it before using the agent. The UI thread never waits for the lock: it
+//! queues and moves on.
+//!
+//! What belongs to a conversation (the handover, notes, a model switch) is
+//! superseded by a newer resume and dies with it; `/new` clears the
+//! conversation and its notes but keeps the picked model. What belongs to the
+//! process (the working directory, a setting) stays in the user's order across
+//! both. Asynchronous work that can hold the lock across an await (a model
+//! switch waiting to confirm its identity, compact or probe) reads
+//! [`AgentHandle::switch_generation`] — bumped by the same resume — and gives
+//! up when it has moved.
+
+use std::ops::{Deref, DerefMut};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use tokio::sync::{Mutex as TokioMutex, MutexGuard};
+
+use crate::{Agent, Message, PersistedAcpSession};
+
+/// A resume's handover to the agent: the pieces that must land together before
+/// the agent is used for the resumed conversation.
+#[derive(Default)]
+pub struct AgentHandover {
+    messages: Option<Vec<Message>>,
+    acp_session: Option<Option<PersistedAcpSession>>,
+    session_id: Option<String>,
+    cwd: Option<PathBuf>,
+    spend: Option<(f64, bool)>,
+    arm_crons: bool,
+}
+
+impl AgentHandover {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
+        self.messages = Some(messages);
+        self
+    }
+
+    pub fn with_acp_session(mut self, binding: Option<PersistedAcpSession>) -> Self {
+        self.acp_session = Some(binding);
+        self
+    }
+
+    pub fn with_session_id(mut self, id: String) -> Self {
+        self.session_id = Some(id);
+        self
+    }
+
+    pub fn with_cwd(mut self, cwd: PathBuf) -> Self {
+        self.cwd = Some(cwd);
+        self
+    }
+
+    /// Carry the resumed session's spent total and whether it is only a floor,
+    /// so a queued clear ahead of this handover cannot zero what the resume
+    /// seeded on the UI thread.
+    pub fn with_spend(mut self, cost_usd: f64, cost_partial: bool) -> Self {
+        self.spend = Some((cost_usd, cost_partial));
+        self
+    }
+
+    pub fn arming_crons(mut self) -> Self {
+        self.arm_crons = true;
+        self
+    }
+
+    fn apply(self, agent: &mut Agent, restore_spend: bool) {
+        if let Some(messages) = self.messages {
+            agent.set_messages(messages);
+        }
+        // `set_cwd` clears a pending ACP resume, so the binding is applied after
+        // it; a handover carrying both must leave the binding in force.
+        if let Some(cwd) = self.cwd {
+            agent.set_cwd(cwd);
+        }
+        if let Some(binding) = self.acp_session {
+            agent.set_acp_session_binding(binding);
+        }
+        if let Some(id) = self.session_id {
+            agent.set_session_id(id);
+        }
+        // The resume already seeded the shared counter on the UI thread. A
+        // queued `/new` clear that ran ahead of this handover zeroed it, so put
+        // the resumed total back only in that case — never over a charge made
+        // between the resume and the drain.
+        if restore_spend && let Some((cost, partial)) = self.spend {
+            agent.registry().seed_session_spend(cost, partial);
+        }
+        if self.arm_crons {
+            agent.arm_crons();
+        }
+    }
+}
+
+type Mutation = Box<dyn FnOnce(&mut Agent) + Send + 'static>;
+type Report = Box<dyn FnOnce() + Send + 'static>;
+
+/// One piece of pending work, in the order the user caused it.
+enum PendingOp {
+    /// `/new`: reset the conversation. Keeps its place ahead of a handover
+    /// queued after it.
+    Clear(Mutation),
+    /// A resume's conversation handover. A newer one replaces it.
+    Handover(AgentHandover),
+    /// A working-directory change and the report it owes once applied. A newer
+    /// cwd supersedes it, dropping the stale report with it.
+    Cwd {
+        target: PathBuf,
+        report: Option<Report>,
+    },
+    /// A conversation-scoped mutation (a note, an ACP mode); superseded with
+    /// the conversation it belonged to.
+    Conversation(Mutation),
+    /// A process-scoped mutation (temperature, a setting); kept in order across
+    /// resumes and clears.
+    Process(Mutation),
+}
+
+#[derive(Default)]
+struct PendingState {
+    ops: Vec<PendingOp>,
+    /// Bumped whenever a resume or `/new` supersedes the conversation. An
+    /// asynchronous mutation that held the lock across an await compares its
+    /// captured generation against this before acting.
+    generation: u64,
+    /// Bumped by a resume only: `/new` keeps the picked model, so only a resume
+    /// supersedes a model switch.
+    switch_generation: u64,
+    /// Set when a `/new` clear actually ran, consumed by the next handover that
+    /// carries spend; reset when a resume seeds the counter. A clear that lands
+    /// in an earlier drain than the handover must still restore the resumed spend.
+    clear_ran: bool,
+}
+
+/// A shared agent handle. Clones share the same agent and pending queue, and
+/// cloning is cheap — no caller needs to wrap it in another `Arc`.
+#[derive(Clone)]
+pub struct AgentHandle {
+    inner: Arc<HandleInner>,
+}
+
+struct HandleInner {
+    agent: TokioMutex<Agent>,
+    pending: Mutex<PendingState>,
+}
+
+impl AgentHandle {
+    pub fn new(agent: Agent) -> Self {
+        Self {
+            inner: Arc::new(HandleInner {
+                agent: TokioMutex::new(agent),
+                pending: Mutex::new(PendingState::default()),
+            }),
+        }
+    }
+
+    fn pending_guard(&self) -> std::sync::MutexGuard<'_, PendingState> {
+        self.inner
+            .pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The conversation generation this handle is on: a value that changes
+    /// whenever a resume or `/new` supersedes the conversation.
+    pub fn conversation(&self) -> u64 {
+        self.pending_guard().generation
+    }
+
+    /// Whether `generation` — read from [`Self::conversation`] when a mutation
+    /// was requested — is still the current conversation.
+    pub fn is_current_conversation(&self, generation: u64) -> bool {
+        self.pending_guard().generation == generation
+    }
+
+    /// The generation a model switch belongs to: bumped by a resume only,
+    /// since `/new` keeps the picked model.
+    pub fn switch_generation(&self) -> u64 {
+        self.pending_guard().switch_generation
+    }
+
+    /// Whether `generation` — read from [`Self::switch_generation`] when a
+    /// switch was requested — is still the current one.
+    pub fn is_current_switch(&self, generation: u64) -> bool {
+        self.pending_guard().switch_generation == generation
+    }
+
+    /// The resume is about to seed the shared counter with its spend: a clear
+    /// that ran before this point is accounted for by the seed that follows.
+    pub fn note_spend_seeded(&self) {
+        self.pending_guard().clear_ran = false;
+    }
+
+    /// Take the pending queue and apply it to `agent`, in order. The one place
+    /// pending work runs, shared by every lock acquisition and the background
+    /// drain.
+    fn take_and_apply(agent: &mut Agent, pending: &Mutex<PendingState>) {
+        let ops = {
+            let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut pending.ops)
+        };
+        for op in ops {
+            match op {
+                PendingOp::Clear(op) => {
+                    op(agent);
+                    pending
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clear_ran = true;
+                }
+                PendingOp::Handover(handover) => {
+                    let carries_spend = handover.spend.is_some();
+                    let restore_spend = {
+                        let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+                        let restore = pending.clear_ran && carries_spend;
+                        if carries_spend {
+                            pending.clear_ran = false;
+                        }
+                        restore
+                    };
+                    handover.apply(agent, restore_spend);
+                }
+                PendingOp::Cwd { target, report } => {
+                    agent.set_cwd(target);
+                    if let Some(report) = report {
+                        report();
+                    }
+                }
+                PendingOp::Conversation(op) | PendingOp::Process(op) => op(agent),
+            }
+        }
+    }
+
+    fn apply_pending(&self, agent: &mut Agent) {
+        Self::take_and_apply(agent, &self.inner.pending);
+    }
+
+    /// Keep only what survives a conversation supersede: process-scoped ops stay
+    /// in order, and a pending handover's cwd survives as a process change. A
+    /// clear survives when `keep_clear` is set (a resume waits behind `/new`).
+    fn supersede_conversation(ops: Vec<PendingOp>, keep_clear: bool) -> Vec<PendingOp> {
+        let mut kept = Vec::with_capacity(ops.len());
+        for op in ops {
+            match op {
+                PendingOp::Clear(clear) if keep_clear => kept.push(PendingOp::Clear(clear)),
+                PendingOp::Clear(_) | PendingOp::Conversation(_) => {}
+                PendingOp::Process(process) => kept.push(PendingOp::Process(process)),
+                PendingOp::Cwd { target, report } => kept.push(PendingOp::Cwd { target, report }),
+                PendingOp::Handover(mut handover) => {
+                    if let Some(cwd) = handover.cwd.take() {
+                        kept.push(PendingOp::Cwd {
+                            target: cwd,
+                            report: None,
+                        });
+                    }
+                }
+            }
+        }
+        kept
+    }
+
+    /// Lock the agent, applying any pending work first.
+    pub async fn lock(&self) -> AgentGuard<'_> {
+        let mut inner = self.inner.agent.lock().await;
+        self.apply_pending(&mut inner);
+        AgentGuard { inner }
+    }
+
+    /// Try to lock the agent without waiting. A successful lock still applies
+    /// any pending work before returning the guard.
+    pub fn try_lock(&self) -> Option<AgentGuard<'_>> {
+        let mut inner = self.inner.agent.try_lock().ok()?;
+        self.apply_pending(&mut inner);
+        Some(AgentGuard { inner })
+    }
+
+    /// Hand a resumed session to the agent: apply it now when the lock is free,
+    /// else keep it pending for whoever takes the lock next. A newer resume
+    /// replaces an older pending handover and any conversation-scoped mutation;
+    /// a pending clear stays ahead of it, and process-scoped work stays in order.
+    pub fn hand_over(&self, handover: AgentHandover) {
+        let carries_cwd = handover.cwd.is_some();
+        let mut pending = self.pending_guard();
+        let ops = std::mem::take(&mut pending.ops);
+        let mut kept = Self::supersede_conversation(ops, true);
+        if carries_cwd {
+            // The resume's own cwd is applied after everything the queue keeps;
+            // an older pending `/cwd` (and the report it owes) is superseded.
+            kept.retain(|op| !matches!(op, PendingOp::Cwd { .. }));
+        }
+        kept.push(PendingOp::Handover(handover));
+        pending.ops = kept;
+        pending.generation = pending.generation.wrapping_add(1);
+        pending.switch_generation = pending.switch_generation.wrapping_add(1);
+        self.finish_pending(pending);
+    }
+
+    /// Patch the pending handover — merging into one when it is queued — or
+    /// apply it directly when the lock is free.
+    fn patch_handover(&self, patch: impl FnOnce(&mut AgentHandover)) {
+        let mut pending = self.pending_guard();
+        if let Some(existing) = pending.ops.iter_mut().find_map(|op| match op {
+            PendingOp::Handover(existing) => Some(existing),
+            _ => None,
+        }) {
+            patch(existing);
+        } else {
+            let mut handover = AgentHandover::new();
+            patch(&mut handover);
+            pending.ops.push(PendingOp::Handover(handover));
+        }
+        self.finish_pending(pending);
+    }
+
+    /// Carry a durable session id to the agent: patched onto a queued handover
+    /// (keeping a resume's other fields) or applied when the lock is free.
+    pub fn patch_session_id(&self, id: String) {
+        self.patch_handover(|handover| handover.session_id = Some(id));
+    }
+
+    /// Mark the pending handover (or a fresh one) to arm the session's restored
+    /// crons when it lands.
+    pub fn patch_arm_crons(&self) {
+        self.patch_handover(|handover| handover.arm_crons = true);
+    }
+
+    /// `/new`: clear the agent now when the lock is free (discarding any older
+    /// pending conversation work, keeping process work), else queue the clear
+    /// after the process work already pending — a newer handover queued after
+    /// it stays after it. Returns `Some(result)` when `clear` ran now, `None`
+    /// when it was queued.
+    pub fn clear_or_queue(
+        &self,
+        clear: impl FnOnce(&mut Agent) -> bool + Send + 'static,
+        queued: impl FnOnce(&mut Agent) + Send + 'static,
+    ) -> Option<bool> {
+        let mut pending = self.pending_guard();
+        let ops = std::mem::take(&mut pending.ops);
+        let mut kept = Self::supersede_conversation(ops, false);
+        pending.generation = pending.generation.wrapping_add(1);
+        if let Ok(mut inner) = self.inner.agent.try_lock() {
+            pending.ops = kept;
+            drop(pending);
+            self.apply_pending(&mut inner);
+            let result = clear(&mut inner);
+            self.pending_guard().clear_ran = true;
+            return Some(result);
+        }
+        kept.push(PendingOp::Clear(Box::new(queued)));
+        pending.ops = kept;
+        self.finish_pending(pending);
+        None
+    }
+
+    /// Queue a conversation-scoped mutation (a note, an ACP mode): it dies with
+    /// the conversation when a resume or `/new` supersedes it. Applied now and
+    /// returns `true` when the lock is free.
+    pub fn mutate_conversation(&self, op: impl FnOnce(&mut Agent) + Send + 'static) -> bool {
+        self.mutate(PendingOp::Conversation(Box::new(op)))
+    }
+
+    /// Queue a process-scoped mutation (a setting): it keeps the user's order
+    /// across a resume or `/new`. Applied now and returns `true` when the lock
+    /// is free.
+    pub fn mutate_process(&self, op: impl FnOnce(&mut Agent) + Send + 'static) -> bool {
+        self.mutate(PendingOp::Process(Box::new(op)))
+    }
+
+    /// Move the tools to `target` and report it once applied. A newer cwd
+    /// supersedes an older queued one (and its report) since the last one wins.
+    /// Applied now and returns `true` when the lock is free.
+    pub fn mutate_cwd(&self, target: PathBuf, report: impl FnOnce() + Send + 'static) -> bool {
+        let mut pending = self.pending_guard();
+        pending
+            .ops
+            .retain(|op| !matches!(op, PendingOp::Cwd { .. }));
+        pending.ops.push(PendingOp::Cwd {
+            target,
+            report: Some(Box::new(report)),
+        });
+        self.finish_pending(pending)
+    }
+
+    fn mutate(&self, op: PendingOp) -> bool {
+        let mut pending = self.pending_guard();
+        pending.ops.push(op);
+        self.finish_pending(pending)
+    }
+
+    /// With `pending` filled in, apply the queue now under the agent lock when
+    /// it is free; otherwise drop the guard and have a background task drain the
+    /// queue once the lock is free. Returns whether it applied now.
+    fn finish_pending(&self, pending: std::sync::MutexGuard<'_, PendingState>) -> bool {
+        if let Ok(mut inner) = self.inner.agent.try_lock() {
+            drop(pending);
+            self.apply_pending(&mut inner);
+            true
+        } else {
+            drop(pending);
+            self.apply_pending_soon();
+            false
+        }
+    }
+
+    /// Make sure pending work lands as soon as the lock is released even if
+    /// nothing else uses the agent — crons need arming, `/new` needs clearing.
+    /// Any lock acquirer applies the same pending queue first, so this task
+    /// racing another one is harmless.
+    fn apply_pending_soon(&self) {
+        if self.pending_guard().ops.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let handle = self.clone();
+        runtime.spawn(async move {
+            let _agent = handle.lock().await;
+        });
+    }
+}
+
+/// A locked [`Agent`], with any pending work already applied.
+pub struct AgentGuard<'a> {
+    inner: MutexGuard<'a, Agent>,
+}
+
+impl Deref for AgentGuard<'_> {
+    type Target = Agent;
+
+    fn deref(&self) -> &Agent {
+        &self.inner
+    }
+}
+
+impl DerefMut for AgentGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Agent {
+        &mut self.inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AgentConfig;
+
+    fn handle() -> AgentHandle {
+        AgentHandle::new(Agent::new(AgentConfig::default()).unwrap())
+    }
+
+    /// A newer resume replaces an older handover and its cwd survives as a
+    /// process change; a conversation note queued before it is superseded.
+    #[tokio::test]
+    async fn a_newer_handover_supersedes_conversation_work_and_keeps_the_cwd() {
+        let handle = handle();
+        let dir = tempfile::tempdir().unwrap();
+        let guard = handle.lock().await;
+        handle.mutate_conversation(|a| a.push_user_note("old note"));
+        handle.hand_over(
+            AgentHandover::new()
+                .with_messages(vec![Message::user("resume a")])
+                .with_cwd(dir.path().to_path_buf()),
+        );
+        handle.hand_over(AgentHandover::new().with_messages(vec![Message::user("resume b")]));
+        drop(guard);
+
+        let a = handle.lock().await;
+        let contents: Vec<String> = a
+            .messages_owned()
+            .iter()
+            .filter_map(|m| m.content.clone())
+            .collect();
+        assert!(
+            contents.iter().any(|c| c == "resume b"),
+            "the newest handover did not apply: {contents:?}"
+        );
+        assert!(
+            !contents.iter().any(|c| c == "resume a" || c == "old note"),
+            "superseded conversation work landed: {contents:?}"
+        );
+        assert_eq!(a.cwd(), dir.path(), "the older resume's cwd was dropped");
+    }
+
+    /// A queued clear stays ahead of a handover queued after it, and the
+    /// handover's spend (with its partial flag) survives the clear.
+    #[tokio::test]
+    async fn a_clear_stays_ahead_of_a_newer_handover_and_its_spend_survives() {
+        let handle = handle();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let guard = handle.lock().await;
+        {
+            let order = Arc::clone(&order);
+            handle.clear_or_queue(
+                |a| {
+                    a.clear();
+                    true
+                },
+                move |a| {
+                    a.clear();
+                    order.lock().unwrap().push("clear");
+                },
+            );
+        }
+        handle.hand_over(
+            AgentHandover::new()
+                .with_messages(vec![Message::user("resume b")])
+                .with_session_id("resume-b-id".to_string())
+                .with_spend(3.25, true),
+        );
+        drop(guard);
+
+        let a = handle.lock().await;
+        assert_eq!(*order.lock().unwrap(), vec!["clear"]);
+        let contents: Vec<String> = a
+            .messages_owned()
+            .iter()
+            .filter_map(|m| m.content.clone())
+            .collect();
+        assert!(contents.iter().any(|c| c == "resume b"), "{contents:?}");
+        assert_eq!(a.session_id(), "resume-b-id");
+        assert_eq!(a.session_cost(), 3.25);
+        assert!(a.session_cost_partial());
+    }
+
+    /// A call charged between a resume (which seeds the spend on the UI thread
+    /// and queues the handover) and the lock releasing keeps its spend: the
+    /// handover must not put the earlier snapshot back over the shared counter.
+    #[tokio::test]
+    async fn a_charge_between_a_resume_and_its_handover_survives_the_handover() {
+        let handle = handle();
+        let registry = {
+            let a = handle.lock().await;
+            a.registry()
+        };
+        registry.seed_session_spend(3.25, true);
+        let guard = handle.lock().await;
+        handle.hand_over(
+            AgentHandover::new()
+                .with_messages(vec![Message::user("resume b")])
+                .with_spend(3.25, true),
+        );
+        // What a background sub-agent (or any call) charges after the resume is
+        // on screen and before the busy lock lets the handover land.
+        registry.seed_session_spend(4.0, true);
+        drop(guard);
+
+        let a = handle.lock().await;
+        assert_eq!(
+            a.session_cost(),
+            4.0,
+            "the handover overwrote the charge made after the resume"
+        );
+    }
+
+    /// `/new` while the lock is busy drops a queued conversation-scoped note:
+    /// notes belong to the conversation the clear replaces.
+    #[tokio::test]
+    async fn a_new_clear_drops_a_pending_conversation_note() {
+        let handle = handle();
+        let guard = handle.lock().await;
+        handle.mutate_conversation(|a| a.push_user_note("old note"));
+        handle.clear_or_queue(
+            |a| {
+                a.clear();
+                true
+            },
+            |a| a.clear(),
+        );
+        drop(guard);
+
+        let a = handle.lock().await;
+        assert!(
+            !a.messages_owned()
+                .iter()
+                .any(|m| m.content.as_deref() == Some("old note")),
+            "the cleared conversation kept its pending note: {:?}",
+            a.messages_owned()
+        );
+    }
+
+    /// `/new` queued while the lock is busy: the resume seeds the counter, the
+    /// clear runs alone when the lock frees before the handover is queued, and
+    /// the handover must restore the resumed spend instead of leaving zero.
+    #[tokio::test]
+    async fn a_clear_that_ran_before_the_handover_was_queued_still_restores_the_spend() {
+        let handle = handle();
+        let registry = {
+            let a = handle.lock().await;
+            a.registry()
+        };
+        let guard = handle.lock().await;
+        assert!(
+            handle
+                .clear_or_queue(
+                    |a| {
+                        a.clear();
+                        true
+                    },
+                    |a| a.clear(),
+                )
+                .is_none(),
+            "the clear is queued behind the held lock"
+        );
+        // The resume seeds the shared counter while the clear is still pending.
+        registry.seed_session_spend(3.25, true);
+        drop(guard);
+
+        // The lock frees before the resume queues its handover: the pending
+        // clear drains alone and zeroes the counter.
+        let a = handle.lock().await;
+        assert_eq!(a.session_cost(), 0.0, "the clear ran and reset the counter");
+        drop(a);
+
+        handle.hand_over(
+            AgentHandover::new()
+                .with_messages(vec![Message::user("resume b")])
+                .with_spend(3.25, true),
+        );
+
+        let a = handle.lock().await;
+        assert_eq!(
+            a.session_cost(),
+            3.25,
+            "the handover did not restore the resumed spend after an earlier clear"
+        );
+        assert!(a.session_cost_partial());
+    }
+
+    /// Without a supersede, conversation and process mutations drain in the
+    /// order they were queued.
+    #[tokio::test]
+    async fn queued_mutations_drain_in_order() {
+        let handle = handle();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let guard = handle.lock().await;
+        for tag in ["note", "cwd", "note2"] {
+            let order = Arc::clone(&order);
+            let op = move |_a: &mut Agent| order.lock().unwrap().push(tag);
+            if tag == "cwd" {
+                handle.mutate_process(op);
+            } else {
+                handle.mutate_conversation(op);
+            }
+        }
+        drop(guard);
+        let _a = handle.lock().await;
+        assert_eq!(*order.lock().unwrap(), vec!["note", "cwd", "note2"]);
+    }
+}

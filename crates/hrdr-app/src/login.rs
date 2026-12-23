@@ -1343,7 +1343,7 @@ mod tests {
     /// the routing they mean to.
     struct RouteTestHost {
         cfg: hrdr_agent::AgentConfig,
-        agent: std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>,
+        agent: hrdr_agent::AgentHandle,
         model: hrdr_agent::ModelRef,
         model_picker_for: Option<String>,
         info_lines: Vec<String>,
@@ -1367,7 +1367,7 @@ mod tests {
             .unwrap();
             Self {
                 cfg: hrdr_agent::AgentConfig::default(),
-                agent: std::sync::Arc::new(tokio::sync::Mutex::new(agent)),
+                agent: hrdr_agent::AgentHandle::new(agent),
                 model,
                 model_picker_for: None,
                 opened: Vec::new(),
@@ -1397,7 +1397,7 @@ mod tests {
         }
         // Never write to the real user config from a test.
         fn persist_setting(&mut self, _key: &str, _value: hrdr_agent::ConfigValue) {}
-        fn agent(&self) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+        fn agent(&self) -> Option<hrdr_agent::AgentHandle> {
             Some(self.agent.clone())
         }
         fn cwd(&self) -> std::path::PathBuf {

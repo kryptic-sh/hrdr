@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -161,6 +162,120 @@ fn content_length(headers: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// A minimal Streamable-HTTP MCP server whose handshake blocks until the test
+/// releases it. Answers `initialize` (only once released) and `tools/list` with
+/// one tool named `probe`, and replies to notifications with `202 Accepted`.
+pub(super) struct GatedMcpServer {
+    pub(super) url: String,
+    initialized: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    _handle: tokio::task::JoinHandle<()>,
+}
+
+impl GatedMcpServer {
+    pub(super) async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/mcp");
+        let initialized = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let init = Arc::clone(&initialized);
+        let rel = Arc::clone(&release);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let init = Arc::clone(&init);
+                let rel = Arc::clone(&rel);
+                tokio::spawn(async move {
+                    let (_, body) = read_request(&mut sock).await;
+                    let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                    let id = msg.get("id").cloned();
+                    match (method, id) {
+                        ("initialize", Some(id)) => {
+                            init.notify_one();
+                            rel.notified().await;
+                            write_json(
+                                &mut sock,
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "protocolVersion": "2025-06-18",
+                                        "capabilities": {},
+                                        "serverInfo": { "name": "gate", "version": "1" }
+                                    }
+                                }),
+                            )
+                            .await;
+                        }
+                        ("tools/list", Some(id)) => {
+                            write_json(
+                                &mut sock,
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "tools": [{
+                                            "name": "probe",
+                                            "description": "a tool from the gated server",
+                                            "inputSchema": { "type": "object" }
+                                        }]
+                                    }
+                                }),
+                            )
+                            .await;
+                        }
+                        _ => {
+                            let resp = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\
+                                        Connection: close\r\n\r\n";
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.flush().await;
+                        }
+                    }
+                });
+            }
+        });
+
+        Self {
+            url,
+            initialized,
+            release,
+            _handle: handle,
+        }
+    }
+
+    /// Wait until the client has sent `initialize` — the point at which
+    /// `connect_mcp` is holding the agent lock and waiting on the release.
+    pub(super) async fn await_initialize(&self) {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.initialized.notified(),
+        )
+        .await
+        .expect("the MCP client sent initialize within 10s");
+    }
+
+    /// Let the gated handshake finish.
+    pub(super) fn release(&self) {
+        self.release.notify_one();
+    }
+}
+
+async fn write_json(sock: &mut tokio::net::TcpStream, body: Value) {
+    let body = body.to_string();
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = sock.write_all(resp.as_bytes()).await;
+    let _ = sock.flush().await;
+}
+
 /// `max_model_len` is vLLM's non-standard context-window field, which the client
 /// reads to fill the status bar's "X of Y".
 pub(super) const MOCK_CONTEXT_WINDOW: u32 = 4096;
@@ -248,6 +363,121 @@ fn tool_calls_frame(calls: &[(String, String)]) -> String {
         "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{}]}}}}]}}\n\n",
         items.join(",")
     )
+}
+
+/// An OpenAI-compatible endpoint that holds its first `/models` request and/or
+/// its first `/chat/completions` request until the test releases it. It parks a
+/// model switch inside its pre-adoption compaction or its context-window probe
+/// without any hook in production code.
+pub(super) struct HeldEndpoint {
+    pub(super) url: String,
+    models: Arc<HeldGate>,
+    chats: Arc<HeldGate>,
+}
+
+struct HeldGate {
+    armed: std::sync::atomic::AtomicBool,
+    seen: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl HeldGate {
+    fn new(armed: bool) -> Self {
+        Self {
+            armed: std::sync::atomic::AtomicBool::new(armed),
+            seen: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Hold the first request through this gate; later ones answer at once.
+    async fn hold(&self) {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.seen.notify_one();
+            self.release.notified().await;
+        }
+    }
+
+    async fn await_seen(&self, what: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.seen.notified())
+            .await
+            .unwrap_or_else(|_| panic!("the held {what} request did not arrive within 10s"));
+    }
+
+    fn release(&self) {
+        self.release.notify_one();
+    }
+}
+
+impl HeldEndpoint {
+    pub(super) async fn start(hold_models: bool, hold_chats: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/v1");
+        let models = Arc::new(HeldGate::new(hold_models));
+        let chats = Arc::new(HeldGate::new(hold_chats));
+        let handle_models = Arc::clone(&models);
+        let handle_chats = Arc::clone(&chats);
+        let _handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let models = Arc::clone(&handle_models);
+                let chats = Arc::clone(&handle_chats);
+                tokio::spawn(async move {
+                    let (head, _body) = read_request(&mut sock).await;
+                    let path = head
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("");
+                    let (ctype, payload) = if path.ends_with("/models") {
+                        models.hold().await;
+                        ("application/json", models_body())
+                    } else if path.ends_with("/chat/completions") {
+                        chats.hold().await;
+                        (
+                            "text/event-stream",
+                            sse_body(&MockReply::Text("summary".to_string())),
+                        )
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\
+                                    Connection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.flush().await;
+                        return;
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{payload}",
+                        payload.len(),
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.flush().await;
+                });
+            }
+        });
+        Self { url, models, chats }
+    }
+
+    pub(super) async fn await_models_request(&self) {
+        self.models.await_seen("/models").await;
+    }
+
+    pub(super) fn release_models(&self) {
+        self.models.release();
+    }
+
+    pub(super) async fn await_chat_request(&self) {
+        self.chats.await_seen("/chat/completions").await;
+    }
+
+    pub(super) fn release_chat(&self) {
+        self.chats.release();
+    }
 }
 
 /// Minimal JSON string escaping for values embedded in the canned SSE frames.

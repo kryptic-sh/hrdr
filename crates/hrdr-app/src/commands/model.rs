@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
 use hrdr_agent::{Agent, ModelRef, ProviderName};
-use tokio::sync::Mutex;
 
 use super::helpers::busy_generic;
 use super::host::CommandHost;
@@ -68,14 +65,20 @@ pub fn apply_provider(
             message: format!("{e:#}"),
         }
     })?;
+    let pane = host.agent_pane();
     apply_reference(
         host,
         agent,
-        reference.clone(),
-        p.context_window,
-        None,
-        true,
-        true,
+        pane,
+        Switch {
+            reference: reference.clone(),
+            options: SwitchOptions {
+                window: p.context_window,
+                fallback_window: None,
+                remember: true,
+                protect_context: true,
+            },
+        },
     );
     // Hand the resolved `provider://model` identity back so callers persist it as
     // the default in that single form — never a separate, now-defunct `provider`
@@ -100,34 +103,98 @@ pub fn apply_provider_or_pick(
     outcome
 }
 
+/// How a switch treats the conversation it leaves and the window it adopts.
+struct SwitchOptions {
+    /// A window already known for the target (a picker row's or the provider's
+    /// configured one), which wins over a derived one.
+    window: Option<u32>,
+    /// A resumed session's saved window, used only when nothing derives one — a
+    /// saved figure can describe a launch model it was recorded under, not the
+    /// model being restored.
+    fallback_window: Option<u32>,
+    /// Record the identity as last-used (a deliberate choice — a session resume
+    /// does not).
+    remember: bool,
+    /// Compact the outgoing conversation before an interactive switch;
+    /// administrative resume restoration disables it because the resumed
+    /// messages already belong to the incoming provider.
+    protect_context: bool,
+}
+
+/// The identity a switch moves an agent to and how it treats the conversation
+/// it leaves.
+struct Switch {
+    reference: ModelRef,
+    options: SwitchOptions,
+}
+
+/// The provider and model a switch resolves to and how it does it.
+struct SwitchTarget<'a> {
+    provider: &'a str,
+    model: String,
+    options: SwitchOptions,
+}
+
 /// The ONE place an identity is applied to the agent *and* to the chrome that
 /// describes it — so the two cannot drift apart.
 ///
-/// `window` is a window already known for the target (a picker row's, or the
-/// provider's configured one), which wins over a derived one. Without it the
-/// window is derived: the cached catalog, then a probe of the endpoint (which
-/// falls back to a catalog fetch). `fallback_window` (a resumed session's saved
-/// one) is used only when nothing derives one — a saved figure can describe a
-/// launch model it was recorded under, not the model being restored.
-/// `remember` records the identity as last-used (a deliberate choice — a
-/// session resume does not).
-/// `protect_context` compacts the outgoing conversation before an interactive
-/// switch; administrative resume restoration disables it because the resumed
-/// messages already belong to the incoming provider.
+/// Without a known `window` it is derived: the cached catalog, then a probe of
+/// the endpoint (which falls back to a catalog fetch).
 fn apply_reference(
     host: &mut dyn CommandHost,
-    agent: Arc<Mutex<Agent>>,
-    reference: ModelRef,
-    window: Option<u32>,
-    fallback_window: Option<u32>,
-    remember: bool,
-    protect_context: bool,
+    agent: hrdr_agent::AgentHandle,
+    pane: crate::PaneId,
+    switch: Switch,
 ) {
-    let show = host.identity_poster();
-    let post_event = host.agent_event_poster();
-    let post_completion = host.switch_completion_poster();
+    let Switch {
+        reference,
+        options:
+            SwitchOptions {
+                window,
+                fallback_window,
+                remember,
+                protect_context,
+            },
+    } = switch;
+    let show = host.identity_poster(pane);
+    let post_event = host.agent_event_poster(pane);
+    let post_completion = host.switch_completion_poster(pane);
+    let generation = agent.switch_generation();
+    let conversation = agent.conversation();
+    // The switch task's first await is `agent.lock()`. A handover queued on a
+    // busy lock starts only a drain that applies pending work, and the switch is
+    // spawned in the same UI turn the handover was queued in — before any turn
+    // can be — so a prompt typed after a resume queues behind this switch on the
+    // FIFO mutex and its first request uses the resumed model.
     host.spawn_line(Box::pin(async move {
         let mut a = agent.lock().await;
+        let mut usage_emitted = false;
+        // A resume that superseded this conversation while the switch waited for
+        // the lock owns the agent now: give up without adopting or reporting.
+        if !agent.is_current_switch(generation) {
+            return refuse_switch(
+                a,
+                usage_emitted,
+                &post_completion,
+                superseded_line(remember, &reference),
+            );
+        }
+        // A resume's restoration onto the identity the agent already runs on is
+        // harmless: switching it would only invalidate a known window and probe
+        // again. Report what the agent has so the chrome and completion settle.
+        if !protect_context && a.model_ref() == &reference && a.context_window().is_some() {
+            let endpoint = Some(a.client().base_url().to_string());
+            let adopted_window = a.context_window();
+            drop(a);
+            show(reference.clone(), endpoint, adopted_window, None);
+            post_completion(super::host::SwitchCompletion {
+                succeeded: true,
+                usage_emitted: false,
+                history_changed: false,
+                stayed_on: None,
+            });
+            return String::new();
+        }
         // Is this identity even REAL? The cached pass is network-free; settling it may
         // not be (a ChatGPT slug our cached entitlement list has never seen has to be
         // confirmed against a fresh one before anyone is told it does not exist).
@@ -139,71 +206,99 @@ fn apply_reference(
         let verdict = match a.validate_ref(&reference) {
             Ok(v) => v,
             Err(e) => {
-                let completion = refused(&a, false);
-                drop(a);
-                post_completion(completion);
-                return format!("{e:#}");
+                return refuse_switch(a, usage_emitted, &post_completion, format!("{e:#}"));
             }
         };
         let mut warnings = match hrdr_agent::confirm_identity(verdict).await {
             Ok(w) => w,
             Err(e) => {
-                let completion = refused(&a, false);
-                drop(a);
-                post_completion(completion);
-                return format!("{e:#}");
+                let line = if agent.is_current_switch(generation) {
+                    format!("{e:#}")
+                } else {
+                    superseded_line(remember, &reference)
+                };
+                return refuse_switch(a, usage_emitted, &post_completion, line);
             }
         };
+        if !agent.is_current_switch(generation) {
+            return refuse_switch(
+                a,
+                usage_emitted,
+                &post_completion,
+                superseded_line(remember, &reference),
+            );
+        }
         // ONE transaction: interactive changes compact against the outgoing
         // provider before adoption. Resume restoration is administrative: its
         // messages already came from the incoming provider and must never be sent
         // back to the launch provider as a compaction request.
-        let mut usage_emitted = false;
         let mut on_event = |event| {
-            usage_emitted |= matches!(event, hrdr_agent::AgentEvent::Usage { .. });
-            post_event(event);
+            if agent.is_current_switch(generation) && agent.is_current_conversation(conversation) {
+                usage_emitted |= matches!(event, hrdr_agent::AgentEvent::Usage { .. });
+                post_event(event);
+            }
         };
         let report = if protect_context {
             match a
-                .switch_model_ref(reference.clone(), window, &mut on_event)
+                .switch_model_ref(reference.clone(), window, &mut on_event, || {
+                    agent.is_current_switch(generation)
+                })
                 .await
             {
-                Ok(report) => report,
+                Ok(hrdr_agent::SwitchOutcome::Adopted(report)) => report,
+                Ok(hrdr_agent::SwitchOutcome::Superseded) => {
+                    return refuse_switch(
+                        a,
+                        usage_emitted,
+                        &post_completion,
+                        superseded_line(remember, &reference),
+                    );
+                }
                 Err(e) => {
-                    let completion = refused(&a, usage_emitted);
-                    drop(a);
-                    post_completion(completion);
-                    return format!("{e:#}");
+                    let line = if agent.is_current_switch(generation) {
+                        format!("{e:#}")
+                    } else {
+                        superseded_line(remember, &reference)
+                    };
+                    return refuse_switch(a, usage_emitted, &post_completion, line);
                 }
             }
         } else {
             if let Err(e) = a.set_model_ref(reference.clone()) {
-                let completion = refused(&a, false);
-                drop(a);
-                post_completion(completion);
-                return format!("{e:#}");
+                return refuse_switch(a, usage_emitted, &post_completion, format!("{e:#}"));
             }
             let derived = window.or_else(|| a.resolved().context_window());
             a.set_context_window(derived);
             None
         };
-        // The endpoint the agent adopted goes to the chrome on EVERY switch, not
-        // only when the provider name changes: one provider can move between
-        // endpoints (an OpenAI OAuth login turns `openai` from the API-key endpoint
-        // into the Codex one), and a chrome that drifted from the agent — a resume
-        // writes the saved identity into it before this runs — is put right.
-        let adopted_endpoint = Some(a.client().base_url().to_string());
+        // A `/new` while the switch compacted replaced the conversation: the
+        // identity still lands, but the old conversation's report does not.
+        let report = report.filter(|_| agent.is_current_conversation(conversation));
         // Probe after adoption while the identity transaction still owns the agent.
         // Capture the result now, then release the mutex before posting Identity:
         // handling Identity may autosave through try_lock and must see this history.
+        let probed = if a.context_window().is_none() {
+            Some(a.probe_context_window().await)
+        } else {
+            None
+        };
+        if !agent.is_current_switch(generation) {
+            return refuse_switch(
+                a,
+                usage_emitted,
+                &post_completion,
+                superseded_line(remember, &reference),
+            );
+        }
         if a.context_window().is_none()
-            && let Some(probed) = a.probe_context_window().await
+            && let Some(Some(probed)) = probed
         {
             a.set_context_window(Some(probed));
         }
         if a.context_window().is_none() && fallback_window.is_some() {
             a.set_context_window(fallback_window);
         }
+        let adopted_endpoint = Some(a.client().base_url().to_string());
         let adopted_window = a.context_window();
         // The agent pre-flights every identity it adopts and queues what it found for
         // the next turn. Drain that here: the switch just happened, so this is where
@@ -234,13 +329,37 @@ fn apply_reference(
     }));
 }
 
-/// The completion of a switch `agent` refused, naming what it stayed on.
+/// Refuse or give up a switch: report what the agent stayed on, then hand back
+/// the line the task returns.
+fn refuse_switch(
+    a: hrdr_agent::AgentGuard<'_>,
+    usage_emitted: bool,
+    post_completion: &impl Fn(super::host::SwitchCompletion),
+    line: String,
+) -> String {
+    let completion = refused(&a, usage_emitted);
+    drop(a);
+    post_completion(completion);
+    line
+}
+
+/// The completion of a switch `agent` refused or gave up, naming what it stayed on.
 fn refused(agent: &Agent, usage_emitted: bool) -> super::host::SwitchCompletion {
     super::host::SwitchCompletion {
         succeeded: false,
         usage_emitted,
         history_changed: false,
         stayed_on: Some(super::host::AgentIdentity::of(agent)),
+    }
+}
+
+/// What a switch the user picked reads when a resume superseded it; a resume's
+/// own switch gives up silently.
+fn superseded_line(remember: bool, reference: &ModelRef) -> String {
+    if remember {
+        format!("model switch to {reference} was cancelled by a newer resume")
+    } else {
+        String::new()
     }
 }
 
@@ -266,13 +385,35 @@ fn refused(agent: &Agent, usage_emitted: bool) -> super::host::SwitchCompletion 
 /// saved window won outright, so a stale one — recorded before the model's
 /// catalog entry or endpoint said otherwise — set the restored model's
 /// auto-compaction threshold, and no probe ever ran to correct it.
+///
+/// The caller passes the session's main agent and its pane: a resume concerns
+/// the session's conversation whatever pane happens to be on screen. It is no
+/// user pick, so it also skips the busy refusal — a switch that started
+/// compacting between the resume's check and here queues on the handle like the
+/// others.
 pub fn restore_session_provider(
     host: &mut dyn CommandHost,
+    agent: hrdr_agent::AgentHandle,
+    pane: crate::PaneId,
     provider_name: &str,
     model: String,
     saved_window: Option<u32>,
 ) -> Result<(), String> {
-    repoint(host, provider_name, model, None, saved_window, false, false)
+    repoint(
+        host,
+        agent,
+        pane,
+        SwitchTarget {
+            provider: provider_name,
+            model,
+            options: SwitchOptions {
+                window: None,
+                fallback_window: saved_window,
+                remember: false,
+                protect_context: false,
+            },
+        },
+    )
 }
 
 /// Switch to a specific `(provider, model)` pair chosen in the `/model`
@@ -287,33 +428,6 @@ pub fn apply_choice(
     model: String,
     choice_context_window: Option<u32>,
 ) -> Result<(), String> {
-    repoint(
-        host,
-        provider_name,
-        model,
-        choice_context_window,
-        None,
-        true,
-        true,
-    )
-}
-
-/// Apply a `(provider, model)` pair from a two-key source (a picker row, a saved
-/// session) — collapsed into one identity here, at the edge, and applied through
-/// [`apply_reference`]. `remember` records it as the last-used identity (a
-/// deliberate choice), which a resume does not.
-fn repoint(
-    host: &mut dyn CommandHost,
-    provider_name: &str,
-    model: String,
-    choice_context_window: Option<u32>,
-    fallback_window: Option<u32>,
-    remember: bool,
-    protect_context: bool,
-) -> Result<(), String> {
-    let Some(p) = host.resolve_provider(provider_name) else {
-        return Err(format!("unknown provider '{provider_name}'"));
-    };
     if host.is_busy() {
         return Err(busy_generic());
     }
@@ -323,19 +437,53 @@ fn repoint(
     let Some(agent) = host.agent() else {
         return Err(host.no_agent_notice());
     };
-    let reference = ModelRef::new(ProviderName::new(provider_name), &model)
-        .map_err(|e| format!("{provider_name}://{model}: {e}"))?;
+    let pane = host.agent_pane();
+    repoint(
+        host,
+        agent,
+        pane,
+        SwitchTarget {
+            provider: provider_name,
+            model,
+            options: SwitchOptions {
+                window: choice_context_window,
+                fallback_window: None,
+                remember: true,
+                protect_context: true,
+            },
+        },
+    )
+}
+
+/// Apply a `(provider, model)` pair from a two-key source (a picker row, a saved
+/// session) — collapsed into one identity here, at the edge, and applied through
+/// [`apply_reference`]. `remember` records it as the last-used identity (a
+/// deliberate choice), which a resume does not.
+fn repoint(
+    host: &mut dyn CommandHost,
+    agent: hrdr_agent::AgentHandle,
+    pane: crate::PaneId,
+    target: SwitchTarget<'_>,
+) -> Result<(), String> {
+    let Some(p) = host.resolve_provider(target.provider) else {
+        return Err(format!("unknown provider '{}'", target.provider));
+    };
+    let reference = ModelRef::new(ProviderName::new(target.provider), &target.model)
+        .map_err(|e| format!("{}://{}: {e}", target.provider, target.model))?;
     // Prefer the chosen model's own context window (e.g. an entitled ChatGPT
     // row) over the provider's; probe the endpoint only when neither is known.
-    let window = choice_context_window.or(p.context_window);
+    let window = target.options.window.or(p.context_window);
     apply_reference(
         host,
         agent,
-        reference,
-        window,
-        fallback_window,
-        remember,
-        protect_context,
+        pane,
+        Switch {
+            reference,
+            options: SwitchOptions {
+                window,
+                ..target.options
+            },
+        },
     );
     Ok(())
 }
@@ -385,7 +533,7 @@ pub(crate) fn unreachable_guidance(base_url: &str, err: &str) -> String {
 /// The `default` rule rides on THIS probe rather than one of its own: `/v1/models`
 /// is already on the wire here, and its answer is exactly what decides whether
 /// `default` names anything (see [`hrdr_agent::validate_placeholder_model`]).
-pub async fn endpoint_health_warning(agent: Arc<Mutex<Agent>>) -> Option<String> {
+pub async fn endpoint_health_warning(agent: hrdr_agent::AgentHandle) -> Option<String> {
     let (client, kind, is_acp, has_credential, provider, reference) = {
         let a = agent.lock().await;
         (
@@ -454,6 +602,74 @@ mod tests {
     use super::*;
     use crate::commands::with_isolated_config;
 
+    struct AcpTestHost {
+        cfg: hrdr_agent::AgentConfig,
+        agent: hrdr_agent::AgentHandle,
+        model: ModelRef,
+        spawned: std::sync::Mutex<Vec<crate::commands::LineFuture>>,
+    }
+
+    impl CommandHost for AcpTestHost {
+        fn info(&mut self, _line: String) {}
+        fn cwd(&self) -> std::path::PathBuf {
+            self.cfg.cwd.clone()
+        }
+        fn unix_style_paths(&self) -> bool {
+            self.cfg.unix_style_paths
+        }
+        fn project_instructions(&self) -> hrdr_agent::ProjectInstructions {
+            hrdr_agent::ProjectInstructions::Load
+        }
+        fn base_url(&self) -> String {
+            String::new()
+        }
+        fn model_ref(&self) -> ModelRef {
+            self.model.clone()
+        }
+        fn set_model_ref(&mut self, reference: ModelRef) {
+            self.model = reference;
+        }
+        fn clear_conversation(&mut self) {}
+        fn session_id(&self) -> Option<String> {
+            None
+        }
+        fn set_session_label(&mut self, _name: String) {}
+        fn autosave(&mut self) {}
+        fn resume(&mut self, _id: String, _session: crate::Session) {}
+        fn line_poster(&self) -> Box<dyn Fn(crate::commands::LineKind, String) + Send> {
+            Box::new(|_, _| {})
+        }
+        fn is_busy(&self) -> bool {
+            false
+        }
+        fn send_prompt(&mut self, _prompt: String, _show_as_user: bool) {}
+        fn goal(&self) -> Option<hrdr_agent::Goal> {
+            None
+        }
+        fn apply_goal(&mut self, _op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome {
+            hrdr_agent::GoalOutcome::NoGoal
+        }
+        fn set_input(&mut self, _text: String) {}
+        fn prepend_input(&mut self, _text: String) {}
+        fn insert_input(&mut self, _text: String) {}
+        fn set_tool_expansion(&mut self, _mode: crate::commands::ExpandMode) -> String {
+            String::new()
+        }
+        fn start_compaction(&mut self, _instructions: Option<String>) {}
+        fn send_goal_note(&mut self, _goal: String) -> Result<(), String> {
+            Ok(())
+        }
+        fn agent(&self) -> Option<hrdr_agent::AgentHandle> {
+            Some(self.agent.clone())
+        }
+        fn resolve_provider(&self, name: &str) -> Option<hrdr_agent::ResolvedProvider> {
+            self.cfg.resolve_provider(name)
+        }
+        fn spawn_line(&self, fut: crate::commands::LineFuture) {
+            self.spawned.lock().unwrap().push(fut);
+        }
+    }
+
     /// Serializes the two tests in this binary that are sensitive to the
     /// built-in `openai` stored OAuth credentials: the merged `openai` provider
     /// becomes ChatGptOAuth when a credential is present (the auth-derived
@@ -505,7 +721,7 @@ mod tests {
                 api_key: None,
                 ..Default::default()
             };
-            Arc::new(Mutex::new(hrdr_agent::Agent::new(config).unwrap()))
+            hrdr_agent::AgentHandle::new(hrdr_agent::Agent::new(config).unwrap())
         });
         let warning = endpoint_health_warning(agent)
             .await
@@ -532,7 +748,7 @@ mod tests {
             api_key: None,
             ..Default::default()
         };
-        let agent = Arc::new(Mutex::new(hrdr_agent::Agent::new(config).unwrap()));
+        let agent = hrdr_agent::AgentHandle::new(hrdr_agent::Agent::new(config).unwrap());
         let warning = endpoint_health_warning(agent)
             .await
             .expect("a dead local endpoint is reported");
@@ -570,7 +786,7 @@ mod tests {
                 hrdr_agent::ResolvedProviderKind::ChatGptOAuth,
                 "the auth-derived switch made this trusted ChatGPT OAuth"
             );
-            Arc::new(Mutex::new(agent))
+            hrdr_agent::AgentHandle::new(agent)
         });
         let warning = endpoint_health_warning(agent).await;
         assert!(
@@ -633,74 +849,6 @@ mod tests {
     /// has swapped in at that moment.
     #[test]
     fn acp_model_choice_resolves_and_switches_without_api_key() {
-        struct AcpTestHost {
-            cfg: hrdr_agent::AgentConfig,
-            agent: Arc<Mutex<hrdr_agent::Agent>>,
-            model: ModelRef,
-            spawned: std::sync::Mutex<Vec<crate::commands::LineFuture>>,
-        }
-
-        impl CommandHost for AcpTestHost {
-            fn info(&mut self, _line: String) {}
-            fn cwd(&self) -> std::path::PathBuf {
-                self.cfg.cwd.clone()
-            }
-            fn unix_style_paths(&self) -> bool {
-                self.cfg.unix_style_paths
-            }
-            fn project_instructions(&self) -> hrdr_agent::ProjectInstructions {
-                hrdr_agent::ProjectInstructions::Load
-            }
-            fn base_url(&self) -> String {
-                String::new()
-            }
-            fn model_ref(&self) -> ModelRef {
-                self.model.clone()
-            }
-            fn set_model_ref(&mut self, reference: ModelRef) {
-                self.model = reference;
-            }
-            fn clear_conversation(&mut self) {}
-            fn session_id(&self) -> Option<String> {
-                None
-            }
-            fn set_session_label(&mut self, _name: String) {}
-            fn autosave(&mut self) {}
-            fn resume(&mut self, _id: String, _session: crate::Session) {}
-            fn line_poster(&self) -> Box<dyn Fn(crate::commands::LineKind, String) + Send> {
-                Box::new(|_, _| {})
-            }
-            fn is_busy(&self) -> bool {
-                false
-            }
-            fn send_prompt(&mut self, _prompt: String, _show_as_user: bool) {}
-            fn goal(&self) -> Option<hrdr_agent::Goal> {
-                None
-            }
-            fn apply_goal(&mut self, _op: hrdr_agent::GoalOp) -> hrdr_agent::GoalOutcome {
-                hrdr_agent::GoalOutcome::NoGoal
-            }
-            fn set_input(&mut self, _text: String) {}
-            fn prepend_input(&mut self, _text: String) {}
-            fn insert_input(&mut self, _text: String) {}
-            fn set_tool_expansion(&mut self, _mode: crate::commands::ExpandMode) -> String {
-                String::new()
-            }
-            fn start_compaction(&mut self, _instructions: Option<String>) {}
-            fn send_goal_note(&mut self, _goal: String) -> Result<(), String> {
-                Ok(())
-            }
-            fn agent(&self) -> Option<Arc<Mutex<hrdr_agent::Agent>>> {
-                Some(Arc::clone(&self.agent))
-            }
-            fn resolve_provider(&self, name: &str) -> Option<hrdr_agent::ResolvedProvider> {
-                self.cfg.resolve_provider(name)
-            }
-            fn spawn_line(&self, fut: crate::commands::LineFuture) {
-                self.spawned.lock().unwrap().push(fut);
-            }
-        }
-
         with_isolated_config(async {
             let mut cfg = hrdr_agent::AgentConfig::default();
             cfg.providers.insert(
@@ -712,10 +860,10 @@ mod tests {
                     ..Default::default()
                 },
             );
-            let agent = Arc::new(Mutex::new(hrdr_agent::Agent::new(cfg.clone()).unwrap()));
+            let agent = hrdr_agent::AgentHandle::new(hrdr_agent::Agent::new(cfg.clone()).unwrap());
             let mut host = AcpTestHost {
                 cfg,
-                agent: Arc::clone(&agent),
+                agent: agent.clone(),
                 model: "local://default".parse().unwrap(),
                 spawned: std::sync::Mutex::new(Vec::new()),
             };
@@ -741,7 +889,7 @@ mod tests {
                 assert!(a.has_credential());
             }
             assert_eq!(
-                endpoint_health_warning(Arc::clone(&agent)).await,
+                endpoint_health_warning(agent.clone()).await,
                 None,
                 "ACP providers skip HTTP health probes and missing-key warnings"
             );

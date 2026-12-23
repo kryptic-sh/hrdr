@@ -1,9 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use crate::Session;
 use hrdr_agent::Agent;
-use tokio::sync::Mutex;
 
 use super::dispatch::open_system_handler;
 use super::helpers::goal_popup_text;
@@ -103,7 +101,14 @@ pub trait CommandHost {
     /// no right agent to substitute — the session's own is a different
     /// conversation — so a command that needs one refuses with
     /// [`VIEW_ONLY_PANE_MSG`] instead of acting on the wrong agent.
-    fn agent(&self) -> Option<Arc<Mutex<Agent>>>;
+    fn agent(&self) -> Option<hrdr_agent::AgentHandle>;
+
+    /// The pane [`Self::agent`] answers for — the one on screen. A command that
+    /// addresses a specific pane instead (a resume concerns the session's main
+    /// agent whatever pane is focused) passes that pane and agent itself.
+    fn agent_pane(&self) -> crate::PaneId {
+        crate::PaneId::MAIN
+    }
 
     /// Why [`Self::agent`] answered `None` — the line a conversation-scoped
     /// command says instead of acting on some other agent.
@@ -419,20 +424,23 @@ pub trait CommandHost {
     /// async analogue of [`set_model_ref`](Self::set_model_ref) +
     /// [`set_base_url`](Self::set_base_url) + [`set_context_window`](Self::set_context_window),
     /// the way [`line_poster`](Self::line_poster) is of a printed line.
-    fn identity_poster(&self) -> IdentityPoster {
+    fn identity_poster(&self, pane: crate::PaneId) -> IdentityPoster {
+        let _ = pane;
         Box::new(|_, _, _, _| {})
     }
 
     /// Record events emitted by compaction inside an interactive switch. The
     /// default is a no-op for frontends that do not track per-pane usage.
-    fn agent_event_poster(&self) -> AgentEventPoster {
+    fn agent_event_poster(&self, pane: crate::PaneId) -> AgentEventPoster {
+        let _ = pane;
         Box::new(|_| {})
     }
 
     /// Report that switch preparation finished after its agent lock was released.
     /// The completion carries whether compaction emitted billable usage and whether
     /// successful preparation replaced the conversation history.
-    fn switch_completion_poster(&self) -> SwitchCompletionPoster {
+    fn switch_completion_poster(&self, pane: crate::PaneId) -> SwitchCompletionPoster {
+        let _ = pane;
         Box::new(|_| {})
     }
 

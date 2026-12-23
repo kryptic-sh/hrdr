@@ -1289,7 +1289,7 @@ fn register_subagent_entry(
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(agent))),
+        agent: Some(hrdr_agent::AgentHandle::new(agent)),
         mailbox: mailbox.clone(),
         running: true,
         compacting: false,

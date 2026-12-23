@@ -392,7 +392,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
-        agent: Some(std::sync::Arc::new(tokio::sync::Mutex::new(sub))),
+        agent: Some(hrdr_agent::AgentHandle::new(sub)),
         mailbox: hrdr_agent::Mailbox::new(),
         running: true,
         compacting: false,

@@ -334,9 +334,7 @@ impl super::App {
             return;
         };
         let value = c.value.clone();
-        tokio::spawn(async move {
-            agent.lock().await.set_effort(value);
-        });
+        agent.mutate_process(move |a| a.set_effort(value));
         self.system(match &c.value {
             Some(v) => format!("effort → {} ({v})", c.label),
             None => "effort → default (the model/provider default)".to_string(),

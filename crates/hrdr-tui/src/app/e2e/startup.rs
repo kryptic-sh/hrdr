@@ -768,12 +768,11 @@ async fn a_refused_resume_switch_still_releases_the_startup_checks() {
     );
 }
 
-/// A refused resume switch puts the chrome back on what the agent is actually
-/// on, read when the refusal happens: a switch queued ahead of the adoption that
-/// lands first is what the agent stayed on, not the identity it had when the
-/// resume started.
+/// A switch queued before an adoption is superseded by the resume: it gives up
+/// rather than landing on the resumed session, and the refused adoption leaves
+/// the agent on the launch identity.
 #[tokio::test]
-async fn a_refused_resume_switch_restores_the_identity_a_queued_switch_left() {
+async fn a_refused_resume_switch_restores_the_launch_identity_over_a_superseded_switch() {
     if no_user_shell() {
         return;
     }
@@ -792,15 +791,23 @@ async fn a_refused_resume_switch_restores_the_identity_a_queued_switch_left() {
         .await
         .expect("auto-resume reports what it found");
     // Queued on the agent's lock ahead of the adoption's own switch: neither
-    // task runs until this test yields.
+    // task runs until this test yields, and the adoption supersedes it.
+    let agent = app.agent.clone();
     {
         let mut host = super::super::commands::TuiHost {
             app: &mut app,
             from_hub: false,
             hub_error: None,
         };
-        hrdr_app::restore_session_provider(&mut host, "local", "other-model".to_string(), None)
-            .expect("the queued switch starts");
+        hrdr_app::restore_session_provider(
+            &mut host,
+            agent,
+            hrdr_app::PaneId::MAIN,
+            "local",
+            "other-model".to_string(),
+            None,
+        )
+        .expect("the queued switch starts");
     }
     app.on_turn_msg(loaded);
     assert!(app.adoption_switch.is_some());
@@ -816,10 +823,10 @@ async fn a_refused_resume_switch_restores_the_identity_a_queued_switch_left() {
     assert!(app.adoption_switch.is_none());
     assert_eq!(
         app.agent.lock().await.model_ref().to_string(),
-        "local://other-model",
-        "the queued switch landed and the resume's was refused"
+        "local://test-model",
+        "the switch queued before the resume must not land after it"
     );
-    assert_eq!(app.state().model.to_string(), "local://other-model");
+    assert_eq!(app.state().model.to_string(), "local://test-model");
     assert_eq!(app.state().base_url, mock.base_url);
     assert_eq!(app.state().usage.context_window, Some(MOCK_CONTEXT_WINDOW));
 }

@@ -16,7 +16,7 @@ impl App {
     /// completion cache. Every site that moves the agent to a new directory (or
     /// reloads discovery) goes through this, so `:command` and `:skill`
     /// completion never serves a stale set — the callers are `cwd_changed`,
-    /// `apply_cwd` and `reload_cmd`.
+    /// `apply_cwd_view` and `reload_cmd`.
     pub(super) fn rediscover(&mut self, cwd: &std::path::Path) {
         self.extensions_generation = self.extensions_generation.wrapping_add(1);
         self.commands = hrdr_app::discover_commands(cwd, self.project_instructions);
@@ -75,15 +75,10 @@ impl App {
         self.tools_cwd().display().to_string()
     }
 
-    /// Switch the tools' working directory: update the agent and the status bar.
-    pub(super) fn apply_cwd(&mut self, new: std::path::PathBuf) {
-        self.with_agent(|a| a.set_cwd(new.clone()));
-        self.apply_cwd_view(&new);
-    }
-
     /// The status-bar half of a cwd change — what every directory switch has in
-    /// common, whether the agent's cwd was set here or the agent itself reported
-    /// a change (see [`TuiHost::cwd_changed`](crate::app::commands::TuiHost)).
+    /// common, whether the agent's cwd was set by `/cwd`/resume or the agent
+    /// itself reported a change (see
+    /// [`TuiHost::cwd_changed`](crate::app::commands::TuiHost)).
     pub(super) fn apply_cwd_view(&mut self, new: &std::path::Path) {
         self.cancel_pending_auto_resume();
         self.dir_cwd = new.to_path_buf();

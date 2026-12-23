@@ -481,7 +481,7 @@ async fn a_full_event_queue_delays_the_switch_completion_instead_of_losing_it() 
             from_hub: false,
             hub_error: None,
         }
-        .switch_completion_poster()
+        .switch_completion_poster(hrdr_app::PaneId::MAIN)
     };
 
     // Fill the queue to capacity: the fast path cannot take the completion now.

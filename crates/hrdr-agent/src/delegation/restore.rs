@@ -285,7 +285,7 @@ impl Agent {
         let live_key = id;
         register_subagent_peer_tools(&mut sub, self.registry.clone(), live_key);
         let mailbox = Mailbox::new();
-        let sub = Arc::new(tokio::sync::Mutex::new(sub));
+        let sub = AgentHandle::new(sub);
         let notify = Arc::new(tokio::sync::Notify::new());
         let settled_at = record
             .finished_at
@@ -312,7 +312,7 @@ impl Agent {
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: TurnStats::default(),
-            agent: Some(Arc::clone(&sub)),
+            agent: Some(sub.clone()),
             mailbox: Arc::clone(&mailbox),
             running: false,
             compacting: false,
@@ -335,7 +335,7 @@ impl Agent {
             },
             peer_access: false,
         });
-        if let Ok(mut g) = sub.try_lock() {
+        if let Some(mut g) = sub.try_lock() {
             g.attach_live(self.registry.clone(), live_key);
         }
 

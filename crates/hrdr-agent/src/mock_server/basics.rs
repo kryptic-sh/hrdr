@@ -446,7 +446,7 @@ async fn a_panicking_tool_closes_its_transcript_entry() {
 
     let live = crate::AgentRegistry::new();
     live.register_session(
-        Arc::new(tokio::sync::Mutex::new(agent)),
+        AgentHandle::new(agent),
         Mailbox::new(),
         "m".to_string(),
         None,

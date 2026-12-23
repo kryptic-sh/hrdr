@@ -74,7 +74,7 @@ impl TuiHost<'_> {
     /// Every conversation-scoped command a frontend can reach from a focused pane
     /// goes through this: the agent you are looking at is the only one it may act
     /// on, so there is no fallback to substitute.
-    fn agent_or_refuse(&mut self) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+    fn agent_or_refuse(&mut self) -> Option<hrdr_agent::AgentHandle> {
         let agent = self.app.active_agent();
         if agent.is_none() {
             let notice = self.app.no_agent_notice();
@@ -120,6 +120,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     }
     fn identity_poster(
         &self,
+        pane: hrdr_app::PaneId,
     ) -> Box<
         dyn Fn(
                 hrdr_agent::ModelRef,
@@ -132,24 +133,28 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // Bind the pane *now*, when the command is issued: the switch lands
         // later, and the identity belongs to the agent that was switched, not to
         // whatever the reader happens to be looking at when it arrives.
-        let id = self.app.panes.active();
         Box::new(move |reference, base_url, window, report| {
-            let _ = tx.try_send(TurnMsg::Identity(id, reference, base_url, window, report));
+            let _ = tx.try_send(TurnMsg::Identity(pane, reference, base_url, window, report));
         })
     }
-    fn agent_event_poster(&self) -> Box<dyn Fn(hrdr_agent::AgentEvent) + Send + Sync> {
+    fn agent_event_poster(
+        &self,
+        pane: hrdr_app::PaneId,
+    ) -> Box<dyn Fn(hrdr_agent::AgentEvent) + Send + Sync> {
         let tx = self.app.tx.clone();
-        let id = self.app.panes.active();
         Box::new(move |event| {
-            let _ = tx.try_send(TurnMsg::SwitchEvent(id, event));
+            let _ = tx.try_send(TurnMsg::SwitchEvent(pane, event));
         })
     }
-    fn switch_completion_poster(&self) -> Box<dyn Fn(hrdr_app::SwitchCompletion) + Send + Sync> {
+    fn switch_completion_poster(
+        &self,
+        pane: hrdr_app::PaneId,
+    ) -> Box<dyn Fn(hrdr_app::SwitchCompletion) + Send + Sync> {
         let tx = self.app.tx.clone();
-        let id = self.app.panes.active();
         let token = self.app.switch_tokens.fetch_add(1, Ordering::Relaxed) + 1;
+        self.app.switches_in_flight.fetch_add(1, Ordering::Relaxed);
         Box::new(move |completion| {
-            let msg = TurnMsg::SwitchComplete(id, token, completion);
+            let msg = TurnMsg::SwitchComplete(pane, token, completion);
             // Fast path: the queue usually has room. A full queue must DELAY the
             // completion, never lose it — `SwitchComplete` is the only thing that
             // releases a launch message held behind the picker, so dropping it
@@ -166,7 +171,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
             }
         })
     }
-    fn agent(&self) -> Option<std::sync::Arc<tokio::sync::Mutex<hrdr_agent::Agent>>> {
+    fn agent(&self) -> Option<hrdr_agent::AgentHandle> {
         // Commands act on the agent you are looking at — the same rule as the
         // input box. A sub-agent is an agent: `/compact`, `/tools`, `/prompt`,
         // `/status`, `/doctor` and friends all mean *this conversation*.
@@ -175,6 +180,9 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         // session. The shared dispatcher refuses a conversation-scoped command
         // there, because the session's own agent is a different conversation.
         self.app.active_agent()
+    }
+    fn agent_pane(&self) -> hrdr_app::PaneId {
+        self.app.panes.active()
     }
 
     fn no_agent_notice(&self) -> String {
@@ -404,13 +412,12 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
     fn set_effort(&mut self, label: Option<String>) {
         // Effort is the agent's; it publishes the change back into the chrome. A
         // pane with no agent behind it — a run restored from a saved session —
-        // has no conversation to set it on.
+        // has no conversation to set it on. Process-scoped: queued behind a busy
+        // lock in the user's order, so the next turn sees it.
         let Some(agent) = self.agent_or_refuse() else {
             return;
         };
-        tokio::spawn(async move {
-            agent.lock().await.set_effort(label);
-        });
+        agent.mutate_process(move |a| a.set_effort(label));
     }
     fn cwd_changed(&mut self, new: &std::path::Path) {
         self.app.apply_cwd_view(new);

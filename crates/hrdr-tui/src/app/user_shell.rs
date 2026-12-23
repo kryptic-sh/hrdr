@@ -128,20 +128,12 @@ impl App {
             // and no "I cancelled it" note belongs in history.
             return result;
         };
-        match self.agent.try_lock() {
-            Ok(mut a) => a.push_user_note(note),
-            Err(_) => {
-                // A turn started while the command ran and holds the agent. The
-                // note waits for the lock, landing after that turn's messages —
-                // and its Done autosave persists it.
-                let agent = self.agent.clone();
-                tokio::spawn(async move {
-                    agent.lock().await.push_user_note(note);
-                });
-                return result;
-            }
+        let applied = self
+            .agent
+            .mutate_conversation(move |a| a.push_user_note(note));
+        if applied {
+            self.autosave();
         }
-        self.autosave();
         result
     }
 
