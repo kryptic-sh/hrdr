@@ -1,0 +1,398 @@
+//! Rebuilding persisted sub-agent runs into live, steerable ones, and
+//! pruning those another session left behind.
+
+use super::*;
+
+/// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
+/// settled snapshot, failing closed (`Err(reason)`) whenever any scope
+/// invariant cannot be verified and reconstructed verbatim.
+pub fn rebuild_restored_agent(
+    parent_cfg: &AgentConfig,
+    record: &crate::PersistedSubagentRun,
+    saved: &crate::Session,
+) -> std::result::Result<Agent, String> {
+    if record.transcript_stem.trim().is_empty() {
+        return Err("missing transcript stem".to_string());
+    }
+    if record.resolve_transcript().is_none() {
+        return Err("no settled state snapshot (.json) on disk".to_string());
+    }
+    if saved.state.messages.is_empty() {
+        return Err("saved state snapshot has no message history".to_string());
+    }
+    if !record.cwd.is_dir() {
+        return Err(format!(
+            "working directory '{}' does not exist or is not a directory",
+            record.cwd.display()
+        ));
+    }
+    if record.base_url.trim().is_empty() {
+        return Err("recorded endpoint base_url is empty".to_string());
+    }
+    if parent_cfg.read_only && !record.read_only {
+        return Err(
+            "cannot rebuild a write-capable sub-agent under a read-only parent".to_string(),
+        );
+    }
+
+    let parent_effective =
+        crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
+    let parent_rank = parent_cfg
+        .sandbox
+        .confinement_rank()
+        .max(parent_effective.confinement_rank());
+    if record.sandbox.confinement_rank() < parent_rank {
+        return Err(format!(
+            "recorded sandbox {:?} is weaker than parent sandbox {:?}",
+            record.sandbox, parent_cfg.sandbox
+        ));
+    }
+    let effective = crate::config::effective_sandbox(record.sandbox, record.read_only);
+    if effective != record.sandbox {
+        return Err(format!(
+            "recorded sandbox {:?} cannot be reconstructed with read_only={}",
+            record.sandbox, record.read_only
+        ));
+    }
+
+    let mut cfg = parent_cfg.clone();
+    cfg.subagents = false;
+    cfg.delegated = true;
+    cfg.mcp = Vec::new();
+    cfg.lsp = LspMode::Off;
+    cfg.child_transcript_dir = None;
+    cfg.agent_prompt = None;
+
+    let pname = record.model.provider().as_str();
+    if record.base_url == parent_cfg.base_url {
+        cfg.api_key = parent_cfg.api_key.clone();
+        cfg.api_version = parent_cfg.api_version.clone();
+        cfg.headers = parent_cfg.headers.clone();
+        cfg.context_window = child_context_window(
+            parent_cfg.context_window,
+            Some(pname),
+            &record.base_url,
+            record.model.model(),
+        );
+    } else {
+        let Some(provider) = parent_cfg.resolve_provider(pname) else {
+            return Err(format!(
+                "provider '{pname}' is not configured for endpoint '{}'",
+                record.base_url
+            ));
+        };
+        let auth_state = provider_auth_state(
+            pname,
+            &provider,
+            parent_cfg.api_key.as_deref(),
+            Some(parent_cfg.base_url.as_str()),
+        );
+        if auth_state == ProviderAuthState::Missing {
+            return Err(format!(
+                "no credentials available for provider '{pname}' ({})",
+                record.base_url
+            ));
+        }
+        let parent_ctx = AuthContext {
+            api_key: parent_cfg.api_key.as_deref(),
+            base_url: parent_cfg.base_url.as_str(),
+        };
+        let resolved = oauth_derived(
+            resolve(&record.model, parent_cfg, Some(&parent_ctx))
+                .map_err(|e| format!("failed to resolve provider '{pname}': {e:#}"))?,
+        );
+        if resolved.base_url() != record.base_url {
+            return Err(format!(
+                "recorded endpoint '{}' does not match provider '{pname}' endpoint '{}'",
+                record.base_url,
+                resolved.base_url()
+            ));
+        }
+        cfg.api_key = resolved.api_key().map(str::to_string);
+        cfg.api_version = resolved.api_version().map(str::to_string);
+        cfg.headers = resolved.headers().to_vec();
+        cfg.context_window = provider.context_window.or_else(|| {
+            child_context_window(None, Some(pname), &record.base_url, record.model.model())
+        });
+    }
+
+    cfg.model = record.model.clone();
+    cfg.base_url = record.base_url.clone();
+    cfg.cwd = record.cwd.clone();
+    cfg.unix_style_paths = record.unix_style_paths;
+    cfg.read_only = record.read_only;
+    cfg.allowed_tools = record.allowed_tools.clone();
+    cfg.sandbox = record.sandbox;
+    cfg.session_sandbox = parent_cfg.sandbox;
+    cfg.declared_sandbox = None;
+
+    let mut agent =
+        Agent::new(cfg).map_err(|e| format!("failed to construct restored sub-agent: {e:#}"))?;
+
+    if agent.sandbox_mode != record.sandbox {
+        return Err(format!(
+            "rebuilt sandbox {:?} does not match recorded sandbox {:?}",
+            agent.sandbox_mode, record.sandbox
+        ));
+    }
+    if let Some(allow) = &record.allowed_tools {
+        for name in allow {
+            if agent.tools.get(name).is_none() {
+                return Err(format!(
+                    "recorded allowed tool '{name}' is not available in the rebuilt tool set"
+                ));
+            }
+        }
+    }
+
+    agent.set_messages(saved.state.messages.clone());
+    agent.last_prompt_tokens = saved.state.usage.last_prompt_tokens;
+    if agent.context_window.is_none() {
+        agent.context_window = saved.state.usage.context_window;
+    }
+    Ok(agent)
+}
+
+impl Agent {
+    /// Abort and remove any live rebuilt restored sub-agents whose durable
+    /// `(transcript_dir, transcript_stem)` is not in `incoming`.
+    ///
+    /// Called when adopting another session so restored runs from the session
+    /// just left do not leak worker tasks, `BackgroundTask` rows, or registry
+    /// entries into the newly adopted session, while preserving runs that
+    /// belong to `incoming` (idempotent adopt).
+    pub fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
+        let removed_bg_ids = self.registry.retain_live_restored(incoming);
+        if removed_bg_ids.is_empty() {
+            return;
+        }
+        // Keep the `bg_handles` -> `background_tasks` lock order used everywhere else.
+        {
+            let mut handles = self
+                .bg_handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut i = 0;
+            while i < handles.len() {
+                if removed_bg_ids.contains(&handles[i].0) {
+                    let (_, handle) = handles.remove(i);
+                    handle.abort();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if let Ok(mut tasks) = self.ctx.background_tasks.lock() {
+            tasks.retain(|t| !removed_bg_ids.contains(&t.id));
+        }
+    }
+
+    /// Attempt to restore a persisted sub-agent run into a live, retained,
+    /// steerable background sub-agent.
+    ///
+    /// Fails closed (`Err(reason)`) whenever the recorded scope cannot be
+    /// reconstructed verbatim, the snapshot is missing/empty, the transcript is
+    /// compressed (`.jsonl.zst`), the retention window has already expired, or
+    /// no async runtime is available to host the lingering worker task.
+    ///
+    /// Returns `Ok(None)` when a live entry for `(record.transcript_dir,
+    /// record.transcript_stem)` already exists in this agent's registry
+    /// (idempotent adopt). Returns `Ok(Some((live_key, bg_id)))` when newly
+    /// registered.
+    pub fn restore_subagent_run(
+        &self,
+        parent_cfg: &AgentConfig,
+        record: &crate::PersistedSubagentRun,
+        saved: &crate::Session,
+        target_transcript_dir: Option<&std::path::Path>,
+    ) -> std::result::Result<Option<(u64, u64)>, String> {
+        let already_live = self.registry.with(|v| {
+            v.iter().any(|e| {
+                e.agent.is_some()
+                    && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
+                    && e.transcript_stem.as_deref() == Some(record.transcript_stem.as_str())
+            })
+        });
+        if already_live {
+            return Ok(None);
+        }
+
+        let window = self.registry.retention_window();
+        if record.finished_at.is_some()
+            && crate::turn_state::retention_expired(
+                record.finished_at,
+                std::time::SystemTime::now(),
+                window,
+            )
+        {
+            return Err(format!(
+                "retention window ({}) expired",
+                crate::turn_loop::format_duration(window)
+            ));
+        }
+
+        let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
+            return Err("no async runtime available to host retained sub-agent".to_string());
+        };
+
+        // Overlay the parent agent's live resolved endpoint/credentials and
+        // stricter sandbox onto `parent_cfg` so a `/model` switch before adopt
+        // is reflected accurately.
+        let mut effective_parent = parent_cfg.clone();
+        effective_parent.base_url = self.resolved.base_url().to_string();
+        effective_parent.api_key = self.resolved.api_key().map(str::to_string);
+        effective_parent.api_version = self.resolved.api_version().map(str::to_string);
+        effective_parent.headers = self.resolved.headers().to_vec();
+        effective_parent.providers = self.providers.clone();
+        effective_parent.read_only = effective_parent.read_only || self.read_only;
+        if self.sandbox_mode.confinement_rank() > effective_parent.sandbox.confinement_rank() {
+            effective_parent.sandbox = self.sandbox_mode;
+        }
+
+        let mut sub = rebuild_restored_agent(&effective_parent, record, saved)?;
+        sub.cost_total = Arc::clone(&self.cost_total);
+        sub.cost_partial = Arc::clone(&self.cost_partial);
+        // A restored jailed sub-agent gets no language servers either.
+        if sub.sandbox_mode != hrdr_tools::SandboxMode::Jail {
+            sub.ctx.lsp = self.ctx.lsp.clone();
+        }
+
+        let write_dir = target_transcript_dir
+            .map(PathBuf::from)
+            .or_else(|| {
+                (!record.transcript_dir.as_os_str().is_empty())
+                    .then(|| record.transcript_dir.clone())
+            })
+            .ok_or_else(|| "no sub-agent transcript directory available".to_string())?;
+        let jsonl_path = write_dir.join(format!("{}.jsonl", record.transcript_stem));
+        let record_jsonl_path = record
+            .transcript_dir
+            .join(format!("{}.jsonl", record.transcript_stem));
+        if transcript_log::compressed_transcript_path(&jsonl_path).exists()
+            || transcript_log::compressed_transcript_path(&record_jsonl_path).exists()
+        {
+            return Err("transcript is compressed (.jsonl.zst)".to_string());
+        }
+        let transcript = transcript_log::TranscriptLog::append(&jsonl_path)
+            .map_err(|e| format!("could not open transcript for append: {e}"))?;
+        let transcript = Arc::new(Mutex::new(transcript));
+
+        // A fresh id from the session's counter. `record` comes from a session
+        // file that `adopt_state_inner` seeded the counter from, so the id is
+        // above `record.spawn_bg_id`, and the counter never repeats, so no newly
+        // spawned task shares it. It is the run's registry key too.
+        let id = self.registry.next_id();
+        let live_key = id;
+        register_subagent_peer_tools(&mut sub, self.registry.clone(), live_key);
+        let mailbox = Mailbox::new();
+        let sub = Arc::new(tokio::sync::Mutex::new(sub));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let settled_at = record
+            .finished_at
+            .unwrap_or_else(std::time::SystemTime::now);
+
+        self.registry.register(AgentEntry {
+            key: live_key,
+            bg_id: Some(id),
+            tool_id: None,
+            label: record.label.clone(),
+            model: record.model.model().to_string(),
+            provider: Some(record.model.provider().to_string()),
+            base_url: record.base_url.clone(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: record.sandbox,
+            todos: Default::default(),
+            goal: Default::default(),
+            background_tasks: Default::default(),
+            usage: saved.state.usage.clone(),
+            events: registry::event_log(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: TurnStats::default(),
+            agent: Some(Arc::clone(&sub)),
+            mailbox: Arc::clone(&mailbox),
+            running: false,
+            compacting: false,
+            done: true,
+            delivered: true,
+            pinned: false,
+            transcript: Some(Arc::clone(&transcript)),
+            transcript_dir: Some(record.transcript_dir.clone()),
+            transcript_stem: Some(record.transcript_stem.clone()),
+            restored: Some(Arc::new(RestoredRun {
+                record: record.clone(),
+                history: saved.state.transcript.clone(),
+                rebuild_error: None,
+            })),
+            retention: Retention {
+                finished_at: Some(settled_at),
+                cancelled: false,
+                linger: Some(Arc::clone(&notify)),
+                armed_window: None,
+            },
+            peer_access: false,
+        });
+        if let Ok(mut g) = sub.try_lock() {
+            g.attach_live(self.registry.clone(), live_key);
+        }
+
+        let header = format!("↳ task#{id} ({}): {}", record.model.model(), record.label);
+        let publication = register_background_task(
+            &self.ctx.background_tasks,
+            &self.bg_handles,
+            hrdr_tools::BackgroundTask {
+                id,
+                kind: hrdr_tools::BackgroundKind::Task,
+                tool_id: None,
+                label: record.label.clone(),
+                log: header,
+                done: true,
+                result: None,
+                delivered: true,
+                cancelled: false,
+                finished_at: Some(settled_at),
+                ..Default::default()
+            },
+        );
+        let snapshot = RunSnapshot {
+            path: Some(write_dir.join(format!("{}.json", record.transcript_stem))),
+            name: record.label.clone(),
+            read_only: record.read_only,
+            model: record.model.clone(),
+            base_url: record.base_url.clone(),
+            cwd: record.cwd.display().to_string(),
+            unix_style_paths: record.unix_style_paths,
+        };
+        let write_capable = !record.read_only;
+        let cap = if write_capable {
+            parent_cfg.max_write_subagents
+        } else {
+            parent_cfg.max_readonly_subagents
+        };
+        let slots = Arc::clone(&self.subagent_slots);
+        let handle = spawn_retained_worker(
+            &rt_handle,
+            id,
+            live_key,
+            sub,
+            mailbox,
+            snapshot,
+            Some(Arc::clone(&transcript)),
+            Some(transcript),
+            record.read_only,
+            write_capable,
+            slots,
+            cap,
+            Arc::clone(&self.ctx.background_tasks),
+            Arc::clone(&self.ctx.background_tasks),
+            self.registry.clone(),
+            self.registry.clone(),
+            WorkerStart::Restored { notify },
+        );
+        publication.publish(id, handle);
+        Ok(Some((live_key, id)))
+    }
+}

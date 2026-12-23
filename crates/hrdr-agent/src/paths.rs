@@ -3,7 +3,8 @@
 //! they must agree on how it's computed. Plus the one display helper —
 //! [`display_dir`] — that both the agent (command sources) and the frontends
 //! (chrome, pickers) render paths with, so they never disagree about where a
-//! `~` goes.
+//! `~` goes. Also [`in_git_repo`], whether a working directory is inside a git
+//! repo.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -109,6 +110,12 @@ fn collapse_home(path: &str, home: &str) -> String {
         return format!("~{rest}");
     }
     path.to_string()
+}
+
+/// Whether `cwd` (or an ancestor) is inside a git repo. `.git` may be a
+/// directory (normal) or a file (worktrees/submodules).
+pub fn in_git_repo(cwd: &std::path::Path) -> bool {
+    cwd.ancestors().any(|d| d.join(".git").exists())
 }
 
 #[cfg(test)]
@@ -326,5 +333,27 @@ mod tests {
         assert_ne!(a, b, "colliding paths must produce distinct slugs");
         assert!(a.starts_with("work-foo-bar-"));
         assert!(b.starts_with("work-foo-bar-"));
+    }
+
+    // ---- in_git_repo ----
+
+    #[test]
+    fn in_git_repo_detects_git_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        // Without .git: not a git repo.
+        assert!(!in_git_repo(dir.path()));
+        // With .git directory: detected.
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        assert!(in_git_repo(dir.path()));
+    }
+
+    #[test]
+    fn in_git_repo_detected_via_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let subdir = dir.path().join("a").join("b");
+        std::fs::create_dir_all(&subdir).unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        // A nested subdirectory should also be considered inside the repo.
+        assert!(in_git_repo(&subdir));
     }
 }

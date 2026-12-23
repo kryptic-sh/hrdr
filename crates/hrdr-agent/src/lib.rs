@@ -41,7 +41,9 @@ pub use chatgpt_models::{
     chatgpt_model_catalog, parse_catalog,
 };
 mod paths;
-pub use paths::{cwd_slug, display_dir, display_dir_with_style, display_discovery_source};
+pub use paths::{
+    cwd_slug, display_dir, display_dir_with_style, display_discovery_source, in_git_repo,
+};
 mod commands;
 pub use commands::{
     Command, builtin_commands, command_match_key, discover_commands, expand_body, expand_command,
@@ -60,8 +62,8 @@ pub use validate::{
 mod models;
 mod provider_catalog;
 pub use provider_catalog::{
-    cached_models as cached_provider_models, refresh_all as refresh_models, refresh_provider,
-    refresh_providers,
+    cached_models as cached_provider_models, list_provider_models, refresh_all as refresh_models,
+    refresh_provider, refresh_providers,
 };
 mod input_queue;
 pub use input_queue::{Admitted, Due, InputQueue, InputRefused, QueuedCommand};
@@ -133,8 +135,8 @@ pub(crate) use delegation::{
     bg_handles, subagent_base_config,
 };
 pub use delegation::{
-    builtin_subagent_profiles, config_for_agent_profile, in_git_repo, list_provider_models,
-    rebuild_restored_agent, resolve_agent_profiles,
+    builtin_subagent_profiles, config_for_agent_profile, rebuild_restored_agent,
+    resolve_agent_profiles,
 };
 mod provider_usage;
 mod usage;

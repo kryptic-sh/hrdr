@@ -94,12 +94,12 @@ paths (clones at `~/Projects/harness/{codex,hermes-agent,opencode,pi}`).
   their own session (their own counter and transcript).
 - **The main session's tail-first resume never skips anything.**
   `read_transcript_tail` counts `Record::Start` lines to find the newest turns,
-  but only `delegation/mod.rs` writes one; the main session's jsonl has none, so
-  `prefix_end_offset` is always 0 and `Session::load_path_tail_first` folds the
-  whole file. Found by reading only. A fix needs a turn boundary the main jsonl
-  does carry (its `Steered` lines, or a `Start` per main turn); once it skips,
-  `last_cost_before` reads the skipped prefix backward for the session's cost on
-  every resume whose tail holds no `cost` line.
+  but only `delegation/worker.rs` writes one; the main session's jsonl has none,
+  so `prefix_end_offset` is always 0 and `Session::load_path_tail_first` folds
+  the whole file. Found by reading only. A fix needs a turn boundary the main
+  jsonl does carry (its `Steered` lines, or a `Start` per main turn); once it
+  skips, `last_cost_before` reads the skipped prefix backward for the session's
+  cost on every resume whose tail holds no `cost` line.
 - **Speech-to-text and text-to-speech built into hrdr — parked 2026-12-20.**
   Parked at the user's request pending discussion; no code or dependencies
   added. The feature must live in hrdr's core speech subsystem and the hub
@@ -715,9 +715,16 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   `WORKSPACE_MAP_MAX` ("Hard cap on the injected workspace map…") sits merged
   above `short_file_list` in `delegation/workspace_map.rs`, and the doc for
   `spawn_background` sits merged above `BACKGROUND_REPORT_MAX_BYTES` in
-  `delegation/mod.rs`. Put each back on its own item.
-- **`list_provider_models` and `in_git_repo` live in `delegation/mod.rs`** but
-  are not delegation code; move each to the module that owns its concern.
+  `delegation/background.rs`. Put each back on its own item.
+- **`list_provider_models` (`provider_catalog.rs`) has no caller in the
+  workspace** and largely repeats the private `list_models` there. Delete it
+  with its re-export in `lib.rs`, or merge the two if an outside user of the
+  crate needs it.
+- **Stale wording in the delegation module** (found in the plan-31 split): the
+  error messages in `resolve_subagent_cwd` (`delegation/task_tool.rs`) hold long
+  runs of spaces, a lost `\` line continuation; the module doc of
+  `delegation/mod.rs` names the tools `task*` although they are `agent*` now,
+  and lists tools that are gone.
 - **`header_lines`' doc is fused onto `splash_grid`** (pre-existing, found in
   the plan-31 ui move): the three lines "The session banner: the animated logo
   on the left…" describe `header_lines` but open `splash_grid`'s doc, and
@@ -968,7 +975,7 @@ README's vim section (under Keybindings) describes the behaviour as it is,
   fixed cost instead of a literal.
 
 - **Tool renames the owner decided 2026-12-21, waiting for the sub-agent
-  visibility slice to land** (both touch `delegation/mod.rs` /
+  visibility slice to land** (both touch `delegation/task_tool.rs` /
   `usage_report.rs`): `agent` becomes `agent_spawn`; `agent_usage` (today the
   provider cards) is replaced by `usage {}`, given to every agent, reporting the
   calling agent's own figures (tokens, own cost, context fill, model) plus the

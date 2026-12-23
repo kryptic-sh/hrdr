@@ -54,9 +54,9 @@ attached yet and no block matches it: it settles nothing. Both are open in
 
 ## On-disk layout
 
-The durable contract every writer of session files has to match (read on the
-tree 2026-12-21; `crates/hrdr-agent/src/session/`, `transcript_log.rs`,
-`attachment_store.rs`, `paths.rs`, `delegation/mod.rs`):
+The durable contract every writer of session files has to match
+(`crates/hrdr-agent/src/session/`, `transcript_log.rs`, `attachment_store.rs`,
+`paths.rs`, `delegation/worker.rs`, `delegation/child_transcript.rs`):
 
 - **Root:** `sessions_dir()` — `hjkl_xdg::data_dir("hrdr")/sessions`, falling
   back to the temp dir's `hrdr/sessions`. Hard-wired: nothing takes a root as a

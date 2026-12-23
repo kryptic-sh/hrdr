@@ -214,7 +214,7 @@ async fn a_compaction_with_no_open_todos_or_goals_carries_no_lists_section() {
 }
 
 /// A delegated sub-agent inherits its parent's memory roots while its own cwd is
-/// narrower (`delegation/mod.rs`). Compaction rebuilds the prompt like a fresh
+/// narrower (`delegation/task_tool.rs`). Compaction rebuilds the prompt like a fresh
 /// session, and must keep those explicit roots: re-deriving them from the narrow
 /// cwd would move the sub-agent's project memory, dropping notes it already saved
 /// from the index and sending later saves to a scope the parent never reads.

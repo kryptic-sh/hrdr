@@ -8,7 +8,9 @@ cannot see.
 
 The user watches each sub-agent in its own pane; the parent agent has no pane
 and no `task_output`/`task_list` tool. It learns what a sub-agent is doing in
-two places, both in `crates/hrdr-agent/src/delegation/mod.rs`:
+two places. The reply to a steer is formatted in
+`crates/hrdr-agent/src/delegation/steer.rs`; the activity it reports and the id
+list are built in `delegation/activity.rs`.
 
 - **The reply to a steer.** `session_message` to `task#<id>` answers
   `Queued instruction for background task #N.`, followed by what `tool_activity`

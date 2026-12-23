@@ -29,7 +29,7 @@ available on demand.
   once at construction (`App::background_tasks`, from `Agent::background_tasks`
   in `crates/hrdr-agent/src/agent_impl.rs`, set in
   `crates/hrdr-tui/src/app.rs`). A sub-agent is built with `Agent::new` in
-  `spawn_background` (`crates/hrdr-agent/src/delegation/mod.rs`), so its own
+  `spawn_background` (`crates/hrdr-agent/src/delegation/worker.rs`), so its own
   `ToolContext` has a separate registry: commands run by sub-agents are
   invisible to the TUI.
 - **What a spawn does.** `ShellTool::execute` calls `start_background_command`

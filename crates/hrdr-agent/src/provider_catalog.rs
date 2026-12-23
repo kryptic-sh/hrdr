@@ -23,6 +23,11 @@
 //!
 //! `HRDR_DISABLE_MODELS_FETCH` suppresses the network here exactly as it does
 //! for models.dev — the whole test suite runs under it.
+//!
+//! The exception to all of the above is [`list_provider_models`]: a direct fetch
+//! the caller awaits, which neither reads nor writes these files (a ChatGPT
+//! login goes through that account catalog's own cache) and does not check the
+//! variable.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,9 +35,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use anyhow::Result;
+use hrdr_llm::Client;
+
 use crate::model_ref::ModelRef;
 use crate::{
-    AgentConfig, BUILTIN_PROVIDERS, ProviderAuthState, builtin_provider, provider_auth_state,
+    AgentConfig, BUILTIN_PROVIDERS, ProviderAuthState, ResolvedModel, builtin_provider,
+    chatgpt_model_catalog, coordinated_oauth_access, provider_auth_state,
 };
 
 /// How old a provider's model list may be before it is refetched. Short enough
@@ -565,6 +574,41 @@ fn write_cache(path: &std::path::Path, ids: &[String]) {
         return;
     };
     let _ = crate::write_atomic(path, &json);
+}
+
+/// List the model ids available for `config`'s provider.
+///
+/// The trusted ChatGPT OAuth provider does not expose the OpenAI-compatible
+/// `/v1/models` endpoint (a plain `GET` there returns `401 Unauthorized`), so it
+/// is discovered through the account model catalog behind a coordinated —
+/// refreshing — OAuth access token, the same source the agent's `models`
+/// tool uses. Every other provider falls back to the OpenAI-compatible
+/// `/v1/models` listing.
+pub async fn list_provider_models(config: &AgentConfig) -> Result<Vec<String>> {
+    // The identity resolved against this config, with the auth-derived switch
+    // applied (`oauth_derived` reads the stored OAuth credentials) so a keyless
+    // built-in `openai` with a stored OAuth credential reports the Codex
+    // endpoint here — otherwise this would list `/v1/models` off
+    // `api.openai.com` (401, no key) instead of the account catalog.
+    let resolved = crate::oauth_derived(ResolvedModel::from_config(config));
+    if resolved.is_codex_oauth() {
+        let access = coordinated_oauth_access(resolved.kind(), resolved.base_url()).await?;
+        let catalog = chatgpt_model_catalog(&access, false).await;
+        let mut ids: Vec<String> = catalog
+            .models
+            .into_iter()
+            .filter(|model| model.picker_visible)
+            .map(|model| model.slug)
+            .collect();
+        ids.sort();
+        return Ok(ids);
+    }
+    let client = Client::new(
+        config.base_url.clone(),
+        config.api_key.clone(),
+        config.model.model().to_string(),
+    );
+    client.list_models().await
 }
 
 #[cfg(test)]
