@@ -741,7 +741,9 @@ mod tests {
             }
         }
 
-        #[cfg(unix)]
+        // APFS rejects non-UTF-8 file names with EILSEQ, so only the Unixes
+        // that allow them run this check.
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             use std::os::unix::ffi::OsStringExt;
             let dir_name = std::ffi::OsString::from_vec(b"dir-\xff".to_vec());

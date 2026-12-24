@@ -218,6 +218,49 @@ fn windows_form_ok(path: &[u8], roots: &[&[u8]]) -> bool {
     !later_component_has_colon(path)
 }
 
+/// The volume a Windows path's prefix names as a `(first, second)` pair: a
+/// drive letter gives `(letter, empty)` and a UNC prefix gives
+/// `(server, share)`, with the verbatim and plain spellings of one volume
+/// returning the same pair. `None` for a relative path and for every other
+/// prefix — `Prefix::Verbatim` such as `\\?\Volume{GUID}\` and
+/// `Prefix::DeviceNS` are left to `windows_form_ok`.
+#[cfg(windows)]
+fn windows_volume_prefix(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    use std::path::{Component, Prefix};
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => Some((vec![drive], Vec::new())),
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => Some((
+            server.as_encoded_bytes().to_vec(),
+            share.as_encoded_bytes().to_vec(),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `target`'s volume matches some readable root's volume by prefix
+/// spelling: a drive letter or UNC `(server, share)` pair must equal a root's,
+/// compared case-insensitively. It compares prefix spellings only — a `subst`
+/// or mapped-drive alias of a root's volume is not resolved — and a target
+/// with no drive or UNC prefix (including `Prefix::Verbatim`, which
+/// `windows_form_ok` already governs) passes here. Without alias resolution, a
+/// path on a drive or UNC share that no readable root uses cannot be shown to
+/// resolve under one by prefix comparison, so it is refused before the walk
+/// looks anything up there.
+#[cfg(windows)]
+fn windows_volume_allowed(target: &Path, roots: &[&Path]) -> bool {
+    let Some((t_server, t_share)) = windows_volume_prefix(target) else {
+        return true;
+    };
+    roots.iter().any(|root| {
+        windows_volume_prefix(root).is_some_and(|(r_server, r_share)| {
+            eq_folded(&t_server, &r_server) && eq_folded(&t_share, &r_share)
+        })
+    })
+}
+
 /// The components from `net` onward when `comps` is a `/net` path or macOS's
 /// `/System/Volumes/Data/net` spelling of it, else `None`.
 fn net_path_components<'a>(comps: &'a [&'a [u8]]) -> Option<&'a [&'a [u8]]> {
@@ -467,6 +510,10 @@ impl SandboxPolicy {
             return Err(refuse_read(self, path, unix_style_paths));
         }
         #[cfg(windows)]
+        if !windows_volume_allowed(path, &roots) {
+            return Err(refuse_read(self, path, unix_style_paths));
+        }
+        #[cfg(windows)]
         let resolved = {
             let backslashes = windows_backslashes(path);
             let collapsed = collapse_windows_dotdot(&backslashes);
@@ -533,6 +580,12 @@ impl SandboxPolicy {
                         return Err(refuse_read(self, shown, unix_style_paths));
                     }
                     #[cfg(windows)]
+                    {
+                        if !windows_volume_allowed(&target_abs, roots) {
+                            return Err(refuse_read(self, shown, unix_style_paths));
+                        }
+                    }
+                    #[cfg(windows)]
                     let (new_base, target_queue) = {
                         let backslashes = windows_backslashes(&target_abs);
                         let collapsed = collapse_windows_dotdot(&backslashes);
@@ -553,7 +606,7 @@ impl SandboxPolicy {
                         base = new_base;
                     }
                     let mut next_queue = target_queue;
-                    next_queue.extend(queue.drain(..));
+                    next_queue.append(&mut queue);
                     queue = next_queue;
                 }
                 Ok(_) | Err(_) => base.push(&name),
@@ -832,6 +885,45 @@ mod tests {
                     "a link to a rooted path is refused after resolution: {err}"
                 );
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_off_volume_paths_and_links_are_refused_before_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let policy = SandboxPolicy {
+            mode: SandboxMode::Jail,
+            writable_roots: Vec::new(),
+            dropped_default_roots: Vec::new(),
+            readable_roots: vec![crate::canonicalize_nearest(&root)],
+            cache_roots: Vec::new(),
+            wrap_tool_results: false,
+        };
+        let own_drive = std::env::temp_dir()
+            .components()
+            .next()
+            .and_then(|c| match c {
+                std::path::Component::Prefix(p) => match p.kind() {
+                    std::path::Prefix::Disk(d) | std::path::Prefix::VerbatimDisk(d) => Some(d),
+                    _ => None,
+                },
+                _ => None,
+            });
+        let other = if own_drive == Some(b'Z') { b'Y' } else { b'Z' };
+        let off_volume = PathBuf::from(format!("{}:\\foo", other as char));
+        assert!(
+            policy.canonicalize_read(&off_volume, &root, true).is_err(),
+            "a typed off-volume path is refused before it is looked up"
+        );
+        let link_off = root.join("link-off");
+        if hrdr_test_support::symlink_or_skip(&off_volume, &link_off) {
+            assert!(
+                policy.canonicalize_read(&link_off, &root, true).is_err(),
+                "a link to an off-volume target is refused before it is looked up"
+            );
         }
     }
 }

@@ -181,7 +181,7 @@ impl AgentUsage {
     /// that does not publish them, which must not render as a rate of zero.
     pub fn cache_hit_rate(&self) -> Option<f64> {
         (self.cache_measured_tokens > 0)
-            .then(|| self.cache_read_tokens as f64 / self.cache_measured_tokens as f64)
+            .then_some(self.cache_read_tokens as f64 / self.cache_measured_tokens as f64)
     }
 
     /// Fold one [`crate::AgentEvent::Usage`] into these counters. The single

@@ -138,7 +138,7 @@ impl QuotaMeter {
     pub fn percent_used(&self) -> Option<f64> {
         let pct = self.used_pct.filter(|p| p.is_finite()).or_else(|| {
             let (used, limit) = (self.used?, self.limit?);
-            (limit > 0.0).then(|| used / limit * 100.0)
+            (limit > 0.0).then_some(used / limit * 100.0)
         })?;
         pct.is_finite().then(|| pct.clamp(0.0, 100.0))
     }
