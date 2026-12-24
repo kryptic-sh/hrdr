@@ -19,7 +19,6 @@
 - [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
 - [Live-provider smoke tests: DeepSeek, images/PDF, head-only summarization](live-provider-smoke-tests.md)
 - [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)
-- [Do the memory placement rules apply to hrdr's own agent sessions](memory-rules-for-own-sessions.md)
 - [Man pages for internal commands](man-pages-for-internal-commands.md)
 - [Hub parity open decisions](hub-parity-open-decisions.md)
 - [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
@@ -29,6 +28,7 @@
 
 ## Next
 
+- [Put the memory placement rules in hrdr's AGENTS.md](memory-rules-for-own-sessions.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
 - [Release gate for v0.34.0](next-release-v0-34-0.md)
@@ -66,6 +66,7 @@
 
 - [Comments, docs and private rustdoc on the wrong item; whether CI documents private items](comments-and-rustdoc-cleanup.md)
 - [Plan cleanups: delete shipped plans 04 and 05, and stale plan 20 claims](plan-cleanups.md)
+- [The README still lists `/add`](readme-lists-removed-add.md)
 
 ## Hub
 
