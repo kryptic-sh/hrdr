@@ -124,12 +124,12 @@ The durable contract every writer of session files has to match
   `SessionBody`: `version` (`SESSION_VERSION`), `created`, `updated` (unix
   seconds of the last agent interaction, which retention reads), `attachments`
   (omitted when empty) and the flattened `SessionState` (`name`,
-  `named_by_user`, `read_only`, `model`, `base_url`, `cwd`, `messages` through
-  `persisted_messages`, `todos`, `goal`, `crons`, `usage`, `turn_in_progress`,
-  `active_background_tasks`, `clean_shutdown`, `subagent_runs`, `last_id`,
-  `acp_session`). `SessionState.transcript` is never serialized
-  (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
-  bytes included.
+  `named_by_user`, `read_only`, `jailed`, `model`, `base_url`, `cwd`, `messages`
+  through `persisted_messages`, `todos`, `goal`, `crons`, `usage`,
+  `turn_in_progress`, `active_background_tasks`, `clean_shutdown`,
+  `subagent_runs`, `last_id`, `acp_session`). `SessionState.transcript` is never
+  serialized (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`,
+  decompressed bytes included.
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
   `transcript_log::Record` per line, tagged by `t` in snake case. Written by
   `TranscriptLog`: owner-only (`owner_only_options`, directory through

@@ -3,28 +3,33 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// A fresh, private per-agent scratch dir: `<temp_dir>/hrdr-scratch-<pid>-<8 hex
+/// rand>`, created 0700. Each call makes a new directory, so a jailed agent can
+/// own its scratch roots without sharing the process-wide session scratch.
+///
+/// Each call sweeps stale `hrdr-scratch-<pid>-*` siblings whose pid is no longer
+/// alive ([`session_scratch_dir`] runs that once per process through its `OnceLock`).
+/// That sweep *is* the teardown: there is deliberately no exit handler (a killed
+/// process runs none anyway, and the OS tmp reaper is the backstop). Sweep
+/// failures are ignored.
+pub fn isolated_scratch_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    let dir = temp.join(format!(
+        "hrdr-scratch-{}-{}",
+        std::process::id(),
+        rand_hex8()
+    ));
+    sweep_stale_scratch(&temp, &dir);
+    crate::ensure_private_dir(&dir);
+    dir
+}
+
 /// The per-session scratch dir: `<temp_dir>/hrdr-scratch-<pid>-<8 hex rand>`,
 /// created 0700 on first use, one per process (a session lives in one process;
 /// sub-agents share the process, hence the shared scratch — by design).
-///
-/// The first call also sweeps stale `hrdr-scratch-<pid>-*` siblings whose pid
-/// is no longer alive. That sweep *is* the teardown: there is deliberately no
-/// exit handler (a killed process runs none anyway, and the OS tmp reaper is
-/// the backstop). Sweep failures are ignored.
 pub fn session_scratch_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let temp = std::env::temp_dir();
-        let dir = temp.join(format!(
-            "hrdr-scratch-{}-{}",
-            std::process::id(),
-            rand_hex8()
-        ));
-        sweep_stale_scratch(&temp, &dir);
-        crate::ensure_private_dir(&dir);
-        dir
-    })
-    .as_path()
+    DIR.get_or_init(isolated_scratch_dir).as_path()
 }
 
 /// Eight hex characters of randomness for a per-session directory name, so a

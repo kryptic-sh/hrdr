@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- Jail Part B: jail now records `jailed` on the persisted session and asks
+  before resuming it outside jail (default: stay jailed); the non-interactive
+  hub/remote resume path stays jailed unless an explicit typed flag says
+  otherwise (there is no headless `hrdr run` session-resume flag). Jailed agents
+  get isolated per-agent scratch and tool-output directories, carry no memory
+  index or turn recall and write no `.hrdr-mtime-probe`; `/cwd` and `/resume`
+  rebuild the sandbox policy for every mode (including `AgentHandle`'s cached
+  policy) and `grep`/`find` resolve their walk roots through the read guard.
+  `/export` creates files with `create_new`, refusing dangling symlinks.
+
 ### Breaking
 
 - **`--sandbox jail` jails every agent, the write-capable main agent included.**

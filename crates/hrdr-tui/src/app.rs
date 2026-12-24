@@ -28,6 +28,7 @@ mod file_watch;
 mod hub;
 mod input;
 mod interrupt;
+mod jail_resume;
 mod keys;
 mod messaging;
 mod messaging_tools;
@@ -44,7 +45,7 @@ mod transcript;
 mod turn;
 mod turn_events;
 mod turn_msg;
-mod types;
+pub(crate) mod types;
 mod user_shell;
 mod util;
 mod workspace;
@@ -58,7 +59,8 @@ use turn_msg::{EventSender, TUI_EVENT_CAP};
 pub(crate) use turn_msg::{RoundCursor, TurnMsg};
 pub(crate) use types::{
     Action, CancelOutcome, HitRect, HubDisconnectState, LoginModal, MouseSelection, NoticePopup,
-    PopupKind, SelectionArea, SelectionSpan, StashedDraft, UserShell, UserShellCancelOutcome,
+    PendingJailedResume, PopupKind, SelectionArea, SelectionSpan, StashedDraft, UserShell,
+    UserShellCancelOutcome,
 };
 #[cfg(test)]
 use user_shell::cancel_reply;
@@ -636,9 +638,16 @@ pub(crate) struct App {
     /// path)`. The next key answers: `f`/`y` forks, any other key cancels. Like
     /// [`Self::quit_armed`], a lightweight armed flag consumed by the next key.
     pub(crate) pending_fork: Option<(String, std::path::PathBuf)>,
+    /// A resume of a conversation held in jail, waiting for the interactive
+    /// default-stay-jailed confirmation. Holds the opened, locked session until
+    /// the next key answers.
+    pub(crate) pending_jailed_resume: Option<PendingJailedResume>,
     // ---- live inference stats (for the loader above the input) ----
     /// When the current thinking block started (for the "Thought:" footer).
     tx: mpsc::Sender<TurnMsg>,
+    /// The task forwarding the main agent's message wake into `tx`; kept so a
+    /// forced jail can abort the previous forwarder before spawning its own.
+    main_wake_task: Option<JoinHandle<()>>,
     pub(crate) rx: Option<mpsc::Receiver<TurnMsg>>,
     pub(crate) hub_client: Option<hrdr_agent::hub::HubClientHandle>,
     hub_forwarder: Option<hub::HubForwarderGuard>,

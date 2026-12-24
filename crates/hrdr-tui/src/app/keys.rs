@@ -24,6 +24,11 @@ impl App {
         // typing is about to redraw them.
         self.selection = None;
 
+        // A jailed-session resume confirmation owns every key while armed.
+        if self.jailed_resume_key(key) {
+            return Action::None;
+        }
+
         // A `/resume` refused a session held open elsewhere and armed an offer to
         // open a forked copy: `f`/`y` forks, any other key cancels (and is then
         // handled normally — we don't swallow unrelated input). Mirrors the

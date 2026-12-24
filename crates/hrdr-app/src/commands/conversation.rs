@@ -43,18 +43,28 @@ pub fn export_conversation(
     }) {
         json = true;
     }
-    if path.exists() {
-        return Err(format!(
-            "refusing to overwrite existing file: {}",
-            hrdr_tools::display_path(&path, unix_style_paths)
-        ));
-    }
     let content = if json {
         conversation_to_json(msgs)
     } else {
         conversation_to_markdown(msgs)
     };
-    std::fs::write(&path, &content).map_err(|e| e.to_string())?;
+    let mut out = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "refusing to overwrite existing file: {}",
+                hrdr_tools::display_path(&path, unix_style_paths)
+            ));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    use std::io::Write as _;
+    out.write_all(content.as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok((path, content.lines().count()))
 }
 

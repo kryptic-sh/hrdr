@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext, TruncateSide, truncate_saved};
+use crate::{Tool, ToolContext, TruncateSide};
 
 // ---- grep ----
 
@@ -138,10 +138,11 @@ impl Tool for GrepTool {
     }
     async fn execute(&self, args: serde_json::Value, ctx: &ToolContext) -> Result<String> {
         let a: GrepArgs = crate::tool_args("grep", args)?;
-        // A search scoped at an explicit path must stay inside the project and
-        // off the credential deny-list: grep reads file *contents*, so an
-        // out-of-cwd or secret root is an exfiltration vector like `read`. With
-        // no path it searches cwd, which is confined by construction.
+        // A search scoped at an explicit path is resolved through the read guard
+        // and checked off the credential deny-list: grep reads file *contents*,
+        // so an out-of-cwd or secret root is an exfiltration vector like `read`.
+        // With no path the walk root is cwd, resolved through the same read
+        // guard in the walkers below.
         if let Some(p) = &a.path {
             let root = ctx.resolve_read(p)?;
             crate::guard_secret_reason(&root, &ctx.resolve(p), ctx.unix_style_paths)?;
@@ -223,9 +224,14 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
     let re = compile_pattern(a)?;
     let root = match a.path.as_ref() {
         Some(p) => ctx.resolve_read(p)?,
-        None => ctx.cwd.clone(),
+        None => ctx.resolve_read(".")?,
     };
-    let typed_root = a.path.as_ref().map(|p| ctx.resolve(p));
+    let typed_root = Some(
+        a.path
+            .as_ref()
+            .map(|p| ctx.resolve(p))
+            .unwrap_or_else(|| ctx.cwd.clone()),
+    );
     let glob_pat = a
         .glob
         .as_ref()
@@ -248,6 +254,7 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
     let n_ctx = a.context();
     let max_matches = a.max_matches();
     let policy = std::sync::Arc::clone(&ctx.sandbox);
+    let output_dir = ctx.output_dir();
     tokio::task::spawn_blocking(move || {
         let mut out = String::new();
         let mut matches = 0usize;
@@ -353,6 +360,7 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
             &oversized,
             max_output,
             max_output_lines,
+            &output_dir,
             unix_style_paths,
         ))
     })
@@ -365,9 +373,14 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
     let re = compile_pattern(a)?;
     let root = match a.path.as_ref() {
         Some(p) => ctx.resolve_read(p)?,
-        None => ctx.cwd.clone(),
+        None => ctx.resolve_read(".")?,
     };
-    let typed_root = a.path.as_ref().map(|p| ctx.resolve(p));
+    let typed_root = Some(
+        a.path
+            .as_ref()
+            .map(|p| ctx.resolve(p))
+            .unwrap_or_else(|| ctx.cwd.clone()),
+    );
     let glob_pat = a
         .glob
         .as_ref()
@@ -385,6 +398,7 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
     let n_ctx = a.context();
     let max_matches = a.max_matches();
     let policy = std::sync::Arc::clone(&ctx.sandbox);
+    let output_dir = ctx.output_dir();
     tokio::task::spawn_blocking(move || {
         let mut out = String::new();
         let mut matches = 0usize;
@@ -492,6 +506,7 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
             &oversized,
             max_output,
             max_output_lines,
+            &output_dir,
             unix_style_paths,
         ))
     })
@@ -509,17 +524,19 @@ fn walk_result(
     oversized: &[String],
     max_output: usize,
     max_output_lines: usize,
+    output_dir: &Path,
     unix_style_paths: bool,
 ) -> String {
     let mut result = if out.is_empty() {
         super::NO_MATCHES.to_string()
     } else {
-        truncate_saved(
+        crate::truncate_saved_in(
             out.trim_end(),
             max_output,
             max_output_lines,
             TruncateSide::Head,
             "grep",
+            output_dir,
             unix_style_paths,
         )
     };
@@ -994,7 +1011,9 @@ mod tests {
 
     /// `grep` reads candidates through the guarded `open_read_file` seam, so a
     /// file the policy refuses (here: a jailed agent whose readable root is
-    /// elsewhere) is not read by path behind the policy's back.
+    /// elsewhere) is not read by path behind the policy's back. The walk root
+    /// itself now also goes through the read guard, so the same policy refuses
+    /// the search before any file is opened.
     #[tokio::test]
     async fn grep_reads_files_through_the_guarded_open() {
         let dir = tempfile::tempdir().unwrap();
@@ -1005,12 +1024,16 @@ mod tests {
         policy.mode = crate::SandboxMode::Jail;
         policy.readable_roots = vec![crate::canonicalize_nearest(outside.path())];
         ctx.sandbox = std::sync::Arc::new(policy);
+        let refused =
+            crate::open_read_file(&ctx.sandbox, dir.path(), dir.path().join("code.rs"), true)
+                .expect_err("the guarded open refuses a file outside the readable roots");
+        assert!(refused.to_string().contains("sandbox: refusing to read"));
         for multiline in [false, true] {
-            let out = GrepTool
+            let err = GrepTool
                 .execute(json!({"pattern": "needle", "multiline": multiline}), &ctx)
                 .await
-                .unwrap();
-            assert_eq!(out, "(no matches)", "multiline={multiline}: {out}");
+                .expect_err("an unreadable walk root is refused");
+            assert!(err.to_string().contains("sandbox: refusing to read"));
         }
     }
 }

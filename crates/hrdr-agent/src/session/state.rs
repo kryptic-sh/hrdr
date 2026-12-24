@@ -280,6 +280,11 @@ pub struct SessionState {
     /// sub-agent; a read-only run persisted earlier reads as write-capable.
     #[serde(default)]
     pub read_only: bool,
+    /// Whether this conversation was held in jail (read-only, no shell, confined
+    /// reads). Sticky once true: a conversation that ever read untrusted content
+    /// in jail needs the resume confirmation even after a later save.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jailed: bool,
     /// The session's file id (stem). Derived from the filename, not stored in it.
     #[serde(skip)]
     pub id: Option<String>,
@@ -400,6 +405,7 @@ impl Default for SessionState {
             name: String::new(),
             named_by_user: false,
             read_only: false,
+            jailed: false,
             id: None,
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
             provider_unset: false,
@@ -454,6 +460,8 @@ impl<'de> Deserialize<'de> for SessionState {
             named_by_user: bool,
             #[serde(default)]
             read_only: bool,
+            #[serde(default)]
+            jailed: bool,
             /// v2: `provider://model`. v1: a bare model id.
             #[serde(default)]
             model: Option<String>,
@@ -542,6 +550,7 @@ impl<'de> Deserialize<'de> for SessionState {
             name: raw.name,
             named_by_user: raw.named_by_user,
             read_only: raw.read_only,
+            jailed: raw.jailed,
             id: None,
             model,
             provider_unset,

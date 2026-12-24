@@ -135,10 +135,18 @@ folder is trusted (a jailed session never uses a project's agent files), and no
 language servers, MCP clients, ACP provider or hooks.
 
 A jailed agent writes nothing, holds only the tools of `JAIL_TOOLS`, and reads
-only its working directory, this run's scratch directory and tool-output
-directory, and the user skill roots. `SandboxPolicy::check_read` enforces this
-in-process on canonical paths, so it is the same on every platform, with no OS
-backend.
+only its working directory, its **own isolated** scratch and tool-output
+directories, and the user skill roots. Each jailed agent (sub-agents included)
+gets its own private scratch/output directories, so a jailed sub-agent cannot
+read its parent's saved outputs or scratch, and the system prompt names only
+those per-agent roots. A jailed agent's prompt carries no memory index, turns
+perform no memory recall, and no `.hrdr-mtime-probe` is written into memory
+folders; the memory tools stay unavailable there. `/cwd` and `/resume` rebuild
+the sandbox policy for the new folder in every mode (including `AgentHandle`'s
+cached policy) and re-allow the skill roots; `grep`/`find` always take their
+walk root through `resolve_read`, with or without an explicit `path`.
+`SandboxPolicy::check_read` enforces this in-process on canonical paths, so it
+is the same on every platform, with no OS backend.
 
 While jailed, a path is refused by its **form** before any filesystem call: on
 Windows a UNC, device, verbatim-UNC or other verbatim prefix (except `\\?\X:\`

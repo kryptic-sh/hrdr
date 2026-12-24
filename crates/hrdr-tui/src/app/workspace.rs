@@ -86,6 +86,8 @@ impl App {
         self.branch = git_branch(new, &self.agent.sandbox_policy(), self.cfg.unix_style_paths);
         self.file_index_cwd = None; // force a rebuild for the new directory
         self.file_watch.set_root(new.to_path_buf());
+        self.file_watch
+            .set_sandbox_policy(self.agent.sandbox_policy());
         self.arm_file_watcher(new);
         self.rediscover(new);
         self.sync_hub_registration();

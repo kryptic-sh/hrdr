@@ -49,7 +49,7 @@ use backend_windows::{detect_backend_uncached, low_integrity_args};
 pub use denial::sandbox_denial_note;
 use git_roots::{enclosing_git_dir, git_metadata_roots, worktree_repair_notice};
 pub use package_caches::package_cache_roots;
-pub use scratch::session_scratch_dir;
+pub use scratch::{isolated_scratch_dir, session_scratch_dir};
 pub(crate) use scratch::{rand_hex8, sweep_stale_session_dirs};
 
 /// How much of the filesystem an agent may touch. Enforced by the OS for
@@ -260,6 +260,26 @@ impl SandboxPolicy {
         }
         let scratch = session_scratch_dir().to_path_buf();
         let output = tool_output_dir();
+        Self::for_agent_with_dirs(mode, cwd, extras, &scratch, &output)
+    }
+
+    /// [`for_agent`](Self::for_agent) with explicit scratch and output roots.
+    ///
+    /// A jailed agent gets isolated per-agent directories here, so its readable
+    /// roots never include a parent's or another agent's scratch or output.
+    /// `None` mode still returns [`unconfined`](Self::unconfined).
+    pub fn for_agent_with_dirs(
+        mode: SandboxMode,
+        cwd: &Path,
+        extras: &[PathBuf],
+        scratch: &Path,
+        output: &Path,
+    ) -> Self {
+        if mode == SandboxMode::None {
+            return Self::unconfined();
+        }
+        let scratch = scratch.to_path_buf();
+        let output = output.to_path_buf();
         let readable_roots =
             canonical_roots(vec![cwd.to_path_buf(), scratch.clone(), output.clone()]);
         let (writable_roots, dropped_default_roots, cache_roots) =
@@ -873,5 +893,7 @@ pub(crate) fn confined_ctx(dir: &Path, mode: SandboxMode) -> crate::ToolContext 
     ctx
 }
 
+#[cfg(test)]
+mod jail_part_b_tests;
 #[cfg(test)]
 mod tests;

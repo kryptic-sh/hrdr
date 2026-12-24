@@ -1788,15 +1788,21 @@ own permissions:
   you do not trust**. It applies to every agent (the write-capable main agent
   included), makes it read-only, holds only the fixed read-only tool set, and
   loads no project instructions, language servers, MCP servers or hooks; a
-  jailed session never uses a project's agent files. Writes nothing, holds only
-  `read`, `grep`, `find`, `ls` and `tree`, and reads only the folder it works
-  in, this run's scratch directory and tool-output directory, and your user
-  skill folders. A jailed path is refused by its form before any filesystem call
-  (UNC, device and other verbatim forms, a drive prefix without a root, a colon
-  in a later component on Windows, `/net` on Unix, and each symlink target
-  checked before it is followed); the canonical path is then checked against the
-  readable roots. hrdr enforces this itself, so it is the same on every
-  platform. See [docs/sandbox.md](docs/sandbox.md#jail) for the full rule.
+  jailed session never uses a project's agent files. A jailed conversation is
+  recorded as `jailed` on its saved session: resuming it later in a now-trusted
+  folder asks first (default: stay jailed), and the non-interactive hub/remote
+  resume path stays jailed unless an explicit flag asks otherwise (there is no
+  headless `hrdr run` session-resume flag). Jailed agents use their own isolated
+  scratch and tool-output directories and see no memory index or recall. Writes
+  nothing, holds only `read`, `grep`, `find`, `ls` and `tree`, and reads only
+  the folder it works in, its own isolated scratch and tool-output directories,
+  and your user skill folders. A jailed path is refused by its form before any
+  filesystem call (UNC, device and other verbatim forms, a drive prefix without
+  a root, a colon in a later component on Windows, `/net` on Unix, and each
+  symlink target checked before it is followed); the canonical path is then
+  checked against the readable roots. hrdr enforces this itself, so it is the
+  same on every platform. See [docs/sandbox.md](docs/sandbox.md#jail) for the
+  full rule.
 - **`none`** (also spelled **`yolo`** or `off`; `--yolo` / `--no-sandbox`) — no
   confinement; exactly the pre-sandbox behavior.
 

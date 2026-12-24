@@ -515,6 +515,16 @@ pub struct Agent {
     allowed_tools: Option<Vec<String>>,
     /// Effective sandbox mode; frontend tools cannot widen a jail after construction.
     sandbox_mode: hrdr_tools::SandboxMode,
+    /// Configured writable-root extras, kept so `set_cwd` rebuilds the policy
+    /// with the same extras the agent was constructed with.
+    sandbox_extras: Vec<PathBuf>,
+    /// Whether config asked for untrusted-content wrapping outside jail; kept so
+    /// a `set_cwd` policy rebuild does not drop it.
+    wrap_tool_results_config: bool,
+    /// A jailed agent's isolated scratch and tool-output directories, kept for
+    /// the agent's life so `set_cwd` keeps the same readable roots and earlier
+    /// overflow pointers stay valid. `None` outside jail (process-wide roots).
+    isolated_dirs: Option<(PathBuf, PathBuf)>,
     /// Environment block. Kept on the agent because the prompt is REBUILT when
     /// memory or commands change, and a rebuild must not quietly drop them.
     subagent_limits: prompt::SubagentLimits,

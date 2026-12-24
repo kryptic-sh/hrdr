@@ -209,11 +209,14 @@ impl Agent {
         let mem_dirs = config
             .memory
             .then(|| {
-                config
-                    .memory_roots
-                    .clone()
-                    .or_else(|| memory_dirs(&config.cwd, config.memory_dir.as_deref()))
+                (sandbox_mode != hrdr_tools::SandboxMode::Jail).then(|| {
+                    config
+                        .memory_roots
+                        .clone()
+                        .or_else(|| memory_dirs(&config.cwd, config.memory_dir.as_deref()))
+                })
             })
+            .flatten()
             .flatten();
         // Any agent may keep memories — a sub-agent is still an agent. What it
         // may *do* is bounded by its type and permissions, not by whether it
@@ -221,7 +224,9 @@ impl Agent {
         // write tools, so the read-only scoping below withholds them from a
         // read-only agent, which keeps the read-only `memory_view` and
         // `memory_search`.
-        if config.memory {
+        // The memory tools reach outside the sandbox by design, so in jail they
+        // are not registered and the prompt carries no memory index.
+        if config.memory && sandbox_mode != hrdr_tools::SandboxMode::Jail {
             tools.register(Arc::new(hrdr_tools::MemoryViewTool));
             tools.register(Arc::new(hrdr_tools::MemoryWriteTool));
             tools.register(Arc::new(hrdr_tools::MemoryEditTool));
@@ -353,10 +358,27 @@ impl Agent {
         ctx.ids = registry.ids();
         ctx.unix_style_paths = config.unix_style_paths;
         ctx.lsp = lsp;
-        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent(
+        // Every jailed agent gets its own isolated scratch and tool-output roots,
+        // so one jailed agent cannot read a parent's or sibling's saved output or
+        // scratch. Outside jail the process-wide roots stay in use.
+        let isolated_dirs = (sandbox_mode == hrdr_tools::SandboxMode::Jail).then(|| {
+            (
+                hrdr_tools::isolated_scratch_dir(),
+                hrdr_tools::isolated_tool_output_dir(),
+            )
+        });
+        let (scratch, output) = isolated_dirs.clone().unwrap_or_else(|| {
+            (
+                hrdr_tools::session_scratch_dir().to_path_buf(),
+                hrdr_tools::tool_output_dir(),
+            )
+        });
+        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent_with_dirs(
             sandbox_mode,
             &config.cwd,
             &config.sandbox_writable_roots,
+            &scratch,
+            &output,
         );
         // Config can turn the untrusted-content envelope on outside jail, but never
         // off inside it: `for_agent` already set it for the mode, and this only ever
@@ -364,6 +386,10 @@ impl Agent {
         // silently remove the marking from the one mode whose whole premise is that
         // the content is hostile.
         sandbox.wrap_tool_results |= config.wrap_tool_results;
+        if let Some((own_scratch, own_output)) = &isolated_dirs {
+            ctx.scratch_dir = Some(own_scratch.clone());
+            ctx.output_dir = Some(own_output.clone());
+        }
         // The skill roots stay readable in EVERY mode, jail included. Jail is the
         // only mode that confines reads, and there a listing the agent cannot open
         // is worse than no listing at all: it names procedures, then refuses them.
@@ -637,6 +663,9 @@ impl Agent {
             read_only,
             allowed_tools: config.allowed_tools.clone(),
             sandbox_mode,
+            sandbox_extras: config.sandbox_writable_roots,
+            wrap_tool_results_config: config.wrap_tool_results,
+            isolated_dirs,
             subagent_limits,
             gate,
             last_prompt_tokens: None,
@@ -677,7 +706,7 @@ impl Agent {
             mcp_connected: false,
             mcp_clients: Vec::new(),
             agent_prompt: config.agent_prompt,
-            memory_enabled: config.memory,
+            memory_enabled: config.memory && sandbox_mode != hrdr_tools::SandboxMode::Jail,
             memory_dir: config.memory_dir,
             memory_roots: config.memory_roots,
             agent_names,

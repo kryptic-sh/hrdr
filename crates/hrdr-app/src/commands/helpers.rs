@@ -103,6 +103,47 @@ pub fn startup_config_warning(ui: &crate::UiConfig) -> Option<String> {
 /// resumed session's file with the old conversation).
 pub const RESUME_BUSY_MSG: &str = "a turn is running — interrupt it before /resume";
 
+/// What resuming a jailed session may do in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JailedResumeAction {
+    /// Resume normally (not a jailed session, or already jailed).
+    Proceed,
+    /// Interactive prompt needed first: default is to stay jailed.
+    Ask,
+    /// Non-interactive and no explicit typed outside-jail flag: force jail,
+    /// then resume.
+    StayJailed,
+}
+
+/// The single policy for resuming a session that was held in jail (`jailed`)
+/// into a process whose current effective sandbox is `already_jailed`.
+///
+/// An interactive frontend asks before a jailed conversation runs outside
+/// jail (default stay jailed). Without an interactive prompt (hub/remote
+/// non-interactive resume), it stays jailed unless a typed flag such as
+/// `--trust` or `--sandbox write` explicitly said otherwise.
+pub fn jailed_resume_action(
+    jailed: bool,
+    already_jailed: bool,
+    interactive: bool,
+    explicit_outside_jail: bool,
+) -> JailedResumeAction {
+    if !jailed || already_jailed {
+        JailedResumeAction::Proceed
+    } else if interactive {
+        JailedResumeAction::Ask
+    } else if explicit_outside_jail {
+        JailedResumeAction::Proceed
+    } else {
+        JailedResumeAction::StayJailed
+    }
+}
+
+/// The prompt shown when an interactive resume meets a conversation held in
+/// jail while the process is not jailed. Enter/default keeps it jailed.
+pub const JAILED_RESUME_PROMPT: &str = "this conversation was held in jail — Enter resumes it \
+     jailed (default), y resumes it outside jail, Esc cancels";
+
 /// What restoring a session changes beyond the host's own state swap: the
 /// working directory to adopt (if any) and the system lines to show, in order.
 pub struct ResumePlan {

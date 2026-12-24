@@ -22,6 +22,8 @@ mod conversation;
 mod dispatch;
 mod helpers;
 mod host;
+#[cfg(test)]
+mod jail_part_b_tests;
 mod model;
 mod prompt_commands;
 mod types;

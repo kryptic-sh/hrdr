@@ -254,13 +254,7 @@ impl App {
                 }
                 if let Some(loaded) = loaded {
                     let (id, session, lock, backfill) = *loaded;
-                    self.active_lock = Some(lock);
-                    self.auto_resume_state(session.state, id.clone());
-                    if let Some(spec) = backfill
-                        && spec.end_offset > 0
-                    {
-                        self.spawn_transcript_backfill(id, spec);
-                    }
+                    self.adopt_auto_resume(id, session, lock, backfill);
                 }
                 self.run_deferred_startup_work();
             }

@@ -394,6 +394,7 @@ mod roundtrip_audit {
             name: "Chat".into(),
             named_by_user: true, // round-trips through the file like any other field
             read_only: true,     // ditto — a revive reads the run's scope back off it
+            jailed: true,        // ditto — a jailed conversation stays marked on resume
             id: Some("chat".into()), // NOT persisted: it is the file name
             model: "go://m".parse().unwrap(),
             provider_unset: false,

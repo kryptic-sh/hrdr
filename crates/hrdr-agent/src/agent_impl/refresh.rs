@@ -232,7 +232,28 @@ impl Agent {
         if self.acp_session.as_ref().is_some_and(|s| s.cwd != cwd) {
             self.acp_session = None;
         }
-        self.ctx.set_cwd(cwd);
+        let mode = self.ctx.sandbox.mode;
+        self.ctx.set_cwd(cwd.clone());
+        // Rebuild the policy for the new folder in EVERY mode: leaving it rooted at
+        // the old folder would leave `write`/`read` confinement behind the agent's
+        // actual cwd and jail reading a folder the agent no longer works in.
+        let (scratch, output) = match &self.isolated_dirs {
+            Some((scratch, output)) => (scratch.clone(), output.clone()),
+            None => (
+                hrdr_tools::session_scratch_dir().to_path_buf(),
+                hrdr_tools::tool_output_dir(),
+            ),
+        };
+        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent_with_dirs(
+            mode,
+            &cwd,
+            &self.sandbox_extras,
+            &scratch,
+            &output,
+        );
+        sandbox.wrap_tool_results |= self.wrap_tool_results_config;
+        sandbox.allow_read(skills::skill_dirs(&cwd, self.project_instructions));
+        self.ctx.sandbox = Arc::new(sandbox);
         self.refresh_system();
     }
 

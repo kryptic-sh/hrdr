@@ -468,6 +468,11 @@ impl FileWatchTracker {
         self.unix_style_paths = unix_style_paths;
     }
 
+    /// Replace the policy every walk through this tracker is held to.
+    pub fn set_sandbox_policy(&mut self, sandbox: Arc<hrdr_tools::SandboxPolicy>) {
+        self.sandbox = sandbox;
+    }
+
     pub fn is_turn_active(&self) -> bool {
         self.turn_active
     }

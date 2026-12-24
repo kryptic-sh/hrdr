@@ -121,6 +121,8 @@ impl Agent {
         // The transcript/`Steered` display stays `msg.display`; a mid-turn steer
         // never recalls (guarded on `opening`, exactly like the hook).
         if opening
+            && self.memory_enabled
+            && self.sandbox_mode != hrdr_tools::SandboxMode::Jail
             && !query.trim().is_empty()
             && let Some(block) = hrdr_tools::memory::recall(
                 self.ctx.memory_project.as_deref(),

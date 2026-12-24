@@ -79,8 +79,8 @@ pub use memory::{
     MemoryDeleteTool, MemoryEditTool, MemorySearchTool, MemoryViewTool, MemoryWriteTool,
 };
 pub use output::{
-    TruncateSide, cap_matches, floor_char_boundary, tool_output_dir, truncate, truncate_inline,
-    truncate_middle, truncate_saved,
+    TruncateSide, cap_matches, floor_char_boundary, isolated_tool_output_dir, tool_output_dir,
+    truncate, truncate_inline, truncate_middle, truncate_saved, truncate_saved_in,
 };
 pub(crate) use output::{
     collect_lines, create_overflow_file, ensure_private_dir, overflow_hint, overflow_preview,
@@ -105,6 +105,7 @@ pub use registry::{
 };
 pub use sandbox::is_read_form_refusal;
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy, program_start_dir};
+pub use sandbox::{isolated_scratch_dir, session_scratch_dir};
 pub use secrets::secret_file_reason;
 pub(crate) use secrets::{SecretLineMemo, guard_secret_dir_reason, guard_secret_reason};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
@@ -317,6 +318,12 @@ pub struct ToolContext {
     /// immediately with a "no interactive user" error; only an interactive
     /// frontend attaches one via `Agent::set_ask_queue`.
     pub ask: Option<AskQueue>,
+    /// Per-agent scratch dir override (jailed agents get their own isolated
+    /// root). `None` uses the process-wide [`session_scratch_dir`].
+    pub scratch_dir: Option<PathBuf>,
+    /// Per-agent tool-output dir override (jailed agents get their own isolated
+    /// root). `None` uses the process-wide [`tool_output_dir`].
+    pub output_dir: Option<PathBuf>,
     /// Whether a per-call `timeout_secs` shorter than the tool's own default is
     /// raised back to it (see `floored_timeout_secs`). Always true in a real
     /// session; tests set it false so a one-second deadline can still exercise
@@ -356,6 +363,8 @@ impl ToolContext {
             shell_failure: Default::default(),
             background_shell_failures: Default::default(),
             ask: None,
+            scratch_dir: None,
+            output_dir: None,
             enforce_timeout_floor: true,
         };
         ctx.set_cwd(cwd.into());
@@ -423,6 +432,20 @@ impl ToolContext {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id)
+    }
+
+    /// This context's scratch directory: the per-agent isolated one when set,
+    /// else the process-wide session scratch.
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.scratch_dir
+            .clone()
+            .unwrap_or_else(|| session_scratch_dir().to_path_buf())
+    }
+
+    /// This context's tool-output directory: the per-agent isolated one when
+    /// set, else the process-wide session output directory.
+    pub fn output_dir(&self) -> PathBuf {
+        self.output_dir.clone().unwrap_or_else(tool_output_dir)
     }
 
     /// Resolve a possibly-relative path against `cwd`.

@@ -207,6 +207,22 @@ pub struct LaunchOverrides {
     /// reload does not advise a restart while that declaration decides the
     /// mode.
     pub declared_sandbox: Option<hrdr_tools::SandboxMode>,
+    /// Whether `--trust`/`--trust-always` was typed at launch. Used with
+    /// `sandbox_flag` to decide hub/remote resumes of a jailed session.
+    pub trust_flag: bool,
+}
+
+impl LaunchOverrides {
+    /// Whether the launch included an explicit typed flag that asks for a
+    /// non-jailed session (`--trust`/`--trust-always`, or a non-jail sandbox
+    /// flag). A jailed session resumed without an interactive prompt uses this
+    /// to decide whether staying outside jail was explicitly requested.
+    pub fn explicit_outside_jail(&self) -> bool {
+        self.trust_flag
+            || self
+                .sandbox_flag
+                .is_some_and(|mode| mode != hrdr_tools::SandboxMode::Jail)
+    }
 }
 
 /// Subset of config.toml the UI layer parses; all fields optional. Unknown

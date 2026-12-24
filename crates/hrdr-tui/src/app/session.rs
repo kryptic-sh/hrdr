@@ -110,13 +110,16 @@ impl super::App {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
+        let jailed = self.session_jailed();
         let state = self.state_mut();
         let changed = !state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
-            || state.last_id != last_id;
+            || state.last_id != last_id
+            || (jailed && !state.jailed);
         state.turn_in_progress = true;
         state.clean_shutdown = false;
+        state.jailed |= jailed;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         state.last_id = last_id;
@@ -132,13 +135,16 @@ impl super::App {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
+        let jailed = self.session_jailed();
         let state = self.state_mut();
         let changed = state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
-            || state.last_id != last_id;
+            || state.last_id != last_id
+            || (jailed && !state.jailed);
         state.turn_in_progress = false;
         state.clean_shutdown = false;
+        state.jailed |= jailed;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         state.last_id = last_id;
@@ -282,8 +288,7 @@ impl super::App {
         if let Ok(Some((id, session, lock))) =
             hrdr_app::open_latest_session_for_cwd(&cwd, self.unix_style_paths())
         {
-            self.active_lock = Some(lock);
-            self.auto_resume_state(session.state, id);
+            self.adopt_auto_resume(id, session, lock, None);
         }
     }
 
@@ -407,10 +412,29 @@ impl super::App {
         self.cancel_pending_auto_resume();
         match hrdr_app::Session::open_path(path, self.unix_style_paths()) {
             Ok((session, lock)) => {
-                self.active_lock = Some(lock); // releases the previous session's lock
-                self.pending_fork = None; // a normal resume clears any stale offer
-                self.apply_session(id, session);
-                Ok(())
+                match self.gate_jailed_resume(&session.state, !from_hub) {
+                    Ok(true) => {
+                        self.active_lock = Some(lock); // releases the previous session's lock
+                        self.pending_fork = None; // a normal resume clears any stale offer
+                        self.apply_session(id, session);
+                        Ok(())
+                    }
+                    Ok(false) => {
+                        self.pending_jailed_resume =
+                            Some(PendingJailedResume::Locked { id, session, lock });
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let message = format!("can't resume session {id}: {error}");
+                        if from_hub {
+                            self.run_deferred_startup_work();
+                            return Err(message);
+                        }
+                        self.system(message);
+                        self.run_deferred_startup_work();
+                        Ok(())
+                    }
+                }
             }
             Err(hrdr_app::OpenError::Busy { pid, .. }) => {
                 let message = format!(
@@ -451,6 +475,46 @@ impl super::App {
     /// turn holds the agent lock and `apply_session` would reject the swap, so
     /// refuse up front rather than mint a fork we can't use.
     pub(super) fn fork_session(&mut self, source_id: String, path: &std::path::Path) {
+        if let Some(message) = self.resume_refusal() {
+            self.system(message);
+            self.run_deferred_startup_work();
+            return;
+        }
+        let source_jailed = match hrdr_app::Session::load_path(path, self.unix_style_paths()) {
+            Ok(session) => session.state.jailed,
+            Err(e) => {
+                self.system(format!(
+                    "couldn't fork session {source_id}: reading {}: {e:#}",
+                    hrdr_tools::display_path(path, self.unix_style_paths())
+                ));
+                self.run_deferred_startup_work();
+                return;
+            }
+        };
+        match hrdr_app::jailed_resume_action(
+            source_jailed,
+            self.session_jailed(),
+            true,
+            self.launch_overrides.explicit_outside_jail(),
+        ) {
+            hrdr_app::JailedResumeAction::Proceed => self.fork_session_ungated(source_id, path),
+            hrdr_app::JailedResumeAction::Ask => {
+                self.system(hrdr_app::JAILED_RESUME_PROMPT.to_string());
+                self.pending_jailed_resume = Some(PendingJailedResume::Fork {
+                    source_id,
+                    path: path.to_path_buf(),
+                });
+            }
+            hrdr_app::JailedResumeAction::StayJailed => {
+                // `jailed_resume_action` with `interactive = true` yields only
+                // `Proceed` or `Ask`; staying jailed is the prompt's answer.
+                unreachable!("an interactive jailed-resume check never stays jailed without asking")
+            }
+        }
+    }
+
+    /// [`Self::fork_session`] after the jailed-resume decision has allowed it.
+    pub(super) fn fork_session_ungated(&mut self, source_id: String, path: &std::path::Path) {
         if let Some(message) = self.resume_refusal() {
             self.system(message);
             self.run_deferred_startup_work();
@@ -501,6 +565,7 @@ impl super::App {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
+        let jailed = self.session_jailed();
         // `state.cwd` is only synced by the turn-end autosave; on the very
         // first turn it is still empty, which would file the session under the
         // wrong cwd slug.
@@ -509,7 +574,8 @@ impl super::App {
         let in_flight_changed = state.turn_in_progress != turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
-            || state.last_id != last_id;
+            || state.last_id != last_id
+            || (jailed && !state.jailed);
         // A round only appends to the history: copy just what it added. A
         // history it rewrote (a compaction) is copied whole.
         let held = state.messages.len();
@@ -525,6 +591,7 @@ impl super::App {
         state.goal = goal;
         state.crons = crons;
         state.cwd = cwd;
+        state.jailed |= jailed;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -611,8 +678,10 @@ impl super::App {
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
+        let jailed = self.session_jailed();
         let state = self.state_mut();
         state.cwd = cwd;
+        state.jailed |= jailed;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -699,6 +768,8 @@ impl super::App {
             return Ok(());
         }
         // No id yet: mint + write synchronously, unchanged.
+        let jailed = self.session_jailed();
+        self.state_mut().jailed |= jailed;
         let saved = hrdr_app::save_session(self.state(), self.unix_style_paths());
         let err = saved.as_ref().err().map(ToString::to_string);
         if let Some(mut o) = self.record_session_save(saved) {
@@ -758,8 +829,10 @@ impl super::App {
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
         let naming = self.cfg.session_naming;
+        let jailed = self.session_jailed();
         let state = self.state_mut();
         state.sync_from(messages, todos, goal, crons, cwd, naming, acp_session);
+        state.jailed |= jailed;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -1043,7 +1116,9 @@ impl super::App {
                 Err(self.exit_save_errors.clone())
             };
         }
+        let jailed = self.session_jailed();
         let state = self.state_mut();
+        state.jailed |= jailed;
         state.clean_shutdown = true;
         state.turn_in_progress = false;
         // The abort just emptied the live registry; the file says the same.
@@ -1065,7 +1140,7 @@ impl super::App {
 
     /// Why a resume is refused right now — the same condition the typed
     /// `/resume` command's `is_busy` applies: a running turn or a compaction.
-    fn resume_refusal(&self) -> Option<String> {
+    pub(super) fn resume_refusal(&self) -> Option<String> {
         if self.running() {
             Some(hrdr_app::RESUME_BUSY_MSG.to_string())
         } else if self.compacting() {
@@ -1201,7 +1276,9 @@ impl super::App {
             state.crons.clear();
         }
         let transcript = std::mem::take(&mut state.transcript);
+        let jailed_now = self.session_jailed();
         *self.state_mut() = state;
+        self.state_mut().jailed |= jailed_now;
         self.panes.main_mut().replace_transcript(transcript);
         self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
         // The run list belongs to the session being adopted, not to this process:

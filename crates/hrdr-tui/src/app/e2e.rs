@@ -38,6 +38,7 @@ mod harness;
 mod header;
 mod hub;
 mod jail;
+mod jail_resume;
 mod keys;
 mod messaging;
 mod mock_hub;

@@ -125,20 +125,8 @@ impl App {
         // user types `:name` into.
         let project_instructions = agent.project_instructions();
         let (tx, rx) = mpsc::channel(TUI_EVENT_CAP);
+        let main_wake_task = spawn_main_wake_forwarder(&registry, &tx);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            let main_wake = registry.main_wake();
-            let wake_tx = tx.clone();
-            handle.spawn(async move {
-                loop {
-                    let notified = main_wake.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    notified.await;
-                    if wake_tx.send(TurnMsg::MainMessageReady).await.is_err() {
-                        break;
-                    }
-                }
-            });
             let pending = Arc::clone(&pending_asks);
             let arrived = Arc::clone(&ask_arrived);
             let tx = tx.clone();
@@ -387,7 +375,9 @@ impl App {
             cancel_armed: false,
             stash: Vec::new(),
             pending_fork: None,
+            pending_jailed_resume: None,
             tx,
+            main_wake_task,
             rx: Some(rx),
             hub_client: None,
             hub_forwarder: None,
@@ -609,4 +599,29 @@ impl App {
             self.push_entry(Entry::system(notice));
         }
     }
+}
+
+/// Forward the main agent's message wake to the UI channel, so a queued peer or
+/// sub-agent message starts a turn even while no local input arrives. Shared by
+/// initial startup and replacing the agent after a jailed resume; a no-op
+/// outside a tokio runtime. Returns the spawned task's handle so a replacement
+/// forwarder can abort the previous one.
+pub(super) fn spawn_main_wake_forwarder(
+    registry: &hrdr_agent::AgentRegistry,
+    tx: &mpsc::Sender<TurnMsg>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let handle = tokio::runtime::Handle::try_current().ok()?;
+    let main_wake = registry.main_wake();
+    let wake_tx = tx.clone();
+    Some(handle.spawn(async move {
+        loop {
+            let notified = main_wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            notified.await;
+            if wake_tx.send(TurnMsg::MainMessageReady).await.is_err() {
+                break;
+            }
+        }
+    }))
 }

@@ -157,9 +157,9 @@ struct HandleInner {
     pending: Mutex<PendingState>,
     /// The agent's confinement policy, kept beside the mutex so a frontend
     /// expanding a message's paths while a turn holds the lock still gets the
-    /// real policy instead of an unconfined fallback. The policy is built once
-    /// in `Agent::new` and never replaced.
-    sandbox: Arc<hrdr_tools::SandboxPolicy>,
+    /// real policy instead of an unconfined fallback. Updated whenever the
+    /// agent's working directory rebuilds the policy (`set_cwd`, a handover).
+    sandbox: Mutex<Arc<hrdr_tools::SandboxPolicy>>,
     /// The agent's current working directory, kept beside the mutex for the
     /// same reason as `sandbox`: a steer's `@file` mention can resolve against
     /// the agent's directory while a turn holds the lock.
@@ -174,7 +174,7 @@ impl AgentHandle {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
                 pending: Mutex::new(PendingState::default()),
-                sandbox,
+                sandbox: Mutex::new(sandbox),
                 cwd: Mutex::new(cwd),
             }),
         }
@@ -182,7 +182,13 @@ impl AgentHandle {
 
     /// The agent's confinement policy, readable without taking the agent lock.
     pub fn sandbox_policy(&self) -> Arc<hrdr_tools::SandboxPolicy> {
-        Arc::clone(&self.inner.sandbox)
+        Arc::clone(
+            &self
+                .inner
+                .sandbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     /// The agent's current working directory, readable without taking the
@@ -280,6 +286,11 @@ impl AgentHandle {
             .cwd
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = agent.cwd();
+        *self
+            .inner
+            .sandbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = agent.sandbox_policy();
     }
 
     /// Keep only what survives a conversation supersede: process-scoped ops stay
@@ -313,6 +324,7 @@ impl AgentHandle {
         AgentGuard {
             inner,
             cwd: &self.inner.cwd,
+            sandbox: &self.inner.sandbox,
         }
     }
 
@@ -324,6 +336,7 @@ impl AgentHandle {
         Some(AgentGuard {
             inner,
             cwd: &self.inner.cwd,
+            sandbox: &self.inner.sandbox,
         })
     }
 
@@ -477,14 +490,16 @@ impl AgentHandle {
 pub struct AgentGuard<'a> {
     inner: MutexGuard<'a, Agent>,
     cwd: &'a Mutex<PathBuf>,
+    sandbox: &'a Mutex<Arc<hrdr_tools::SandboxPolicy>>,
 }
 
 impl AgentGuard<'_> {
     /// Change the agent's working directory, keeping the handle's lock-free cwd
-    /// copy in step with it.
+    /// and sandbox policy copies in step with it.
     pub fn set_cwd(&mut self, cwd: PathBuf) {
         self.inner.set_cwd(cwd);
         *self.cwd.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.cwd();
+        *self.sandbox.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.sandbox_policy();
     }
 }
 
@@ -505,6 +520,7 @@ impl DerefMut for AgentGuard<'_> {
 impl Drop for AgentGuard<'_> {
     fn drop(&mut self) {
         *self.cwd.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.cwd();
+        *self.sandbox.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.sandbox_policy();
     }
 }
 

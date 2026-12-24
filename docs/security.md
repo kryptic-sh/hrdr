@@ -33,7 +33,19 @@ process racing the agent's own edits).
 
 **From the 2026-08-05 security audit:** `/export` writes to any absolute path
 the user names (`export_conversation` — equivalent to the user's own shell
-redirection, but the transcript contains model output).
+redirection, but the transcript contains model output). Since 2026-12-24 the
+file is created with `OpenOptions::new().write(true).create_new(true)`, so a
+dangling or existing symlink planted in the folder is refused instead of written
+through, in every mode.
+
+**Jail Part B (2026-12-24):** a conversation held in jail records `jailed: true`
+on its session file (absent in older files, defaulting to `false`). Resuming one
+in a folder trusted since then asks first when interactive, defaulting to stay
+jailed; the non-interactive hub/remote resume path stays jailed unless an
+explicit typed flag (any non-jail `--sandbox` value, `--no-sandbox`/`--yolo`, or
+`--trust`/`--trust-always`) asks for outside jail. Jailed agents get isolated
+per-agent scratch and tool-output roots, no memory index/recall/probe, and
+`/cwd` rebuilds every mode's policy.
 
 - The OpenRouter callback server reflects the attacker's own (escaped) state
   string (`parse_callback`, `oauth.rs`); its comment against echoing

@@ -90,19 +90,24 @@ pub enum TruncateSide {
 /// strand the overflow pointers already in the model's context.
 pub fn tool_output_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let base = tool_output_base();
-        ensure_private_dir(&base);
-        let dir = base.join(format!(
-            "s-{}-{}",
-            std::process::id(),
-            crate::sandbox::rand_hex8()
-        ));
-        crate::sandbox::sweep_stale_session_dirs(&base, "s-", &dir);
-        ensure_private_dir(&dir);
-        dir
-    })
-    .clone()
+    DIR.get_or_init(isolated_tool_output_dir).clone()
+}
+
+/// A fresh per-agent tool-output directory beside the process-wide one: a
+/// unique `<per-user base>/s-<pid>-<8 hex rand>` created 0700. Jailed agents use
+/// one of these as their own readable output root instead of the shared session
+/// directory, so one jailed agent cannot read another agent's saved output.
+pub fn isolated_tool_output_dir() -> PathBuf {
+    let base = tool_output_base();
+    ensure_private_dir(&base);
+    let dir = base.join(format!(
+        "s-{}-{}",
+        std::process::id(),
+        crate::sandbox::rand_hex8()
+    ));
+    crate::sandbox::sweep_stale_session_dirs(&base, "s-", &dir);
+    ensure_private_dir(&dir);
+    dir
 }
 
 /// The per-user parent [`tool_output_dir`] puts its session directory inside.
@@ -211,8 +216,8 @@ pub(crate) fn overflow_preview(
     }
 }
 
-/// [`truncate_saved`] with an explicit overflow directory (for tests).
-fn truncate_saved_in(
+/// [`truncate_saved`] with an explicit overflow directory.
+pub fn truncate_saved_in(
     text: &str,
     max_bytes: usize,
     max_lines: usize,

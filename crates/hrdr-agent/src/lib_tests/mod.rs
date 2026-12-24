@@ -25,6 +25,7 @@ mod ask_tests;
 mod background;
 mod config;
 mod identity;
+mod jail_part_b;
 mod messages;
 mod prompt;
 mod sandbox;

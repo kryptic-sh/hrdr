@@ -430,6 +430,7 @@ async fn run_main() -> u8 {
     }
     launch_overrides.sandbox_flag = sandbox_flag;
     launch_overrides.declared_sandbox = config.declared_sandbox;
+    launch_overrides.trust_flag = matches!(trust_flag, TrustFlag::Once | TrustFlag::Always);
     if let Some(b) = cli.auto_compact.as_deref() {
         match hrdr_agent::parse_toggle_or_num(b) {
             Some(b) => {

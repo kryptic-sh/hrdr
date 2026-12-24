@@ -191,7 +191,9 @@ impl App {
 
     /// True while startup `auto_resume` is pending or in flight.
     pub(super) fn auto_resume_pending(&self) -> bool {
-        self.pending_auto_resume || self.auto_resume_in_flight
+        self.pending_auto_resume
+            || self.auto_resume_in_flight
+            || self.pending_jailed_resume.is_some()
     }
 
     /// Start the outbound hub client using `[hub]` config and the local [`InstallKey`].

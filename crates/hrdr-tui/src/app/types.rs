@@ -4,6 +4,29 @@
 
 use super::*;
 
+/// An opened session waiting for the jailed-resume confirmation.
+pub(crate) enum PendingJailedResume {
+    /// Startup auto-resume, already loaded (and tail-first if applicable) under
+    /// its open-lock.
+    Auto {
+        id: String,
+        session: hrdr_app::Session,
+        lock: hrdr_app::SessionLock,
+        backfill: Option<hrdr_app::BackfillSpec>,
+    },
+    /// An explicit `/resume`, picker or hub resume, open-locked.
+    Locked {
+        id: String,
+        session: hrdr_app::Session,
+        lock: hrdr_app::SessionLock,
+    },
+    /// A busy-resume fork of a jailed source.
+    Fork {
+        source_id: String,
+        path: std::path::PathBuf,
+    },
+}
+
 /// A running user `!command`: the background-registry entry it registered, and
 /// the command itself for the history note a cancel writes.
 pub(crate) struct UserShell {

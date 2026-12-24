@@ -542,6 +542,7 @@ impl super::App {
         self.pending_reservation = None;
         // Drop any armed fork offer — it referred to the session we're leaving.
         self.pending_fork = None;
+        self.pending_jailed_resume = None;
         // Detach the sub-agent transcript dir with it — otherwise a `task`
         // spawned early in the next session (before its first autosave assigns
         // an id) would resolve this now-abandoned session's dir and misfile its
@@ -555,6 +556,9 @@ impl super::App {
         // Without this the new conversation would append onto the one we just left.
         self.registry.detach_transcript(hrdr_agent::MAIN_KEY);
         self.state_mut().name.clear();
+        // A fresh conversation belongs to the current process's confinement: an
+        // unjailed session clears `jailed`, a jailed one keeps it.
+        self.state_mut().jailed = self.session_jailed();
         // A fresh session's name is auto-derived again: the user's pin belonged
         // to the session we just left, and the `rename_session` tool must be
         // able to rename the new one.
