@@ -155,40 +155,65 @@ canonicalized, and `check_read` and the secret guard run on that canonical path
 (short names and case resolved, links followed). Callers open, list or walk the
 canonical path, never the typed one, while messages show the typed path. One
 guarded open in `crates/hrdr-tools` is the seam these readers use
-(`open_read_file` / `open_read_dir`): `read`, `ls`, `@file`/`@dir` mentions,
-pasted paths (`text/uri-list`), `task` and `session_message` attachments,
-`hrdr __peer send --attach`, and the status bar's bounded `.git/HEAD` read. It
-opens a regular file only: on Unix on a non-blocking handle (so a FIFO or device
-is refused on the opened handle without hanging), on Windows refusing a
-device-namespace path before it is opened for reading — typed or resolved
-through a link (`\\.\…`, or a `\\?\…` path whose next component is not a drive,
-`UNC` or `Volume{…}`) — refusing a non-regular handle after opening, and
-reopening a non-link reparse point without `FILE_FLAG_OPEN_REPARSE_POINT` to
-read its content. It does not follow a link in the last component (`O_NOFOLLOW`,
-or `FILE_FLAG_OPEN_REPARSE_POINT` plus the link on the handle); after the open
-it applies the secret-file guard, re-resolves the canonical path and refuses one
-that no longer names itself (a swap in between reports it changed while being
-opened) before the swap guard compares the opened handle's identity with the
-canonical path. A directory listing goes through the open handle (on Linux via
-`/proc/self/fd/N`; elsewhere the canonical path is listed and its identity
-compared with the handle afterwards, discarding the listing on a mismatch —
-including when the listing itself fails because the path no longer names the
-handle). `ls` gets no secret check; `@dir` refuses only the whole keyring
-directories (`.ssh`, `.gnupg`, `.password-store`), so an ordinary folder named
-`identity` or ending in `.key`/`.pem` is listed. An oversized text mention is
-truncated at `MAX_ATTACH_BYTES`, and a mention naming an existing path that
-cannot be attached (refused, unreadable or not text) is reported to the user in
-one line instead of being silently dropped; a missing path, a path refused by
-the readable-root check that does not exist, a relative mention refused only for
-a colon (`@alice:hello`), or a word that only looks like a mention stays quiet.
-Coverage: `every_file_caller_agrees_on_the_path_table_jailed_and_not`,
+(`open_read_file` / `open_read_dir`): `read`, `ls`, `grep`'s candidate file
+reads, `@file`/`@dir` mentions, pasted paths (`text/uri-list`), `task` and
+`session_message` attachments, `hrdr __peer send --attach`, and the status bar's
+bounded `.git/HEAD` read. It opens a regular file only: on Unix on a
+non-blocking handle (so a FIFO or device is refused on the opened handle without
+hanging), on Windows refusing a device-namespace path before it is opened for
+reading — typed or resolved through a link (`\\.\…`, or a `\\?\…` path whose
+next component is not a drive, `UNC` or `Volume{…}`) — refusing a non-regular
+handle after opening, and reopening a non-link reparse point without
+`FILE_FLAG_OPEN_REPARSE_POINT` to read its content. It does not follow a link in
+the last component (`O_NOFOLLOW`, or `FILE_FLAG_OPEN_REPARSE_POINT` plus the
+link on the handle); after the open it applies the secret-file guard,
+re-resolves the canonical path and refuses one that no longer names itself (a
+swap in between reports it changed while being opened) before the swap guard
+compares the opened handle's identity with the canonical path. A directory
+listing goes through the open handle (on Linux via `/proc/self/fd/N`; elsewhere
+the canonical path is listed and its identity compared with the handle
+afterwards, discarding the listing on a mismatch — including when the listing
+itself fails because the path no longer names the handle). `ls` gets no secret
+check; `@dir` refuses only the whole keyring directories (`.ssh`, `.gnupg`,
+`.password-store`), so an ordinary folder named `identity` or ending in
+`.key`/`.pem` is listed. An oversized text mention is truncated at
+`MAX_ATTACH_BYTES`, and a mention naming an existing path that cannot be
+attached (refused, unreadable or not text) is reported to the user in one line
+instead of being silently dropped; a missing path, a path refused by the
+readable-root check that does not exist, a relative mention refused only for a
+colon (`@alice:hello`), or a word that only looks like a mention stays quiet.
+Every ignore-aware walker goes through the guarded `TreeWalkBuilder`
+(`crates/hrdr-tools`): before `ignore` can open a `.gitignore` or `.ignore`, it
+rejects a symlinked, non-regular (device, FIFO, share) or oversized (over
+`IGNORE_FILE_MAX_BYTES`) one, and a root holding one. When git ignore rules are
+active it also guards the markers `ignore` probes and the git exclude files it
+can open: a symlinked `.git` or `.jj`, a `.git` that is neither a directory nor
+a regular file under `IGNORE_FILE_MAX_BYTES`, a symlinked `.git/info`, and a
+symlinked, non-regular or oversized `.git/info/exclude` (or `gitdir:`/
+`commondir` chain) reject the directory or root. These checks run before
+`ignore` opens the file; that open is neither no-follow nor re-checked, so a
+swap in between is a residual TOCTOU window. In jail it reads no ancestor,
+global or `.git/info/exclude` ignore rules; outside jail parent rules are
+enabled only when every ancestor ignore file and `.git`/`.jj` marker passes the
+same check, and global gitignore rules are disabled everywhere because their
+discovery reads the user's and system's git config files unbounded.
+`in_git_repo` counts a real regular-file or directory `.git` and never follows a
+`.git` symlink. `grep` reads candidate files through `open_read_file`, and
+`read` bounds the bytes streamed from an open handle by `MAX_READ_BYTES` (a
+zero-length metadata stream cannot read to EOF unbounded). On Windows
+`is_windows_device_path` treats `\\<host>\pipe\…`, `\\<host>\pipe.\…` and
+`\\<host>\pipe \…` (a non-verbatim share trims trailing dots and spaces) and
+`\\?\UNC\<host>\pipe\…` as device paths, and `canonicalize_nearest` returns a
+device path without opening or canonicalizing it. Coverage:
+`every_file_caller_agrees_on_the_path_table_jailed_and_not`,
 `every_directory_caller_agrees_on_the_directory_table_jailed_and_not`,
 `a_jailed_symlink_target_is_checked_before_it_is_followed`,
 `a_swap_between_check_and_open_is_refused`,
 `the_open_does_not_follow_a_link_in_its_last_component`,
-`windows_device_names_in_the_folder_are_not_found_typed_or_as_a_link_target`,
-`a_junction_in_the_folder_is_a_link_std_reports_and_the_walk_sees`,
-`reading_a_fifo_does_not_block_and_is_refused`,
+`windows_device_names_in_the_folder_are_not_found_typed_or_as_a_link_target`
+(Windows only),
+`a_junction_in_the_folder_is_a_link_std_reports_and_the_walk_sees` (Windows
+only), `reading_a_fifo_does_not_block_and_is_refused`,
 `a_symlink_to_a_device_is_refused_without_reading_it`,
 `dot_git_head_is_bounded_and_jailed_not_through_an_outside_link`,
 `mention_paths_agree_jailed_and_not`,
@@ -203,8 +228,25 @@ Coverage: `every_file_caller_agrees_on_the_path_table_jailed_and_not`,
 `attach_directory_refuses_keyring_directories_and_lists_ordinary_ones`,
 `session_message_attachments_follow_the_path_table_jailed_and_not`,
 `task_attachments_follow_the_path_table_jailed_and_not`,
-`clipboard_file_uri_follows_the_path_table_jailed_and_not`, and
-`peer_cli_attachments_follow_the_path_table_jailed_and_not`.
+`clipboard_file_uri_follows_the_path_table_jailed_and_not`,
+`peer_cli_attachments_follow_the_path_table_jailed_and_not`,
+`a_directory_with_a_symlinked_ignore_file_is_rejected`,
+`a_directory_with_an_oversized_ignore_file_is_rejected`,
+`a_directory_with_a_non_regular_ignore_file_is_rejected`,
+`a_root_with_an_oversized_ignore_file_walks_nothing`,
+`a_jail_walk_applies_gitignore_without_a_git_repository_and_an_unconfined_one_does_not`,
+`a_jail_walk_ignores_git_info_exclude`,
+`jail_ignores_parent_ignore_rules_and_unconfined_applies_them`,
+`an_unsafe_ancestor_ignore_file_fails_the_parent_check`,
+`an_unsafe_ancestor_ignore_file_is_not_read_outside_jail`,
+`an_unsafe_git_marker_is_rejected_outside_jail`,
+`an_unsafe_jj_marker_is_rejected_outside_jail`,
+`an_unsafe_gitdir_chain_is_rejected_outside_jail`,
+`an_unsafe_git_info_exclude_is_rejected_outside_jail`,
+`grep_reads_files_through_the_guarded_open`,
+`scan_window_bounds_a_stream_at_the_read_cap`,
+`read_reads_a_zero_length_procfs_file` (Linux only), and
+`windows_device_namespace_paths_are_recognised`.
 
 ### Precedence (most confined first)
 

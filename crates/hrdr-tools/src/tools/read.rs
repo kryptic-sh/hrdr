@@ -138,6 +138,57 @@ impl WindowScanner {
     }
 }
 
+/// What one bounded pass over a file read: the requested window, the file's
+/// newline count, its last byte and how many bytes came off the handle.
+#[derive(Debug)]
+struct ScannedWindow {
+    window: Vec<u8>,
+    newlines: usize,
+    last_byte: u8,
+    bytes_read: u64,
+}
+
+/// Read `reader` to EOF through a [`WindowScanner`], refusing to read past
+/// `max_bytes` — a path whose metadata reports a zero length (a procfs file, a
+/// device-shaped stream) is not bounded by a pre-read size check.
+fn scan_window<R: Read>(
+    reader: &mut R,
+    label: &str,
+    start: usize,
+    limit: Option<usize>,
+    max_bytes: u64,
+) -> Result<ScannedWindow> {
+    let mut scanner = WindowScanner::new(start, limit);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last_byte = 0u8;
+    let mut bytes_read: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .with_context(|| format!("reading {label}"))?;
+        if n == 0 {
+            break;
+        }
+        bytes_read = bytes_read.saturating_add(n as u64);
+        if bytes_read > max_bytes {
+            bail!(
+                "{label} streams past this tool's {max_bytes}-byte cap — it's too large \
+                 to load whole; use `grep` to search it or `shell` (`sed`/`head`/`tail`) \
+                 to slice out the range you need, whichever this session has"
+            );
+        }
+        last_byte = buf[n - 1];
+        scanner.feed(&buf[..n]);
+    }
+    let (window, newlines) = scanner.finish();
+    Ok(ScannedWindow {
+        window,
+        newlines,
+        last_byte,
+        bytes_read,
+    })
+}
+
 #[async_trait]
 impl Tool for ReadTool {
     /// The `#[serde(alias)]` names on `ReadArgs`.
@@ -257,28 +308,15 @@ impl Tool for ReadTool {
                 // whole-file validation); a binary tail outside the window no
                 // longer fails a paged read of the text before it, and errors when
                 // a page actually reaches it.
-                let mut scanner = WindowScanner::new(start, window_limit);
-                let mut buf = vec![0u8; 64 * 1024];
-                let mut last_byte = 0u8;
-                loop {
-                    let n = file
-                        .read(&mut buf)
-                        .with_context(|| format!("reading {label}"))?;
-                    if n == 0 {
-                        break;
-                    }
-                    last_byte = buf[n - 1];
-                    scanner.feed(&buf[..n]);
-                }
-                let (window, newlines) = scanner.finish();
-                let total_lines = if file_len == 0 {
+                let scanned = scan_window(&mut file, &label, start, window_limit, MAX_READ_BYTES)?;
+                let total_lines = if scanned.bytes_read == 0 {
                     0
                 } else {
                     // `str::lines()` semantics: a trailing newline does not open a
                     // final empty line.
-                    newlines + 1 - usize::from(last_byte == b'\n')
+                    scanned.newlines + 1 - usize::from(scanned.last_byte == b'\n')
                 };
-                let text = match String::from_utf8(window) {
+                let text = match String::from_utf8(scanned.window) {
                     Ok(t) => t,
                     Err(_) => {
                         bail!(
@@ -846,5 +884,47 @@ mod tests {
             .expect("a large read completes");
         assert!(out.contains("line 0"), "{out}");
         assert!(out.contains("line 2"), "{out}");
+    }
+
+    #[test]
+    fn scan_window_bounds_a_stream_at_the_read_cap() {
+        let mut empty = std::io::empty();
+        let scanned = scan_window(&mut empty, "stream", 1, Some(DEFAULT_READ_LIMIT), 16).unwrap();
+        assert_eq!(scanned.bytes_read, 0);
+        assert_eq!(scanned.window, b"");
+        assert_eq!(scanned.newlines, 0);
+
+        let mut within = std::io::repeat(b'x').take(16);
+        let scanned = scan_window(&mut within, "stream", 1, Some(DEFAULT_READ_LIMIT), 16).unwrap();
+        assert_eq!(scanned.bytes_read, 16);
+        assert_eq!(scanned.window, b"xxxxxxxxxxxxxxxx");
+
+        let mut over = std::io::repeat(b'x').take(17);
+        let err = scan_window(&mut over, "stream", 1, Some(DEFAULT_READ_LIMIT), 16)
+            .expect_err("a stream past the cap must be refused")
+            .to_string();
+        assert!(
+            err.contains("streams past this tool's 16-byte cap"),
+            "{err}"
+        );
+    }
+
+    /// `ReadTool` streams an open handle through `scan_window`, so a procfs
+    /// file whose metadata reports length 0 still reads cleanly rather than
+    /// looking empty or unbounded.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn read_reads_a_zero_length_procfs_file() {
+        let cwd = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::new(cwd.path().to_path_buf());
+        let out = ReadTool
+            .execute(
+                serde_json::json!({"path": "/proc/self/status", "limit": 1}),
+                &ctx,
+            )
+            .await
+            .expect("a procfs status file reads");
+        assert!(out.contains("Name:"), "{out}");
+        assert!(out.contains("showing lines 1–1 of "), "{out}");
     }
 }

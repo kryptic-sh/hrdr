@@ -160,16 +160,22 @@ struct HandleInner {
     /// real policy instead of an unconfined fallback. The policy is built once
     /// in `Agent::new` and never replaced.
     sandbox: Arc<hrdr_tools::SandboxPolicy>,
+    /// The agent's current working directory, kept beside the mutex for the
+    /// same reason as `sandbox`: a steer's `@file` mention can resolve against
+    /// the agent's directory while a turn holds the lock.
+    cwd: Mutex<PathBuf>,
 }
 
 impl AgentHandle {
     pub fn new(agent: Agent) -> Self {
         let sandbox = agent.sandbox_policy();
+        let cwd = agent.cwd();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
                 pending: Mutex::new(PendingState::default()),
                 sandbox,
+                cwd: Mutex::new(cwd),
             }),
         }
     }
@@ -177,6 +183,17 @@ impl AgentHandle {
     /// The agent's confinement policy, readable without taking the agent lock.
     pub fn sandbox_policy(&self) -> Arc<hrdr_tools::SandboxPolicy> {
         Arc::clone(&self.inner.sandbox)
+    }
+
+    /// The agent's current working directory, readable without taking the
+    /// agent lock so a message expanded during a running turn resolves against
+    /// the agent's directory rather than the process cwd.
+    pub fn cwd(&self) -> PathBuf {
+        self.inner
+            .cwd
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn pending_guard(&self) -> std::sync::MutexGuard<'_, PendingState> {
@@ -258,6 +275,11 @@ impl AgentHandle {
 
     fn apply_pending(&self, agent: &mut Agent) {
         Self::take_and_apply(agent, &self.inner.pending);
+        *self
+            .inner
+            .cwd
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = agent.cwd();
     }
 
     /// Keep only what survives a conversation supersede: process-scoped ops stay
@@ -288,7 +310,10 @@ impl AgentHandle {
     pub async fn lock(&self) -> AgentGuard<'_> {
         let mut inner = self.inner.agent.lock().await;
         self.apply_pending(&mut inner);
-        AgentGuard { inner }
+        AgentGuard {
+            inner,
+            cwd: &self.inner.cwd,
+        }
     }
 
     /// Try to lock the agent without waiting. A successful lock still applies
@@ -296,7 +321,10 @@ impl AgentHandle {
     pub fn try_lock(&self) -> Option<AgentGuard<'_>> {
         let mut inner = self.inner.agent.try_lock().ok()?;
         self.apply_pending(&mut inner);
-        Some(AgentGuard { inner })
+        Some(AgentGuard {
+            inner,
+            cwd: &self.inner.cwd,
+        })
     }
 
     /// Hand a resumed session to the agent: apply it now when the lock is free,
@@ -448,6 +476,16 @@ impl AgentHandle {
 /// A locked [`Agent`], with any pending work already applied.
 pub struct AgentGuard<'a> {
     inner: MutexGuard<'a, Agent>,
+    cwd: &'a Mutex<PathBuf>,
+}
+
+impl AgentGuard<'_> {
+    /// Change the agent's working directory, keeping the handle's lock-free cwd
+    /// copy in step with it.
+    pub fn set_cwd(&mut self, cwd: PathBuf) {
+        self.inner.set_cwd(cwd);
+        *self.cwd.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.cwd();
+    }
 }
 
 impl Deref for AgentGuard<'_> {
@@ -464,6 +502,12 @@ impl DerefMut for AgentGuard<'_> {
     }
 }
 
+impl Drop for AgentGuard<'_> {
+    fn drop(&mut self) {
+        *self.cwd.lock().unwrap_or_else(PoisonError::into_inner) = self.inner.cwd();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,6 +515,74 @@ mod tests {
 
     fn handle() -> AgentHandle {
         AgentHandle::new(Agent::new(AgentConfig::default()).unwrap())
+    }
+
+    /// The handle's cwd is readable while a turn holds the agent lock, so a
+    /// steer does not fall back to the process cwd.
+    #[tokio::test]
+    async fn the_handle_cwd_is_readable_while_a_turn_holds_the_agent_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("agent-cwd");
+        std::fs::create_dir_all(&root).unwrap();
+        let cfg = AgentConfig {
+            cwd: root.clone(),
+            ..AgentConfig::default()
+        };
+        let handle = AgentHandle::new(Agent::new(cfg).unwrap());
+        let guard = handle.lock().await;
+        assert_eq!(handle.cwd(), guard.cwd());
+        assert!(
+            handle.cwd().ends_with("agent-cwd"),
+            "the handle reports the agent's cwd, not the process cwd: {:?}",
+            handle.cwd()
+        );
+        assert_ne!(handle.cwd(), std::env::current_dir().unwrap());
+        drop(guard);
+    }
+
+    /// `set_cwd` through a lock and a queued handover both keep the handle's
+    /// lock-free cwd copy in step with the agent.
+    #[tokio::test]
+    async fn set_cwd_and_handover_keep_the_handle_cwd_in_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let cfg = AgentConfig {
+            cwd: first.clone(),
+            ..AgentConfig::default()
+        };
+        let handle = AgentHandle::new(Agent::new(cfg).unwrap());
+        let start = handle.cwd();
+
+        {
+            let mut guard = handle.lock().await;
+            guard.set_cwd(second.clone());
+            assert_eq!(
+                handle.cwd(),
+                guard.cwd(),
+                "a locked set_cwd must update the handle cwd"
+            );
+            assert_ne!(guard.cwd(), start);
+        }
+        assert_eq!(handle.cwd(), second);
+
+        let start_again = {
+            let guard = handle.lock().await;
+            guard.cwd()
+        };
+        {
+            let _guard = handle.lock().await;
+            handle.hand_over(AgentHandover::new().with_cwd(first.clone()));
+        }
+        let guard = handle.lock().await;
+        assert_eq!(
+            handle.cwd(),
+            guard.cwd(),
+            "a handover cwd must update the handle cwd"
+        );
+        assert_ne!(guard.cwd(), start_again);
     }
 
     /// A newer resume replaces an older handover and its cwd survives as a

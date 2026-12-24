@@ -8,14 +8,20 @@ what is protected, how, and what was deliberately left alone.
 Correct today, fragile — explicitly not vulnerabilities, and each a live
 property of code that still exists. Read before "simplifying" any of them.
 
-**From the 2026-12-24 jailed-read audit:** `read`, `ls`, `@file`/`@dir`
-mentions, pasted paths, `task`/`session_message` attachments,
-`hrdr __peer send --attach` and the status bar's `.git/HEAD` read share
-`open_read_file` / `open_read_dir` (`crates/hrdr-tools`). Keep: form check
-before any filesystem call, for the path and each link target, so no bad
-spelling reaches the OS; the canonical path is opened without following a link,
-so a swap after the check is not followed, or is caught by the re-check after
-the open. See [sandbox.md](sandbox.md#jail).
+**From the 2026-12-24 jailed-read audit:** `read`, `ls`, `grep`'s candidate file
+reads, `@file`/`@dir` mentions, pasted paths, `task`/`session_message`
+attachments, `hrdr __peer send --attach` and the status bar's `.git/HEAD` read
+share `open_read_file` / `open_read_dir` (`crates/hrdr-tools`). Keep: the form
+check before any filesystem call, for the path and each link target, so no bad
+spelling reaches the OS; an open without following a link in the last component
+plus a re-check of the canonical path and the opened handle's identity after the
+open, so a swap after the check is not followed or is caught afterwards. Every
+ignore-aware walker goes through `TreeWalkBuilder`, which checks ignore files
+and the `.git`/`.jj` metadata `ignore` probes before `ignore` opens them; those
+checks are made before the open, not atomically no-follow and not re-checked
+afterwards, so a swap in between is a residual TOCTOU window. The Windows
+device-path guards are shared too; see [sandbox.md](sandbox.md#jail) for the
+rules and their test coverage.
 
 **From the 2026-08-05 correctness pass:** `fetch`'s `is_blocked_host` is
 advisory — correctness rests on the connect-time `SsrfGuardResolver`, one

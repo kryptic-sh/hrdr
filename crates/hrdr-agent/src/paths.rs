@@ -113,9 +113,15 @@ fn collapse_home(path: &str, home: &str) -> String {
 }
 
 /// Whether `cwd` (or an ancestor) is inside a git repo. `.git` may be a
-/// directory (normal) or a file (worktrees/submodules).
+/// directory (normal) or a regular file (worktrees/submodules); never followed
+/// through a symlink, which could point at a share or a device.
 pub fn in_git_repo(cwd: &std::path::Path) -> bool {
-    cwd.ancestors().any(|d| d.join(".git").exists())
+    cwd.ancestors().any(|d| {
+        std::fs::symlink_metadata(d.join(".git")).is_ok_and(|meta| {
+            let file_type = meta.file_type();
+            !file_type.is_symlink() && (file_type.is_dir() || file_type.is_file())
+        })
+    })
 }
 
 #[cfg(test)]
@@ -345,6 +351,28 @@ mod tests {
         // With .git directory: detected.
         std::fs::create_dir(dir.path().join(".git")).unwrap();
         assert!(in_git_repo(dir.path()));
+    }
+
+    #[test]
+    fn in_git_repo_detects_git_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".git"), "gitdir: ../common\n").unwrap();
+        assert!(in_git_repo(dir.path()));
+    }
+
+    #[test]
+    fn in_git_repo_does_not_follow_a_symlinked_git_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = tempfile::tempdir().unwrap();
+        std::fs::create_dir(real.path().join(".git")).unwrap();
+        let link = dir.path().join(".git");
+        if !hrdr_test_support::symlink_or_skip(&real.path().join(".git"), &link) {
+            return;
+        }
+        assert!(
+            !in_git_repo(dir.path()),
+            "a .git symlink must not make its parent a git repo"
+        );
     }
 
     #[test]

@@ -599,7 +599,8 @@ impl hrdr_tools::Tool for SubagentTool {
         // For a write/read agent the resolved cwd is the parent's, so the map
         // is unchanged from before.
         let cwd = cfg.cwd.clone();
-        let map = tokio::task::spawn_blocking(move || workspace_map(&cwd)).await?;
+        let policy = std::sync::Arc::clone(&ctx.sandbox);
+        let map = tokio::task::spawn_blocking(move || workspace_map(&cwd, &policy)).await?;
         if let Some(map) = map {
             prompt.push_str("\n\n");
             prompt.push_str(&map);

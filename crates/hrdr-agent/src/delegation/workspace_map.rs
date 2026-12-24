@@ -22,13 +22,16 @@ pub(crate) const WORKSPACE_MAP_MAX: usize = 1500;
 /// Capped at [`WORKSPACE_MAP_MAX`]: the member list is the part that stops
 /// hallucinated crate names, so when the budget runs out it is the directory
 /// lines that get elided, not the crates.
-pub(crate) fn workspace_map(root: &std::path::Path) -> Option<String> {
+pub(crate) fn workspace_map(
+    root: &std::path::Path,
+    policy: &hrdr_tools::SandboxPolicy,
+) -> Option<String> {
     use std::collections::{BTreeMap, BTreeSet};
     // Two levels of directories. `ignore` skips dotdirs and anything
     // `.gitignore`d, so `target/`, `node_modules/` and friends stay out.
     let mut tops: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for entry in ignore::WalkBuilder::new(root)
-        .max_depth(Some(2))
+    for entry in hrdr_tools::TreeWalkBuilder::new(root, policy)
+        .max_depth(2)
         .build()
         .flatten()
     {

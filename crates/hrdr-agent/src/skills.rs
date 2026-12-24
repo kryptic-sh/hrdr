@@ -188,11 +188,14 @@ pub fn discover_skills(
         // gitignored, so none of `ignore`'s standard filters belong here — they
         // would drop the very files being looked for. Symlinks are not followed
         // (the builder's default), which is what keeps a symlink loop from
-        // turning this walk into a hang.
-        for entry in ignore::WalkBuilder::new(&dir)
+        // turning this walk into a hang. With the standard filters off this
+        // walk reads no ignore files, so the policy's ignore-file settings do
+        // not apply; the shared builder still owns the traversal.
+        let policy = hrdr_tools::SandboxPolicy::unconfined();
+        for entry in hrdr_tools::TreeWalkBuilder::new(&dir, &policy)
             .standard_filters(false)
-            .max_depth(Some(SKILL_MAX_DEPTH))
-            .sort_by_file_path(Path::cmp)
+            .max_depth(SKILL_MAX_DEPTH)
+            .sort_by_file_path()
             .build()
             .flatten()
         {

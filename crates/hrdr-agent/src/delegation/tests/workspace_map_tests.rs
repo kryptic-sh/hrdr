@@ -22,7 +22,8 @@ fn workspace_map_names_dirs_and_crates_within_the_cap() {
     )
     .unwrap();
 
-    let map = crate::delegation::workspace_map(root).expect("a project has a layout");
+    let policy = hrdr_tools::SandboxPolicy::unconfined();
+    let map = crate::delegation::workspace_map(root, &policy).expect("a project has a layout");
     assert!(
         map.starts_with("Workspace layout (verified"),
         "labelled plainly: {map}"
@@ -45,7 +46,7 @@ fn workspace_map_names_dirs_and_crates_within_the_cap() {
     for n in 0..400 {
         std::fs::create_dir_all(root.join(format!("dir-{n:03}"))).unwrap();
     }
-    let big = crate::delegation::workspace_map(root).unwrap();
+    let big = crate::delegation::workspace_map(root, &policy).unwrap();
     assert!(
         big.len() <= crate::delegation::WORKSPACE_MAP_MAX,
         "a wide tree is still capped: {} bytes",
@@ -62,5 +63,5 @@ fn workspace_map_names_dirs_and_crates_within_the_cap() {
 
     // Nothing worth saying → no section at all.
     let empty = tempfile::tempdir().unwrap();
-    assert!(crate::delegation::workspace_map(empty.path()).is_none());
+    assert!(crate::delegation::workspace_map(empty.path(), &policy).is_none());
 }

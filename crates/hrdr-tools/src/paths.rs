@@ -57,6 +57,13 @@ pub fn canonicalize_nearest(path: &std::path::Path) -> PathBuf {
 pub(crate) const MAX_CANON_SYMLINKS: usize = 40;
 
 fn canonicalize_nearest_bounded(path: &std::path::Path, budget: usize) -> PathBuf {
+    // A device or share namespace path (including a pipe spelled as a share)
+    // must never be opened or passed to `std::fs::canonicalize`, outside jail
+    // too: resolving it reaches the device or remote share.
+    #[cfg(windows)]
+    if crate::file_read::is_windows_device_path(path) {
+        return normalize_path(path);
+    }
     // `..` steps up from what the path before it names, and the platforms
     // disagree on what that is. Windows resolves it from the text before
     // following any link — as every lookup below does there, and as the walk's
@@ -692,6 +699,33 @@ mod tests {
             canonical_cwd_or_nearest(&nested.join("missing/file")),
             canonicalize_nearest(&nested).join("missing/file")
         );
+    }
+
+    /// A device path or pipe share is returned untouched, and a symlink to one
+    /// stays a device path instead of being opened or canonicalized.
+    #[cfg(windows)]
+    #[test]
+    fn canonicalize_nearest_leaves_a_device_or_pipe_share_path_unopened() {
+        for path in [
+            r"\\.\pipe\hrdr-none",
+            r"\\localhost\pipe\hrdr-none",
+            r"\\?\UNC\localhost\pipe\hrdr-none",
+        ] {
+            let given = std::path::Path::new(path);
+            assert_eq!(canonicalize_nearest(given), normalize_path(given));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("pipe-link");
+        if hrdr_test_support::symlink_or_skip(
+            std::path::Path::new(r"\\localhost\pipe\hrdr-none"),
+            &link,
+        ) {
+            let resolved = canonicalize_nearest(&link);
+            assert!(
+                crate::file_read::is_windows_device_path(&resolved),
+                "{resolved:?}"
+            );
+        }
     }
 
     /// The directory `/cwd` records is spelled the way a process started there

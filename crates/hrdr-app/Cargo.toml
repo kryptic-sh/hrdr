@@ -16,7 +16,6 @@ hrdr-tools.workspace = true
 hjkl-clipboard.workspace = true
 hjkl-theme.workspace = true
 hjkl-xdg.workspace = true
-ignore.workspace = true
 notify.workspace = true
 jiff.workspace = true
 serde.workspace = true

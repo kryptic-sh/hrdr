@@ -210,7 +210,8 @@ impl super::App {
         self.file_index_dirty = false;
         let tx = self.tx.clone();
         let sent_cwd = cwd.clone();
-        hrdr_app::spawn_file_index(cwd, move |files| {
+        let policy = self.agent.sandbox_policy();
+        hrdr_app::spawn_file_index(cwd, policy, move |files| {
             // Sync (off-thread) callback — can't await; a one-shot index result
             // into an idle channel, so `try_send` suffices.
             let _ = tx.try_send(super::TurnMsg::FileIndex(sent_cwd, files));

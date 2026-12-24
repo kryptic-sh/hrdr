@@ -671,9 +671,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 hrdr_agent::display_dir_with_style(&cwd, unix_style_paths),
             ));
             host.spawn_popup(Box::pin(async move {
-                // `in_git_repo` walks ancestors calling `.exists()` and
-                // `git_branch` reads `.git/HEAD` up the tree — both belong
-                // here, off the UI thread, along with the auth-file check.
+                // `in_git_repo` walks ancestors calling `symlink_metadata` on
+                // `.git` and `git_branch` reads `.git/HEAD` up the tree — both
+                // belong here, off the UI thread, along with the auth-file check.
                 let git_line = if hrdr_agent::in_git_repo(&cwd) {
                     let branch = crate::git_branch(&cwd, &agent.sandbox_policy(), unix_style_paths)
                         .unwrap_or_else(|| "—".to_string());

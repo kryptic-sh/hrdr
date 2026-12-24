@@ -247,11 +247,12 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
     let no_ignore = a.no_ignore;
     let n_ctx = a.context();
     let max_matches = a.max_matches();
+    let policy = std::sync::Arc::clone(&ctx.sandbox);
     tokio::task::spawn_blocking(move || {
         let mut out = String::new();
         let mut matches = 0usize;
         let mut oversized: Vec<String> = Vec::new();
-        let walker = super::ignore_walker(&root, hidden, no_ignore);
+        let walker = super::ignore_walker(&root, &policy, hidden, no_ignore);
         'walk: for entry in walker.flatten() {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
@@ -280,8 +281,10 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
                 ));
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(path) else {
-                continue; // skip binary / non-UTF-8 files
+            let Ok((mut file, _canon)) =
+                crate::open_read_file(&policy, &cwd, path, unix_style_paths)
+            else {
+                continue; // unreadable, non-regular, or a secret file
             };
             let disp = grep_display_path(
                 path,
@@ -290,6 +293,18 @@ pub(crate) async fn grep_builtin(a: &GrepArgs, ctx: &ToolContext) -> Result<Stri
                 &cwd,
                 unix_style_paths,
             );
+            let mut bytes = Vec::new();
+            let mut limited = std::io::Read::take(&mut file, super::MAX_READ_BYTES + 1);
+            if std::io::Read::read_to_end(&mut limited, &mut bytes).is_err() {
+                continue;
+            }
+            if bytes.len() as u64 > super::MAX_READ_BYTES {
+                oversized.push(disp);
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue; // skip binary / non-UTF-8 files
+            };
             if n_ctx == 0 {
                 for (i, line) in text.lines().enumerate() {
                     if re.is_match(line) {
@@ -369,12 +384,13 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
     let no_ignore = a.no_ignore;
     let n_ctx = a.context();
     let max_matches = a.max_matches();
+    let policy = std::sync::Arc::clone(&ctx.sandbox);
     tokio::task::spawn_blocking(move || {
         let mut out = String::new();
         let mut matches = 0usize;
         let mut oversized: Vec<String> = Vec::new();
 
-        'walk: for entry in super::ignore_walker(&root, hidden, no_ignore).flatten() {
+        'walk: for entry in super::ignore_walker(&root, &policy, hidden, no_ignore).flatten() {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
@@ -404,8 +420,24 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
                 ));
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(path) else {
+            let Ok((mut file, _canon)) =
+                crate::open_read_file(&policy, &cwd, path, unix_style_paths)
+            else {
                 continue;
+            };
+            let disp =
+                grep_display_path(path, &root, typed_root.as_deref(), &cwd, unix_style_paths);
+            let mut bytes = Vec::new();
+            let mut limited = std::io::Read::take(&mut file, super::MAX_READ_BYTES + 1);
+            if std::io::Read::read_to_end(&mut limited, &mut bytes).is_err() {
+                continue;
+            }
+            if bytes.len() as u64 > super::MAX_READ_BYTES {
+                oversized.push(disp);
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue; // skip binary / non-UTF-8 files
             };
             let lines: Vec<&str> = text.lines().collect();
             let newlines: Vec<usize> = text.match_indices('\n').map(|(i, _)| i).collect();
@@ -437,8 +469,6 @@ async fn grep_builtin_multiline(a: &GrepArgs, ctx: &ToolContext) -> Result<Strin
             if !matched_lines.is_empty() {
                 let mut hits: Vec<usize> = matched_lines.into_iter().collect();
                 hits.sort_unstable();
-                let disp =
-                    grep_display_path(path, &root, typed_root.as_deref(), &cwd, unix_style_paths);
                 if n_ctx == 0 {
                     for i in hits {
                         out.push_str(&format!("{}:{}:{}\n", disp, i + 1, lines[i]));
@@ -959,6 +989,28 @@ mod tests {
                 .unwrap();
             assert!(out.contains("code.rs:1:needle in rust"), "{name}: {out}");
             assert!(!out.contains("notes.txt"), "{name}: {out}");
+        }
+    }
+
+    /// `grep` reads candidates through the guarded `open_read_file` seam, so a
+    /// file the policy refuses (here: a jailed agent whose readable root is
+    /// elsewhere) is not read by path behind the policy's back.
+    #[tokio::test]
+    async fn grep_reads_files_through_the_guarded_open() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("code.rs"), "needle\n").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path());
+        let mut policy = crate::SandboxPolicy::unconfined();
+        policy.mode = crate::SandboxMode::Jail;
+        policy.readable_roots = vec![crate::canonicalize_nearest(outside.path())];
+        ctx.sandbox = std::sync::Arc::new(policy);
+        for multiline in [false, true] {
+            let out = GrepTool
+                .execute(json!({"pattern": "needle", "multiline": multiline}), &ctx)
+                .await
+                .unwrap();
+            assert_eq!(out, "(no matches)", "multiline={multiline}: {out}");
         }
     }
 }

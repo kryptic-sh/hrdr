@@ -39,9 +39,11 @@ the probe; `:` is a no-op by design (ex commands are the host's).
 - `agent_names` is "best-effort under lock" (`hrdr-app` `helpers.rs`): empty
   while a turn holds the agent, so `@name` completion offers no sub-agents
   mid-turn; the completion memo is invalidated on `TurnMsg::Done`, so the empty
-  answer no longer sticks. (Its `agent_cwd` twin fell back to the process cwd;
-  the TUI now uses `App::tools_cwd`, which falls back to the app's own `dir_cwd`
-  — fixed 2026-10-16.)
+  answer no longer sticks. `agent_cwd`
+  (`crates/hrdr-app/src/commands/helpers.rs`) now reads `agent.cwd()` without
+  taking the agent lock (`AgentHandle::cwd` uses its own small `Mutex<PathBuf>`)
+  rather than falling back to the process cwd; the TUI uses `App::tools_cwd`,
+  which falls back to the app's own `dir_cwd` — fixed 2026-10-16.
 
 - **A watched file change in overlapping agents goes to the call that started
   last** (accepted 2026-12-23). `FileWatchTracker::attribution_for` cannot

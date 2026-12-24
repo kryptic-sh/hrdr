@@ -208,8 +208,11 @@ impl App {
             )
         };
         let (config_mtime, config_len) = current_config_stamp();
-        let file_watch =
-            hrdr_app::FileWatchTracker::new(cwd_for_commands.clone(), cfg.unix_style_paths);
+        let file_watch = hrdr_app::FileWatchTracker::new(
+            cwd_for_commands.clone(),
+            cfg.unix_style_paths,
+            agent.sandbox_policy(),
+        );
         let mut app = Self {
             agent: hrdr_agent::AgentHandle::new(agent),
             subagent_dir,

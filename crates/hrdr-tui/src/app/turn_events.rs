@@ -130,9 +130,10 @@ impl App {
                 // turn held the mutex. Retry now, before saving or launching queued
                 // steering, so every following request carries the durable id.
                 self.reassert_session_id();
-                // The agent lock is free again: the sub-agent list (and cwd) that
-                // `agent_names`/`agent_cwd` read under `try_lock` is now the real
-                // one, so the completion popup cached while the turn held the lock
+                // The agent lock is free again: the sub-agent list that
+                // `agent_names` reads under `try_lock` is now the real one
+                // (`agent_cwd` is lock-free via `agent.cwd()`), so the
+                // completion popup cached while the turn held the lock
                 // (empty sub-agent names) must be recomputed, not served stale.
                 self.bump_completion_generation();
                 // The turn is over — clear any sub-agents still in the live panel

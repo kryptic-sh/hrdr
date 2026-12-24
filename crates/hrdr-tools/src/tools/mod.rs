@@ -93,21 +93,27 @@ pub(crate) async fn ensure_parent_dir(
     Ok(())
 }
 
-/// Build the ignore-aware `ignore::Walk` shared by the search tools (`grep`'s
-/// two built-in walker variants and `find`), honoring `hidden` (dotfiles) and
-/// `no_ignore` (`.gitignore`, `.ignore`, git global/local excludes). Both flags
-/// default to skipping — matching ripgrep's defaults — and are passed through
-/// per call, so `hidden: true` means "also walk dotfiles" and `no_ignore: true`
-/// means "also walk ignored paths".
-pub(crate) fn ignore_walker(root: &std::path::Path, hidden: bool, no_ignore: bool) -> ignore::Walk {
-    ignore::WalkBuilder::new(root)
-        .max_depth(Some(20))
+/// Build the guarded, ignore-aware `ignore::Walk` shared by the search tools
+/// (`grep`'s two built-in walker variants and `find`), honoring `hidden`
+/// (dotfiles) and `no_ignore` (`.gitignore`/`.ignore`). It follows the
+/// `TreeWalkBuilder` policy: `.ignore` applies everywhere; `.gitignore` applies
+/// in jail and when an ancestor fails the guard (without requiring a git
+/// repository), and only inside a git or jj repository otherwise. Parent rules and
+/// `.git/info/exclude` are off in jail and when an ancestor fails the guard,
+/// and global gitignore rules are disabled everywhere. Both flags default
+/// to skipping — matching ripgrep's defaults — and are passed through per call,
+/// so `hidden: true` means "also walk dotfiles" and `no_ignore: true` means
+/// "also walk ignored paths".
+pub(crate) fn ignore_walker(
+    root: &std::path::Path,
+    policy: &crate::SandboxPolicy,
+    hidden: bool,
+    no_ignore: bool,
+) -> ignore::Walk {
+    crate::TreeWalkBuilder::new(root, policy)
+        .max_depth(20)
         .hidden(!hidden)
-        .ignore(!no_ignore)
-        .git_ignore(!no_ignore)
-        .git_global(!no_ignore)
-        .git_exclude(!no_ignore)
-        .parents(!no_ignore)
+        .no_ignore(no_ignore)
         .build()
 }
 

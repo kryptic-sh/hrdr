@@ -42,6 +42,7 @@ pub mod sandbox;
 mod secrets;
 mod test_nudge;
 mod tools;
+mod tree_walk;
 mod verification;
 mod web;
 
@@ -118,6 +119,7 @@ pub use tools::{
     available_shell_tools, redact_secret_diffs, start_background_command, start_user_command,
     todo_is_blocked, unified_diff, waits_on_running_watch, watch_dependents_note,
 };
+pub use tree_walk::{IGNORE_FILE_MAX_BYTES, TreeWalkBuilder};
 pub use verification::{CheckKind, Scope, VerificationLedger};
 pub use web::{WebFetchTool, WebSearchTool};
 

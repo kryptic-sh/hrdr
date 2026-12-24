@@ -194,6 +194,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Ignore-aware walkers, `grep` reads, streaming `read`s and Windows device
+  paths are guarded.** Every ignore-aware walker goes through `TreeWalkBuilder`
+  (`crates/hrdr-tools`), which rejects symlinked, non-regular or oversized (over
+  `IGNORE_FILE_MAX_BYTES`) `.gitignore`/`.ignore` files before `ignore` opens
+  them, and outside jail guards the `.git`/`.jj` markers and git exclude files
+  it probes (`.git` symlinks, non-regular or oversized
+  `.git`/`info`/`info/exclude` and `gitdir:`/`commondir` chains). Jail walks
+  read no ancestor, global or `.git/info/exclude` ignore rules; unconfined walks
+  enable parent rules only after the same ancestor check and disable global
+  gitignore rules, whose discovery reads git config files unbounded.
+  `in_git_repo` no longer follows a `.git` symlink. `grep` reads candidate files
+  through the guarded `open_read_file` seam and bounds each file's streamed read
+  at `MAX_READ_BYTES`, and `read` bounds bytes streamed from an open handle by
+  `MAX_READ_BYTES` so a zero-length metadata stream cannot read unbounded. On
+  Windows `is_windows_device_path` also treats `\\<host>\pipe\…`,
+  `\\<host>\pipe.\…`, `\\<host>\pipe \…` and `\\?\UNC\<host>\pipe\…` as device
+  paths, and `canonicalize_nearest` returns a device path without opening or
+  calling `canonicalize` on it. (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-app`, `crates/hrdr-tui`, `docs`).
+
 - **A kernel with Landlock ABI below v3 (before Linux 6.2) is noticed for the
   file truncation it cannot confine.** The best-effort ruleset has no `Truncate`
   right there, so a sandboxed shell can still truncate files outside the

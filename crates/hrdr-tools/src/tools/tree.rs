@@ -109,8 +109,9 @@ impl Tool for TreeTool {
         // `spawn_blocking` boundary); `render_tree` below is CPU-only and stays
         // on the async side.
         let root_for_walk = root.clone();
+        let policy = std::sync::Arc::clone(&ctx.sandbox);
         let entries = tokio::task::spawn_blocking(move || {
-            collect_entries(&root_for_walk, depth, max_entries, hidden)
+            collect_entries(&root_for_walk, depth, max_entries, hidden, &policy)
         })
         .await??;
 
@@ -130,21 +131,22 @@ impl Tool for TreeTool {
     }
 }
 
-/// Walk `root` with `ignore::WalkBuilder` (honours `.gitignore`/`.ignore`, and
-/// hides dotfiles unless `hidden` is set), returning a sorted list of entries
-/// capped per-directory at `max_entries`.
+/// Walk `root` with the guarded ignore-aware walker (honours
+/// `.gitignore`/`.ignore`, and hides dotfiles unless `hidden` is set), returning
+/// a sorted list of entries capped per-directory at `max_entries`.
 fn collect_entries(
     root: &Path,
     max_depth: usize,
     max_entries: usize,
     hidden: bool,
+    policy: &crate::SandboxPolicy,
 ) -> Result<Vec<Collected>> {
     if max_depth == 0 {
         return Ok(Vec::new());
     }
 
-    let walker = ignore::WalkBuilder::new(root)
-        .max_depth(Some(max_depth))
+    let walker = crate::TreeWalkBuilder::new(root, policy)
+        .max_depth(max_depth)
         .hidden(!hidden)
         .build();
 

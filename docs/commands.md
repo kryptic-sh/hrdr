@@ -7,18 +7,18 @@ already made, and review records.
 
 - **A symlink _inside_ a command directory is not walked** — the directory
   itself being a symlink is fine. `discover_commands` builds its
-  `ignore::WalkBuilder` with the default `follow_links(false)`, which is what
-  makes a symlink cycle a non-issue, but walkdir follows a symlinked _root_
-  regardless (`follow_root_links` defaults on, and `WalkBuilder` leaves it
-  alone), so `~/.config/hrdr/commands -> ~/dotfiles/commands` — the normal
-  dotfiles layout — does contribute its files. What contributes nothing is a
-  link dropped below the root, e.g. `~/.config/hrdr/commands/shared -> …`.
-  Pinned by `a_symlinked_dir_is_walked_but_a_symlink_inside_one_is_not`
-  (`commands.rs`), which asserts both halves; the same shape holds for
-  `discover_skills`. Turning nested links on would be safe as far as hangs go
-  (`ignore` detects cycles and yields an error rather than looping), so if
-  anyone asks for it the change is one call; it is off as the conservative
-  default, not because it cannot work.
+  `hrdr_tools::TreeWalkBuilder` (which wraps `ignore::WalkBuilder` with the
+  default `follow_links(false)`), which is what makes a symlink cycle a
+  non-issue, but walkdir follows a symlinked _root_ regardless
+  (`follow_root_links` defaults on, and `WalkBuilder` leaves it alone), so
+  `~/.config/hrdr/commands -> ~/dotfiles/commands` — the normal dotfiles layout
+  — does contribute its files. What contributes nothing is a link dropped below
+  the root, e.g. `~/.config/hrdr/commands/shared -> …`. Pinned by
+  `a_symlinked_dir_is_walked_but_a_symlink_inside_one_is_not` (`commands.rs`),
+  which asserts both halves; the same shape holds for `discover_skills`. Turning
+  nested links on would be safe as far as hangs go (`ignore` detects cycles and
+  yields an error rather than looping), so if anyone asks for it the change is
+  one call; it is off as the conservative default, not because it cannot work.
 
 - **Nothing warns a user whose commands are still in `.hrdr/skills/` or
   `~/.config/hrdr/skills/`.** Those two paths now belong to the `SKILL.md`
@@ -30,8 +30,9 @@ already made, and review records.
 ## Agent Skills
 
 - **A symlink _inside_ a skill root is not walked**, same as `discover_commands`
-  and for the same reason (`ignore::WalkBuilder`'s default `follow_links(false)`
-  is what makes a cycle a non-issue). A symlinked _root_ is walked, so
+  and for the same reason (`hrdr_tools::TreeWalkBuilder`'s wrapped
+  `ignore::WalkBuilder` default `follow_links(false)` is what makes a cycle a
+  non-issue). A symlinked _root_ is walked, so
   `~/.agents/skills -> ~/dotfiles/skills` does contribute its bundles — see the
   commands entry above for why, and
   `a_symlinked_root_is_walked_but_a_symlink_inside_one_is_not` (`skills.rs`) for

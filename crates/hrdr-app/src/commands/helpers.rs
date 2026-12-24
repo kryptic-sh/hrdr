@@ -434,14 +434,11 @@ fn clipboard_file_uri(
     refusal
 }
 
-/// The tools' working directory: the agent's cwd when the lock is free
-/// (a turn may hold it), else the process cwd.
+/// The tools' working directory: the agent's cwd, read from the handle without
+/// taking the agent lock so a turn holding it does not force a fallback to the
+/// process cwd.
 pub fn agent_cwd(agent: &hrdr_agent::AgentHandle) -> PathBuf {
-    agent
-        .try_lock()
-        .map(|a| a.cwd())
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_default()
+    agent.cwd()
 }
 
 /// The names of sub-agents the live agent can delegate to (for `@name` mention

@@ -334,7 +334,10 @@ fn collect_files(
 ) -> Result<(Vec<std::path::PathBuf>, Vec<String>)> {
     let mut out = Vec::new();
     let mut oversized = Vec::new();
-    for entry in ignore::WalkBuilder::new(root).hidden(false).build() {
+    for entry in crate::TreeWalkBuilder::new(root, &ctx.sandbox)
+        .hidden(false)
+        .build()
+    {
         let Ok(entry) = entry else { continue };
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;

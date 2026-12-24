@@ -401,7 +401,9 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   The change that matters is the return type (`&'static str` → `String`),
   recorded in [peer-comparison.md](peer-comparison.md#ideas-gated-on-a-trigger).
 
-- **`tree.rs` and `replace.rs` build their own walkers.** Genuinely different
-  configuration — variable `max_depth` and no ignore toggles in `tree.rs`;
-  `hidden(false)` with no `.gitignore` handling in `replace.rs` — so they stayed
-  out of the shared `ignore_walker` that `find` and `grep` use.
+- **`tree.rs` and `replace.rs` do not go through `ignore_walker`.** Both call
+  the shared guarded `TreeWalkBuilder` directly with their own options —
+  `tree.rs` sets a variable `max_depth` and its `hidden` flag, `replace.rs`
+  walks `hidden(false)` and honours in-tree `.gitignore`/`.ignore` under the
+  shared policy ([sandbox.md](sandbox.md#jail)) — so they stay off the shared
+  `ignore_walker` that `find` and `grep` use.

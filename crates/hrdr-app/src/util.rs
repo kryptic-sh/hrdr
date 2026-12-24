@@ -573,11 +573,12 @@ pub fn watch_config(on_change: impl Fn() + Send + Sync + 'static) -> ConfigWatch
 /// built once per tree walk.
 pub fn spawn_file_index(
     cwd: PathBuf,
+    policy: std::sync::Arc<hrdr_tools::SandboxPolicy>,
     on_done: impl FnOnce(Vec<(String, String)>) + Send + 'static,
 ) {
     tokio::task::spawn_blocking(move || {
         on_done(
-            walk_files(&cwd)
+            walk_files(&cwd, &policy)
                 .into_iter()
                 .map(|p| {
                     let lower = p.to_ascii_lowercase();
@@ -746,27 +747,25 @@ pub const WALK_SKIP_DIRS: &[&str] = &[
 
 /// Collect relative paths under `root` for `@` completion — files, plus
 /// **directories with a trailing `/`**, since `@dir/` attaches a listing and so
-/// has to be selectable. In a git repo, honors `.gitignore`/`.ignore` (and
-/// parents/global) + `.git/info/exclude` via the `ignore` crate; outside one,
-/// falls back to a manual walk that skips known VCS/build and hidden directories.
-pub fn walk_files(root: &Path) -> Vec<String> {
+/// has to be selectable. In a git repo, walks through `TreeWalkBuilder`:
+/// `.gitignore`/`.ignore` apply, global gitignore rules are off everywhere, and
+/// parent rules and `.git/info/exclude` are off both in jail and when an
+/// ancestor fails the guard; outside a git repo, falls back to a manual walk
+/// that skips known VCS/build and hidden directories.
+pub fn walk_files(root: &Path, policy: &hrdr_tools::SandboxPolicy) -> Vec<String> {
     if hrdr_agent::in_git_repo(root) {
-        walk_files_gitignore(root)
+        walk_files_gitignore(root, policy)
     } else {
         walk_files_fallback(root)
     }
 }
 
-/// Gitignore-aware walk (ripgrep's walker).
-pub fn walk_files_gitignore(root: &Path) -> Vec<String> {
+/// Gitignore-aware walk (ripgrep's walker) behind the shared guarded builder.
+pub fn walk_files_gitignore(root: &Path, policy: &hrdr_tools::SandboxPolicy) -> Vec<String> {
     let mut out = Vec::new();
-    let walker = ignore::WalkBuilder::new(root)
-        .max_depth(Some(WALK_MAX_DEPTH))
+    let walker = hrdr_tools::TreeWalkBuilder::new(root, policy)
+        .max_depth(WALK_MAX_DEPTH)
         .hidden(true) // skip dotfiles/dotdirs
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .parents(true)
         .build();
     for entry in walker.flatten() {
         if out.len() >= WALK_MAX_FILES {
@@ -934,7 +933,7 @@ mod tests {
         std::fs::write(root.join("crates/inner/x.rs"), "").unwrap();
         std::fs::write(root.join("top.txt"), "").unwrap();
 
-        let items = walk_files(root);
+        let items = walk_files(root, &unconfined());
         assert!(items.contains(&"top.txt".to_string()), "{items:?}");
         assert!(
             items.contains(&"crates/inner/x.rs".to_string()),
@@ -967,11 +966,15 @@ mod tests {
         let expected = ["a/", "a/b.txt", r"a\b.txt", "d/", "d/e/", "d\\e/"];
         #[cfg(windows)]
         let expected = ["a/", "a/b.txt", "d/", "d/e/"];
-        for walk in [walk_files_gitignore, walk_files_fallback] {
-            assert_eq!(walk(root), expected);
-        }
+        let policy = unconfined();
+        assert_eq!(walk_files_gitignore(root, &policy), expected);
+        assert_eq!(walk_files_fallback(root), expected);
         let (tx, rx) = tokio::sync::oneshot::channel();
-        spawn_file_index(root.to_path_buf(), move |index| tx.send(index).unwrap());
+        spawn_file_index(
+            root.to_path_buf(),
+            std::sync::Arc::new(policy),
+            move |index| tx.send(index).unwrap(),
+        );
         let index = rx.await.unwrap();
         assert_eq!(
             index,
@@ -1521,7 +1524,7 @@ mod tests {
         std::fs::write(sub.join("keep_sub.txt"), "").unwrap();
         std::fs::write(sub.join("ignored.txt"), "").unwrap();
 
-        let files = walk_files_gitignore(root);
+        let files = walk_files_gitignore(root, &unconfined());
         assert!(files.iter().any(|f| f == "keep_root.txt"), "{files:?}");
         assert!(files.iter().any(|f| f == "sub/keep_sub.txt"), "{files:?}");
         assert!(

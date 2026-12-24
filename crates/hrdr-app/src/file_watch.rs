@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::{PaneId, WALK_SKIP_DIRS};
@@ -377,6 +378,7 @@ pub struct FileWatchTracker {
     root: PathBuf,
     canonical_root: PathBuf,
     unix_style_paths: bool,
+    sandbox: Arc<hrdr_tools::SandboxPolicy>,
     limits: FileWatchLimits,
     turn_active: bool,
     /// The session agent's turn has ended while a sub-agent's multi-file
@@ -408,16 +410,26 @@ pub struct FileWatchTracker {
 }
 
 impl FileWatchTracker {
-    pub fn new(root: PathBuf, unix_style_paths: bool) -> Self {
-        Self::with_limits(root, unix_style_paths, FileWatchLimits::default())
+    pub fn new(
+        root: PathBuf,
+        unix_style_paths: bool,
+        sandbox: Arc<hrdr_tools::SandboxPolicy>,
+    ) -> Self {
+        Self::with_limits(root, unix_style_paths, FileWatchLimits::default(), sandbox)
     }
 
-    pub fn with_limits(root: PathBuf, unix_style_paths: bool, limits: FileWatchLimits) -> Self {
+    pub fn with_limits(
+        root: PathBuf,
+        unix_style_paths: bool,
+        limits: FileWatchLimits,
+        sandbox: Arc<hrdr_tools::SandboxPolicy>,
+    ) -> Self {
         let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         Self {
             root,
             canonical_root,
             unix_style_paths,
+            sandbox,
             limits,
             turn_active: false,
             closing: false,
@@ -1028,13 +1040,9 @@ impl FileWatchTracker {
     fn snapshot_workspace_baseline(&mut self, previous: &HashMap<PathBuf, FileSnapshot>) {
         let mut total_bytes = 0usize;
         if hrdr_agent::in_git_repo(&self.root) {
-            let walker = ignore::WalkBuilder::new(&self.root)
-                .max_depth(Some(WATCH_BASELINE_MAX_DEPTH))
+            let walker = hrdr_tools::TreeWalkBuilder::new(&self.root, &self.sandbox)
+                .max_depth(WATCH_BASELINE_MAX_DEPTH)
                 .hidden(false)
-                .git_ignore(true)
-                .git_global(true)
-                .git_exclude(true)
-                .parents(true)
                 .filter_entry(|entry| {
                     if entry.depth() == 0 {
                         return true;
@@ -1134,6 +1142,10 @@ impl FileWatchTracker {
 mod tests {
     use super::*;
 
+    fn test_policy() -> Arc<hrdr_tools::SandboxPolicy> {
+        Arc::new(hrdr_tools::SandboxPolicy::unconfined())
+    }
+
     #[test]
     fn walk_skip_dirs_filter_skips_build_and_vcs_directories() {
         let dir = tempfile::tempdir().unwrap();
@@ -1163,7 +1175,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "line1\nline2\nline3\n").unwrap();
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
         tracker.on_tool_start(
             PaneId::MAIN,
@@ -1195,7 +1207,7 @@ mod tests {
         let doomed = root.join("old.txt");
         std::fs::write(&doomed, "goodbye\nworld\n").unwrap();
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
 
         let created = root.join("new.txt");
@@ -1227,7 +1239,8 @@ mod tests {
             diff_turn_max_bytes: 80,
             ..FileWatchLimits::default()
         };
-        let mut tracker = FileWatchTracker::with_limits(root.to_path_buf(), true, limits);
+        let mut tracker =
+            FileWatchTracker::with_limits(root.to_path_buf(), true, limits, test_policy());
         tracker.begin_turn();
 
         let bin = root.join("img.bin");
@@ -1268,7 +1281,7 @@ mod tests {
         let file = root.join("app.rs");
         std::fs::write(&file, "fn a() {}\n").unwrap();
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
 
         let started = Instant::now();
@@ -1342,7 +1355,7 @@ mod tests {
         let file = root.join("fmt.rs");
         std::fs::write(&file, "fn x(){}\n").unwrap();
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
 
         let t0 = Instant::now();
@@ -1379,7 +1392,7 @@ mod tests {
         let file = root.join("notes.md");
         std::fs::write(&file, "v1\n").unwrap();
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         let t0 = Instant::now();
         std::fs::write(&file, "v2\n").unwrap();
         tracker.record_paths([file], t0);
@@ -1395,7 +1408,7 @@ mod tests {
         std::fs::write(&file, "v1\n").unwrap();
         let sub = PaneId(7);
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
         tracker.on_tool_start(sub, "call-1", "shell", "{}", Instant::now());
         assert!(
@@ -1439,7 +1452,7 @@ mod tests {
         symlink(&outside_dir, &dir_link).unwrap();
         let escaped_via_parent = dir_link.join("nested.txt");
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
 
         let t0 = Instant::now();
@@ -1461,7 +1474,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "fn old() {}\n").unwrap();
 
-        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true);
+        let mut tracker = FileWatchTracker::new(root.to_path_buf(), true, test_policy());
         tracker.begin_turn();
 
         // Simulate `replace` (or `edit`) returning a `unified_diff` header built

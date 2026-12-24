@@ -164,11 +164,14 @@ pub fn discover_commands(cwd: &Path, project: crate::prompt::ProjectInstructions
         // gitignored, so none of `ignore`'s standard filters belong here — they
         // would silently drop the very files being looked for. Symlinks are not
         // followed (the builder's default), which is also what keeps a symlink
-        // loop from turning this walk into a hang.
-        for entry in ignore::WalkBuilder::new(&dir)
+        // loop from turning this walk into a hang. With the standard filters off
+        // this walk reads no ignore files, so the policy's ignore-file settings
+        // do not apply; the shared builder still owns the traversal.
+        let policy = hrdr_tools::SandboxPolicy::unconfined();
+        for entry in hrdr_tools::TreeWalkBuilder::new(&dir, &policy)
             .standard_filters(false)
-            .max_depth(Some(COMMAND_MAX_DEPTH))
-            .sort_by_file_path(Path::cmp)
+            .max_depth(COMMAND_MAX_DEPTH)
+            .sort_by_file_path()
             .build()
             .flatten()
         {

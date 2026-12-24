@@ -130,22 +130,58 @@ fn reopen_without_reparse_flag(has_reparse_attribute: bool, is_link: bool) -> bo
     has_reparse_attribute && !is_link
 }
 
-/// Whether `path` is a Windows device-namespace path (`\\.\…`, or a `\\?\…`
-/// path whose next component is not a local drive, `UNC` or `Volume{…}`), `/`
-/// accepted as a separator.
+/// Whether `path` is a Windows device-namespace path (`\\.\…`, a `\\?\…` path
+/// whose next component is not a local drive, `UNC` or `Volume{…}`, or a pipe
+/// spelled as a share: `\\<host>\pipe\…` or `\\?\UNC\<host>\pipe\…`), `/`
+/// accepted as a separator and names compared without case.
 #[cfg(any(windows, test))]
-fn is_windows_device_path(path: &Path) -> bool {
+pub(crate) fn is_windows_device_path(path: &Path) -> bool {
     let bytes = path.as_os_str().as_encoded_bytes();
     let sep = |b: u8| b == b'/' || b == b'\\';
-    if bytes.len() >= 4 && sep(bytes[0]) && sep(bytes[1]) && bytes[2] == b'.' && sep(bytes[3]) {
-        return true;
+    if bytes.len() >= 4 && sep(bytes[0]) && sep(bytes[1]) {
+        if bytes[2] == b'.' && sep(bytes[3]) {
+            return true;
+        }
+        if bytes[2] == b'?' && sep(bytes[3]) {
+            let after = &bytes[4..];
+            if !crate::sandbox::verbatim_prefix_is_local(after) {
+                return true;
+            }
+            return after.len() >= 4
+                && after[..3].eq_ignore_ascii_case(b"UNC")
+                && sep(after[3])
+                && unc_names_pipe_share(&after[4..], false);
+        }
+        return unc_names_pipe_share(&bytes[2..], true);
     }
-    bytes.len() >= 4
-        && sep(bytes[0])
-        && sep(bytes[1])
-        && bytes[2] == b'?'
-        && sep(bytes[3])
-        && !crate::sandbox::verbatim_prefix_is_local(&bytes[4..])
+    false
+}
+
+/// Whether a UNC body (`<host>\<share>[\…]`) names the `pipe` share, which
+/// Windows resolves as the named-pipe namespace rather than a filesystem share.
+/// A non-verbatim share component may carry trailing dots or spaces, which
+/// Windows trims (`\\host\pipe.\x` names the pipe share); a verbatim
+/// `\\?\UNC\…` path is not trimmed.
+#[cfg(any(windows, test))]
+fn unc_names_pipe_share(body: &[u8], trim_trailing_dots_and_spaces: bool) -> bool {
+    let mut parts = body
+        .split(|&b| b == b'/' || b == b'\\')
+        .filter(|part| !part.is_empty());
+    let Some(_host) = parts.next() else {
+        return false;
+    };
+    parts.next().is_some_and(|share| {
+        let share = if trim_trailing_dots_and_spaces {
+            let end = share
+                .iter()
+                .rposition(|&b| b != b'.' && b != b' ')
+                .map_or(0, |i| i + 1);
+            &share[..end]
+        } else {
+            share
+        };
+        share.eq_ignore_ascii_case(b"pipe")
+    })
 }
 
 #[cfg(windows)]
@@ -549,6 +585,14 @@ mod tests {
             r"\\?\PhysicalDrive0",
             r"\\?\GLOBALROOT\Device\x",
             "//?/pipe/x",
+            r"\\localhost\pipe\x",
+            "//localhost/pipe/x",
+            r"\\LOCALHOST\PIPE\x",
+            r"\\host\pipe.\x",
+            r"\\host\pipe \x",
+            r"\\?\UNC\localhost\pipe\x",
+            "//?/unc/localhost/Pipe/x",
+            r"\\?\UNC\localhost\pipe",
         ] {
             assert!(
                 is_windows_device_path(Path::new(path)),
@@ -558,10 +602,14 @@ mod tests {
         for path in [
             r"C:\allowed\file",
             r"\\server\share\file",
+            r"\\server\share\pipe",
             r"\\?\C:\x",
             r"\\?\C:\allowed\file",
             r"\\?\UNC\s\h\x",
             r"\\?\unc\s\h",
+            r"\\?\UNC\server\share\file",
+            r"\\?\UNC\host\pipe.\x",
+            r"\\?\UNC\host\pipe \x",
             r"\\?\Volume{1}\x",
             r"\\.x",
             r"relative\file",

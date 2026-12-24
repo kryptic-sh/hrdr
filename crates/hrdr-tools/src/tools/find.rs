@@ -71,9 +71,10 @@ impl Tool for FindTool {
         let unix_style_paths = ctx.unix_style_paths;
         let hidden = a.hidden;
         let no_ignore = a.no_ignore;
+        let policy = std::sync::Arc::clone(&ctx.sandbox);
         let mut paths = tokio::task::spawn_blocking(move || {
             let mut paths: Vec<String> = Vec::new();
-            let walker = super::ignore_walker(&cwd, hidden, no_ignore);
+            let walker = super::ignore_walker(&cwd, &policy, hidden, no_ignore);
             for entry in walker.flatten() {
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
                     continue;
