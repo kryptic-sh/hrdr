@@ -52,33 +52,34 @@ fn presentation_path_refusals_and_identity() {
                 );
             }
         }
-        assert_eq!(
+        let inherited =
             resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Write, style)
-                .unwrap(),
-            canonical
-        );
+                .unwrap();
+        assert_eq!(inherited.plain, canonical);
+        assert_eq!(inherited.canonical, canonicalize_nearest(&canonical));
+        let child = resolve_subagent_cwd(
+            Some("vendor/child"),
+            &parent,
+            &parent_resolved,
+            SandboxMode::Jail,
+            style,
+        )
+        .unwrap();
+        assert_eq!(child.plain, canonical.join("vendor").join("child"));
         assert_eq!(
-            resolve_subagent_cwd(
-                Some("vendor/child"),
-                &parent,
-                &parent_resolved,
-                SandboxMode::Jail,
-                style
-            )
-            .unwrap(),
-            canonical.join("vendor").join("child")
+            child.canonical,
+            canonicalize_nearest(&canonical.join("vendor").join("child"))
         );
-        assert_eq!(
-            resolve_subagent_cwd(
-                Some("."),
-                &parent,
-                &parent_resolved,
-                SandboxMode::Jail,
-                style
-            )
-            .unwrap(),
-            canonical
-        );
+        let own = resolve_subagent_cwd(
+            Some("."),
+            &parent,
+            &parent_resolved,
+            SandboxMode::Jail,
+            style,
+        )
+        .unwrap();
+        assert_eq!(own.plain, canonical);
+        assert_eq!(own.canonical, canonicalize_nearest(&canonical));
     }
 }
 
@@ -90,7 +91,7 @@ fn presentation_path_refusals_and_identity() {
 #[test]
 fn a_jailed_delegation_requires_a_contained_cwd() {
     use super::super::resolve_subagent_cwd;
-    use hrdr_tools::SandboxMode;
+    use hrdr_tools::{SandboxMode, canonicalize_nearest};
 
     let root = tempfile::tempdir().unwrap();
     let parent = hrdr_tools::canonical_cwd_or_nearest(root.path());
@@ -106,35 +107,36 @@ fn a_jailed_delegation_requires_a_contained_cwd() {
     assert!(err.contains(&parent.display().to_string()), "{err}");
 
     // Omitted for anything else: inherit, as before.
-    assert_eq!(
-        resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Write, false).unwrap(),
-        parent
-    );
+    let inherited =
+        resolve_subagent_cwd(None, &parent, &parent_resolved, SandboxMode::Write, false).unwrap();
+    assert_eq!(inherited.plain, parent);
+    assert_eq!(inherited.canonical, canonicalize_nearest(&parent));
 
     // Narrowed: accepted, relative to the caller.
+    let narrowed = resolve_subagent_cwd(
+        Some("vendor/sketchy"),
+        &parent,
+        &parent_resolved,
+        SandboxMode::Jail,
+        false,
+    )
+    .unwrap();
+    assert_eq!(narrowed.plain, parent.join("vendor").join("sketchy"));
     assert_eq!(
-        resolve_subagent_cwd(
-            Some("vendor/sketchy"),
-            &parent,
-            &parent_resolved,
-            SandboxMode::Jail,
-            false
-        )
-        .unwrap(),
-        parent.join("vendor").join("sketchy")
+        narrowed.canonical,
+        canonicalize_nearest(&parent.join("vendor").join("sketchy"))
     );
     // The caller's own cwd: the explicit "audit everything" answer.
-    assert_eq!(
-        resolve_subagent_cwd(
-            Some("."),
-            &parent,
-            &parent_resolved,
-            SandboxMode::Jail,
-            false
-        )
-        .unwrap(),
-        parent
-    );
+    let own = resolve_subagent_cwd(
+        Some("."),
+        &parent,
+        &parent_resolved,
+        SandboxMode::Jail,
+        false,
+    )
+    .unwrap();
+    assert_eq!(own.plain, parent);
+    assert_eq!(own.canonical, canonicalize_nearest(&parent));
 
     // Outside the caller's cwd: refused, in every mode. Without this, `cwd: "/"`
     // makes "jail" mean whatever the model asked for.

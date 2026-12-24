@@ -130,6 +130,14 @@ The durable contract every writer of session files has to match
   `subagent_runs`, `last_id`, `acp_session`). `SessionState.transcript` is never
   serialized (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`,
   decompressed bytes included.
+- **`read_only` is informational on disk, never authority on resume**
+  (2026-12-25). The snapshot's `read_only` describes what a main session had;
+  `/resume` re-derives its capability from the active profile/config and
+  effective sandbox mode (`AgentConfig::is_read_only`; `jail` is always
+  read-only). A restored sub-agent run's recorded flag is a floor the rebuild is
+  not trusted to widen: `rebuild_restored_agent` keeps the run read-only when
+  the record or its recorded jail sandbox requires it, and fails closed when a
+  write-capable record faces a read-only or jailed parent.
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
   `transcript_log::Record` per line, tagged by `t` in snake case. Written by
   `TranscriptLog`: owner-only (`owner_only_options`, directory through

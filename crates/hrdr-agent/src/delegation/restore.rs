@@ -30,41 +30,47 @@ pub fn rebuild_restored_agent(
     }
     // A recorded folder is stored canonical. When it no longer resolves to
     // itself — a link was put in its place, or an older record kept an
-    // uncanonical spell — it is accepted only when it resolves inside the
-    // session's stored folder.
-    let record_resolved = hrdr_tools::canonical_cwd_or_nearest(&record.cwd);
-    let resolved_cwd = if record_resolved == record.cwd {
+    // uncanonical spell — it is accepted only when that canonical form lies
+    // inside the session's stored folder. The canonical form is the one the
+    // policy roots at, passed through without resolving the path again.
+    let record_canonical = hrdr_tools::canonicalize_nearest(&record.cwd);
+    let record_plain = hrdr_tools::plain_spelling(&record_canonical);
+    let resolved_cwd = if record_plain == record.cwd {
         record.cwd.clone()
+    } else if record_canonical.starts_with(parent_resolved) {
+        record_plain
     } else {
-        match super::task_tool::contained_cwd(&record.cwd, parent_resolved) {
-            Ok(resolved) => resolved,
-            Err((resolved, parent_canon)) => {
-                return Err(format!(
-                    "recorded working directory '{}' resolves to {} outside parent {}",
-                    record.cwd.display(),
-                    resolved.display(),
-                    parent_canon.display()
-                ));
-            }
-        }
+        return Err(format!(
+            "recorded working directory '{}' resolves to {} outside parent {}",
+            record.cwd.display(),
+            record_plain.display(),
+            hrdr_tools::plain_spelling(parent_resolved).display()
+        ));
     };
+    let resolved_cwd_canonical = record_canonical;
     if record.base_url.trim().is_empty() {
         return Err("recorded endpoint base_url is empty".to_string());
     }
     let parent_effective =
         crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
-    if parent_effective == hrdr_tools::SandboxMode::Jail && !record.read_only {
-        return Err(format!(
-            "recorded sandbox {:?} is write-capable under a jailed parent — a jailed session \
-             starts only jailed read-only sub-agents",
-            record.sandbox
-        ));
-    }
-    if parent_cfg.read_only && !record.read_only {
+    let parent_read_only = parent_cfg.is_read_only();
+    if parent_read_only && !record.read_only {
+        if parent_effective == hrdr_tools::SandboxMode::Jail {
+            return Err(format!(
+                "recorded sandbox {:?} is write-capable under a jailed parent — a jailed \
+                 session starts only jailed read-only sub-agents",
+                record.sandbox
+            ));
+        }
         return Err(
             "cannot rebuild a write-capable sub-agent under a read-only parent".to_string(),
         );
     }
+    // Re-derive the run's capability from the recorded sandbox and its own scope
+    // — never a bare persisted `read_only: false` that could widen past the
+    // active config. The guard above already refuses a write-capable record
+    // under a read-only parent, so `parent_read_only` adds nothing here.
+    let read_only = record.read_only || record.sandbox == hrdr_tools::SandboxMode::Jail;
 
     let parent_rank = parent_cfg
         .sandbox
@@ -76,11 +82,11 @@ pub fn rebuild_restored_agent(
             record.sandbox, parent_cfg.sandbox
         ));
     }
-    let effective = crate::config::effective_sandbox(record.sandbox, record.read_only);
+    let effective = crate::config::effective_sandbox(record.sandbox, read_only);
     if effective != record.sandbox {
         return Err(format!(
-            "recorded sandbox {:?} cannot be reconstructed with read_only={}",
-            record.sandbox, record.read_only
+            "recorded sandbox {:?} cannot be reconstructed with read_only={read_only}",
+            record.sandbox
         ));
     }
 
@@ -148,8 +154,9 @@ pub fn rebuild_restored_agent(
     cfg.model = record.model.clone();
     cfg.base_url = record.base_url.clone();
     cfg.cwd = resolved_cwd;
+    cfg.resolved_cwd = Some(resolved_cwd_canonical);
     cfg.unix_style_paths = record.unix_style_paths;
-    cfg.read_only = record.read_only;
+    cfg.read_only = read_only;
     cfg.allowed_tools = record.allowed_tools.clone();
     cfg.sandbox = record.sandbox;
     cfg.session_sandbox = parent_cfg.sandbox;
@@ -293,6 +300,10 @@ impl Agent {
         let mut sub =
             rebuild_restored_agent(&effective_parent, &self.ctx.resolved_cwd, record, saved)?;
         let restored_cwd = sub.ctx.cwd.clone();
+        // The rebuilt agent's own capability, re-derived by `Agent::new` from
+        // the active parent config, recorded sandbox and scope — never the bare
+        // persisted flag.
+        let read_only = sub.read_only();
         sub.cost_total = Arc::clone(&self.cost_total);
         sub.cost_partial = Arc::clone(&self.cost_partial);
         // A restored jailed sub-agent gets no language servers either.
@@ -403,13 +414,13 @@ impl Agent {
         let snapshot = RunSnapshot {
             path: Some(write_dir.join(format!("{}.json", record.transcript_stem))),
             name: record.label.clone(),
-            read_only: record.read_only,
+            read_only,
             model: record.model.clone(),
             base_url: record.base_url.clone(),
             cwd: restored_cwd.display().to_string(),
             unix_style_paths: record.unix_style_paths,
         };
-        let write_capable = !record.read_only;
+        let write_capable = !read_only;
         let cap = if write_capable {
             parent_cfg.max_write_subagents
         } else {
@@ -425,7 +436,7 @@ impl Agent {
             snapshot,
             Some(Arc::clone(&transcript)),
             Some(transcript),
-            record.read_only,
+            read_only,
             write_capable,
             slots,
             cap,

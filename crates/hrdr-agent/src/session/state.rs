@@ -119,7 +119,10 @@ pub struct PersistedSubagentRun {
     pub base_url: String,
     /// The working directory the run was scoped to.
     pub cwd: PathBuf,
-    /// Whether the run was spawned with the read-only tool set.
+    /// Whether the run was spawned with the read-only tool set. Persisted as
+    /// part of what the run was; a restore re-derives the rebuilt agent's
+    /// capability from the active parent config and recorded sandbox as well,
+    /// so a tampered `false` cannot widen past a read-only or jailed parent.
     pub read_only: bool,
     /// The exact allow-list the run was spawned with, when it had one —
     /// recorded so a resume can rebuild the run's scope or refuse to.
@@ -268,16 +271,11 @@ pub struct SessionState {
     /// as auto-named.
     #[serde(default)]
     pub named_by_user: bool,
-    /// The run this state records was scoped to the read-only tool set
-    /// ([`AgentConfig::read_only`](crate::AgentConfig::read_only)) — an
-    /// `explore`/`review`/`plan`-style sub-agent. Persisted because capability is
-    /// part of *what this run was*, and a record that dropped it would describe a
-    /// read-only run as write-capable. (It was written for `task_revive`, which is
-    /// gone; nothing restores a run from it today.)
-    ///
-    /// A snapshot written before the field existed has no key → `false` →
-    /// write-capable. That is the truth for the main session and for every write
-    /// sub-agent; a read-only run persisted earlier reads as write-capable.
+    /// The run this state records was scoped to the read-only tool set. Kept
+    /// for inspection only: a resume re-derives capability from the active
+    /// profile/config and effective sandbox mode (`AgentConfig::is_read_only`),
+    /// never from this persisted flag, so a tampered `read_only: false` cannot
+    /// widen a resumed session.
     #[serde(default)]
     pub read_only: bool,
     /// Whether this conversation was held in jail (read-only, no shell, confined

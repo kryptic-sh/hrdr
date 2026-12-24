@@ -1277,7 +1277,15 @@ impl super::App {
         }
         let transcript = std::mem::take(&mut state.transcript);
         let jailed_now = self.session_jailed();
+        // `read_only` is a property of the active profile/config and the
+        // effective sandbox (jail is always read-only), never of the saved
+        // conversation: re-derive it so a tampered `read_only: false` in the
+        // session file cannot describe a resumed read-only session as
+        // write-capable, and a write-capable profile is not narrowed by a stale
+        // flag.
+        let resumed_read_only = self.cfg.is_read_only();
         *self.state_mut() = state;
+        self.state_mut().read_only = resumed_read_only;
         self.state_mut().jailed |= jailed_now;
         self.panes.main_mut().replace_transcript(transcript);
         self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);

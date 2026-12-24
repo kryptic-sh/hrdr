@@ -148,7 +148,11 @@ pub(super) async fn spawn_background(
     // when `cwd` was left out and came from the parent as given, so a restore
     // can tell the recorded folder from a link swapped into its place.
     let cfg_allowed_tools = cfg.allowed_tools.clone();
-    let cfg_cwd = hrdr_tools::canonical_cwd_or_nearest(&cfg.cwd);
+    let cfg_cwd = cfg
+        .resolved_cwd
+        .as_deref()
+        .map(hrdr_tools::plain_spelling)
+        .unwrap_or_else(|| hrdr_tools::canonical_cwd_or_nearest(&cfg.cwd));
     // The confinement this run will actually have, decided the same way
     // `Agent::new` decides it — from the config here, not read back off the built
     // agent. A `try_lock` on that agent can fail, and its fallback is the

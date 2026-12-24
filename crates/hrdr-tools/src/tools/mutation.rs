@@ -204,15 +204,19 @@ async fn nudge_baseline(ctx: &ToolContext, path: &Path, hook_event: &str) -> Opt
 /// exist on Windows too, and silently converting one into a regular file is the
 /// same data loss there as anywhere else.
 pub(crate) async fn atomic_write(path: &Path, content: &str) -> std::io::Result<()> {
-    // Unlike the read path (`guard_not_swapped_canon` in paths.rs), the write path
-    // cannot close the TOCTOU window between the sandbox check and the write:
-    // there is no pre-existing open handle to compare against.  The sandbox
-    // check (`resolve_write`) is the primary defense.
-    // `symlink_metadata` is an lstat and portable: it describes the symlink
+    // Design note — accepted write-path TOCTOU: the sandbox check
+    // (`resolve_write`) canonicalizes and validates the target, then this
+    // function re-opens it by path, so a same-user symlink swap in between can
+    // redirect the write. There is no privilege boundary here (it takes a
+    // hostile process racing the agent's own edits), and closing it would take
+    // handle-relative no-follow opens (`openat` / `NtCreateFile` relative to a
+    // directory handle), which the owner declined for hrdr's own state files;
+    // see `docs/security.md`, "Hardening notes" and "Declined findings".
+    // `symlink_metadata` is an lstat and portable: it describes the link
     // itself, not its destination, and `is_symlink` reports Windows symlinks as
-    // well. Ask it first — it is one cheap call that needs no open, and it must
-    // come before the link count because reading that count *does* open the path
-    // (on Windows) and an open would follow the very link we are looking for.
+    // well. Ask it first — one cheap call that needs no open — because reading
+    // the link count opens the path on Windows and would follow the very link
+    // being checked.
     let existing = tokio::fs::symlink_metadata(path).await.ok();
     // `is_ok_and`, not `?`, on the link count: one we cannot read (a Windows
     // sharing violation, say) must not fail the write — fall through to the

@@ -865,6 +865,114 @@ fn session_scratch_dir_is_private_stable_and_under_temp() {
     }
 }
 
+/// A validated cwd resolves once, at validation: the policy roots at the plain
+/// path without resolving it again.
+#[test]
+fn a_resolved_cwd_is_not_resolved_again_by_the_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let link = dir.path().join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let canonical = canonicalize_nearest(&link);
+    let policy = SandboxPolicy::for_agent_with_dirs_resolved(
+        SandboxMode::Write,
+        &link,
+        &[],
+        crate::session_scratch_dir(),
+        &crate::tool_output_dir(),
+    );
+    assert_eq!(
+        policy.writable_roots.first(),
+        Some(&link),
+        "the policy roots at the validated path without resolving it again"
+    );
+    assert_eq!(policy.readable_roots.first(), Some(&link));
+    assert_ne!(canonical, link, "precondition: the link resolves elsewhere");
+}
+
+/// A validated cwd swapped for a symlink into another repository after the
+/// check must not pull that repository's `.git` into the writable roots.
+#[test]
+fn a_swapped_resolved_cwd_does_not_add_another_repos_git_to_the_writable_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let validated = dir.path().join("validated");
+    let other_repo = dir.path().join("other");
+    let other = other_repo.join("nested");
+    let scratch = dir.path().join("scratch");
+    let output = dir.path().join("output");
+    std::fs::create_dir_all(&validated).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(other_repo.join(".git").join("refs")).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let validated_canonical = canonicalize_nearest(&validated);
+    std::fs::rename(&validated, dir.path().join("validated-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&other, &validated) {
+        return;
+    }
+    let policy = SandboxPolicy::for_agent_with_dirs_resolved(
+        SandboxMode::Write,
+        &validated_canonical,
+        &[],
+        &scratch,
+        &output,
+    );
+    let other_git = canonicalize_nearest(&other_repo.join(".git"));
+    assert!(
+        !policy.writable_roots.contains(&other_git),
+        "a swapped resolved cwd must not grant another repo's .git: {:?}",
+        policy.writable_roots
+    );
+    let index = other_repo.join(".git").join("index");
+    policy
+        .check_write(&canonicalize_nearest(&index), &index, true)
+        .expect_err("another repo's metadata must stay unwritable");
+    assert_eq!(policy.writable_roots.first(), Some(&validated_canonical));
+}
+
+/// A validated cwd whose swapped *ancestor* now points into another repository
+/// must not pull that repository's `.git` into the writable roots.
+#[test]
+fn a_swapped_ancestor_of_the_resolved_cwd_does_not_add_another_repos_git_to_the_writable_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let validated = dir.path().join("validated");
+    let validated_cwd = validated.join("sub").join("deep");
+    let other_repo = dir.path().join("other");
+    let other_git = other_repo.join("sub").join(".git");
+    let scratch = dir.path().join("scratch");
+    let output = dir.path().join("output");
+    std::fs::create_dir_all(&validated_cwd).unwrap();
+    std::fs::create_dir_all(other_git.join("refs")).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let resolved_cwd = canonicalize_nearest(&validated_cwd);
+    std::fs::rename(&validated, dir.path().join("validated-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&other_repo, &validated) {
+        return;
+    }
+    let policy = SandboxPolicy::for_agent_with_dirs_resolved(
+        SandboxMode::Write,
+        &resolved_cwd,
+        &[],
+        &scratch,
+        &output,
+    );
+    let other_git = canonicalize_nearest(&other_git);
+    assert!(
+        !policy.writable_roots.contains(&other_git),
+        "a swapped ancestor must not grant another repo's .git: {:?}",
+        policy.writable_roots
+    );
+    let index = other_git.join("index");
+    policy
+        .check_write(&canonicalize_nearest(&index), &index, true)
+        .expect_err("another repo's metadata must stay unwritable");
+    assert_eq!(policy.writable_roots.first(), Some(&resolved_cwd));
+}
+
 /// A default root above hrdr's private dirs is dropped; one beside them is kept.
 #[test]
 fn policy_write_roots_cover_cwd_scratch_and_tool_output() {
@@ -984,6 +1092,58 @@ fn allow_read_widens_jail_reads_only() {
     let mut none = SandboxPolicy::for_agent(SandboxMode::None, dir.path(), &[]);
     none.allow_read(vec![skills]);
     assert!(none.readable_roots.is_empty());
+}
+
+/// `allow_read` must not resolve existing readable roots again: a validated
+/// cwd swapped for a symlink after the policy was built stays rooted at the
+/// validated path, and the link target stays unreadable.
+#[test]
+fn allow_read_keeps_a_validated_readable_root_from_moving_with_a_swapped_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let validated = dir.path().join("validated");
+    let target = dir.path().join("target");
+    let extra = dir.path().join("extra");
+    let scratch = dir.path().join("scratch");
+    let output = dir.path().join("output");
+    for path in [&validated, &target, &extra, &scratch, &output] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let validated_canonical = canonicalize_nearest(&validated);
+    let target_canonical = canonicalize_nearest(&target);
+    let extra_canonical = canonicalize_nearest(&extra);
+    std::fs::write(target.join("secret.txt"), "target").unwrap();
+    let mut policy = SandboxPolicy::for_agent_with_dirs_resolved(
+        SandboxMode::Jail,
+        &validated_canonical,
+        &[],
+        &scratch,
+        &output,
+    );
+    assert_eq!(policy.readable_roots.first(), Some(&validated_canonical));
+
+    std::fs::rename(&validated, dir.path().join("validated-moved")).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&target, &validated) {
+        return;
+    }
+    policy.allow_read(vec![extra.clone()]);
+
+    assert_eq!(
+        policy.readable_roots.first(),
+        Some(&validated_canonical),
+        "allow_read must keep the validated path without resolving it again"
+    );
+    assert_eq!(
+        canonicalize_nearest(&validated),
+        target_canonical,
+        "precondition: the validated path now resolves to the swap target"
+    );
+    assert_eq!(
+        policy.readable_roots.last(),
+        Some(&extra_canonical),
+        "the incoming root is still granted"
+    );
+    let secret = canonicalize_nearest(&target.join("secret.txt"));
+    check_read(&policy, &secret).expect_err("the link target must stay unreadable");
 }
 
 #[test]

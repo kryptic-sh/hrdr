@@ -322,6 +322,13 @@ pub struct AgentConfig {
     /// server I run, and whatever model it serves".
     pub model: ModelRef,
     pub cwd: PathBuf,
+    /// Runtime-only validated canonical form of [`cwd`](Self::cwd), set when a
+    /// caller (a sub-agent's `resolve_subagent_cwd`, or a restored run's
+    /// recorded folder) has already resolved and checked it. When present,
+    /// `Agent::new` roots the sandbox policy and `ToolContext::resolved_cwd` at
+    /// it without resolving the mutable path again, so a directory swapped for
+    /// a link in between cannot move the boundary. Never read from config.
+    pub resolved_cwd: Option<PathBuf>,
     /// Windows path-label separators; ignored on Unix. Defaults to `true`.
     pub unix_style_paths: bool,
     pub temperature: Option<f32>,
@@ -708,6 +715,7 @@ impl Default for AgentConfig {
             // carried, now spelled as the one identity they always were.
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            resolved_cwd: None,
             unix_style_paths: true,
             temperature: None,
             max_steps: 1_000,
@@ -916,6 +924,14 @@ impl AgentConfig {
     /// for every jailed gate that asks about a config.
     pub fn is_jailed(&self) -> bool {
         effective_sandbox(self.sandbox, self.read_only) == SandboxMode::Jail
+    }
+
+    /// Whether an agent built from this config runs read-only: its own
+    /// `read_only` flag, or an effective `jail` mode (jail is always read-only
+    /// whatever a profile says). Derived from the active profile/config, never
+    /// from a persisted session flag.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only || self.is_jailed()
     }
 }
 

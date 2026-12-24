@@ -1017,6 +1017,47 @@ async fn a_deferred_clear_reset_unpins_when_nothing_changed() {
     );
 }
 
+/// A tampered `read_only: false` in a session file cannot widen a resume under a
+/// read-only profile/config, and a write-capable config derives its own value
+/// from the config rather than a stale flag in the file.
+#[tokio::test]
+async fn a_resumed_session_read_only_comes_from_the_launch_config_not_the_file() {
+    let _data_home = isolated_data_home();
+    let mut writer = Harness::new(vec![MockReply::Text("ok".to_string())]).await;
+    writer.submit("hello").await;
+    writer.save_drain().await;
+    let id = writer.app.state().id.clone().expect("session saved");
+    let cwd = writer.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    writer.app.active_lock = None;
+    let mut saved = hrdr_app::Session::load_path(&path, true).unwrap();
+    saved.state.read_only = false;
+    saved.save_to_path(&path, true).unwrap();
+
+    let mut read_only = Harness::build(vec![], 50, hrdr_tools::SandboxMode::None, true).await;
+    read_only.app.resume_locked_path(id.clone(), &path);
+    read_only.app.sync_panes();
+    assert!(
+        read_only.app.state().read_only,
+        "a read-only config derives read_only: true, not the file's tampered false"
+    );
+    assert!(
+        read_only.app.agent.lock().await.read_only(),
+        "the resumed read-only agent holds no write tools"
+    );
+    read_only.app.active_lock = None;
+
+    saved.state.read_only = true;
+    saved.save_to_path(&path, true).unwrap();
+    let mut writable = Harness::new(vec![]).await;
+    writable.app.resume_locked_path(id, &path);
+    writable.app.sync_panes();
+    assert!(
+        !writable.app.state().read_only,
+        "a write-capable config derives read_only: false from the config"
+    );
+}
+
 /// Switching away from a session that has a live rebuilt restored sub-agent
 /// drops its registry entry, `BackgroundTask` row, and lingering worker handle
 /// cleanly, while adopting the same session again keeps it intact.

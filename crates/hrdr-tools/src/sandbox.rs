@@ -47,7 +47,9 @@ pub use backend_windows::lower_current_process_to_low_integrity;
 #[cfg(windows)]
 use backend_windows::{detect_backend_uncached, low_integrity_args};
 pub use denial::sandbox_denial_note;
-use git_roots::{enclosing_git_dir, git_metadata_roots, worktree_repair_notice};
+#[cfg(test)]
+use git_roots::{enclosing_git_dir, git_metadata_roots};
+use git_roots::{enclosing_git_dir_resolved, git_metadata_roots_resolved, worktree_repair_notice};
 pub use package_caches::package_cache_roots;
 pub use scratch::{isolated_scratch_dir, session_scratch_dir};
 pub(crate) use scratch::{rand_hex8, sweep_stale_session_dirs};
@@ -275,21 +277,46 @@ impl SandboxPolicy {
         scratch: &Path,
         output: &Path,
     ) -> Self {
+        Self::for_agent_with_dirs_resolved(
+            mode,
+            &canonicalize_nearest(cwd),
+            extras,
+            scratch,
+            output,
+        )
+    }
+
+    /// [`for_agent_with_dirs`](Self::for_agent_with_dirs) for a working directory
+    /// the caller has already validated and canonicalized. `resolved_cwd` must be
+    /// in [`canonicalize_nearest`] form — including the `\\?\` verbatim prefix on
+    /// Windows — and is used as the cwd root as-is, never resolved again, so a
+    /// directory swapped for a link between the caller's check and here cannot
+    /// move the policy's root.
+    pub fn for_agent_with_dirs_resolved(
+        mode: SandboxMode,
+        resolved_cwd: &Path,
+        extras: &[PathBuf],
+        scratch: &Path,
+        output: &Path,
+    ) -> Self {
         if mode == SandboxMode::None {
             return Self::unconfined();
         }
+        let cwd = resolved_cwd;
         let scratch = scratch.to_path_buf();
         let output = output.to_path_buf();
-        let readable_roots =
-            canonical_roots(vec![cwd.to_path_buf(), scratch.clone(), output.clone()]);
+        let readable_roots = canonical_roots_after(
+            Some(cwd.to_path_buf()),
+            vec![scratch.clone(), output.clone()],
+        );
         let (writable_roots, dropped_default_roots, cache_roots) =
             if matches!(mode, SandboxMode::Read | SandboxMode::Jail) {
                 (Vec::new(), Vec::new(), Vec::new())
             } else {
                 let caches = package_cache_roots();
-                let git_roots: Vec<PathBuf> = git_metadata_roots(cwd)
+                let git_roots: Vec<PathBuf> = git_metadata_roots_resolved(cwd)
                     .into_iter()
-                    .chain(enclosing_git_dir(cwd))
+                    .chain(enclosing_git_dir_resolved(cwd))
                     .collect();
                 let private = hrdr_private_dirs();
                 let mut dropped: Vec<PathBuf> = Vec::new();
@@ -314,10 +341,10 @@ impl SandboxPolicy {
                         defaults.push(root);
                     }
                 }
-                let mut roots = vec![cwd.to_path_buf()];
+                let mut roots = Vec::new();
                 roots.extend(defaults);
                 roots.extend(extras.iter().filter(|p| p.exists()).cloned());
-                let roots = canonical_roots(roots);
+                let roots = canonical_roots_after(Some(cwd.to_path_buf()), roots);
                 let dropped = dropped
                     .into_iter()
                     .filter(|root| !roots.iter().any(|kept| root.starts_with(kept)))
@@ -344,10 +371,12 @@ impl SandboxPolicy {
     }
 
     /// Grant read access to `roots` on top of what [`for_agent`](Self::for_agent)
-    /// derived, canonicalized and deduped the same way (a root already covered by
-    /// an existing one is dropped). Roots that are not directories are skipped —
-    /// a location nobody has created is not worth a line in the prompt's
-    /// "you may read only under" list.
+    /// derived: each incoming directory root is canonicalized and appended unless
+    /// an existing readable root already covers it. Existing roots are kept
+    /// verbatim — not resolved again — so a validated root cannot move with a
+    /// link swapped into its place later. Roots that are not directories are
+    /// skipped — a location nobody has created is not worth a line in the
+    /// prompt's "you may read only under" list.
     ///
     /// This exists for directories that must stay readable **in jail**, the one
     /// mode that confines reads: hrdr grants the Agent Skill roots here, because a
@@ -361,9 +390,16 @@ impl SandboxPolicy {
         if self.mode == SandboxMode::None {
             return;
         }
-        let mut merged = std::mem::take(&mut self.readable_roots);
-        merged.extend(roots.into_iter().filter(|p| p.is_dir()));
-        self.readable_roots = canonical_roots(merged);
+        for root in roots.into_iter().filter(|p| p.is_dir()) {
+            let canon = canonicalize_nearest(&root);
+            if !self
+                .readable_roots
+                .iter()
+                .any(|kept| canon.starts_with(kept))
+            {
+                self.readable_roots.push(canon);
+            }
+        }
     }
 
     /// The writable roots worth naming to a human or a model: everything except
@@ -464,7 +500,13 @@ impl SandboxPolicy {
 /// one, preserving order (the first root is the most meaningful — the cwd —
 /// and the refusal message reads in that order).
 fn canonical_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::with_capacity(roots.len());
+    canonical_roots_after(None, roots)
+}
+
+/// Canonicalize `roots` and drop any covered by `first` or an earlier root;
+/// `first` is already canonical and is never resolved again.
+fn canonical_roots_after(first: Option<PathBuf>, roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = first.into_iter().collect();
     for root in roots {
         let canon = canonicalize_nearest(&root);
         if !out.iter().any(|kept| canon.starts_with(kept)) {

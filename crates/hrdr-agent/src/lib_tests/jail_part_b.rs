@@ -51,6 +51,134 @@ async fn set_cwd_rebuilds_the_sandbox_policy_for_every_mode() {
     }
 }
 
+/// Remove a symlink that points at a directory: Windows needs
+/// `remove_dir` for directory symlinks, Unix `remove_file`.
+fn remove_dir_symlink(path: &std::path::Path) {
+    #[cfg(windows)]
+    std::fs::remove_dir(path).unwrap();
+    #[cfg(not(windows))]
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A symlinked cwd swapped after `Agent::new`/`set_cwd` resolved it keeps
+/// project skill discovery and the sandbox skill-root grant on
+/// `ctx.resolved_cwd`, not on the link's new target.
+#[test]
+fn a_swapped_cwd_link_keeps_skills_on_the_resolved_cwd() {
+    let work = tempfile::tempdir().unwrap();
+    let real = work.path().join("real");
+    let swapped = work.path().join("swapped");
+    for (root, name) in [
+        (&real, "gap2b-real-skill"),
+        (&swapped, "gap2b-swapped-skill"),
+    ] {
+        let bundle = root.join(".hrdr").join("skills").join(name);
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(
+            bundle.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name} bundle\n---\nbody\n"),
+        )
+        .unwrap();
+    }
+    let link = work.path().join("link");
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    let real_canonical = hrdr_tools::canonicalize_nearest(&real);
+    let swapped_canonical = hrdr_tools::canonicalize_nearest(&swapped);
+    let skill_names = |agent: &Agent| -> Vec<String> {
+        agent
+            .skills
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+
+    let mut agent = Agent::new(AgentConfig {
+        cwd: link.clone(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(agent.ctx.resolved_cwd, real_canonical);
+    assert!(
+        skill_names(&agent).contains(&"gap2b-real-skill".to_string()),
+        "the constructor discovers the link target's skill"
+    );
+
+    // Swap the link after the agent resolved it.
+    remove_dir_symlink(&link);
+    if !hrdr_test_support::symlink_or_skip(&swapped, &link) {
+        return;
+    }
+    assert_eq!(hrdr_tools::canonicalize_nearest(&link), swapped_canonical);
+
+    agent.clear();
+    let names = skill_names(&agent);
+    assert!(
+        names.contains(&"gap2b-real-skill".to_string()),
+        "refresh_system discovers project skills from ctx.resolved_cwd: {names:?}"
+    );
+    assert!(
+        !names.contains(&"gap2b-swapped-skill".to_string()),
+        "the swapped link target contributes no skill: {names:?}"
+    );
+
+    // `set_cwd` rebuilds the policy from the same single resolution and grants
+    // the canonical skill root under it.
+    remove_dir_symlink(&link);
+    if !hrdr_test_support::symlink_or_skip(&real, &link) {
+        return;
+    }
+    agent.set_cwd(link.clone());
+    assert_eq!(agent.ctx.resolved_cwd, real_canonical);
+    let skill_root = real_canonical.join(".hrdr").join("skills");
+    assert!(
+        agent.ctx.sandbox.readable_roots.contains(&real_canonical),
+        "the rebuilt policy roots reads at the canonical cwd: {:?}",
+        agent.ctx.sandbox.readable_roots
+    );
+    assert!(
+        agent
+            .ctx
+            .sandbox
+            .readable_roots
+            .iter()
+            .any(|r| skill_root.starts_with(r)),
+        "the canonical skill root is readable: {:?}",
+        agent.ctx.sandbox.readable_roots
+    );
+    assert_eq!(
+        agent.ctx.sandbox.writable_roots.first(),
+        Some(&real_canonical),
+        "the rebuilt policy roots at the resolved cwd"
+    );
+
+    // Swapping after `set_cwd` leaves both the grant and the discovery on it.
+    remove_dir_symlink(&link);
+    if !hrdr_test_support::symlink_or_skip(&swapped, &link) {
+        return;
+    }
+    agent.clear();
+    let names = skill_names(&agent);
+    assert!(names.contains(&"gap2b-real-skill".to_string()), "{names:?}");
+    assert!(
+        !names.contains(&"gap2b-swapped-skill".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        agent
+            .ctx
+            .sandbox
+            .readable_roots
+            .iter()
+            .any(|r| skill_root.starts_with(r)),
+        "the policy keeps the canonical skill root after the swap"
+    );
+}
+
 /// A jailed agent uses isolated scratch/output dirs as its readable roots, and
 /// writes no memory index, no memory probe and holds no memory tool.
 #[test]

@@ -178,7 +178,7 @@ impl Agent {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = commands.clone();
         // Skills likewise, through their own cell — a project switch that changes
         // the listing must change what the `skill` tool serves in the same step.
-        let skills = discover_skills(&self.ctx.cwd, self.project_instructions).skills;
+        let skills = discover_skills(&self.ctx.resolved_cwd, self.project_instructions).skills;
         *self
             .skills
             .lock()
@@ -233,7 +233,7 @@ impl Agent {
             self.acp_session = None;
         }
         let mode = self.ctx.sandbox.mode;
-        self.ctx.set_cwd(cwd.clone());
+        self.ctx.set_cwd(cwd);
         // Rebuild the policy for the new folder in EVERY mode: leaving it rooted at
         // the old folder would leave `write`/`read` confinement behind the agent's
         // actual cwd and jail reading a folder the agent no longer works in.
@@ -244,15 +244,18 @@ impl Agent {
                 hrdr_tools::tool_output_dir(),
             ),
         };
-        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent_with_dirs(
+        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent_with_dirs_resolved(
             mode,
-            &cwd,
+            &self.ctx.resolved_cwd,
             &self.sandbox_extras,
             &scratch,
             &output,
         );
         sandbox.wrap_tool_results |= self.wrap_tool_results_config;
-        sandbox.allow_read(skills::skill_dirs(&cwd, self.project_instructions));
+        sandbox.allow_read(skills::skill_dirs(
+            &self.ctx.resolved_cwd,
+            self.project_instructions,
+        ));
         self.ctx.sandbox = Arc::new(sandbox);
         self.refresh_system();
     }

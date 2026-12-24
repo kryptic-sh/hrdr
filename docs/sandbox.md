@@ -80,7 +80,11 @@ and a moved worktree's stale back pointer gets no git root and a conditional
 notice naming the repository and `git worktree repair`.
 
 The workspace and `sandbox_writable_roots` / `--sandbox-writable-root` are the
-user's choice and are kept as given.
+user's choice and are kept as given. A sub-agent's validated canonical folder is
+passed through to the policy as it is (`AgentConfig::resolved_cwd`) instead of
+being resolved a second time, and a restored run's recorded canonical folder
+likewise, so a directory swapped for a link after validation cannot move a
+policy root.
 
 Paths are canonicalized before comparison: `check_write` canonicalizes the
 target, Landlock opens each root per shell command and checks `/proc/self/fd`

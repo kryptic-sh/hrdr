@@ -3,9 +3,18 @@
 
 use super::*;
 
-/// Resolved `cwd` in its plain spelling when it lies inside the stored
-/// resolved `parent`, and that path with the parent when it escapes. Shared
-/// by `task`'s `cwd` argument and sub-agent restore.
+/// A sub-agent `cwd` that passed the containment checks: the plain spelling to
+/// record and show, beside the validated canonical form the sandbox policy
+/// roots at without resolving it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedCwd {
+    pub(super) plain: PathBuf,
+    pub(super) canonical: PathBuf,
+}
+
+/// Resolved `cwd` in its plain spelling and validated canonical form when it
+/// lies inside the stored resolved `parent`, and that plain path with the
+/// parent when it escapes. Used by `resolve_subagent_cwd`.
 ///
 /// `parent` is the stored form, resolved when the session opened, and is
 /// compared as given — resolving it again would follow a link swapped in
@@ -14,10 +23,13 @@ use super::*;
 pub(super) fn contained_cwd(
     cwd: &std::path::Path,
     parent: &std::path::Path,
-) -> Result<PathBuf, (PathBuf, PathBuf)> {
+) -> Result<ResolvedCwd, (PathBuf, PathBuf)> {
     let resolved = hrdr_tools::canonicalize_nearest(cwd);
     if resolved.starts_with(parent) {
-        Ok(hrdr_tools::plain_spelling(&resolved))
+        Ok(ResolvedCwd {
+            plain: hrdr_tools::plain_spelling(&resolved),
+            canonical: resolved,
+        })
     } else {
         Err((
             hrdr_tools::plain_spelling(&resolved),
@@ -76,7 +88,7 @@ pub(super) fn resolve_subagent_cwd(
     parent_resolved: &std::path::Path,
     mode: hrdr_tools::SandboxMode,
     unix_style_paths: bool,
-) -> Result<PathBuf> {
+) -> Result<ResolvedCwd> {
     let jailed = mode == hrdr_tools::SandboxMode::Jail;
     let requested = requested.map(str::trim).filter(|s| !s.is_empty());
     if requested.is_none() && jailed {
@@ -99,11 +111,11 @@ pub(super) fn resolve_subagent_cwd(
             hrdr_tools::display_path(&parent_canon, unix_style_paths)
         ),
     };
-    if !resolved.is_dir() {
+    if !resolved.plain.is_dir() {
         let parent_shown = hrdr_tools::plain_spelling(parent_resolved);
         bail!(
             "`cwd` {requested:?} does not exist (resolved to {}). Pass a directory that is              there — check the path with `ls` first — or your own working directory {} to use              the whole project.",
-            hrdr_tools::display_path(&resolved, unix_style_paths),
+            hrdr_tools::display_path(&resolved.plain, unix_style_paths),
             hrdr_tools::display_path(&parent_shown, unix_style_paths)
         );
     }
@@ -478,13 +490,15 @@ impl hrdr_tools::Tool for SubagentTool {
         // jailed agent it is everything it may read, and for a write agent
         // everything it may write. So the value cannot be taken on trust — the
         // parent is the agent that may have just read hostile content.
-        cfg.cwd = resolve_subagent_cwd(
+        let resolved_cwd = resolve_subagent_cwd(
             args.get("cwd").and_then(|v| v.as_str()),
             &ctx.cwd,
             &ctx.resolved_cwd,
             crate::config::effective_sandbox(cfg.sandbox, cfg.read_only),
             ctx.unix_style_paths,
         )?;
+        cfg.cwd = resolved_cwd.plain;
+        cfg.resolved_cwd = Some(resolved_cwd.canonical);
         // Inherit the parent's resolved memory roots, so the sub-agent shares the
         // repo's PROJECT memory rather than deriving a scope of its own.
         cfg.memory_roots = ctx.memory_project.clone().zip(ctx.memory_global.clone());

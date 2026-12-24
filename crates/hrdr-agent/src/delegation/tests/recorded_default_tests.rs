@@ -1018,29 +1018,37 @@ async fn a_session_opened_through_a_symlink_starts_and_restores_subagents() {
     let canonical_real = hrdr_tools::canonical_cwd(&real).unwrap();
     let canonical_sub = hrdr_tools::canonical_cwd(&sub).unwrap();
     let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let inherited = resolve_subagent_cwd(
+        None,
+        &parent.ctx.cwd,
+        &parent.ctx.resolved_cwd,
+        hrdr_tools::SandboxMode::Write,
+        false,
+    )
+    .unwrap();
     assert_eq!(
-        resolve_subagent_cwd(
-            None,
-            &parent.ctx.cwd,
-            &parent.ctx.resolved_cwd,
-            hrdr_tools::SandboxMode::Write,
-            false,
-        )
-        .unwrap(),
-        canonical_real,
+        inherited.plain, canonical_real,
         "starting without `cwd` resolves the symlinked session folder"
     );
     assert_eq!(
-        resolve_subagent_cwd(
-            Some("sub"),
-            &parent.ctx.cwd,
-            &parent.ctx.resolved_cwd,
-            hrdr_tools::SandboxMode::Write,
-            false,
-        )
-        .unwrap(),
-        canonical_sub,
+        inherited.canonical,
+        hrdr_tools::canonicalize_nearest(&canonical_real)
+    );
+    let sub_resolved = resolve_subagent_cwd(
+        Some("sub"),
+        &parent.ctx.cwd,
+        &parent.ctx.resolved_cwd,
+        hrdr_tools::SandboxMode::Write,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        sub_resolved.plain, canonical_sub,
         "a relative `cwd` resolves through the symlinked session folder"
+    );
+    assert_eq!(
+        sub_resolved.canonical,
+        hrdr_tools::canonicalize_nearest(&canonical_sub)
     );
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
@@ -1097,17 +1105,21 @@ async fn after_a_cwd_change_the_new_folder_is_the_one_subagents_are_held_to() {
     if !hrdr_test_support::symlink_or_skip(&old_elsewhere, &old) {
         return;
     }
+    let current = resolve_subagent_cwd(
+        None,
+        &parent.ctx.cwd,
+        &parent.ctx.resolved_cwd,
+        hrdr_tools::SandboxMode::Write,
+        false,
+    )
+    .unwrap();
     assert_eq!(
-        resolve_subagent_cwd(
-            None,
-            &parent.ctx.cwd,
-            &parent.ctx.resolved_cwd,
-            hrdr_tools::SandboxMode::Write,
-            false,
-        )
-        .unwrap(),
-        canonical_new,
+        current.plain, canonical_new,
         "the old folder no longer bounds the session"
+    );
+    assert_eq!(
+        current.canonical,
+        hrdr_tools::canonicalize_nearest(&canonical_new)
     );
     let (record, saved) = write_settled_subagent_fixture(
         &sub_dir,
@@ -1972,6 +1984,289 @@ fn subagent_peer_tools_are_registered_for_non_jailed_and_omitted_for_jailed_suba
     let jailed_names: Vec<String> = jailed_sub.tools().into_iter().map(|(n, _)| n).collect();
     assert!(!jailed_names.iter().any(|n| n == "session_list"));
     assert!(!jailed_names.iter().any(|n| n == "session_message"));
+}
+
+#[test]
+fn a_resolved_cwd_is_used_as_the_agent_policy_root() {
+    let work = tempfile::tempdir().unwrap();
+    let chosen = work.path().join("chosen");
+    let elsewhere = work.path().join("elsewhere");
+    std::fs::create_dir_all(&chosen).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let link = work.path().join("swap");
+    if !hrdr_test_support::symlink_or_skip(&elsewhere, &link) {
+        return;
+    }
+    let canonical = hrdr_tools::canonicalize_nearest(&chosen);
+    let agent = Agent::new(AgentConfig {
+        base_url: "http://127.0.0.1:9/v1".to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: link,
+        resolved_cwd: Some(canonical.clone()),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(agent.ctx.resolved_cwd, canonical);
+    assert_eq!(
+        agent.ctx.sandbox.writable_roots.first(),
+        Some(&canonical),
+        "the policy roots at the validated canonical cwd, not the swapped link target"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_subagent_roots_its_policy_at_the_validated_cwd() {
+    let work = tempfile::tempdir().unwrap();
+    let session = work.path().join("session");
+    let sub = session.join("sub");
+    let sub_dir = work.path().join("subagents");
+    std::fs::create_dir_all(&sub).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: hrdr_tools::canonicalize_nearest(&session),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let recorded = hrdr_tools::canonical_cwd(&sub).unwrap();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &recorded,
+        base_url,
+        32,
+        "inspect",
+        "done",
+    );
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("the restored run registers");
+    let restored = parent
+        .registry
+        .with(|v| {
+            v.iter()
+                .find(|e| e.restored.is_some())
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is live");
+    let restored = restored.lock().await;
+    let expected = hrdr_tools::canonicalize_nearest(&sub);
+    assert_eq!(restored.ctx.resolved_cwd, expected);
+    assert_eq!(restored.ctx.cwd, recorded);
+    assert_eq!(restored.ctx.sandbox.mode, hrdr_tools::SandboxMode::Read);
+    assert_eq!(
+        restored.ctx.sandbox.readable_roots.first(),
+        Some(&expected),
+        "the restored sandbox policy roots reads at the validated cwd"
+    );
+    assert!(
+        restored.ctx.sandbox.writable_roots.is_empty(),
+        "read mode grants no writable roots"
+    );
+}
+
+#[test]
+fn agent_config_is_read_only_reflects_profile_and_jail() {
+    let base = AgentConfig {
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let write = crate::config_for_agent_profile(
+        &base,
+        &crate::SubagentProfile {
+            name: "coder".into(),
+            read_only: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !write.is_read_only(),
+        "a write-capable profile derives write capability from the profile"
+    );
+    let read = crate::config_for_agent_profile(
+        &base,
+        &crate::SubagentProfile {
+            name: "explore".into(),
+            read_only: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        read.is_read_only(),
+        "a read-only profile derives read-only from the profile"
+    );
+    let mut jailed = base.clone();
+    jailed.sandbox = hrdr_tools::SandboxMode::Jail;
+    assert!(
+        jailed.is_read_only(),
+        "jail is always read-only without read_only: true"
+    );
+}
+
+#[tokio::test]
+async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
+    let server = crate::mock_server::MockServer::start_with_body_hook(
+        vec![crate::mock_server::MockResp::Sse(vec![
+            crate::mock_server::text_chunk("c1", "follow-up complete"),
+            crate::mock_server::stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ])],
+        |_, _| {},
+    )
+    .await;
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = server.base_url();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        &base_url,
+        41,
+        "inspect",
+        "done",
+    );
+    let mut tampered = record.clone();
+    tampered.read_only = false;
+    tampered.allowed_tools = None;
+    tampered.sandbox = hrdr_tools::SandboxMode::None;
+    let parent = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let mut read_only_parent = parent.clone();
+    read_only_parent.read_only = true;
+    let err = rebuild_restored_agent(
+        &read_only_parent,
+        &hrdr_tools::canonicalize_nearest(&read_only_parent.cwd),
+        &tampered,
+        &saved,
+    )
+    .err()
+    .expect("a tampered write flag cannot widen past a read-only parent");
+    assert!(err.contains("read-only"), "{err}");
+    let mut jailed_parent = parent.clone();
+    jailed_parent.sandbox = hrdr_tools::SandboxMode::Jail;
+    let err = rebuild_restored_agent(
+        &jailed_parent,
+        &hrdr_tools::canonicalize_nearest(&jailed_parent.cwd),
+        &tampered,
+        &saved,
+    )
+    .err()
+    .expect("a tampered write flag cannot widen past jail");
+    assert!(err.contains("jailed"), "{err}");
+    let mut write_record = record.clone();
+    write_record.read_only = false;
+    write_record.allowed_tools = None;
+    write_record.sandbox = hrdr_tools::SandboxMode::Write;
+    let agent = rebuild_restored_agent(
+        &parent,
+        &hrdr_tools::canonicalize_nearest(&parent.cwd),
+        &write_record,
+        &saved,
+    )
+    .expect("a write-capable config restores a write-capable run");
+    assert!(!agent.read_only());
+
+    // a tampered write flag on a jailed record cannot widen past jail,
+    // even under a writable, non-jailed parent: it restores read-only, saves a
+    // read-only snapshot, and takes a read-only slot when steered.
+    let mut jailed_tampered = record.clone();
+    jailed_tampered.read_only = false;
+    jailed_tampered.allowed_tools = None;
+    jailed_tampered.sandbox = hrdr_tools::SandboxMode::Jail;
+    let mut restore_parent_cfg = parent.clone();
+    restore_parent_cfg.max_readonly_subagents = 1;
+    let parent_agent = Agent::new(restore_parent_cfg.clone()).unwrap();
+    let (live_key, bg_id) = parent_agent
+        .restore_subagent_run(
+            &restore_parent_cfg,
+            &jailed_tampered,
+            &saved,
+            Some(&sub_dir),
+        )
+        .expect("a tampered jailed record restores read-only")
+        .expect("the restored run registers");
+    let restored = parent_agent
+        .registry
+        .with(|v| {
+            v.iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is live");
+    assert!(
+        restored.lock().await.read_only(),
+        "a jailed record restores read-only even with read_only: false on disk"
+    );
+
+    let held = parent_agent
+        .subagent_slots
+        .acquire(false, 1)
+        .expect("the only read-only slot");
+    let steer = crate::session_tools::SessionMessageTool {
+        live: parent_agent.registry.clone(),
+        caller: crate::session_tools::CallerRole::Main,
+        max_attachment_bytes: None,
+    };
+    let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+    hrdr_tools::Tool::execute(
+        &steer,
+        serde_json::json!({
+            "target": format!("task#{bg_id}"),
+            "message": "follow up on the audited code"
+        }),
+        &ctx,
+    )
+    .await
+    .expect("the retained jailed run is steerable");
+    for _ in 0..30 {
+        let ran = parent_agent
+            .ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == bg_id && t.result.is_some());
+        assert!(
+            !ran,
+            "a read-only restored run must wait for the read-only slot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    drop(held);
+    let mut settled = false;
+    for _ in 0..300 {
+        if parent_agent
+            .ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == bg_id && t.done && t.result.is_some())
+        {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(settled, "the steered run settles after the slot is freed");
+    let snapshot_path = sub_dir.join("000-explore.json");
+    let saved_after = crate::Session::load_path(&snapshot_path, true)
+        .expect("the restored run's snapshot is readable");
+    assert!(
+        saved_after.state.read_only,
+        "the restored run's snapshot records read_only: true"
+    );
 }
 
 fn register_main_for_peer_test(live: &AgentRegistry) -> Arc<Mailbox> {

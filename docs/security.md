@@ -28,8 +28,9 @@ advisory — correctness rests on the connect-time `SsrfGuardResolver`, one
 refactor from being the only guard (`web.rs`).
 
 **From the 2026-08-05 security audit:** the `atomic_write` write-path TOCTOU is
-accepted (`tools/mutation.rs` — admitted in the comment; it requires a hostile
-process racing the agent's own edits).
+accepted (`tools/mutation.rs` carries the design note: same-user, no privilege
+boundary, and closing it would take handle-relative no-follow opens declined
+below).
 
 **From the 2026-08-05 security audit:** `/export` writes to any absolute path
 the user names (`export_conversation` — equivalent to the user's own shell
@@ -69,6 +70,23 @@ per-agent scratch and tool-output roots, no memory index/recall/probe, and
   redirect a write. Same-user, no privilege boundary. Closing it would take
   handle-relative no-follow opens, which the owner declined for hrdr's own state
   files ([declined findings](#declined-findings)).
+
+- **Resumed capability is re-derived, not read from the session file**
+  (2026-12-25). A main session's persisted `read_only` flag is informational;
+  `/resume` derives `read_only` from the active profile/config and effective
+  sandbox mode (`AgentConfig::is_read_only`, jail always read-only). For a
+  restored sub-agent run the recorded `read_only` is a floor, not trusted to
+  widen: `rebuild_restored_agent` keeps the run read-only when the record or its
+  recorded jail sandbox requires it, and fails closed when a write-capable
+  record faces a read-only or jailed parent. A tampered `read_only: false` in a
+  session JSON grants no write capability.
+
+- **A validated sub-agent cwd roots the policy without re-resolution**
+  (2026-12-25). `resolve_subagent_cwd` returns the plain spelling beside the
+  validated canonical path, carried on `AgentConfig::resolved_cwd` into
+  `Agent::new` and `SandboxPolicy::for_agent_with_dirs_resolved` (restored runs
+  pass their recorded canonical folder the same way), so a directory swapped for
+  a link after validation cannot move the policy's root.
 
 - **Credential and session files will get an explicit owner-only DACL on
   Windows** (owner, 2026-12-21; not built). Today hrdr sets no ACL on any file

@@ -38,7 +38,7 @@ impl Agent {
         let sandbox_mode = crate::config::effective_sandbox(config.sandbox, config.read_only);
         // Jail is a read-only posture for every agent, whatever its profile said:
         // one condition (`sandbox_mode`) decides every jailed gate below.
-        let read_only = config.read_only || sandbox_mode == hrdr_tools::SandboxMode::Jail;
+        let read_only = config.is_read_only();
         let mut tools = ToolRegistry::with_defaults_for(sandbox_mode);
         // The identity's endpoint is ADOPTED from the config, not re-derived: those
         // fields are what an earlier `resolve()` produced for this identity — at the
@@ -285,8 +285,9 @@ impl Agent {
         // behind both the prompt listing and the `skill` tool, and read-only, so a
         // read-only explorer keeps it. The invalid bundles discovery reports are for
         // the frontends' picker; the agent carries only what it can actually load.
+        let skill_root = config.resolved_cwd.as_deref().unwrap_or(&config.cwd);
         let skills: skills::SharedSkills = Arc::new(Mutex::new(
-            skills::discover_skills(&config.cwd, project_instructions).skills,
+            skills::discover_skills(skill_root, project_instructions).skills,
         ));
         tools.register(Arc::new(skills::SkillTool {
             skills: Arc::clone(&skills),
@@ -351,6 +352,9 @@ impl Agent {
             runtime.public.delegation_enabled = delegation_enabled;
         }
         let mut ctx = ToolContext::new(config.cwd.clone());
+        if let Some(resolved) = &config.resolved_cwd {
+            ctx.resolved_cwd = resolved.clone();
+        }
         // Ids minted by this agent's tools come from its registry's counter —
         // the session's, for the agent a frontend or a headless run owns. A
         // delegated agent is re-pointed at its parent session's in
@@ -373,13 +377,22 @@ impl Agent {
                 hrdr_tools::tool_output_dir(),
             )
         });
-        let mut sandbox = hrdr_tools::SandboxPolicy::for_agent_with_dirs(
-            sandbox_mode,
-            &config.cwd,
-            &config.sandbox_writable_roots,
-            &scratch,
-            &output,
-        );
+        let mut sandbox = match &config.resolved_cwd {
+            Some(resolved) => hrdr_tools::SandboxPolicy::for_agent_with_dirs_resolved(
+                sandbox_mode,
+                resolved,
+                &config.sandbox_writable_roots,
+                &scratch,
+                &output,
+            ),
+            None => hrdr_tools::SandboxPolicy::for_agent_with_dirs(
+                sandbox_mode,
+                &config.cwd,
+                &config.sandbox_writable_roots,
+                &scratch,
+                &output,
+            ),
+        };
         // Config can turn the untrusted-content envelope on outside jail, but never
         // off inside it: `for_agent` already set it for the mode, and this only ever
         // ORs. A knob that could switch it off in jail would let a config file
@@ -396,7 +409,7 @@ impl Agent {
         // Exactly the roots `discover_skills` walks (one definition, so the grant
         // cannot drift from the discovery), and read access only — a bundled
         // `scripts/` gets no execution privilege from this.
-        sandbox.allow_read(skills::skill_dirs(&config.cwd, project_instructions));
+        sandbox.allow_read(skills::skill_dirs(skill_root, project_instructions));
         // No git lock and no network confinement, for anybody. An agent working in
         // the user's project — main or delegated — is assumed to have authority
         // over that project: it commits, it pushes, it fetches dependencies. The

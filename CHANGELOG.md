@@ -17,6 +17,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rebuild the sandbox policy for every mode (including `AgentHandle`'s cached
   policy) and `grep`/`find` resolve their walk roots through the read guard.
   `/export` creates files with `create_new`, refusing dangling symlinks.
+- A sub-agent's validated canonical `cwd` now roots its sandbox policy without
+  being resolved again (`AgentConfig::resolved_cwd`,
+  `SandboxPolicy::for_agent_with_dirs_resolved`; restored runs pass their
+  recorded canonical folder the same way), so a directory swapped for a link
+  between validation and construction cannot move the policy root. On resume,
+  `read_only` is re-derived from the active profile/config and effective sandbox
+  mode instead of trusting the persisted session flag: a tampered
+  `read_only: false` grants no write capability under a read-only profile/config
+  or jail, and a restored sub-agent run fails closed rather than widen past a
+  read-only or jailed parent.
 
 ### Breaking
 

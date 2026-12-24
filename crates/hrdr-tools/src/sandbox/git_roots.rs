@@ -57,6 +57,25 @@ fn dot_git_leads_out(dir: &Path, dot_git: &Path) -> bool {
 /// stopping at the first one encountered regardless of kind.
 fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
     let start = canonical_walk_start(cwd);
+    find_nearest_dot_git_in(&start, false)
+}
+
+/// [`find_nearest_dot_git`] for a starting path already validated and
+/// canonicalized: walks its ancestors as given, without resolving the path
+/// again, and stops at any ancestor whose `symlink_metadata` reports a symlink
+/// so a swapped validated cwd cannot leak another repository's `.git`.
+fn find_nearest_dot_git_resolved(resolved_cwd: &Path) -> Option<NearestDotGit> {
+    find_nearest_dot_git_in(resolved_cwd, true)
+}
+
+fn find_nearest_dot_git_in(start: &Path, refuse_symlink_dirs: bool) -> Option<NearestDotGit> {
+    if refuse_symlink_dirs
+        && start.ancestors().any(|dir| {
+            std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink())
+        })
+    {
+        return None;
+    }
     for dir in start.ancestors() {
         let dot_git = dir.join(".git");
         if dot_git_leads_out(dir, &dot_git) {
@@ -66,7 +85,7 @@ fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
             Ok(meta) if meta.is_dir() => {
                 return Some(NearestDotGit::Dir {
                     dot_git,
-                    strict_ancestor: dir != start.as_path(),
+                    strict_ancestor: dir != start,
                 });
             }
             Ok(meta) if meta.is_file() => {
@@ -116,8 +135,21 @@ fn find_nearest_dot_git(cwd: &Path) -> Option<NearestDotGit> {
 /// user made. The parent's working tree is not granted. `common` comes first,
 /// so the gitdir — normally inside it — is deduped away rather than listed
 /// twice.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "test-only entry point: production calls git_metadata_roots_resolved (worktree_repair_notice uses find_nearest_dot_git directly)"
+    )
+)]
 pub(super) fn git_metadata_roots(cwd: &Path) -> Vec<PathBuf> {
     git_metadata(cwd).0
+}
+
+/// [`git_metadata_roots`] for a cwd already validated and canonicalized: the
+/// walk uses the path as given and never resolves it again.
+pub(super) fn git_metadata_roots_resolved(resolved_cwd: &Path) -> Vec<PathBuf> {
+    git_metadata_resolved(resolved_cwd).0
 }
 
 /// A worktree whose `.git` file has a stale back pointer, and the repository
@@ -142,7 +174,15 @@ pub(super) fn worktree_repair_notice(cwd: &Path) -> Option<String> {
 }
 
 fn git_metadata(cwd: &Path) -> (Vec<PathBuf>, Option<StaleWorktree>) {
-    let Some(NearestDotGit::File { repo_root, dot_git }) = find_nearest_dot_git(cwd) else {
+    git_metadata_from(find_nearest_dot_git(cwd))
+}
+
+fn git_metadata_resolved(resolved_cwd: &Path) -> (Vec<PathBuf>, Option<StaleWorktree>) {
+    git_metadata_from(find_nearest_dot_git_resolved(resolved_cwd))
+}
+
+fn git_metadata_from(found: Option<NearestDotGit>) -> (Vec<PathBuf>, Option<StaleWorktree>) {
+    let Some(NearestDotGit::File { repo_root, dot_git }) = found else {
         return (Vec::new(), None);
     };
     // Malformed pointers fail closed to "no extras": worse ergonomics for a
@@ -225,8 +265,25 @@ fn worktree_back_pointer_matches(gitdir: &Path, dot_git: &Path) -> bool {
 /// [`git_metadata_roots`], so a nested repo root, linked worktree `.git` file,
 /// or dangling `.git` symlink stops the walk rather than climbing to an outer
 /// checkout.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "test-only entry point: production calls enclosing_git_dir_resolved (worktree_repair_notice uses find_nearest_dot_git directly)"
+    )
+)]
 pub(super) fn enclosing_git_dir(cwd: &Path) -> Option<PathBuf> {
-    match find_nearest_dot_git(cwd) {
+    enclosing_git_dir_from(find_nearest_dot_git(cwd))
+}
+
+/// [`enclosing_git_dir`] for a cwd already validated and canonicalized: the
+/// walk uses the path as given and never resolves it again.
+pub(super) fn enclosing_git_dir_resolved(resolved_cwd: &Path) -> Option<PathBuf> {
+    enclosing_git_dir_from(find_nearest_dot_git_resolved(resolved_cwd))
+}
+
+fn enclosing_git_dir_from(found: Option<NearestDotGit>) -> Option<PathBuf> {
+    match found {
         Some(NearestDotGit::Dir {
             dot_git,
             strict_ancestor: true,
