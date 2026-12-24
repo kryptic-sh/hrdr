@@ -103,7 +103,11 @@ prompt to another address, weaken the sandbox or run anything.
   rename; the `NotEnforced` → refuse-spawn check is the backstop. A default root
   dropped by the private-dir rule has no write rule, and a root swapped after
   the policy was built is opened, checked and left out before the ruleset is
-  built, so the kernel refuses a write there.
+  built, so the kernel refuses a write there. On a kernel whose Landlock ABI is
+  below v3 (Linux 6.2) the best-effort ruleset has no `Truncate` right: `shell`
+  can still truncate files outside the writable roots. hrdr says so once per
+  agent through its sandbox-notice channel and still runs the command; kernel
+  6.2 or newer covers it.
 
 - Seatbelt profiles are author-written (`seatbelt_profile`,
   `sandbox/backend_macos.rs`). The `write` profile is validated by the kernel on

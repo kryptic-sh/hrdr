@@ -24,9 +24,15 @@ pub(crate) struct AcpCostTracker {
 }
 
 impl AcpCostTracker {
-    /// A tracker that has already seen `totals`.
+    /// A tracker that has already seen `totals`. A negative or non-finite
+    /// saved total is ignored and reads as 0.
     pub(crate) fn seeded(totals: BTreeMap<String, f64>) -> Self {
-        Self { totals }
+        Self {
+            totals: totals
+                .into_iter()
+                .map(|(currency, amount)| (currency, crate::trusted_spend(amount, false).0))
+                .collect(),
+        }
     }
 
     /// Fold the costs one turn reported, in the order they arrived, and return
@@ -192,6 +198,25 @@ mod tests {
             back,
             BTreeMap::from([("USD".to_string(), 0.5)]),
             "the USD baseline survived the EUR report"
+        );
+    }
+
+    #[test]
+    fn a_seeded_total_that_is_corrupt_reads_as_zero() {
+        for bad in [-5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut tracker = AcpCostTracker::seeded(BTreeMap::from([("USD".to_string(), bad)]));
+            let delta = tracker.record(&[cost(1.0, "USD")]);
+            assert_eq!(
+                delta,
+                BTreeMap::from([("USD".to_string(), 1.0)]),
+                "{bad}: a corrupt saved total is not a baseline"
+            );
+        }
+        let mut tracker = AcpCostTracker::seeded(BTreeMap::from([("USD".to_string(), 2.0)]));
+        assert_eq!(
+            tracker.record(&[cost(3.0, "USD")]),
+            BTreeMap::from([("USD".to_string(), 1.0)]),
+            "a valid saved total is the baseline"
         );
     }
 

@@ -218,6 +218,42 @@ async fn sandbox_notice_reaches_the_event_stream() {
     );
 }
 
+/// Every queued sandbox notice is delivered, not just the first: one command
+/// can degrade more than once, and a one-round turn has no later round to
+/// carry the rest.
+#[tokio::test]
+async fn every_queued_sandbox_notice_reaches_the_event_stream() {
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "ok"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
+
+    for queued in [
+        "sandbox: first queued notice",
+        "sandbox: second queued notice",
+    ] {
+        agent.ctx.sandbox_notices.set(queued.to_string());
+    }
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent.run_input("hi", |ev| events.push(ev)).await.unwrap();
+
+    for queued in [
+        "sandbox: first queued notice",
+        "sandbox: second queued notice",
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Notice(n) if n == queued)),
+            "missing queued notice {queued:?}: {events:?}"
+        );
+    }
+}
+
 // ── (b) tool call then final answer ───────────────────────────────────
 
 /// Agent::run: mock server emits a tool_call for `read`, agent executes

@@ -38,7 +38,7 @@ pub(crate) use read_guard::verbatim_prefix_is_local;
 mod scratch;
 
 #[cfg(target_os = "linux")]
-use backend_linux::{detect_backend_uncached, landlock_command};
+use backend_linux::{detect_backend_uncached, landlock_abi, landlock_command};
 #[cfg(target_os = "macos")]
 use backend_macos::{SEATBELT_PROGRAM, detect_backend_uncached, seatbelt_args};
 pub use backend_windows::SANDBOX_EXEC_ARG;
@@ -777,7 +777,9 @@ fn shell_command_with_backend(
     let _ = unix_style_paths;
     let mut cmd = match backend {
         #[cfg(target_os = "linux")]
-        OsSandboxBackend::Landlock => landlock_command(shell, cmd_str, policy, notices),
+        OsSandboxBackend::Landlock => {
+            landlock_command(shell, cmd_str, policy, notices, landlock_abi())
+        }
         // `Landlock` is unreachable off Linux (detection never returns it),
         // but the variant exists on every platform, so the arm must too.
         #[cfg(not(target_os = "linux"))]

@@ -1181,6 +1181,10 @@ impl super::App {
         // The state *is* the main pane's — transcript, counters and all — so
         // adopting a session is one assignment. There is nothing left to hand back.
         let mut state = state.restored();
+        let (cost_usd, cost_partial) =
+            hrdr_agent::trusted_spend(state.usage.cost_usd, state.usage.cost_partial);
+        state.usage.cost_usd = cost_usd;
+        state.usage.cost_partial = cost_partial;
         state.goal = state.goal.and_then(|mut goal| {
             goal.content = hrdr_tools::normalize_cron_goal_content(&goal.content);
             (!goal.content.is_empty()).then_some(goal)

@@ -24,7 +24,7 @@ impl Agent {
     /// Construct an agent, seeding the system prompt for the default tool set.
     pub fn new(config: AgentConfig) -> Result<Self> {
         if let Some(cap) = config.max_cost
-            && (!cap.is_finite() || cap < 0.0)
+            && !crate::valid_max_cost(cap)
         {
             bail!("max_cost must be finite and non-negative");
         }

@@ -18,8 +18,11 @@ impl AgentRegistry {
     /// Seed the session's spend counters — what a resumed session already
     /// spent, and whether that total is a floor — before the session's
     /// transcript is attached, so the first `cost` line the resumed session
-    /// writes counts on from its own total, not the one it replaced.
+    /// writes counts on from its own total, not the one it replaced. A negative
+    /// or non-finite total (a corrupted session file) starts at 0 with the
+    /// total marked partial.
     pub fn seed_session_spend(&self, cost_usd: f64, cost_partial: bool) {
+        let (cost_usd, cost_partial) = crate::trusted_spend(cost_usd, cost_partial);
         *self.cost_total.lock().unwrap_or_else(|p| p.into_inner()) = cost_usd;
         self.cost_partial
             .store(cost_partial, std::sync::atomic::Ordering::Relaxed);

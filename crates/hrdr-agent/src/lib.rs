@@ -92,7 +92,7 @@ pub use pane::*;
 mod turn;
 pub use turn::TurnStats;
 mod budget;
-pub use budget::{BudgetCapReached, UnpricedBudgetRefusal};
+pub use budget::{BudgetCapReached, UnpricedBudgetRefusal, trusted_spend, valid_max_cost};
 mod config;
 mod hooks;
 pub use hooks::UserPromptHookBlocked;

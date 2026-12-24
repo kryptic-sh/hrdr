@@ -275,8 +275,13 @@ async fn landlock_leaves_out_a_root_swapped_for_a_symlink_after_the_policy_was_b
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "swapped root granted: {stderr}");
     assert!(!private.join("probe").exists(), "write landed in data dir");
-    let notice = mine.take().expect("a left-out root must be noticed");
-    assert!(notice.contains(&root.display().to_string()), "{notice}");
+    let drained = drain(&mine);
+    assert!(
+        drained
+            .iter()
+            .any(|notice| notice.contains(&root.display().to_string())),
+        "a left-out root must be noticed: {drained:?}"
+    );
 }
 
 /// A working directory swapped into hrdr's private directory cannot write there.
@@ -398,12 +403,21 @@ async fn a_dropped_temp_root_uses_scratch_and_is_noticed() {
         vec![scratch.as_str(), scratch.as_str(), scratch.as_str()],
         "{out}"
     );
-    let notice = ctx
-        .sandbox_notices
-        .take()
-        .expect("the dropped temp root must be noticed");
-    assert!(notice.contains(&temp.display().to_string()), "{notice}");
-    assert_eq!(ctx.sandbox_notices.take(), None, "one notice only");
+    let drained = drain(&ctx.sandbox_notices);
+    let dropped: Vec<&String> = drained
+        .iter()
+        .filter(|notice| notice.as_str() != super::backend_linux::LANDLOCK_TRUNCATE_NOTICE)
+        .collect();
+    assert_eq!(
+        dropped.len(),
+        1,
+        "one dropped-temp notice only, any truncate notice aside: {drained:?}"
+    );
+    assert!(
+        dropped[0].contains(&temp.display().to_string()),
+        "{}",
+        dropped[0]
+    );
 }
 
 /// The defaults have to make `cargo build` and `npm i` work with no
@@ -2613,6 +2627,17 @@ fn notices() -> SandboxNotices {
     SandboxNotices::default()
 }
 
+/// Take every queued notice, not just the first: a command can queue the
+/// truncate notice and a dropped-root notice together.
+#[cfg(target_os = "linux")]
+fn drain(notices: &SandboxNotices) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Some(notice) = notices.take() {
+        out.push(notice);
+    }
+    out
+}
+
 /// Landlock really does block a write outside the roots.
 ///
 /// The backend is forced rather than detected, so this arm runs on a kernel
@@ -2675,6 +2700,71 @@ async fn landlock_blocks_writes_outside_roots() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(std::fs::read_to_string(&inside).unwrap().trim(), "x");
+}
+
+/// Decided in the pure `landlock_truncate_notice`; queued through the backend
+/// by `landlock_command_queues_the_truncate_notice_only_below_v3`.
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_abi_before_v3_is_noticed_for_truncate() {
+    use landlock::ABI;
+
+    use super::backend_linux::{LANDLOCK_TRUNCATE_NOTICE, landlock_truncate_notice};
+
+    assert_eq!(
+        landlock_truncate_notice(ABI::V1),
+        Some(LANDLOCK_TRUNCATE_NOTICE)
+    );
+    assert_eq!(
+        landlock_truncate_notice(ABI::V2),
+        Some(LANDLOCK_TRUNCATE_NOTICE)
+    );
+    assert_eq!(landlock_truncate_notice(ABI::V3), None);
+    assert_eq!(landlock_truncate_notice(ABI::V5), None);
+    assert_eq!(landlock_truncate_notice(ABI::V10), None);
+    assert!(LANDLOCK_TRUNCATE_NOTICE.contains("truncate"));
+    assert!(LANDLOCK_TRUNCATE_NOTICE.contains("6.2"));
+}
+
+/// The truncate degradation actually reaches an agent's notice queue through
+/// the backend: once below ABI v3, never from v3 on (or when the probe could
+/// not tell).
+#[cfg(target_os = "linux")]
+#[test]
+fn landlock_command_queues_the_truncate_notice_only_below_v3() {
+    use landlock::ABI;
+
+    use super::backend_linux::{LANDLOCK_TRUNCATE_NOTICE, landlock_command};
+
+    let policy = SandboxPolicy {
+        mode: SandboxMode::Write,
+        writable_roots: Vec::new(),
+        readable_roots: Vec::new(),
+        cache_roots: Vec::new(),
+        wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
+    };
+    let below = notices();
+    let _ = landlock_command(crate::Shell::Bash, "true", &policy, &below, Some(ABI::V2));
+    let _ = landlock_command(crate::Shell::Bash, "true", &policy, &below, Some(ABI::V2));
+    assert_eq!(
+        below.take().as_deref(),
+        Some(LANDLOCK_TRUNCATE_NOTICE),
+        "ABI below v3 must queue the truncate notice"
+    );
+    assert_eq!(below.take(), None, "and only once per agent");
+
+    let at_v3 = notices();
+    let _ = landlock_command(crate::Shell::Bash, "true", &policy, &at_v3, Some(ABI::V3));
+    assert_eq!(at_v3.take(), None, "ABI v3 has the truncate right");
+
+    let unknown = notices();
+    let _ = landlock_command(crate::Shell::Bash, "true", &policy, &unknown, None);
+    assert_eq!(
+        unknown.take(),
+        None,
+        "an unanswered probe must not claim the kernel is too old"
+    );
 }
 
 /// With no backend the command runs unconfined — allowed, but only ever

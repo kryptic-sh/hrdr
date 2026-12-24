@@ -61,10 +61,47 @@ impl std::fmt::Display for UnpricedBudgetRefusal {
 
 impl std::error::Error for UnpricedBudgetRefusal {}
 
+/// Whether a price card prices every call at zero. Zero is valid — free and
+/// local models — so it is not treated as unpriced, but `max_cost` can never
+/// trigger on it.
+fn rates_are_zero(rates: &hrdr_llm::catalog::ModelCost) -> bool {
+    rates.input == 0.0
+        && rates.output == 0.0
+        && rates.cache_read.unwrap_or(0.0) == 0.0
+        && rates.cache_write.unwrap_or(0.0) == 0.0
+}
+
+/// The one-line notice a capped run owes when `max_cost` cannot bound the
+/// model: it is unpriced and `allow_unpriced` lets its calls run uncounted, or
+/// its catalog price is zero so the cap can never trigger.
+fn budget_unenforceable_notice(model: &str) -> String {
+    format!(
+        "cost budget: max_cost cannot be applied to this model ({model}) — its catalog price is \
+         $0 or unknown"
+    )
+}
+
+/// Whether `cap` is a valid `max_cost`: finite and non-negative.
+pub fn valid_max_cost(cap: f64) -> bool {
+    cap.is_finite() && cap >= 0.0
+}
+
+/// A saved spend total is trusted only when it is finite and non-negative; a
+/// corrupted figure starts at zero with the total marked partial.
+pub fn trusted_spend(cost_usd: f64, cost_partial: bool) -> (f64, bool) {
+    if cost_usd.is_finite() && cost_usd >= 0.0 {
+        (cost_usd, cost_partial)
+    } else {
+        (0.0, true)
+    }
+}
+
 impl Agent {
     /// The current `(provider, model)` price card from the models.dev
     /// catalog, memoized per pair — the inner `None` remembers an unpriced
-    /// model (a local server) so the catalog isn't re-read every call.
+    /// model (a local server) so the catalog isn't re-read every call. The
+    /// catalog only returns a card whose rates are all usable, so the memo
+    /// holds usable cards only.
     async fn current_cost_rates(&mut self) -> Option<hrdr_llm::catalog::ModelCost> {
         let key = self.resolved.reference().clone();
         if self.cost_rates.as_ref().map(|(k, _)| k) != Some(&key) {
@@ -117,10 +154,17 @@ impl Agent {
     /// Seed the cost counter — a resumed conversation has already spent something,
     /// so the agent counts on from there.
     ///
+    /// A negative or non-finite figure (a corrupted session file) starts the
+    /// session at 0 and marks the total partial instead of poisoning the
+    /// counter and the cap.
+    ///
     /// The agent reports this total with every `Usage` event, and that is what the
     /// counters show. A frontend adding a saved base on top of the agent's figure
     /// would be keeping a second, divergent tally of the same number.
     pub fn set_session_cost(&self, usd: f64) {
+        let (usd, partial) = trusted_spend(usd, self.session_cost_partial());
+        self.cost_partial
+            .store(partial, std::sync::atomic::Ordering::Relaxed);
         *self.cost_total.lock().unwrap_or_else(|p| p.into_inner()) = usd;
     }
 
@@ -128,25 +172,36 @@ impl Agent {
     ///
     /// Returns an error when:
     /// - The cap has been reached (`cost_total ≥ max_cost`).
-    /// - The cap is set but the current model has no price in the catalog
-    ///   (the budget cannot be enforced for an unpriced model) — UNLESS
+    /// - The cap is set but the current model has no price in the catalog — or
+    ///   its catalog price carries an unusable rate, which counts as unpriced —
+    ///   and
     ///   [`AgentConfig::allow_unpriced`](crate::AgentConfig::allow_unpriced) is
-    ///   set, in which case the unpriced call proceeds uncounted.
+    ///   not set.
+    ///
+    /// Under `allow_unpriced` an unpriced call proceeds uncounted, and a
+    /// zero-priced model is always valid (free or local), but either way a
+    /// capped run says once that the cap cannot be applied to the model.
     ///
     /// The cap-exhausted check runs first and is model-agnostic: once priced
     /// usage reaches the cap, the run stops whatever model is next in force.
     pub(crate) async fn budget_preflight(&mut self) -> Result<()> {
         self.budget_cap_check()?;
-        if self.max_cost.is_some()
-            && !self.allow_unpriced
-            && self.current_cost_rates().await.is_none()
-        {
-            return Err(UnpricedBudgetRefusal {
-                model: self.resolved.reference().to_string(),
-            }
-            .into());
+        if self.max_cost.is_none() {
+            return Ok(());
         }
-        Ok(())
+        let model = self.resolved.reference().to_string();
+        match self.current_cost_rates().await {
+            None if !self.allow_unpriced => Err(UnpricedBudgetRefusal { model }.into()),
+            None => {
+                self.announce(budget_unenforceable_notice(&model));
+                Ok(())
+            }
+            Some(rates) if rates_are_zero(&rates) => {
+                self.announce(budget_unenforceable_notice(&model));
+                Ok(())
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     /// The model-agnostic half of [`budget_preflight`](Self::budget_preflight):
@@ -503,5 +558,107 @@ mod tests {
             )
         );
         assert!(message.contains("$0.0042") && message.contains("$0.0045"));
+    }
+
+    fn capped_config(max_cost: f64, allow_unpriced: bool) -> AgentConfig {
+        AgentConfig {
+            max_cost: Some(max_cost),
+            allow_unpriced,
+            ..Default::default()
+        }
+    }
+
+    fn pin_rates(agent: &mut Agent, rates: Option<hrdr_llm::catalog::ModelCost>) {
+        let key = agent.resolved.reference().clone();
+        agent.cost_rates = Some((key, rates));
+    }
+
+    /// A saved session total that is negative or not finite is not trusted:
+    /// the session starts at 0 with the total marked partial.
+    #[test]
+    fn a_negative_or_non_finite_seed_starts_at_zero_and_is_partial() {
+        for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let agent = Agent::new(AgentConfig::default()).unwrap();
+            agent.set_session_cost(bad);
+            assert_eq!(agent.session_cost(), 0.0, "{bad}");
+            assert!(agent.session_cost_partial(), "{bad}");
+        }
+        let agent = Agent::new(AgentConfig::default()).unwrap();
+        agent.set_session_cost(0.42);
+        assert_eq!(agent.session_cost(), 0.42);
+        assert!(!agent.session_cost_partial());
+    }
+
+    /// Zero stays valid (free and local models), and a capped run says once
+    /// that the cap cannot be applied to it.
+    #[tokio::test]
+    async fn a_zero_price_stays_valid_but_a_capped_run_says_so_once() {
+        let mut agent = Agent::new(capped_config(5.0, false)).unwrap();
+        agent.take_pending_notices();
+        pin_rates(
+            &mut agent,
+            Some(hrdr_llm::catalog::ModelCost {
+                input: 0.0,
+                output: 0.0,
+                cache_read: None,
+                cache_write: None,
+            }),
+        );
+        agent
+            .budget_preflight()
+            .await
+            .expect("zero is a valid price");
+        let notices = agent.take_pending_notices();
+        let model = agent.resolved.reference().to_string();
+        assert_eq!(notices.len(), 1, "one one-line notice: {notices:?}");
+        assert!(
+            notices[0].contains("max_cost cannot be applied") && notices[0].contains(&model),
+            "{notices:?}"
+        );
+        assert!(!notices[0].contains('\n'), "one line: {notices:?}");
+
+        agent.budget_preflight().await.expect("still a valid price");
+        assert!(
+            agent.take_pending_notices().is_empty(),
+            "the notice must not repeat"
+        );
+
+        let mut acc = Accumulator::new();
+        acc.usage = Some(Usage {
+            prompt_tokens: 1_000_000,
+            completion_tokens: 1_000_000,
+            ..Default::default()
+        });
+        let spend = agent.account_usage(&acc, 0).await;
+        assert_eq!(
+            spend.cost_usd,
+            Some(0.0),
+            "a zero price stays priced, at zero"
+        );
+    }
+
+    /// An unpriced model that `allow_unpriced` lets through without a limit is
+    /// told so once, rather than running silently under a cap.
+    #[tokio::test]
+    async fn an_unpriced_model_allowed_through_the_cap_is_noticed_once() {
+        let mut agent = Agent::new(capped_config(5.0, true)).unwrap();
+        agent.take_pending_notices();
+        pin_rates(&mut agent, None);
+        agent
+            .budget_preflight()
+            .await
+            .expect("allow_unpriced lets it run");
+        let notices = agent.take_pending_notices();
+        assert_eq!(notices.len(), 1, "one notice: {notices:?}");
+        assert!(
+            notices[0].contains("max_cost cannot be applied"),
+            "{notices:?}"
+        );
+
+        agent.budget_preflight().await.expect("still allowed");
+        assert!(
+            agent.take_pending_notices().is_empty(),
+            "the notice must not repeat"
+        );
     }
 }

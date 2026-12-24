@@ -762,10 +762,15 @@ max_write_subagents = 1        # HRDR_MAX_WRITE_SUBAGENTS, --max-write-subagents
 # Cost budget: stop before the next model call once the session's estimated
 # spend (USD, priced from the models.dev catalog, sub-agents included) reaches
 # the cap. `hrdr run --max-cost <USD>` overrides per run. Unset = unlimited.
+# A catalog price with a negative, non-finite or absurdly large rate counts as
+# unpriced; a zero price is valid (free and local models), and a zero price or
+# an unpriced model let through by `allow_unpriced` says once that max_cost
+# cannot be applied to it.
 max_cost = 5.0
 
 # By default a capped run refuses an unpriced model (a local server the catalog
-# can't price), since its ceiling can't be enforced. Set this (or pass
+# can't price, or a catalog entry whose rate is negative, non-finite or absurdly
+# large), since its ceiling can't be enforced. Set this (or pass
 # `hrdr run --allow-unpriced`) to let those calls run UNCOUNTED while priced
 # usage is still capped — the reported total is then a floor ("≥ $X").
 allow_unpriced = false
@@ -1809,11 +1814,11 @@ symlinks and `..` resolved first — and refuse with
 That guard can only see paths a tool is given, so `shell` children are confined
 by the OS instead:
 
-| Platform    | Backend                            | What a violation looks like                                                                                     |
-| ----------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| **Linux**   | Landlock (kernel 5.13+)            | a write outside the roots → `Permission denied`                                                                 |
-| **macOS**   | `/usr/bin/sandbox-exec` (Seatbelt) | a write outside the roots → `Operation not permitted`                                                           |
-| **Windows** | Low integrity, `read` mode only    | a write in `read` mode is refused; in `write` mode shell commands are **not** OS-confined, and a notice says so |
+| Platform    | Backend                                       | What a violation looks like                                                                                     |
+| ----------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| **Linux**   | Landlock (kernel 5.13+; truncation needs 6.2) | a write outside the roots → `Permission denied`                                                                 |
+| **macOS**   | `/usr/bin/sandbox-exec` (Seatbelt)            | a write outside the roots → `Operation not permitted`                                                           |
+| **Windows** | Low integrity, `read` mode only               | a write in `read` mode is refused; in `write` mode shell commands are **not** OS-confined, and a notice says so |
 
 hrdr never pretends to confine more than it does: a machine with no backend
 surfaces a notice —

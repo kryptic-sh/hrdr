@@ -93,6 +93,18 @@ async fn allow_unpriced_lets_a_capped_run_proceed_and_marks_it_partial() {
         )),
         "the usage event admits it excludes unpriced usage: {events:?}"
     );
+    let notices: Vec<&String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Notice(n) if n.contains("max_cost cannot be applied") => Some(n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "the capped run says once that the cap cannot be applied: {events:?}"
+    );
 }
 
 /// `allow_unpriced` does NOT disable the cap: once counted (priced) spend

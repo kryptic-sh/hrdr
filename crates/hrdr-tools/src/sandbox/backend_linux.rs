@@ -2,10 +2,53 @@
 
 use std::os::unix::io::{AsFd as _, AsRawFd as _};
 use std::path::Path;
+use std::sync::OnceLock;
 
-use landlock::{PathBeneath, PathFd};
+use landlock::{
+    ABI, Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
+};
 
 use super::{OsSandboxBackend, SandboxNotices, SandboxPolicy};
+
+/// A kernel whose Landlock ABI predates `Truncate` (ABI v3, Linux 6.2) cannot
+/// confine file truncation: the best-effort ruleset drops the right, so a
+/// confined shell can still empty files outside the writable roots.
+pub(super) const LANDLOCK_TRUNCATE_NOTICE: &str = "sandbox: this kernel's Landlock ABI has no \
+     truncate right — shell commands can still truncate files outside the writable roots; \
+     kernel 6.2 or newer covers it";
+
+/// The notice a Landlock ABI owes, if any: `AccessFs::Truncate` arrived with ABI
+/// v3 (Linux 6.2), and the best-effort ruleset silently drops every right the
+/// running ABI does not have.
+pub(super) fn landlock_truncate_notice(abi: ABI) -> Option<&'static str> {
+    (!AccessFs::from_write(abi).contains(AccessFs::Truncate)).then_some(LANDLOCK_TRUNCATE_NOTICE)
+}
+
+/// The running kernel's Landlock ABI, narrowed to the `Truncate` threshold.
+///
+/// ABI v1 is probed first with a right every supported kernel has
+/// (`AccessFs::Execute`): a failure there means the call itself failed or was
+/// blocked, not that the kernel is too old, so it returns `None` and no
+/// truncate notice is claimed. Only once v1 is confirmed does a failed
+/// `Truncate` probe (the right arrived with v3) mean the ABI is below v3.
+fn running_landlock_abi() -> Option<ABI> {
+    Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::Execute)
+        .ok()?;
+    match Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::Truncate)
+    {
+        Ok(_) => Some(ABI::V3),
+        Err(_) => Some(ABI::V2),
+    }
+}
+
+pub(super) fn landlock_abi() -> Option<ABI> {
+    static PROBED_ABI: OnceLock<Option<ABI>> = OnceLock::new();
+    *PROBED_ABI.get_or_init(running_landlock_abi)
+}
 
 /// Linux: Landlock if the LSM is enabled, else nothing.
 ///
@@ -66,12 +109,13 @@ fn gpu_device_nodes() -> Vec<std::path::PathBuf> {
 /// unsandboxed, but the child confines *itself* between fork and exec, so the
 /// ruleset covers the shell and every descendant it goes on to spawn.
 ///
-/// One limit, decided and noticed: reads are unrestricted, because Landlock's
-/// read axis cannot express "everything except…" without enumerating the
-/// filesystem. That costs `Read` nothing (no writable roots IS the whole mode)
-/// and costs `Strict` its read confinement for shell children, which
-/// [`STRICT_DEGRADES_UNDER_LANDLOCK_NOTICE`] admits. A blocked write surfaces as
-/// EACCES rather than EROFS.
+/// The limits are decided and noticed: reads are unrestricted, because
+/// Landlock's read axis cannot express "everything except…" without enumerating
+/// the filesystem. That costs `Read` nothing (no writable roots IS the whole
+/// mode) and costs `Strict` its read confinement for shell children, which
+/// [`STRICT_DEGRADES_UNDER_LANDLOCK_NOTICE`] admits. A blocked write surfaces
+/// as EACCES rather than EROFS; on an ABI before v3, truncation is not confined
+/// and `landlock_truncate_notice` tells the agent so.
 ///
 /// In `Read` mode the policy's writable roots are empty, which is exactly
 /// right here: the child may then write nowhere at all but `/dev/null`.
@@ -80,8 +124,12 @@ pub(super) fn landlock_command(
     cmd_str: &str,
     policy: &SandboxPolicy,
     notices: &SandboxNotices,
+    abi: Option<ABI>,
 ) -> tokio::process::Command {
     let mut cmd = shell.command(cmd_str);
+    if let Some(notice) = abi.and_then(landlock_truncate_notice) {
+        notices.set(notice.to_string());
+    }
     // Open and check every root *before* the fork: a missing path fails the
     // ruleset, the descriptor is what the rule is built from (so a swapped root
     // cannot redirect it), and the child must not touch the allocator post-fork.
@@ -137,10 +185,7 @@ fn open_root_checked(root: &Path) -> std::io::Result<PathFd> {
 /// what it could express. A boundary that partial was a vestigial field rather
 /// than a feature; if network confinement returns it needs a real threat model.
 fn install_landlock_rules(writable_roots: &[PathFd]) -> std::io::Result<()> {
-    use landlock::{
-        ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
-        RulesetStatus, path_beneath_rules,
-    };
+    use landlock::{RulesetCreatedAttr, RulesetStatus, path_beneath_rules};
 
     let abi = ABI::V5;
     let access_rw = AccessFs::from_all(abi);

@@ -597,7 +597,7 @@ async fn run_main() -> u8 {
             prompt,
         }) => {
             if let Some(cost) = max_cost
-                && (!cost.is_finite() || cost < 0.0)
+                && !hrdr_agent::valid_max_cost(cost)
             {
                 let error = anyhow::anyhow!("--max-cost must be a finite, non-negative number");
                 if run_json {

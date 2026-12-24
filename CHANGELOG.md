@@ -133,6 +133,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in one line, while a missing path or an ordinary word stays quiet.
   (`crates/hrdr-tools`, `crates/hrdr-app`)
 
+- **A negative or non-finite catalog price, or an absurdly large rate, no longer
+  lowers the session cost total or loosens `max_cost`, and a capped run says
+  once when the cap cannot be applied to its model.** Such a rate is treated as
+  unpriced; a zero price stays valid for free and local models, with the same
+  one-line notice when `max_cost` is set. A negative or non-finite `max_cost` in
+  config.toml is refused when the config is loaded, and a saved session total
+  that is negative or non-finite starts at 0 marked partial. (`crates/hrdr-llm`,
+  `crates/hrdr-agent`).
+
 - **Trusting folders from two hrdr sessions at once no longer forgets them or
   records a joined path nobody trusted.** An entry cut off by a crash or a full
   disk is ignored and no longer swallows the next one. (`crates/hrdr-agent`)
@@ -184,6 +193,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   frontmatter after leading blank lines is now read. (`crates/hrdr-agent`)
 
 ### Security
+
+- **A kernel with Landlock ABI below v3 (before Linux 6.2) is noticed for the
+  file truncation it cannot confine.** The best-effort ruleset has no `Truncate`
+  right there, so a sandboxed shell can still truncate files outside the
+  writable roots. hrdr says so once per agent through its sandbox-notice channel
+  and still runs the command; kernel 6.2 or newer covers it.
+  (`crates/hrdr-tools`, `docs`).
 
 - **The trust store moved to `$XDG_DATA_HOME/hrdr/trusted-dirs`**, and `write`
   mode's temp, cache and git default writable roots no longer contain hrdr's

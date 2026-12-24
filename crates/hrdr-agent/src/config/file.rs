@@ -213,6 +213,13 @@ impl FileConfig {
             "max_tokens",
             "the model could emit no output",
         );
+        if let Some(cap) = self.max_cost
+            && !crate::valid_max_cost(cap)
+        {
+            errors.push(format!(
+                "max_cost = {cap} is invalid; it must be a finite, non-negative number"
+            ));
+        }
         // A relative writable root cannot be checked against a canonicalized
         // path, and `~` never expands here — both would silently widen or
         // narrow the sandbox, so they are refused outright.

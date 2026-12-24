@@ -1155,6 +1155,38 @@ async fn new_then_a_resume_keeps_the_resumed_sessions_spend() {
     );
 }
 
+/// A session file whose saved total is negative is cleaned when resumed: what
+/// `/cost` reads is 0 and marked partial, not the corrupt figure.
+#[tokio::test]
+async fn resuming_a_session_file_with_a_negative_cost_reads_zero_and_partial() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let saved = hrdr_app::SessionState {
+        name: "negative cost".into(),
+        cwd: h.app.current_cwd(),
+        model: h.app.state().model.clone(),
+        base_url: h.app.state().base_url.clone(),
+        messages: vec![hrdr_agent::Message::user("resumed with a corrupt cost")],
+        usage: hrdr_app::SessionUsage {
+            cost_usd: -5.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&saved, true).unwrap().unwrap();
+    let id = outcome.id.clone();
+    drop(outcome);
+    let path = hrdr_app::session_file_path(&h.app.current_cwd(), &id);
+    h.app.resume_locked_path(id, &path);
+
+    let usage = &h.app.state().usage;
+    assert_eq!(usage.cost_usd, 0.0, "a negative saved total is not trusted");
+    assert!(usage.cost_partial, "and the total is marked partial");
+    let agent = h.app.agent.lock().await;
+    assert_eq!(agent.session_cost(), 0.0);
+    assert!(agent.session_cost_partial());
+}
+
 /// Resume A (another model), then resume B (the launch model): B starts no
 /// switch, and A's older switch must not land after B is on screen.
 #[tokio::test]

@@ -1349,6 +1349,30 @@ env = { CUSTOM_FLAG = "1", TOKEN = "abc" }
         assert_eq!(cfg.resolve_acp_provider("my_acp"), Some(spec));
     }
 
+    /// `max_cost` from config.toml is checked like the CLI flag: a negative or
+    /// non-finite value is a hard config error, and a finite non-negative one
+    /// passes.
+    #[test]
+    fn max_cost_in_the_config_file_must_be_finite_and_non_negative() {
+        for text in [
+            "max_cost = -1.0",
+            "max_cost = nan",
+            "max_cost = inf",
+            "max_cost = -inf",
+        ] {
+            let fc: FileConfig = toml::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+            let errors = fc.validate(true);
+            assert!(
+                errors.iter().any(|e| e.contains("max_cost")),
+                "{text} must be refused: {errors:?}"
+            );
+        }
+        for text in ["max_cost = 0.0", "max_cost = 5.0"] {
+            let fc: FileConfig = toml::from_str(text).unwrap();
+            assert!(fc.validate(true).is_empty(), "{text}");
+        }
+    }
+
     #[test]
     fn acp_provider_validation_rejects_missing_command_and_http_fields() {
         // 1. kind = "acp" missing command.

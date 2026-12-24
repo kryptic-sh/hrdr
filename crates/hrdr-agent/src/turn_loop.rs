@@ -282,7 +282,7 @@ impl Agent {
             // render. The channel is this agent's own — a sibling's degradation
             // is a sibling's news, and draining a shared queue told whichever
             // session got here first.
-            if let Some(warning) = self.ctx.sandbox_notices.take() {
+            while let Some(warning) = self.ctx.sandbox_notices.take() {
                 on_event(AgentEvent::Notice(warning));
             }
 

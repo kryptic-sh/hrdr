@@ -353,6 +353,11 @@ const CACHE_WRITE_5M_MULTIPLIER: f64 = 1.25;
 /// [`CACHE_WRITE_5M_MULTIPLIER`]).
 const CACHE_WRITE_1H_MULTIPLIER: f64 = 2.0;
 
+/// The highest per-million-token rate a catalog card may carry. A finite but
+/// absurd rate could overflow a call's cost and poison the total, so a card
+/// above this bound is treated as no price at all.
+const MAX_RATE_USD_PER_MTOK: f64 = 1e9;
+
 impl ModelCost {
     /// Estimated USD for one model call.
     ///
@@ -418,19 +423,35 @@ fn write_multiplier(ttl_1h: bool) -> f64 {
 /// as [`context_window`]: the configured provider's own entry wins; without
 /// one, every provider serving this model id is searched and the **most
 /// expensive** offering is used — overstating an estimate is the safe
-/// direction for a cost display and a budget cap alike. `None` when the
-/// catalog can't be read or doesn't price the model (e.g. a local server).
+/// direction for a cost display and a budget cap alike. A card carrying a
+/// negative, non-finite or implausibly large rate is treated as no price at
+/// all. `None` when the catalog can't be read or doesn't price the model (e.g.
+/// a local server).
 pub async fn model_cost(provider: Option<&str>, model: &str) -> Option<ModelCost> {
     lookup_cost(&load().await?, provider, model)
 }
 
+/// A card prices calls only when every rate it publishes is a finite,
+/// non-negative number no higher than [`MAX_RATE_USD_PER_MTOK`]: a negative
+/// rate would lower a running total, and a non-finite or absurd one would
+/// poison it. Anything else is no price at all.
+fn usable_rates(rates: ModelCost) -> Option<ModelCost> {
+    let usable = |rate: f64| (0.0..=MAX_RATE_USD_PER_MTOK).contains(&rate);
+    (usable(rates.input)
+        && usable(rates.output)
+        && rates.cache_read.is_none_or(usable)
+        && rates.cache_write.is_none_or(usable))
+    .then_some(rates)
+}
+
 /// Find `model`'s price card in an already-loaded catalog. Pure, so the
-/// resolution rules are testable without a cache or a network.
+/// resolution rules are testable without a cache or a network. A card with an
+/// unusable rate is skipped, so it never wins the pick over a usable one.
 fn lookup_cost(catalog: &Value, provider: Option<&str>, model: &str) -> Option<ModelCost> {
     let cost = |p: &Value| -> Option<ModelCost> {
         let c = p.get("models")?.get(model)?.get("cost")?;
         let f = |k: &str| c.get(k).and_then(Value::as_f64);
-        Some(ModelCost {
+        usable_rates(ModelCost {
             input: f("input")?,
             output: f("output")?,
             cache_read: f("cache_read"),
@@ -678,6 +699,142 @@ mod tests {
         assert_eq!(lookup_cost(&c, Some("nope"), "m").unwrap().output, 50.0);
         // Unpriced model → None.
         assert_eq!(lookup_cost(&c, Some("local"), "unpriced"), None);
+    }
+
+    /// A card with a negative or non-finite rate is no price at all: it never
+    /// wins the most-expensive pick even when its numbers would outrank a
+    /// good card beside it, and on its own it leaves the model unpriced.
+    #[test]
+    fn lookup_cost_skips_a_bad_rate_card_priced_highest() {
+        let c = json!({
+            "bad": { "models": {
+                "m": { "cost": { "input": -50.0, "output": 1000.0 } },
+            }},
+            "bad_cache": { "models": {
+                "m": { "cost": { "input": 1000.0, "output": 1000.0, "cache_read": -1.0 } },
+            }},
+            "good": { "models": {
+                "m": { "cost": { "input": 1.0, "output": 2.0 } },
+            }},
+        });
+        let good = Some(ModelCost {
+            input: 1.0,
+            output: 2.0,
+            cache_read: None,
+            cache_write: None,
+        });
+        // Both bad cards would beat the good one's input + output sum.
+        assert_eq!(lookup_cost(&c, None, "m"), good);
+        // Even as the configured provider's own card, a bad card falls
+        // through to the good one.
+        assert_eq!(lookup_cost(&c, Some("bad"), "m"), good);
+        assert_eq!(lookup_cost(&c, Some("bad_cache"), "m"), good);
+
+        let only_bad = json!({
+            "bad": { "models": {
+                "m": { "cost": { "input": -1.0, "output": 5.0 } },
+            }},
+        });
+        assert_eq!(lookup_cost(&only_bad, None, "m"), None);
+
+        // JSON numbers are finite, so the non-finite side is checked on the
+        // card the catalog itself hands over.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for card in [
+                ModelCost {
+                    input: bad,
+                    output: 1.0,
+                    cache_read: None,
+                    cache_write: None,
+                },
+                ModelCost {
+                    input: 1.0,
+                    output: bad,
+                    cache_read: None,
+                    cache_write: None,
+                },
+                ModelCost {
+                    input: 1.0,
+                    output: 1.0,
+                    cache_read: Some(bad),
+                    cache_write: None,
+                },
+                ModelCost {
+                    input: 1.0,
+                    output: 1.0,
+                    cache_read: None,
+                    cache_write: Some(bad),
+                },
+            ] {
+                assert_eq!(usable_rates(card), None, "{bad}: {card:?}");
+            }
+            let good_card = ModelCost {
+                input: 1.0,
+                output: 2.0,
+                cache_read: Some(0.5),
+                cache_write: Some(1.25),
+            };
+            assert_eq!(usable_rates(good_card), Some(good_card));
+        }
+    }
+
+    /// The rate bound: just below and at the bound are priced, just above it is
+    /// no price at all — on every rate field.
+    #[test]
+    fn a_rate_above_the_bound_is_no_price() {
+        let below = MAX_RATE_USD_PER_MTOK.next_down();
+        assert!(below < MAX_RATE_USD_PER_MTOK, "the fixture moved");
+        let above = MAX_RATE_USD_PER_MTOK.next_up();
+        assert!(above > MAX_RATE_USD_PER_MTOK, "the fixture moved");
+        let card = |rate: f64| ModelCost {
+            input: rate,
+            output: rate,
+            cache_read: Some(rate),
+            cache_write: Some(rate),
+        };
+        for good in [below, MAX_RATE_USD_PER_MTOK] {
+            assert_eq!(usable_rates(card(good)), Some(card(good)), "{good}");
+        }
+        for bad in [
+            ModelCost {
+                input: above,
+                ..card(1.0)
+            },
+            ModelCost {
+                output: above,
+                ..card(1.0)
+            },
+            ModelCost {
+                cache_read: Some(above),
+                ..card(1.0)
+            },
+            ModelCost {
+                cache_write: Some(above),
+                ..card(1.0)
+            },
+        ] {
+            assert_eq!(usable_rates(bad), None, "{above}: {bad:?}");
+        }
+    }
+
+    /// A card at the bound still stays finite at the largest token counts the
+    /// usage fields can carry, even with the highest write multiplier.
+    #[test]
+    fn the_largest_accepted_rate_cannot_overflow_a_call_cost() {
+        let at_bound = ModelCost {
+            input: MAX_RATE_USD_PER_MTOK,
+            output: MAX_RATE_USD_PER_MTOK,
+            cache_read: Some(MAX_RATE_USD_PER_MTOK),
+            cache_write: None,
+        };
+        let worst = at_bound.call_cost(u32::MAX, u32::MAX, None, Some(u32::MAX), true);
+        assert!(worst.is_finite(), "{worst}");
+        let published = ModelCost {
+            cache_write: Some(MAX_RATE_USD_PER_MTOK),
+            ..at_bound
+        };
+        let worst = published.call_cost(u32::MAX, u32::MAX, Some(u32::MAX), Some(u32::MAX), true);
+        assert!(worst.is_finite(), "{worst}");
     }
 
     /// Call pricing: cached prompt tokens get the cache-read rate (input rate

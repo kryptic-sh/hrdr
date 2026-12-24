@@ -1545,6 +1545,20 @@ fn the_session_agent_accounts_against_the_registrys_counter() {
     assert_eq!(*total.lock().unwrap(), 0.0);
 }
 
+/// A negative or non-finite session spend from a file is not trusted: the
+/// shared counter starts at 0 and the total is marked partial.
+#[test]
+fn a_negative_or_non_finite_seeded_spend_starts_at_zero_and_is_partial() {
+    let live = AgentRegistry::new();
+    for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        live.seed_session_spend(bad, false);
+        assert_eq!(live.session_spend_now().0, 0.0, "{bad}");
+        assert!(live.session_spend_now().1, "{bad}");
+    }
+    live.seed_session_spend(2.5, false);
+    assert_eq!(live.session_spend_now(), (2.5, false));
+}
+
 /// The durable-transcript writer rides on the registry entry, and `record`
 /// (the event path) appends to it. This is what lets a steered turn — which
 /// drives `record` from a different task than the delegated run — land in the

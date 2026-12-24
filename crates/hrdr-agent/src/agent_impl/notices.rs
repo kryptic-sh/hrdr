@@ -32,7 +32,7 @@ impl Agent {
     /// is no longer skipped or the cwd moves, taking any stale queued line with
     /// them; an explicit model switch re-announces its pre-flight notices instead
     /// of going through here. A changed text is a new notice.
-    pub(super) fn announce(&mut self, notice: String) {
+    pub(crate) fn announce(&mut self, notice: String) {
         let fresh = self.announced_notices.insert(notice.clone());
         if fresh && !self.pending_notices.contains(&notice) {
             self.pending_notices.push(notice);
