@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **Hub-submitted `!cmd` / `:!cmd` shell escapes are refused in a jailed
+  session, and a hub-submitted `/export` is refused when the exporting agent is
+  jailed.** The local user's own `!command` and `/export` still work. Coverage:
+  `a_hub_shell_escape_is_refused_in_a_jailed_session`
+  (`crates/hrdr-tui/src/app/e2e/jail.rs`) and
+  `hub_export_is_refused_in_a_jailed_session`
+  (`crates/hrdr-app/src/commands/dispatch.rs`).
 - Jail Part B: jail now records `jailed` on the persisted session and asks
   before resuming it outside jail (default: stay jailed); the non-interactive
   hub/remote resume path stays jailed unless an explicit typed flag says

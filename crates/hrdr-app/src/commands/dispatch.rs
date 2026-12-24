@@ -174,6 +174,15 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             let Some(agent) = screen_agent(host) else {
                 return true;
             };
+            if host.is_hub_origin() && agent.sandbox_policy().mode == hrdr_tools::SandboxMode::Jail
+            {
+                host.error(
+                    "`/export` is not available from the remote hub in a jailed session: it \
+                     writes a local file"
+                        .to_string(),
+                );
+                return true;
+            }
             let cwd = host.cwd();
             let unix_style_paths = host.unix_style_paths();
             let arg = arg.clone();
@@ -963,6 +972,8 @@ mod tests {
         goal: Option<hrdr_agent::Goal>,
         resumed: Option<(String, Session)>,
         thinking: bool,
+        /// Whether the command came from the remote hub (`is_hub_origin`).
+        hub_origin: bool,
     }
 
     impl TestHost {
@@ -999,6 +1010,7 @@ mod tests {
                 sub_agent: None,
                 view_only: false,
                 thinking: false,
+                hub_origin: false,
             }
         }
     }
@@ -1009,6 +1021,9 @@ mod tests {
         }
         fn popup(&mut self, text: String) {
             self.popup_log.push(text);
+        }
+        fn is_hub_origin(&self) -> bool {
+            self.hub_origin
         }
         fn session_cache(&self) -> Option<(f64, usize, usize)> {
             self.cache
@@ -2451,6 +2466,83 @@ mod tests {
             host.async_log.lock().unwrap()
         );
         assert!(!dir.path().join("a.md").exists(), "nothing may be written");
+    }
+
+    /// A hub-origin `/export` is refused in a jailed session and writes no file,
+    /// while the local user's `/export` still works there and a hub-origin
+    /// `/export` with a non-jailed agent proceeds.
+    #[tokio::test]
+    async fn hub_export_is_refused_in_a_jailed_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = TestHost::new(dir.path().to_path_buf());
+        let jailed = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            model: "local://test-model".parse().unwrap(),
+            base_url: TEST_BASE_URL.to_string(),
+            sandbox: hrdr_tools::SandboxMode::Jail,
+            session_sandbox: hrdr_tools::SandboxMode::Jail,
+            read_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+        host.agent = hrdr_agent::AgentHandle::new(jailed);
+        host.hub_origin = true;
+        seed_messages(&host).await;
+
+        assert!(dispatch(&mut host, "/export out.md"));
+        assert!(
+            host.info_log
+                .iter()
+                .any(|l| l.contains("/export") && l.contains("not available from the remote hub")),
+            "{:?}",
+            host.info_log
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            host.async_log.lock().unwrap().is_empty(),
+            "no export task may run: {:?}",
+            host.async_log.lock().unwrap()
+        );
+        assert!(
+            !dir.path().join("out.md").exists(),
+            "nothing may be written"
+        );
+
+        host.hub_origin = false;
+        assert!(dispatch(&mut host, "/export local.md"));
+        settle(|| !host.async_log.lock().unwrap().is_empty()).await;
+        assert!(
+            dir.path().join("local.md").exists(),
+            "the local user's /export still writes in a jailed session"
+        );
+
+        let unjailed = Agent::new(AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            model: "local://test-model".parse().unwrap(),
+            base_url: TEST_BASE_URL.to_string(),
+            sandbox: hrdr_tools::SandboxMode::Write,
+            session_sandbox: hrdr_tools::SandboxMode::Write,
+            ..Default::default()
+        })
+        .unwrap();
+        host.agent = hrdr_agent::AgentHandle::new(unjailed);
+        host.hub_origin = true;
+        seed_messages(&host).await;
+
+        assert!(dispatch(&mut host, "/export hub.md"));
+        settle(|| {
+            host.async_log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("hub.md"))
+        })
+        .await;
+        assert!(
+            dir.path().join("hub.md").exists(),
+            "a hub-origin /export with a non-jailed agent proceeds: {:?}",
+            host.async_log.lock().unwrap()
+        );
     }
 
     /// `/effort high` applies the level by value (the picker's own match rule)

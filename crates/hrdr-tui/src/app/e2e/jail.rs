@@ -727,3 +727,42 @@ async fn a_jailed_session_shows_the_hooks_notice_once_and_none_without_hooks() {
         "no hook configured means no hooks notice"
     );
 }
+
+/// A hub-origin `!cmd` / `:!cmd` is refused in a jailed session and spawns no
+/// shell command.
+#[tokio::test]
+async fn a_hub_shell_escape_is_refused_in_a_jailed_session() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::jailed(vec![]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    assert!(h.app.session_jailed(), "the harness session is jailed");
+
+    let marker = h._tmp.path().join("hub-shell-marker");
+    for prompt in [
+        format!("!echo pwn > '{}'", marker.display()),
+        format!(":!echo pwn > '{}'", marker.display()),
+    ] {
+        let req = hub.send(HubCommand::Prompt {
+            text: prompt.clone(),
+        });
+        let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+        assert!(!ok, "{prompt} must be refused from the hub in jail");
+        let err = err.unwrap_or_default();
+        assert!(
+            err.contains("not available from the remote hub") && err.contains("jailed"),
+            "{prompt}: refusal names the hub and the jail: {err}"
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        h.app.user_shell.is_none(),
+        "no user shell command was started"
+    );
+    assert!(
+        !marker.exists(),
+        "the refused shell escape ran no command: {}",
+        marker.display()
+    );
+}

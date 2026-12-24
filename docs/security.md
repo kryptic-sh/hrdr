@@ -48,6 +48,18 @@ explicit typed flag (any non-jail `--sandbox` value, `--no-sandbox`/`--yolo`, or
 per-agent scratch and tool-output roots, no memory index/recall/probe, and
 `/cwd` rebuilds every mode's policy.
 
+- **A hard link inside the folder to a secret bypasses the path/name-based
+  secret guard.** The guard matches names and paths, not inode contents, so a
+  link such as `notes.txt` pointing at a secret outside the folder reads as an
+  ordinary file. On Linux with `fs.protected_hardlinks=1`, planting one needs
+  ownership of the target or read and write permission on it — a same-user
+  `0400` file is linkable, while a target the caller neither owns nor has read
+  and write access to is refused; without that sysctl, only directory
+  permissions apply. Git cannot ship hard links to files outside the folder, and
+  modern archive extractors refuse hard-link targets that are absolute or
+  contain `..`. An inherent limit of a path guard, not a gap to close in the
+  guard.
+
 - The OpenRouter callback server reflects the attacker's own (escaped) state
   string (`parse_callback`, `oauth.rs`); its comment against echoing
   `expected_state` should be preserved — a future "echo the expected value"

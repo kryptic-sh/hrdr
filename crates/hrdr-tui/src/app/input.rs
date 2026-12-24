@@ -83,6 +83,13 @@ impl App {
             .strip_prefix('!')
             .or_else(|| trimmed.strip_prefix(":!"))
         {
+            if from_hub && self.session_jailed() {
+                return Err(
+                    "`!command` and `:!command` are not available from the remote hub in a \
+                     jailed session: the user shell runs outside the jail"
+                        .to_string(),
+                );
+            }
             let cmd = cmd.trim().to_string();
             if !from_hub {
                 self.editor.set_content("");

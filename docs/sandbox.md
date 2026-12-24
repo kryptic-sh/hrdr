@@ -335,19 +335,27 @@ real cwd. The editor (`$EDITOR`/`$VISUAL`) starts in the edited file's own
 directory instead of hrdr's working directory, so a Ctrl+G draft opens from its
 temporary file's directory. The user's own `!command` shell runs unsandboxed in
 the open folder, like the status line and editor: it is the user's shell, not
-the agent's. Only absolute `PATH` entries are searched for a bare program name
-in every mode, so a program found only through a relative or empty entry (`.`,
-`node_modules/.bin`, an empty item) is not found; if a configured language
-server, MCP server or ACP agent lives there, give its full path in the config.
-An editor's is given in `$EDITOR`/`$VISUAL`; the shell has no setting. A leading
-`~` is expanded to the home directory first; an unset `PATH` on Unix falls back
-to the fixed system directories, and on Windows a bare name not on `PATH` falls
-back to the system directory and the Windows directory (from an absolute
-`SystemRoot`), never the current directory. The `PATH` a child process receives
-is unchanged. hrdr's own network use (the model catalog, provider requests, the
-hub) is not affected by jail. Session messaging still runs, but a jailed model
-has no message tools (`Agent::new`; see [messaging.md](messaging.md)). Coverage
-includes `a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
+the agent's. A hub-submitted `!cmd` / `:!cmd` is refused in a jailed session,
+and a hub-submitted `/export` is refused when the exporting agent is jailed: the
+hub may not start the user shell or write a file from outside the jail, while
+the local user's own `!command` and `/export` still work. Coverage:
+`a_hub_shell_escape_is_refused_in_a_jailed_session`
+(`crates/hrdr-tui/src/app/e2e/jail.rs`) and
+`hub_export_is_refused_in_a_jailed_session`
+(`crates/hrdr-app/src/commands/dispatch.rs`). Only absolute `PATH` entries are
+searched for a bare program name in every mode, so a program found only through
+a relative or empty entry (`.`, `node_modules/.bin`, an empty item) is not
+found; if a configured language server, MCP server or ACP agent lives there,
+give its full path in the config. An editor's is given in `$EDITOR`/`$VISUAL`;
+the shell has no setting. A leading `~` is expanded to the home directory first;
+an unset `PATH` on Unix falls back to the fixed system directories, and on
+Windows a bare name not on `PATH` falls back to the system directory and the
+Windows directory (from an absolute `SystemRoot`), never the current directory.
+The `PATH` a child process receives is unchanged. hrdr's own network use (the
+model catalog, provider requests, the hub) is not affected by jail. Session
+messaging still runs, but a jailed model has no message tools (`Agent::new`; see
+[messaging.md](messaging.md)). Coverage includes
+`a_jailed_agent_builds_no_language_server_and_connects_no_mcp`,
 `a_prisoner_subagent_gets_no_language_server_and_keeps_the_jail_tool_set`,
 `a_restored_jailed_subagent_gets_no_language_server_from_its_parent`,
 `a_jailed_agent_runs_no_hook_and_a_guard_does_not_block`,
