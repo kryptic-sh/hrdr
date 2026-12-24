@@ -6,34 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Security
-
-- **Hub-submitted `!cmd` / `:!cmd` shell escapes are refused in a jailed
-  session, and a hub-submitted `/export` is refused when the exporting agent is
-  jailed.** The local user's own `!command` and `/export` still work. Coverage:
-  `a_hub_shell_escape_is_refused_in_a_jailed_session`
-  (`crates/hrdr-tui/src/app/e2e/jail.rs`) and
-  `hub_export_is_refused_in_a_jailed_session`
-  (`crates/hrdr-app/src/commands/dispatch.rs`).
-- Jail Part B: jail now records `jailed` on the persisted session and asks
-  before resuming it outside jail (default: stay jailed); the non-interactive
-  hub/remote resume path stays jailed unless an explicit typed flag says
-  otherwise (there is no headless `hrdr run` session-resume flag). Jailed agents
-  get isolated per-agent scratch and tool-output directories, carry no memory
-  index or turn recall and write no `.hrdr-mtime-probe`; `/cwd` and `/resume`
-  rebuild the sandbox policy for every mode (including `AgentHandle`'s cached
-  policy) and `grep`/`find` resolve their walk roots through the read guard.
-  `/export` creates files with `create_new`, refusing dangling symlinks.
-- A sub-agent's validated canonical `cwd` now roots its sandbox policy without
-  being resolved again (`AgentConfig::resolved_cwd`,
-  `SandboxPolicy::for_agent_with_dirs_resolved`; restored runs pass their
-  recorded canonical folder the same way), so a directory swapped for a link
-  between validation and construction cannot move the policy root. On resume,
-  `read_only` is re-derived from the active profile/config and effective sandbox
-  mode instead of trusting the persisted session flag: a tampered
-  `read_only: false` grants no write capability under a read-only profile/config
-  or jail, and a restored sub-agent run fails closed rather than widen past a
-  read-only or jailed parent.
+## [0.34.0] - 2026-12-25
 
 ### Breaking
 
@@ -47,8 +20,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user-level agent file that could not be read whole or whose text contains
   `sandbox` keeps the session off project-scope agent profiles; a project-scope
   profile cannot jail the main session. `jail` from config or environment holds
-  against a profile declaration unless a command-line sandbox flag replaces it
-  (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`)
+  against a profile declaration unless a command-line sandbox flag replaces it.
+  `write` mode protects against accidents rather than a hostile agent; `jail` is
+  for untrusted code (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
 
 - **`hrdr_tools::save_overflow` is no longer exported** (`crates/hrdr-tools`).
 
@@ -257,8 +231,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   add its own repository's git directory, and a moved worktree's stale pointer
   gets a notice naming `git worktree repair`. A session's folder is kept in its
   resolved form from when it opens; a swapped folder refuses starting or
-  restoring a sub-agent in it. (`crates/hrdr-agent`, `crates/hrdr-tools`,
-  `docs`).
+  restoring a sub-agent in it. `write` mode protects against accidents rather
+  than a hostile agent; `jail` is for untrusted code. (`crates/hrdr-agent`,
+  `crates/hrdr-tools`, `docs`).
 
 - **A jailed read is refused by path form first, and these readers share one
   guarded open.** `read`, `ls`, `@file`/`@dir` mentions, pasted paths, `task`
@@ -303,6 +278,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   step. Delegated sub-agents have no flag to meet; a jailed session starts only
   jailed read-only sub-agents, and their notices never claim a parent's
   declaration. (`apps/hrdr`, `crates/hrdr-agent`).
+
+- **Hub-submitted `!cmd` / `:!cmd` shell escapes are refused in a jailed
+  session, and a hub-submitted `/export` is refused when the exporting agent is
+  jailed.** The local user's own `!command` and `/export` still work.
+  (`crates/hrdr-tui`, `crates/hrdr-app`).
+
+- **A jailed session records `jailed` on its persisted session and asks before
+  resuming it outside jail.** When interactive, resuming a jailed conversation
+  in a folder trusted since then asks first (default: stay jailed); the
+  non-interactive hub/remote resume path stays jailed unless an explicit typed
+  flag says otherwise (there is no headless `hrdr run` session-resume flag).
+  Jailed agents get isolated per-agent scratch and tool-output directories,
+  carry no memory index or turn recall and write no `.hrdr-mtime-probe`; `/cwd`
+  and `/resume` rebuild the sandbox policy for every mode (including
+  `AgentHandle`'s cached policy) and `grep`/`find` resolve their walk roots
+  through the read guard. `/export` creates files with `create_new`, refusing
+  dangling symlinks.
+
+- **A sub-agent's validated canonical `cwd` now roots its sandbox policy without
+  being resolved again** (`AgentConfig::resolved_cwd`,
+  `SandboxPolicy::for_agent_with_dirs_resolved`; restored runs pass their
+  recorded canonical folder the same way), so a directory swapped for a link
+  between validation and construction cannot move the policy root. On resume,
+  `read_only` is re-derived from the active profile/config and effective sandbox
+  mode instead of trusting the persisted session flag: a tampered
+  `read_only: false` grants no write capability under a read-only profile/config
+  or jail, and a restored sub-agent run fails closed rather than widen past a
+  read-only or jailed parent.
 
 ## [0.33.0] - 2026-12-22
 
@@ -11136,7 +11139,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/kryptic-sh/hrdr/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/kryptic-sh/hrdr/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/kryptic-sh/hrdr/compare/v0.30.0...v0.31.0
