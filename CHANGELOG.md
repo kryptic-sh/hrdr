@@ -46,9 +46,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it for stuck work. Only the main agent of an interactive session can start
   one: a sub-agent or `hrdr run`, which no report wakes, is refused
   (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
-
-### Added
-
 - **Configurable stream TTFB and idle timeouts:** `stream_ttfb_timeout_secs`
   (`$HRDR_STREAM_TTFB_TIMEOUT_SECS`, default 120 s) bounds the wait from sending
   a chat request to receiving response headers, and `stream_idle_timeout_secs`
