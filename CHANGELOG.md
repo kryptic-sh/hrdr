@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **`Client::set_timeout` now sets only the TCP/TLS connect timeout, and `None`
+  disables it:** `Client::set_timeout` previously applied both `connect_timeout`
+  and `read_timeout` (and substituted 300 s for `None`). Streaming
+  response-header and idle-chunk deadlines move to
+  `Client::set_stream_timeouts(StreamTimeouts)` (`StreamTimeouts { ttfb, idle }`
+  is a new `pub` type re-exported from `hrdr_llm`). `ChatErrorKind` gains a
+  `Timeout` variant for upstream stalls (response headers or body chunks
+  overdue), which breaks exhaustive `match`es on `ChatErrorKind`
+  (`crates/hrdr-llm`).
 - **Built-in sub-agent profiles are renamed to uniform agent nouns:** `explore`
   → `explorer`, `review` → `reviewer`, `plan` → `planner`, and `general` →
   `generalist`; `coder` and `prisoner` are unchanged. `--agent`, `@` mentions,
@@ -17,8 +26,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/plan` command names are unchanged (`crates/hrdr-agent`, `crates/hrdr-app`,
   `apps/hrdr`).
 
+### Added
+
+- **Configurable stream TTFB and idle timeouts:** `stream_ttfb_timeout_secs`
+  (`$HRDR_STREAM_TTFB_TIMEOUT_SECS`, default 120 s) bounds the wait from sending
+  a chat request to receiving response headers, and `stream_idle_timeout_secs`
+  (`$HRDR_STREAM_IDLE_TIMEOUT_SECS`, default 60 s) bounds the gap between
+  streamed body chunks on all three backends (OpenAI, Anthropic, Codex). Setting
+  either to `0` disables that timer. Both raise a typed `ChatErrorKind::Timeout`
+  (retryable with backoff, labelled `stream timeout` in connect retry notices)
+  and are cancelled promptly when the turn is cancelled (`crates/hrdr-llm`,
+  `crates/hrdr-agent`).
+
 ### Changed
 
+- **`request_timeout` is now connect-only, and `0` really disables it:**
+  `request_timeout` (`$HRDR_REQUEST_TIMEOUT`, default `300` — README previously
+  said "default: none" and "connect + idle-read") no longer bounds stream reads;
+  stalled response headers and mid-stream gaps are governed by
+  `stream_ttfb_timeout_secs` and `stream_idle_timeout_secs`. Previously
+  `request_timeout = 0` still fell back to a 300 s reqwest read timeout
+  (`crates/hrdr-agent`, `crates/hrdr-llm`).
 - **More proactive task-list and goal prompts, tool-gated and with shell
   batching guidance:** task-list guidance moved out of `base.md` into a
   tool-gated `todo.md` section (`todo_create`, `todo_update`, `todo_list`)
@@ -57,7 +85,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - Retry notices now name the HTTP cause (rate limit, timeout, server error, or
-  other status) instead of labelling every retryable failure as a network error.
+  other status) instead of labelling every retryable failure as a network error,
+  and `stream timeout` for `ChatErrorKind::Timeout` instead of `network error`.
+- **Tool-calls-only wrap-up replies no longer leave empty, dangling assistant
+  turns:** when the model answers the post-`--max-steps` wrap-up round (sent
+  with no tools) with `tool_calls` and no text, hrdr now emits a notice naming
+  the ignored calls and stores `"(no response)"` without `tool_calls`, instead
+  of leaving `content: None` and a dangling `tool_calls` message in canonical
+  history (`crates/hrdr-agent`).
 
 ## [0.34.0] - 2026-12-25
 

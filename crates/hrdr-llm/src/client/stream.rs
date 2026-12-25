@@ -100,6 +100,7 @@ impl Client {
                 self.system_cache_split,
                 messages,
                 tools,
+                self.timeouts,
             )
             .await;
         }
@@ -124,6 +125,7 @@ impl Client {
                 &self.extra_headers,
                 messages,
                 tools,
+                self.timeouts,
             )
             .await;
         }
@@ -159,11 +161,8 @@ impl Client {
             });
             bytes
         };
-        let resp = self
-            .post_bytes(body)
-            .send()
-            .await
-            .context("chat stream request failed")?;
+        let resp =
+            super::timeouts::send_with_ttfb(self.post_bytes(body), self.timeouts.ttfb).await?;
         if !resp.status().is_success() {
             return Err(if self.opencode_go {
                 self.opencode_go_error_from_response(resp).await
@@ -180,6 +179,7 @@ impl Client {
         // when it is there rather than the usual rescue; the text scan in
         // `retry_after_hint` is what catches the common phrasing.
         let retry_after = retry_after_from_headers(resp.headers());
+        let idle = self.timeouts.idle;
         let mut bytes = resp.bytes_stream();
         let stream = async_stream::try_stream! {
             // Feed raw byte chunks into the SSE decoder, which buffers per-line
@@ -189,8 +189,13 @@ impl Client {
             // buffered whole and decoded only when its line is complete.
             let mut decoder = SseDecoder::new();
             loop {
-                let (events, at_eof) =
-                    crate::sse::next_sse_events(&mut decoder, &mut bytes, retry_after).await?;
+                let (events, at_eof) = crate::sse::next_sse_events(
+                    &mut decoder,
+                    &mut bytes,
+                    retry_after,
+                    idle,
+                )
+                .await?;
                 for ev in events {
                     let data = ev.data.trim();
                     if data.is_empty() {

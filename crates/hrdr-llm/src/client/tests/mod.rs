@@ -31,6 +31,7 @@ mod quota;
 mod request;
 mod retry_after;
 mod stream;
+mod timeouts;
 mod wire;
 mod wire_log;
 

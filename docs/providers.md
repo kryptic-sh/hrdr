@@ -11,6 +11,73 @@ vendor-doc facts.
   silently covered only one backend. Anything cross-cutting added to the
   client's request path must be checked against the other two.
 
+## Stream timeouts
+
+- **Three separate timeout knobs, each disabled by `0` or `None`:**
+  - `request_timeout` (`HRDR_REQUEST_TIMEOUT`, default `300`) is the **TCP/TLS
+    connect timeout only**. `Client::set_timeout` applies `connect_timeout` with
+    no reqwest `read_timeout` and no overall deadline (unlike `Client::new`,
+    which keeps a 300 s overall deadline for out-of-band calls such as model
+    listing). Setting `0` disables connect timeout (`set_timeout(None)` used to
+    substitute 300 s — fixed here).
+  - `stream_ttfb_timeout_secs` (`HRDR_STREAM_TTFB_TIMEOUT_SECS`, default `120`)
+    bounds the wait from sending the request to receiving response headers via
+    `send_with_ttfb` (`client/timeouts.rs`). It includes prompt-body upload and
+    prefill before headers; a slow-prefill model may need a larger value.
+  - `stream_idle_timeout_secs` (`HRDR_STREAM_IDLE_TIMEOUT_SECS`, default `60`)
+    bounds the gap between streamed body chunks in `sse::next_sse_events`. The
+    timer resets on **any body bytes**, so SSE comment keepalives (`: ping`)
+    keep a stream alive even with no model tokens — per-chunk idle semantics,
+    not a token-progress deadline.
+- **All three streaming backends share both helpers.** OpenAI
+  (`client/stream.rs`), Anthropic (`anthropic::chat_stream`) and Codex
+  (`codex::chat_stream`) all call `send_with_ttfb` and pass
+  `StreamTimeouts::idle` to `next_sse_events`. A change to one path's timeout
+  wiring must be checked against the other two (same cross-cutting invariant as
+  above). Both timers produce typed `ChatErrorKind::Timeout` (`status: None`),
+  which `retry::is_transient` retries and `is_context_overflow` never treats as
+  overflow. Retry notices label it `stream timeout` (connect) or
+  `stream interrupted` (drain).
+- **Cancellation and retry budget.** `tokio::time::timeout` is drop-safe and no
+  background timer task is spawned, so cancelling a turn (aborting its task, or
+  dropping `run_input`'s future) drops the timer and socket promptly. Worst-case
+  connect-phase wall time is roughly `HRDR_RETRY_ATTEMPTS` × TTFB timeout plus
+  backoff — bound `HRDR_RETRY_ATTEMPTS` if an endpoint needs a tighter ceiling.
+- **Mid-stream retries after visible text stay.** A timeout (or drop) after
+  partial text or reasoning was emitted still retries within the shared round
+  budget, separated by the `stream interrupted` notice (pinned by
+  `a_mid_stream_retry_keeps_the_partial_and_the_reply_apart` and
+  `a_mid_stream_idle_timeout_is_retried`). A "never retry after visible output"
+  rule was deliberately not folded in here.
+
+## Wrap-up round wire shape (`--max-steps`)
+
+- **The wrap-up round omits tools and flattens the tool protocol.** It calls
+  `connect_and_drain(&[], RequestHistory::ProtocolFree, …)`: `tools` and
+  `tool_choice` are omitted on the wire on every dialect (never `tools: []`, and
+  `tool_choice: "none"` without `tools` would itself 400 on OpenAI/Anthropic).
+  `flatten_tool_protocol` converts `Role::Tool` to user `[tool result]` text,
+  drops `tool_calls`, and strips Anthropic thinking / Responses reasoning items.
+  One exception on the wire: Codex **Responses Lite** always inserts `input[0]`
+  `{"type": "additional_tools", …, "tools": []}` (an empty envelope, not a
+  top-level `tools` field). Pinned by
+  `the_wrap_up_request_omits_tools_and_the_tool_protocol` and
+  `codex_responses_lite_empty_tools_envelope_carries_no_functions`.
+- **Hallucinated wrap-up tool calls are ignored.** A model (or gateway-side tool
+  parser) can still emit `tool_calls` even with `tools` omitted. The wrap-up
+  branch now drops them with a `Notice` naming them before calling
+  `ensure_assistant_has_content`, so a tool-calls-only reply becomes
+  `"(no response)"` instead of leaving `content: None` and a dangling
+  `tool_calls` assistant message in canonical history.
+- **If a `go://deepseek-v4.1-flash` wrap-up stall recurs**, diagnose it with the
+  wire log (`HRDR_LOG_REQUESTS`) rather than re-adding `tools`. Nothing in the
+  omitted-tools, protocol-free body explains a stall by itself; on a model id
+  containing `deepseek`, `replays_reasoning_content` grafts `reasoning_content`
+  onto assistant messages in flattened histories too (measured existing
+  behavior), and a header/idle timeout above now catches a silent upstream stall
+  and retries it. The root cause on that specific gateway was **not** reproduced
+  offline.
+
 ## Anthropic cache breakpoints
 
 - **The prompt's four Anthropic cache breakpoints are all spent** — tools,

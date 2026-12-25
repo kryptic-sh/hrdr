@@ -25,22 +25,27 @@ pub(crate) fn truncate_error_text(text: &str) -> String {
 /// compaction logic. Carried in the typed [`ChatError`] so hrdr-agent can
 /// match on the kind directly rather than scanning Display strings.
 ///
-/// Four classes, mapping onto codex's `should_retry_with_current_model`
+/// Classes, mapping onto codex's `should_retry_with_current_model`
 /// taxonomy:
 /// [`Transient`](ChatErrorKind::Transient) ≈ `UnexpectedStatus` /
 /// `ServerOverloaded` / `InternalServerError` / `RetryLimit`, retry the same
-/// request; [`Overflow`](ChatErrorKind::Overflow) ≈ `ContextWindowExceeded`,
+/// request; [`Timeout`](ChatErrorKind::Timeout) is a stalled upstream (headers
+/// or body chunk overdue), also retryable with backoff;
+/// [`Overflow`](ChatErrorKind::Overflow) ≈ `ContextWindowExceeded`,
 /// compaction's job; [`Other`](ChatErrorKind::Other) ≈ `InvalidRequest`;
 /// [`UsageLimit`](ChatErrorKind::UsageLimit) ≈ `UsageLimitReached`. The
 /// model-specific half of codex's taxonomy (a different model might work) has
-/// no counterpart here — hrdr has no model-switch machinery, so all four
-/// classes surface rather than switch models.
+/// no counterpart here — hrdr has no model-switch machinery, so errors surface
+/// rather than switch models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatErrorKind {
     /// The request exceeded the model's context window; compaction may help.
     Overflow,
     /// A transient network or server error worth retrying with backoff.
     Transient,
+    /// The upstream stalled — timed out waiting for response headers or for
+    /// the next body chunk. Retryable with backoff.
+    Timeout,
     /// Any other error (bad request, auth failure, unsupported parameter, …).
     Other,
     /// A usage/quota limit — billing exhausted, a spend cap, or insufficient

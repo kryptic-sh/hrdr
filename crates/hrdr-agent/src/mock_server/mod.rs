@@ -29,6 +29,7 @@ mod retries;
 mod round_budget;
 mod shell_failure_note;
 mod steering;
+mod stream_timeouts;
 mod subagents;
 mod todos_and_crons;
 
@@ -89,14 +90,25 @@ pub(crate) enum MockResp {
     /// Read the request and never answer it, holding the connection open: a
     /// request that stays in flight until the test cancels whatever sent it.
     Hang,
+    /// Write 200 SSE headers and these `data:` lines, flush, and then hold the
+    /// socket open without sending another byte — a mid-stream idle stall.
+    SseThenHang(Vec<String>),
 }
 
 impl MockResp {
-    /// The bytes to write back, or `None` for [`MockResp::Hang`].
+    /// Whether the connection is held open instead of closed after serving
+    /// (immediately for [`MockResp::Hang`], after writing for
+    /// [`MockResp::SseThenHang`]), so the client sees a stall, not EOF.
+    fn holds_open(&self) -> bool {
+        matches!(self, MockResp::Hang | MockResp::SseThenHang(_))
+    }
+
+    /// The bytes to write back, or `None` for [`MockResp::Hang`] (which writes
+    /// nothing at all).
     fn into_bytes(self) -> Option<Vec<u8>> {
         Some(match self {
             MockResp::Hang => return None,
-            MockResp::Sse(lines) => {
+            MockResp::Sse(lines) | MockResp::SseThenHang(lines) => {
                 let mut body = String::new();
                 for line in &lines {
                     body.push_str(&format!("data: {line}\n\n"));
@@ -231,9 +243,8 @@ impl MockServer {
     {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let queue: Arc<Mutex<VecDeque<Option<Vec<u8>>>>> = Arc::new(Mutex::new(
-            responses.into_iter().map(MockResp::into_bytes).collect(),
-        ));
+        let queue: Arc<Mutex<VecDeque<MockResp>>> =
+            Arc::new(Mutex::new(responses.into_iter().collect()));
         let on_request = Arc::new(on_request);
         let handle = tokio::spawn(async move {
             let mut req_idx = 0usize;
@@ -284,7 +295,12 @@ impl MockServer {
                             .into_owned();
                     // Send the next queued response. Fire the hook first:
                     // it happens-before the client can observe this reply.
-                    if let Some(reply) = queue.lock().await.pop_front() {
+                    // Bind the pop so the mutex guard drops before we await
+                    // writes or hold an open connection — a temporary guard in
+                    // `if let` lives for the whole block and would starve the
+                    // next connection forever on a `Hang` reply.
+                    let queued = queue.lock().await.pop_front();
+                    if let Some(reply) = queued {
                         // Off the runtime's workers: a hook that waits (a test
                         // holding this reply until the run reaches some state)
                         // would otherwise occupy a worker, and a starved worker
@@ -298,13 +314,17 @@ impl MockServer {
                             // panicked inline before the write.
                             return;
                         }
-                        match reply {
-                            Some(resp_bytes) => {
-                                let _ = stream.write_all(&resp_bytes).await;
-                            }
-                            // Keep `stream` alive: dropping it would close the
-                            // connection, which the client sees as an answer.
-                            None => std::future::pending::<()>().await,
+                        let hold_open = reply.holds_open();
+                        if let Some(resp_bytes) = reply.into_bytes()
+                            && (stream.write_all(&resp_bytes).await.is_err()
+                                || stream.flush().await.is_err())
+                        {
+                            return;
+                        }
+                        // Keep `stream` alive when stalling: dropping it would
+                        // close the connection, which the client sees as an answer.
+                        if hold_open {
+                            std::future::pending::<()>().await;
                         }
                     }
                 });

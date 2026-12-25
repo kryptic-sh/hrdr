@@ -34,6 +34,8 @@ pub(crate) struct FileConfig {
     pub(crate) stop: Vec<String>,
     pub(crate) stream_usage: Option<bool>,
     pub(crate) request_timeout: Option<u64>,
+    pub(crate) stream_ttfb_timeout_secs: Option<u64>,
+    pub(crate) stream_idle_timeout_secs: Option<u64>,
     pub(crate) goal_nudge_timeout_secs: Option<u64>,
     pub(crate) idle_nudge_timeout_secs: Option<u64>,
     pub(crate) retention_session_compress_after: Option<u64>,
@@ -156,7 +158,9 @@ impl FileConfig {
     ///
     /// Only the *nonsense* boundaries are rejected — a zero that silently
     /// disables a whole subsystem. Documented sentinels (`request_timeout = 0`
-    /// disables the timeout; `goal_nudge_timeout_secs = 0` disables mid-turn
+    /// disables the connect timeout; `stream_ttfb_timeout_secs = 0` and
+    /// `stream_idle_timeout_secs = 0` disable the stream TTFB and idle timers;
+    /// `goal_nudge_timeout_secs = 0` disables mid-turn
     /// reminders; `idle_nudge_timeout_secs = 0` disables idle-wait nudges; a
     /// zero compaction reserve / preserve budget) are left to
     /// [`AgentConfig::validate_semantics`] or accepted outright.

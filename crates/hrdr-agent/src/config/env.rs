@@ -260,8 +260,18 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         Ok(())
     }),
     ("HRDR_REQUEST_TIMEOUT", |c, v| {
-        // 0 is the documented "disable the timeout" sentinel — accepted.
+        // 0 is the documented "disable the connect timeout" sentinel — accepted.
         c.request_timeout = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_STREAM_TTFB_TIMEOUT_SECS", |c, v| {
+        // 0 is the documented "disable the TTFB timeout" sentinel — accepted.
+        c.stream_ttfb_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
+    ("HRDR_STREAM_IDLE_TIMEOUT_SECS", |c, v| {
+        // 0 is the documented "disable the idle-stream timeout" sentinel — accepted.
+        c.stream_idle_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
     ("HRDR_GOAL_NUDGE_TIMEOUT_SECS", |c, v| {
