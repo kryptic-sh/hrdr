@@ -14,7 +14,8 @@
 //!     newline), with a single trailing newline at end of turn (`TurnDone`).
 //!   * stderr — tool/usage "chrome": `⚙ <tool> <args>` at a
 //!     tool start, streamed tool output, `✓/✗ <tool>` at tool end, a
-//!     `[usage] ctx … · out …` line, `[notice]` lines, MCP/hook notes, plus any
+//!     `[usage] ctx … · out …` line, `[notice]` lines, MCP/hook notes, periodic
+//!     `[waiting …]` heartbeats while waiting on background sub-agents, plus any
 //!     startup warnings (e.g. a missing API key). Nothing a script parses.
 //!     Coloured only when stderr is a terminal, `NO_COLOR` is unset and `TERM`
 //!     is not `dumb` — so everything captured below is plain text, and the
@@ -24,7 +25,8 @@
 //! `--json`:
 //!   * stdout — one JSON object per line: one per `AgentEvent`, plus startup
 //!     `notice` events (MCP status, jail notices, `session_start` hook notes)
-//!     before the turn. Types seen:
+//!     before the turn and periodic sub-agent wait heartbeats (`notice` events)
+//!     while waiting on background sub-agents. Types seen:
 //!     `prompt` (the run's first input), `text`, `reasoning`, `tool_start`,
 //!     `tool_output`, `tool_end`, `history`, `notice`, `steer` (later queued
 //!     input), `todo`, `usage`, `done`. A turn ends with exactly one
@@ -37,7 +39,10 @@
 //!     process exits with its class's code (the binary prints `Error: …` to
 //!     stderr via `print_error`).
 //!
-//! `--quiet`: stdout is the reply text only; the stderr chrome is suppressed.
+//! `--quiet` (without `--json`): stdout is the reply text only; the stderr
+//! chrome (including `[waiting …]` heartbeats) is suppressed. With `--json
+//! --quiet`, `--json` takes precedence and heartbeats are emitted as `notice`
+//! events.
 //!
 //! Exit codes: `0` success; `1` a `user_prompt` hook blocked the prompt; `2`
 //! clap's argument parsing error (printed by clap, no JSON event); `3`

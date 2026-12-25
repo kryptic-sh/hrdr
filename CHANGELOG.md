@@ -34,6 +34,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Periodic progress heartbeat while `hrdr run` waits on background
+  sub-agents:** every 30 seconds (`HEADLESS_SUBAGENT_HEARTBEAT_SECS = 30` in
+  `apps/hrdr/src/headless_messaging.rs`), a headless run waiting on active
+  background sub-agents emits a line naming the elapsed wait time and each
+  active sub-agent's `#id` and label (falling back to `sub-agent #id` for a
+  blank label, or `background sub-agent work` when none are listed). Default
+  mode prints it as `[waiting …]` chrome on stderr so stdout stays clean for
+  reply text, `--json` emits it as a `{"type":"notice","text":…}` event on
+  stdout, and `--quiet` suppresses it in default mode (`--json` takes precedence
+  over `--quiet`) (`apps/hrdr`).
 - **One-per-turn pacing reminder before the tool-round cap:** at the earlier of
   the ~75% mark and five rounds before `max_steps` (guaranteeing at least five
   rounds remain; budgets of 1-3 are too short for either note and budgets of 4-5

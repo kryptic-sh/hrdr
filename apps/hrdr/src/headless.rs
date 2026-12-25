@@ -64,10 +64,13 @@ fn chrome_fragment(colour: crossterm::style::Color, text: &str) {
 }
 
 /// Headless single-turn run. Default: reply text on stdout, tool/usage chrome
-/// on stderr. `--json`: newline-delimited JSON events on stdout (scripting).
-/// `--quiet`: text only. Returns the exit class on success (`MaxSteps` if any
-/// turn hit the limit, even if a later delivery turn completed); a failure has
-/// already emitted its `--json` `error` event.
+/// (including periodic `[waiting …]` heartbeats while waiting on background
+/// sub-agents) on stderr. `--json`: newline-delimited JSON events on stdout
+/// (scripting), with heartbeats as `notice` events. `--quiet`: text only, with
+/// heartbeats suppressed (without `--json`, which takes precedence). Returns
+/// the exit class on success (`MaxSteps` if any turn hit the limit, even if a
+/// later delivery turn completed); a failure has already emitted its `--json`
+/// `error` event.
 pub(crate) async fn run_headless(
     config: AgentConfig,
     prompt: String,
@@ -351,6 +354,8 @@ pub(crate) async fn run_headless(
                 snapshot,
                 &mut idle_nudge,
                 idle_nudge_timeout_secs,
+                Duration::from_secs(headless_messaging::HEADLESS_SUBAGENT_HEARTBEAT_SECS),
+                |line| emit_headless_heartbeat(line, json, quiet),
             )
             .await
             {
@@ -408,6 +413,44 @@ fn emit_startup_notice(notice: &str, json: bool, quiet: bool) {
             &format!("[{notice}]"),
             "",
         );
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HeartbeatSink {
+    Json,
+    Chrome,
+    Silent,
+}
+
+fn heartbeat_sink(json: bool, quiet: bool) -> HeartbeatSink {
+    if json {
+        HeartbeatSink::Json
+    } else if quiet {
+        HeartbeatSink::Silent
+    } else {
+        HeartbeatSink::Chrome
+    }
+}
+
+/// Emit one periodic sub-agent wait heartbeat. Default mode writes stderr
+/// chrome rather than stdout so reply text on stdout stays clean; `--json`
+/// emits a `notice` event (taking precedence over `--quiet`) and `--quiet`
+/// suppresses the beat entirely otherwise.
+fn emit_headless_heartbeat(line: &str, json: bool, quiet: bool) {
+    match heartbeat_sink(json, quiet) {
+        HeartbeatSink::Json => {
+            println!("{}", serde_json::json!({"type": "notice", "text": line}));
+            let _ = std::io::stdout().flush();
+        }
+        HeartbeatSink::Chrome => {
+            chrome_line(
+                crossterm::style::Color::DarkGrey,
+                &format!("[{}]", sanitize_terminal_text(line)),
+                "",
+            );
+        }
+        HeartbeatSink::Silent => {}
     }
 }
 
@@ -624,5 +667,18 @@ mod sanitize_tests {
     #[test]
     fn bel_and_del_are_dropped() {
         assert_eq!(sanitize_terminal_text("a\x07b\x7fc"), "abc");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeartbeatSink, heartbeat_sink};
+
+    #[test]
+    fn heartbeat_sink_routes_json_chrome_and_quiet() {
+        assert_eq!(heartbeat_sink(true, true), HeartbeatSink::Json);
+        assert_eq!(heartbeat_sink(true, false), HeartbeatSink::Json);
+        assert_eq!(heartbeat_sink(false, true), HeartbeatSink::Silent);
+        assert_eq!(heartbeat_sink(false, false), HeartbeatSink::Chrome);
     }
 }

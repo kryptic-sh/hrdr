@@ -217,7 +217,10 @@ and a `user_prompt` hook block, emits an `error` event with its `kind` —
 argument parsing errors are clap's own (code 2) and print no event — and a
 step-limited turn still emits `done` with `reason: "max_steps"`. The cost-cap
 message is emitted once, formatted with the status line's cost formatter
-(`fmt_cost`).
+(`fmt_cost`). While `hrdr run` waits on active background sub-agents, it emits a
+`notice` event every 30 s naming the elapsed wait and active sub-agents
+(`[waiting …]` on stderr in default mode; suppressed by `--quiet` without
+`--json`).
 
 ## Session ids
 
