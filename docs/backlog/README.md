@@ -50,6 +50,7 @@
 ## CLI and completions
 
 - [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
+- [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
 - [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
 
