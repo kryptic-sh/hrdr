@@ -34,6 +34,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **One-per-turn pacing reminder before the tool-round cap:** at the earlier of
+  the ~75% mark and five rounds before `max_steps` (guaranteeing at least five
+  rounds remain; budgets of 1-3 are too short for either note and budgets of 4-5
+  already get the three-rounds-left wrap-up note, which only fires at
+  `remaining == 3`), a synthetic harness message (`Role::User` /
+  `MessageOrigin::Nudge`, so compaction never counts it as a user turn) tells
+  the model how many tool rounds remain and to prioritize finishing edits, then
+  formatting, then verification, over starting another exploratory sweep.
+  Delivered with a `pacing reminder` `Notice` and a history snapshot
+  (`crates/hrdr-agent`). The 80% checkpoint note, the three-rounds-left wrap-up
+  note, and the tools-stripped wrap-up turn are unchanged.
 - **`shell` has a `repeat` argument that keeps a background watch listening.**
   With `background: true` and `type: "watch"`, `repeat: true` starts the command
   again after every run that exits 0, at most once every 10 seconds and only
