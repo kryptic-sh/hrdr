@@ -52,9 +52,6 @@
 - [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
 - [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
 - [Headless `hrdr run --agent reviewer` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
-- [Headless `hrdr run` goes silent while waiting on background sub-agents](headless-subagent-progress-heartbeat.md)
-- [Writable temp cache for `npx` inside read-only reviewer sandbox](reviewer-sandbox-npx-cache.md)
-- [Warn headless runs before hitting `--max-steps`](step-cap-pacing-nudge.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
 - [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
 
@@ -171,5 +168,4 @@
 - [LSP `auto` recovery and a `/lsp restart` command](lsp-restart-command.md)
 - [Profile tool checks at load: alias other harnesses' names, refuse no-search-tool profiles](profile-tool-checks.md)
 - [Main-agent tool to switch the model on a sub-agent](subagent-model-switch-tool.md)
-- [`todo_update` without `evidence` is repeated instead of corrected](todo-update-missing-evidence-repeated.md)
 - [Tool renames and splitting messaging tools by destination](tool-renames-and-messaging-split.md)

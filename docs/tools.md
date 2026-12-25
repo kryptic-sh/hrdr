@@ -256,7 +256,8 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   schedule, running cron delivery or detached tool call (the refusal names what
   the id is), and a link to an id the session never handed out. `todo_create`'s
   refusal of a second `in_progress` item says to add it as pending or move the
-  current one with `todo_update` first.
+  current one with `todo_update` first. A refusal for a new completion without
+  `evidence` also carries a corrected JSON call for the first offending item.
 - **`waits_on` takes any session id** (another todo, a running background
   command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
   field, and the removed `waits_on_todo` is refused with an error naming
@@ -331,7 +332,11 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   change in state, never fires without running background work, the TUI reads
   the setting live on each poll while headless `hrdr run` reads it once at
   startup, applies it only while waiting on active sub-agent work, and does not
-  idle-nudge delegated sub-agents directly.
+  idle-nudge delegated sub-agents directly. Independently of this timer,
+  headless `hrdr run` emits a progress heartbeat every 30 s while waiting on
+  active background sub-agents: `[waiting …]` on stderr by default, a `notice`
+  event under `--json` (which takes precedence over `--quiet`), and nothing
+  under `--quiet` without `--json`.
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 

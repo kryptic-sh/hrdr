@@ -37,12 +37,14 @@ pub const SANDBOX_EXEC_ARG: &str = "__sandbox-exec";
 /// ([`crate::tools::shell::ShellInvocation::set_env`]) and reaches the shell by
 /// inheritance, so the wrapper passes on a command it never parses.
 ///
-/// No writable roots are threaded through yet. `Read` (and `Jail`, which holds
-/// no shell at all) is the whole of what this delivers: every write refused,
-/// reads untouched. `Write` still needs its roots labelled Low before a
-/// confined child could write to them, which is a filesystem mutation and a
-/// separate slice — until then `Write` keeps the software path-guard and the
-/// no-OS-sandbox notice, exactly as it did before this backend existed.
+/// No writable roots are threaded through here: `Read` relies on its writable
+/// root sitting under `%USERPROFILE%\AppData\LocalLow` (already Low-labelled by
+/// Windows), so a Low-integrity child can write that directory and nothing
+/// labelled Medium (`Jail` holds no shell at all). `Write` still needs its roots
+/// labelled Low before a confined child could write to them, which is a
+/// filesystem mutation and a separate slice — until then `Write` keeps the
+/// software path-guard and the no-OS-sandbox notice, exactly as it did before
+/// this backend existed.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn low_integrity_args(
     shell: crate::Shell,

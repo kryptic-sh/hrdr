@@ -500,9 +500,9 @@ fn sandbox_section_names_mode_and_every_writable_root() {
     assert!(says(&s, "- /work/wt-1"));
     assert!(says(&s, "- /scratch/hrdr"));
 
-    // Read mode restricts WRITING only, so it names no readable roots — it
-    // says reads are unrestricted and every write is refused. Listing roots
-    // here would describe a boundary that is not enforced.
+    // Read mode restricts WRITING only, so it names no readable roots. With its
+    // private cache root present it names that allowance and `npm_config_cache`,
+    // never the workspace; with no cache root (fallback) it keeps write NOTHING.
     let ro = hrdr_tools::SandboxPolicy {
         mode: hrdr_tools::SandboxMode::Read,
         writable_roots: Vec::new(),
@@ -513,13 +513,35 @@ fn sandbox_section_names_mode_and_every_writable_root() {
     };
     let s = sandbox_section(true, &ro);
     assert!(says(&s, "Mode: read"));
-    assert!(says(&s, "write NOTHING"));
+    assert!(says(&s, "write NOTHING"), "no-cache fallback: {s}");
     assert!(says(&s, "Reads are unrestricted"));
     assert!(
         !says(&s, "read ONLY under"),
         "read mode confines no reads: {s}"
     );
     assert!(!says(&s, "/work/ro"), "…so it must not list roots: {s}");
+
+    let ro_cache = hrdr_tools::SandboxPolicy {
+        writable_roots: vec![std::path::PathBuf::from("/scratch/read")],
+        cache_roots: vec![std::path::PathBuf::from("/scratch/read")],
+        ..ro
+    };
+    let s = sandbox_section(true, &ro_cache);
+    assert!(says(&s, "Mode: read"), "{s}");
+    assert!(says(&s, "reads are unrestricted"), "{s}");
+    assert!(says(&s, "workspace") && says(&s, "read-only"), "{s}");
+    assert!(says(&s, "private"), "{s}");
+    assert!(says(&s, "npm_config_cache"), "{s}");
+    assert!(says(&s, "TMPDIR"), "{s}");
+    assert!(says(&s, "npx --yes prettier@<ver> --check"), "{s}");
+    assert!(
+        !says(&s, "write NOTHING") && !says(&s, "no writable root at all"),
+        "with a private cache present the prompt must not claim nothing is writable: {s}"
+    );
+    assert!(
+        !says(&s, "read ONLY under") && !says(&s, "/work/ro"),
+        "read mode still confines no reads: {s}"
+    );
 
     // `jail` is the mode that does confine reads, and it names them.
     let strict = hrdr_tools::SandboxPolicy {

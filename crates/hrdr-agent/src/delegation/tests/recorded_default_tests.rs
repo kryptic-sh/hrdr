@@ -2062,9 +2062,22 @@ async fn a_restored_subagent_roots_its_policy_at_the_validated_cwd() {
         Some(&expected),
         "the restored sandbox policy roots reads at the validated cwd"
     );
+    assert_eq!(
+        restored.ctx.sandbox.writable_roots, restored.ctx.sandbox.cache_roots,
+        "read mode's only writable root is its private cache root"
+    );
     assert!(
-        restored.ctx.sandbox.writable_roots.is_empty(),
-        "read mode grants no writable roots"
+        restored.ctx.sandbox.project_writable_roots().is_empty(),
+        "read mode never grants the restored workspace as writable"
+    );
+    assert!(
+        !restored
+            .ctx
+            .sandbox
+            .writable_roots
+            .iter()
+            .any(|r| r.starts_with(&expected)),
+        "no writable root may sit inside the audited cwd"
     );
 }
 

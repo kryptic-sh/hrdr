@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Every line of a session's or sub-agent's `.jsonl` event log carries
+  `at_ms`,** the unix-millisecond time it was logged, so idle time, tool and
+  lock waits, and late wakes can be read from the file. A line that joins
+  several streamed deltas has the time of the first. Logs without it still load
+  and read as before (`crates/hrdr-agent`).
+
+## [0.35.0] - 2026-12-26
+
 ### Breaking
 
 - **`Client::set_timeout` now sets only the TCP/TLS connect timeout, and `None`
@@ -28,6 +38,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`idle_nudge_timeout_secs` and `HRDR_IDLE_NUDGE_TIMEOUT_SECS` add a timed
+  idle-wait nudge** (default 30 minutes / `1800` seconds; `0` disables; config
+  and env only, no CLI flag). While the main agent is idle with an unfinished
+  TODO or active goal and background work (a running background command, tool
+  call, or active sub-agent) is still running, a system note names the running
+  `#id`s and asks it to check for stuck work — leaving it running if it is
+  making progress, or cancelling with `agent_cancel` or steering with
+  `session_message` — and repeats after another full interval while the same
+  work runs. The TUI reads the setting live on each poll; headless `hrdr run`
+  applies it only while waiting on active sub-agent work, and delegated
+  sub-agents are not idle-nudged directly. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`, `apps/hrdr`).
+
+- **Periodic progress heartbeat while `hrdr run` waits on background
+  sub-agents:** every 30 seconds (`HEADLESS_SUBAGENT_HEARTBEAT_SECS = 30` in
+  `apps/hrdr/src/headless_messaging.rs`), a headless run waiting on active
+  background sub-agents emits a line naming the elapsed wait time and each
+  active sub-agent's `#id` and label (falling back to `sub-agent #id` for a
+  blank label, or `background sub-agent work` when none are listed). Default
+  mode prints it as `[waiting …]` chrome on stderr so stdout stays clean for
+  reply text, `--json` emits it as a `{"type":"notice","text":…}` event on
+  stdout, and `--quiet` suppresses it in default mode (`--json` takes precedence
+  over `--quiet`) (`apps/hrdr`).
+- **One-per-turn pacing reminder before the tool-round cap:** at the earlier of
+  the ~75% mark and five rounds before `max_steps` (guaranteeing at least five
+  rounds remain; budgets of 1-3 are too short for either note and budgets of 4-5
+  already get the three-rounds-left wrap-up note, which only fires at
+  `remaining == 3`), a synthetic harness message (`Role::User` /
+  `MessageOrigin::Nudge`, so compaction never counts it as a user turn) tells
+  the model how many tool rounds remain and to prioritize finishing edits, then
+  formatting, then verification, over starting another exploratory sweep.
+  Delivered with a `pacing reminder` `Notice` and a history snapshot
+  (`crates/hrdr-agent`). The 80% checkpoint note, the three-rounds-left wrap-up
+  note, and the tools-stripped wrap-up turn are unchanged.
 - **Configurable stream TTFB and idle timeouts:** `stream_ttfb_timeout_secs`
   (`$HRDR_STREAM_TTFB_TIMEOUT_SECS`, default 120 s) bounds the wait from sending
   a chat request to receiving response headers, and `stream_idle_timeout_secs`
@@ -37,11 +81,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (retryable with backoff, labelled `stream timeout` in connect retry notices)
   and are cancelled promptly when the turn is cancelled (`crates/hrdr-llm`,
   `crates/hrdr-agent`).
-- **Every line of a session's or sub-agent's `.jsonl` event log carries
-  `at_ms`,** the unix-millisecond time it was logged, so idle time, tool and
-  lock waits, and late wakes can be read from the file. A line that joins
-  several streamed deltas has the time of the first. Logs without it still load
-  and read as before (`crates/hrdr-agent`).
 
 ### Changed
 
@@ -86,9 +125,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (sandbox denials, timeout notes, timing) and tool errors remain outside the
   envelope. The bare `ToolContext::new` policy (`SandboxPolicy::unconfined()`)
   stays unwrapped (`crates/hrdr-tools`, `crates/hrdr-agent`).
+- **The missing-`evidence` refusal shows the corrected call:** a `todo_update`
+  or `todo_create` refused because it completes items without `evidence` no
+  longer only restates the rule — the error now embeds a concrete corrected JSON
+  call for the first offending item
+  (`{"updates": [{"id": …, "status": "completed", "evidence": …}]}` for update,
+  the `items` equivalent for create), so the model can resend a valid call
+  instead of repeating the refused one (`crates/hrdr-tools`).
 
 ### Fixed
 
+- **`read` sandbox mode grants a private npm cache and temp scratch so pinned
+  `npx` checks work:** read-only agents (such as `--agent reviewer` and
+  `reviewer` sub-agents) previously had no writable root at all, so
+  `npx --yes prettier@<ver> --check` failed writing to `~/.npm` and pushed
+  reviewers onto older `prettier` binaries on `PATH` that disagreed with CI.
+  `SandboxMode::Read` now grants one private cache root
+  (`<session scratch>/read` on Unix;
+  `%USERPROFILE%\AppData\LocalLow\hrdr\read-<pid>-<rand>` on Windows, already
+  writable at Low integrity) and points `npm_config_cache` and
+  `TMPDIR`/`TMP`/`TEMP` inside it in sandboxed shells. The workspace, host
+  `~/.npm`, and hrdr's own data/config/state directories stay unwritable, and
+  prompts and refusal messages name the private cache instead of claiming
+  nothing is writable (`crates/hrdr-tools`, `crates/hrdr-agent`).
 - Retry notices now name the HTTP cause (rate limit, timeout, server error, or
   other status) instead of labelling every retryable failure as a network error,
   and `stream timeout` for `ChatErrorKind::Timeout` instead of `network error`.
@@ -136,19 +195,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asks. (`apps/hrdr`).
 
 ### Added
-
-- **`idle_nudge_timeout_secs` and `HRDR_IDLE_NUDGE_TIMEOUT_SECS` add a timed
-  idle-wait nudge** (default 30 minutes / `1800` seconds; `0` disables; config
-  and env only, no CLI flag). While the main agent is idle with an unfinished
-  TODO or active goal and background work (a running background command, tool
-  call, or active sub-agent) is still running, a system note names the running
-  `#id`s and asks it to check for stuck work — leaving it running if it is
-  making progress, or cancelling with `agent_cancel` or steering with
-  `session_message` — and repeats after another full interval while the same
-  work runs. The TUI reads the setting live on each poll; headless `hrdr run`
-  applies it only while waiting on active sub-agent work, and delegated
-  sub-agents are not idle-nudged directly. (`crates/hrdr-agent`,
-  `crates/hrdr-tui`, `apps/hrdr`).
 
 - **`--trust` and `--trust-always` for the bare TUI, `hrdr run` and
   `hrdr models`.** `--trust` trusts the working directory for this process only
@@ -11245,7 +11291,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/kryptic-sh/hrdr/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/kryptic-sh/hrdr/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...v0.32.0
