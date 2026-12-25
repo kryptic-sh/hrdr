@@ -313,3 +313,164 @@ async fn wrap_up_round_failure_snapshots_the_wrap_up_message() {
         "the failing wrap-up round must still be snapshotted, carrying its message: {events:?}"
     );
 }
+
+/// The wrap-up round sends no `tools`. When a model (or gateway-side tool
+/// parser) still emits a `tool_calls`-only reply on it, none of those calls can
+/// run — so hrdr reports them in a `Notice`, drops them from the reply before
+/// `ensure_assistant_has_content` runs, and stores `"(no response)"` with no
+/// `tool_calls`. Canonical history therefore never gains a dangling tool-call
+/// turn that the next turn would have to repair or be 400'd for.
+#[tokio::test]
+async fn a_wrap_up_reply_that_calls_tools_is_ignored_and_keeps_history_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+
+    let server = MockServer::start(vec![
+        // Round 1 spends the single tool round allowed.
+        MockResp::Sse(vec![
+            tool_start_chunk("c1", "call_1", "read"),
+            tool_args_chunk("c1", &args_json),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        // Wrap-up round: the model tries to call `read` again, emitting no text.
+        MockResp::Sse(vec![
+            tool_start_chunk("c2", "call_2", "read"),
+            tool_args_chunk("c2", &args_json),
+            tool_calls_stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ])
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.max_steps = 1;
+    let mut agent = Agent::new(cfg).unwrap();
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("read the file", |ev| events.push(ev))
+        .await
+        .expect("the wrap-up turn completes even when the model calls tools on it");
+
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Notice(n)
+                if n.contains("model tried to call tools during the wrap-up round")
+                    && n.contains("read")
+                    && n.contains("ignored")
+        )),
+        "a Notice names the ignored wrap-up tool call: {events:#?}"
+    );
+    // Only the legitimate round-1 tool call ran; the wrap-up call never executed.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ToolEnd { .. }))
+            .count(),
+        1,
+        "wrap-up tool calls must not execute: {events:#?}"
+    );
+
+    let last = agent
+        .messages()
+        .last()
+        .expect("wrap-up reply is in history");
+    assert_eq!(last.role, Role::Assistant);
+    assert_eq!(last.content.as_deref(), Some("(no response)"));
+    assert!(
+        last.tool_calls.is_none(),
+        "no dangling tool_calls on the stored wrap-up reply: {last:#?}"
+    );
+
+    let mut repaired_copy = agent.messages().to_vec();
+    let before_len = repaired_copy.len();
+    let repaired = crate::turn_loop::repair_dangling_tool_calls_with_reason(
+        &mut repaired_copy,
+        "[interrupted]",
+        None,
+    );
+    assert_eq!(repaired, 0, "nothing is dangling for repair to fix");
+    assert_eq!(repaired_copy.len(), before_len);
+}
+
+/// The wrap-up request must go on the wire with **no** `tools` and **no**
+/// `tool_choice` (sending `tool_choice: "none"` without `tools` is itself a
+/// 400 on OpenAI/Anthropic), and its history must be protocol-free: no
+/// `tool_calls`, no `role: "tool"` messages — tool results flattened to user
+/// text instead. That rules out an omitted/empty `tools: []` payload or a
+/// dangling tool protocol as the cause of a gateway stall on wrap-up.
+#[tokio::test]
+async fn the_wrap_up_request_omits_tools_and_the_tool_protocol() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured = Arc::clone(&bodies);
+    let server = MockServer::start_with_body_hook(
+        vec![
+            MockResp::Sse(vec![
+                tool_start_chunk("c1", "call_1", "read"),
+                tool_args_chunk("c1", &args_json),
+                tool_calls_stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+            MockResp::Sse(vec![
+                text_chunk("c2", "Wrapped up."),
+                stop_chunk("c2"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |idx, body| {
+            if idx == 1 {
+                captured
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(body.to_string());
+            }
+        },
+    )
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.max_steps = 1;
+    let mut agent = Agent::new(cfg).unwrap();
+    agent
+        .run_input("read the file", |_| {})
+        .await
+        .expect("wrap-up succeeds");
+
+    let bodies = bodies.lock().unwrap_or_else(|p| p.into_inner());
+    assert_eq!(bodies.len(), 1, "exactly one wrap-up request was captured");
+    let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+
+    assert!(
+        body.get("tools").is_none(),
+        "no tools key on wrap-up: {body}"
+    );
+    assert!(
+        body.get("tool_choice").is_none(),
+        "no tool_choice on wrap-up: {body}"
+    );
+    let wire_text = body.to_string();
+    assert!(
+        !wire_text.contains("\"tool_calls\""),
+        "flattened history has no tool_calls: {wire_text}"
+    );
+    let messages = body["messages"].as_array().expect("messages array");
+    assert!(
+        messages.iter().all(|m| m["role"] != "tool"),
+        "flattened history has no role:tool messages: {body}"
+    );
+    assert!(
+        wire_text.contains("[tool result]"),
+        "tool results were flattened into user text, not dropped: {wire_text}"
+    );
+}

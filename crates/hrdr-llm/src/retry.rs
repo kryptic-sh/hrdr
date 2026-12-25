@@ -232,7 +232,10 @@ pub(crate) fn is_usage_limit(e: &anyhow::Error) -> bool {
 /// genuinely describe the transport-level failure itself.
 pub fn is_transient(e: &anyhow::Error) -> bool {
     if let Some(ce) = e.downcast_ref::<crate::ChatError>() {
-        return ce.kind == crate::ChatErrorKind::Transient;
+        return matches!(
+            ce.kind,
+            crate::ChatErrorKind::Transient | crate::ChatErrorKind::Timeout
+        );
     }
     // A quota/usage-limit 429 is permanent until the window resets — never
     // a rate limit to ride out. Checked before the transient scan so an
@@ -276,7 +279,7 @@ pub fn is_context_overflow(e: &anyhow::Error) -> bool {
     if let Some(ce) = e.downcast_ref::<crate::ChatError>() {
         match ce.kind {
             crate::ChatErrorKind::Overflow => return true,
-            crate::ChatErrorKind::Transient => return false,
+            crate::ChatErrorKind::Transient | crate::ChatErrorKind::Timeout => return false,
             // A quota limit is not a context overflow: the request itself was
             // fine, so compaction cannot help it.
             crate::ChatErrorKind::UsageLimit => return false,
@@ -928,6 +931,35 @@ mod tests {
         });
         assert!(is_context_overflow(&overflow_400));
         assert!(!is_transient(&overflow_400));
+    }
+
+    #[test]
+    fn retry_classifies_timeout_as_transient_and_not_overflow() {
+        // Even if a timeout's message happens to mention context words, a typed
+        // `Timeout` must not fall through to the overflow text scan.
+        let timeout = anyhow::Error::new(ChatError {
+            status: None,
+            kind: ChatErrorKind::Timeout,
+            retry_after: None,
+            message: "stream timed out: no response headers after 120s (context window prefill)"
+                .to_string(),
+        });
+        assert!(is_transient(&timeout));
+        assert!(!is_context_overflow(&timeout));
+        assert_eq!(retry_after_hint(&timeout), None);
+    }
+
+    #[tokio::test]
+    async fn a_typed_timeout_is_retried_by_the_budget() {
+        let timeout = anyhow::Error::new(ChatError {
+            status: None,
+            kind: ChatErrorKind::Timeout,
+            retry_after: None,
+            message: "stream timed out".to_string(),
+        });
+        let mut budget = RetryBudget::new(instant(3));
+        let reported = spend(&mut budget, &timeout).await;
+        assert_eq!(reported.len(), 2, "three attempts means two retries");
     }
 
     #[test]

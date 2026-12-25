@@ -637,6 +637,7 @@ pub(crate) async fn chat_stream(
     system_cache_split: Option<usize>,
     messages: &[ChatMessage],
     tools: &[ToolDef],
+    timeouts: crate::client::StreamTimeouts,
 ) -> Result<crate::ChatStream> {
     let body = build_body(
         model,
@@ -668,7 +669,7 @@ pub(crate) async fn chat_stream(
     // Only the body goes in — the credential is a header (`x-api-key`), and
     // `build_body` never sees it.
     crate::client::log_wire("request", || json!({"url": url, "body": body}));
-    let resp = req.send().await.context("chat stream request failed")?;
+    let resp = crate::client::timeouts::send_with_ttfb(req, timeouts.ttfb).await?;
     if !resp.status().is_success() {
         return Err(crate::client::error_from_response(resp).await);
     }
@@ -687,6 +688,7 @@ pub(crate) async fn chat_stream(
     // leaving an older report standing would describe usage that has moved on.
     *rate_limits.lock().unwrap_or_else(|p| p.into_inner()) =
         crate::RateLimits::from_headers(resp.headers());
+    let idle = timeouts.idle;
     let stream = async_stream::try_stream! {
         let mut bytes = resp.bytes_stream();
         // Anthropic content-block index → our flat tool-call index.
@@ -713,8 +715,13 @@ pub(crate) async fn chat_stream(
         // ignored (ev.event is unused). Splitting on 0x0A is safe for UTF-8.
         let mut decoder = SseDecoder::new();
         loop {
-            let (events, at_eof) =
-                crate::sse::next_sse_events(&mut decoder, &mut bytes, retry_after).await?;
+            let (events, at_eof) = crate::sse::next_sse_events(
+                &mut decoder,
+                &mut bytes,
+                retry_after,
+                idle,
+            )
+            .await?;
             for sse_ev in events {
                 let data = &sse_ev.data;
                 if data.is_empty() { continue; }

@@ -377,6 +377,7 @@ nit.
   `[[mcp]]` is a negative boolean and stays.
 - **Environment variables:** hrdr's own are its keys in upper snake
   (`HRDR_GOAL_NUDGE_TIMEOUT_SECS`, `HRDR_IDLE_NUDGE_TIMEOUT_SECS`,
+  `HRDR_STREAM_TTFB_TIMEOUT_SECS`, `HRDR_STREAM_IDLE_TIMEOUT_SECS`,
   `HRDR_STATUSLINE_INTERVAL_SECS`) and its config-less knobs
   (`HRDR_MODELS_PATH`, `HRDR_LOG_REQUESTS`), plus `SEARXNG_URL`, the one
   exception whose meaning hrdr owns. A name another tool owns keeps its own,

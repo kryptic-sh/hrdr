@@ -16,6 +16,7 @@ mod models;
 mod request;
 mod retry_after;
 mod stream;
+pub(crate) mod timeouts;
 mod wire_log;
 
 pub(crate) use auth::{apply_command_code_session_header, apply_extra_headers};
@@ -32,6 +33,7 @@ pub(crate) use retry_after::{
     days_from_civil, imf_fixdate_unix, now_unix, retry_after_from_headers,
 };
 pub use stream::ChatStream;
+pub use timeouts::StreamTimeouts;
 pub use wire_log::{ClientWarning, take_client_warning};
 pub(crate) use wire_log::{log_wire, set_client_warning};
 
@@ -59,6 +61,11 @@ pub const UNNAMED_MODEL: &str = "default";
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    /// Per-phase streaming deadlines installed via [`Self::set_stream_timeouts`].
+    timeouts: StreamTimeouts,
+    /// Connect timeout last passed to [`Self::set_timeout`] (test observable).
+    #[cfg(test)]
+    connect_timeout: Option<Duration>,
     base_url: String,
     api_key: Option<String>,
     /// Model id sent with each request (a public field; set it directly).
@@ -204,6 +211,9 @@ impl Client {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .context("building the HTTP client")?,
+            timeouts: StreamTimeouts::default(),
+            #[cfg(test)]
+            connect_timeout: None,
             base_url,
             api_key,
             model,
@@ -378,22 +388,33 @@ impl Client {
         &self.params
     }
 
-    /// Rebuild the HTTP client with a connect + per-chunk read timeout (so a
-    /// hung or stalled provider fails the request instead of blocking forever).
-    /// `None` sets a 300-second connect and per-chunk read timeout. (This differs
-    /// from [`Client::new`], which uses an overall request deadline; the
-    /// per-phase timeouts are better suited to streaming responses.) A build
-    /// error keeps the current client.
-    pub fn set_timeout(&mut self, timeout: Option<std::time::Duration>) {
+    /// Rebuild the HTTP client with `connect` as its **connect-only** timeout
+    /// (replacing [`Client::new`]'s overall request deadline, which would cap a
+    /// healthy long stream). `None` sets no connect timeout at all. Stream
+    /// response-header and idle-chunk deadlines are configured separately with
+    /// [`Self::set_stream_timeouts`]. A build error keeps the current client.
+    pub fn set_timeout(&mut self, connect: Option<std::time::Duration>) {
         let mut builder = reqwest::Client::builder();
-        let dur = timeout.unwrap_or(std::time::Duration::from_secs(300));
-        builder = builder.connect_timeout(dur).read_timeout(dur);
+        if let Some(dur) = connect {
+            builder = builder.connect_timeout(dur);
+        }
         // Same redirect policy as `try_new`: auth headers must never ride a
         // 307/308 to a host the user didn't configure.
         builder = builder.redirect(reqwest::redirect::Policy::none());
         if let Ok(http) = builder.build() {
             self.http = http;
+            #[cfg(test)]
+            {
+                self.connect_timeout = connect;
+            }
         }
+    }
+
+    /// Set the time-to-first-byte (response headers) and inter-chunk idle
+    /// deadlines applied to every streaming chat backend. `None` on either
+    /// field disables that timer.
+    pub fn set_stream_timeouts(&mut self, timeouts: StreamTimeouts) {
+        self.timeouts = timeouts;
     }
 
     /// Set the provider-configured extra headers sent with every request.

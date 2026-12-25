@@ -1908,17 +1908,98 @@ fn file_config_rejects_nonsense_zero_boundaries() {
     assert_eq!(errors.len(), 7, "{errors:?}");
 }
 
-/// Valid file values (including the documented `request_timeout = 0` and a
+/// Valid file values (including the documented `request_timeout = 0`,
+/// `stream_ttfb_timeout_secs = 0`, `stream_idle_timeout_secs = 0` and a
 /// zero compaction reserve) produce no boundary error.
 #[test]
 fn file_config_accepts_valid_and_documented_sentinels() {
     let fc = FileConfig {
         max_readonly_subagents: Some(3),
-        request_timeout: Some(0),     // documented: disables the timeout
+        request_timeout: Some(0), // documented: disables the connect timeout
+        stream_ttfb_timeout_secs: Some(0), // documented: disables the TTFB timeout
+        stream_idle_timeout_secs: Some(0), // documented: disables the idle timeout
         compaction_reserved: Some(0), // valid: no reserve buffer
         ..Default::default()
     };
     assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+}
+
+/// Both stream timeout keys walk the whole precedence ladder (default → file
+/// → env), accept `0` as a documented disable sentinel, and warn on garbage
+/// or negative env values without clobbering the resolved value.
+#[test]
+fn stream_timeouts_walk_default_then_config_then_env() {
+    const TTFB_VAR: &str = "HRDR_STREAM_TTFB_TIMEOUT_SECS";
+    const IDLE_VAR: &str = "HRDR_STREAM_IDLE_TIMEOUT_SECS";
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let previous_ttfb = std::env::var_os(TTFB_VAR);
+    let previous_idle = std::env::var_os(IDLE_VAR);
+    // SAFETY: serialized by ENV_LOCK for this module's vars.
+    unsafe {
+        std::env::remove_var(TTFB_VAR);
+        std::env::remove_var(IDLE_VAR);
+    }
+
+    let mut cfg = AgentConfig::default();
+    assert_eq!(DEFAULT_STREAM_TTFB_TIMEOUT_SECS, 120);
+    assert_eq!(DEFAULT_STREAM_IDLE_TIMEOUT_SECS, 60);
+    assert_eq!(cfg.stream_ttfb_timeout_secs, Some(120));
+    assert_eq!(cfg.stream_idle_timeout_secs, Some(60));
+    assert_eq!(cfg.request_timeout, Some(300));
+
+    // Rung 2 — config.toml layers over defaults, and `0` validates cleanly.
+    let fc: FileConfig =
+        toml::from_str("stream_ttfb_timeout_secs = 45\nstream_idle_timeout_secs = 15\n").unwrap();
+    assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+    cfg.apply_file(fc);
+    assert_eq!(cfg.stream_ttfb_timeout_secs, Some(45));
+    assert_eq!(cfg.stream_idle_timeout_secs, Some(15));
+
+    let fc: FileConfig =
+        toml::from_str("stream_ttfb_timeout_secs = 0\nstream_idle_timeout_secs = 0\n").unwrap();
+    assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+    cfg.apply_file(fc);
+    assert!(cfg.validate_semantics().is_empty());
+    assert_eq!(cfg.stream_ttfb_timeout_secs, Some(0));
+    assert_eq!(cfg.stream_idle_timeout_secs, Some(0));
+
+    // Rung 3 — env overrides file, including `0` disabling a non-zero file value.
+    unsafe {
+        std::env::set_var(TTFB_VAR, "90");
+        std::env::set_var(IDLE_VAR, "0");
+    }
+    assert!(cfg.apply_env().is_empty());
+    assert_eq!(cfg.stream_ttfb_timeout_secs, Some(90));
+    assert_eq!(cfg.stream_idle_timeout_secs, Some(0));
+
+    // Garbage and negative env values warn by name and keep the current value.
+    unsafe {
+        std::env::set_var(TTFB_VAR, "soon");
+        std::env::set_var(IDLE_VAR, "-5");
+    }
+    let warnings = cfg.apply_env();
+    assert!(
+        warnings.iter().any(|w| w.contains(TTFB_VAR)),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains(IDLE_VAR)),
+        "{warnings:?}"
+    );
+    assert_eq!(cfg.stream_ttfb_timeout_secs, Some(90));
+    assert_eq!(cfg.stream_idle_timeout_secs, Some(0));
+
+    // SAFETY: restore whatever the test process started with.
+    unsafe {
+        match previous_ttfb {
+            Some(v) => std::env::set_var(TTFB_VAR, v),
+            None => std::env::remove_var(TTFB_VAR),
+        }
+        match previous_idle {
+            Some(v) => std::env::set_var(IDLE_VAR, v),
+            None => std::env::remove_var(IDLE_VAR),
+        }
+    }
 }
 
 /// A context window that cannot fit its compaction reserve is a semantic

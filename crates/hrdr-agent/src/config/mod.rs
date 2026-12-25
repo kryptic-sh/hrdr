@@ -31,8 +31,11 @@
 //!   [`AgentConfig::apply_env`].
 //!
 //! Deliberate exceptions to "zero is nonsense": `request_timeout = 0` is the
-//! documented sentinel for *disable the timeout* (see
-//! [`AgentConfig::request_timeout`]), `goal_nudge_timeout_secs = 0` disables
+//! documented sentinel for *disable the connect timeout* (see
+//! [`AgentConfig::request_timeout`]), `stream_ttfb_timeout_secs = 0` disables
+//! the response-header timeout (see [`AgentConfig::stream_ttfb_timeout_secs`]),
+//! `stream_idle_timeout_secs = 0` disables the mid-stream idle timeout (see
+//! [`AgentConfig::stream_idle_timeout_secs`]), `goal_nudge_timeout_secs = 0` disables
 //! mid-turn goal reminders (see [`AgentConfig::goal_nudge_timeout_secs`]),
 //! `idle_nudge_timeout_secs = 0` disables idle-wait nudges (see
 //! [`AgentConfig::idle_nudge_timeout_secs`]), and
@@ -99,6 +102,17 @@ pub const DEFAULT_GOAL_NUDGE_TIMEOUT_SECS: u64 = 1800;
 /// Seconds a main agent may sit idle waiting on running background work before
 /// it is nudged to check on that work (`idle_nudge_timeout_secs`).
 pub const DEFAULT_IDLE_NUDGE_TIMEOUT_SECS: u64 = 1800;
+
+/// Default TCP/TLS connect timeout in seconds (`request_timeout`); `0` disables.
+pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 300;
+
+/// Default seconds from sending a streaming chat request to receiving its
+/// response headers (`stream_ttfb_timeout_secs`); `0` disables.
+pub const DEFAULT_STREAM_TTFB_TIMEOUT_SECS: u64 = 120;
+
+/// Default seconds allowed between streamed body chunks
+/// (`stream_idle_timeout_secs`); `0` disables.
+pub const DEFAULT_STREAM_IDLE_TIMEOUT_SECS: u64 = 60;
 
 /// How long an `[lsp] mode = "auto"` language server may sit without a
 /// diagnostics request before it is stopped (`idle_secs`, `$HRDR_LSP_IDLE_SECS`).
@@ -386,10 +400,22 @@ pub struct AgentConfig {
     /// Ask for streamed token usage (`stream_options.include_usage`); default
     /// `true`. A few strict/old servers reject it — set `false` to omit.
     pub stream_usage: bool,
-    /// Connect + idle-read timeout in seconds for model requests. Defaults to
-    /// five minutes; each received stream chunk resets the idle deadline.
-    /// Configure `0` to disable the timeout explicitly.
+    /// TCP/TLS connect timeout in seconds for model HTTP requests
+    /// (`request_timeout`, `HRDR_REQUEST_TIMEOUT`). Default
+    /// [`DEFAULT_REQUEST_TIMEOUT_SECS`]; `0` or `None` disables it. Stream
+    /// response-header and mid-stream idle deadlines are separate:
+    /// [`Self::stream_ttfb_timeout_secs`] and [`Self::stream_idle_timeout_secs`].
     pub request_timeout: Option<u64>,
+    /// Seconds from sending a streaming chat request to receiving response
+    /// headers (`stream_ttfb_timeout_secs`, `HRDR_STREAM_TTFB_TIMEOUT_SECS`).
+    /// Default [`DEFAULT_STREAM_TTFB_TIMEOUT_SECS`] (2 minutes); `0` or `None`
+    /// disables it. A timeout is retryable like a transient network failure.
+    pub stream_ttfb_timeout_secs: Option<u64>,
+    /// Max seconds between streamed body chunks once headers have arrived
+    /// (`stream_idle_timeout_secs`, `HRDR_STREAM_IDLE_TIMEOUT_SECS`). Default
+    /// [`DEFAULT_STREAM_IDLE_TIMEOUT_SECS`]; `0` or `None` disables it. Any
+    /// body chunk — including an SSE comment keepalive — resets the timer.
+    pub stream_idle_timeout_secs: Option<u64>,
     /// Seconds between mid-turn goal reminders (`goal_nudge_timeout_secs`,
     /// `HRDR_GOAL_NUDGE_TIMEOUT_SECS`). While a turn is still running and a goal
     /// is active, the model is reminded of the goal(s) and asked for a
@@ -746,7 +772,9 @@ impl Default for AgentConfig {
             seed: None,
             stop: Vec::new(),
             stream_usage: true,
-            request_timeout: Some(300),
+            request_timeout: Some(DEFAULT_REQUEST_TIMEOUT_SECS),
+            stream_ttfb_timeout_secs: Some(DEFAULT_STREAM_TTFB_TIMEOUT_SECS),
+            stream_idle_timeout_secs: Some(DEFAULT_STREAM_IDLE_TIMEOUT_SECS),
             goal_nudge_timeout_secs: Some(DEFAULT_GOAL_NUDGE_TIMEOUT_SECS),
             idle_nudge_timeout_secs: Some(DEFAULT_IDLE_NUDGE_TIMEOUT_SECS),
             retention_session_compress_after: Some(DEFAULT_RETENTION_SESSION_COMPRESS_AFTER),

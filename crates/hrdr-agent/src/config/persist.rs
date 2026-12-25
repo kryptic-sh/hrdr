@@ -244,6 +244,12 @@ impl AgentConfig {
         if let Some(v) = fc.request_timeout {
             self.request_timeout = Some(v);
         }
+        if let Some(v) = fc.stream_ttfb_timeout_secs {
+            self.stream_ttfb_timeout_secs = Some(v);
+        }
+        if let Some(v) = fc.stream_idle_timeout_secs {
+            self.stream_idle_timeout_secs = Some(v);
+        }
         if let Some(v) = fc.goal_nudge_timeout_secs {
             self.goal_nudge_timeout_secs = Some(v);
         }

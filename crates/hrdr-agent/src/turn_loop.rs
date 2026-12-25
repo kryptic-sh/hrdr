@@ -633,6 +633,21 @@ impl Agent {
             quota: spend.quota,
         });
         let mut wrap_up_reply = acc.into_message();
+        // A model (or gateway-side tool parser) can still emit `tool_calls` even
+        // though `tools` was omitted. They cannot run in a tools-less round, and
+        // keeping them on the reply would both suppress the `"(no response)"`
+        // placeholder in `ensure_assistant_has_content` (leaving `content: None`
+        // when no text came) and leave a dangling tool-call turn in canonical
+        // history that violates the tool protocol on the next turn.
+        if let Some(calls) = wrap_up_reply.tool_calls.take()
+            && !calls.is_empty()
+        {
+            let names: Vec<&str> = calls.iter().map(|c| c.function.name.as_str()).collect();
+            on_event(AgentEvent::Notice(format!(
+                "model tried to call tools during the wrap-up round ({}) — ignored",
+                names.join(", ")
+            )));
+        }
         ensure_assistant_has_content(&mut wrap_up_reply);
         Arc::make_mut(&mut self.messages).push(wrap_up_reply);
         self.fire_turn_end_hooks(&mut on_event).await;

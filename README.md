@@ -808,13 +808,18 @@ max_tokens = 8192        # output cap; sent as max_completion_tokens for o-serie
 stop = ["<END>"]         # stop sequences
 stream_usage = true      # set false only if a server rejects stream_options
 prompt_cache_ttl = "5m"  # or "1h" for the extended cache TTL
-request_timeout = 120    # seconds; connect + idle-read timeout (default: none)
+request_timeout = 120    # seconds; TCP/TLS connect timeout (default: 300; 0 disables)
+stream_ttfb_timeout_secs = 120   # seconds from send to response headers (default: 120; 0 disables)
+stream_idle_timeout_secs = 60    # max seconds between body chunks (default: 60; 0 disables)
 max_attachment_bytes = 5000000  # ceiling on ONE image/PDF, in base64 bytes
 ```
 
 Scalars also honor `$HRDR_MAX_TOKENS` / `$HRDR_TOP_P` / `$HRDR_SEED` /
 `$HRDR_STREAM_USAGE` / `$HRDR_PROMPT_CACHE_TTL` / `$HRDR_REQUEST_TIMEOUT` /
-`$HRDR_MAX_ATTACHMENT_BYTES`.
+`$HRDR_STREAM_TTFB_TIMEOUT_SECS` / `$HRDR_STREAM_IDLE_TIMEOUT_SECS` /
+`$HRDR_MAX_ATTACHMENT_BYTES`. A stream timeout is retryable (reported as a
+`stream timeout` retry notice on connect, or `stream interrupted` mid-stream);
+set `0` to disable either stream timer.
 
 `max_attachment_bytes` is measured on the **base64** payload the providers count
 (~4/3 the size of the file on disk), and a request carrying more than that in

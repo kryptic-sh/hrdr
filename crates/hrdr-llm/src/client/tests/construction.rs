@@ -9,6 +9,19 @@ fn try_new_succeeds_with_a_normal_base_url() {
     assert!(Client::try_new("https://api.openai.com/v1", None, "gpt-5.6").is_ok());
 }
 
+#[test]
+fn set_timeout_none_disables_connect_timeout() {
+    let mut client = Client::new("https://api.openai.com/v1", None, "gpt-5.6");
+    assert_eq!(client.connect_timeout, None);
+    client.set_timeout(Some(std::time::Duration::from_secs(17)));
+    assert_eq!(
+        client.connect_timeout,
+        Some(std::time::Duration::from_secs(17))
+    );
+    client.set_timeout(None);
+    assert_eq!(client.connect_timeout, None);
+}
+
 /// A `307` pointing at another host must NOT be followed: the replay would
 /// carry the `x-api-key`/`api-key`/Bearer headers verbatim to a host the
 /// user never authorized (reqwest strips only Authorization/Cookie on a

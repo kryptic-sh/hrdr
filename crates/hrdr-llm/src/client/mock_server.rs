@@ -93,3 +93,94 @@ pub(crate) async fn serve_response_with_headers(
 pub(crate) async fn serve_once(body: impl Into<String>) -> String {
     serve_response("HTTP/1.1 200 OK", body).await
 }
+
+/// Accept connections, read each request, and never write a single byte of
+/// response headers — the TTFB stall. Serves any number of connections (so a
+/// retry can be issued too) until the test runtime drops the task.
+#[cfg(test)]
+pub(crate) async fn serve_hang() -> String {
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut tmp = [0u8; 4096];
+                // Once request bytes arrive, hold the socket open and write nothing.
+                if !matches!(stream.read(&mut tmp).await, Ok(n) if n > 0) {
+                    return;
+                }
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/v1")
+}
+
+/// Accept connections, send `200 OK` SSE headers plus `body`, flush, and then
+/// hold the connection open without sending another byte — the mid-stream
+/// idle stall.
+#[cfg(test)]
+pub(crate) async fn serve_sse_then_hang(body: impl Into<String>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let body = body.into();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let headers_end = loop {
+                    match stream.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break p + 4;
+                            }
+                        }
+                    }
+                };
+                let hdrs = String::from_utf8_lossy(&buf[..headers_end]);
+                let content_len: usize = hdrs
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                let body_so_far = buf.len().saturating_sub(headers_end);
+                let remaining = content_len.saturating_sub(body_so_far);
+                if remaining > 0 {
+                    let mut body_buf = vec![0u8; remaining];
+                    let _ = stream.read_exact(&mut body_buf).await;
+                }
+                let head = "HTTP/1.1 200 OK\r\n\
+                            Content-Type: text/event-stream\r\n\
+                            Connection: close\r\n\
+                            \r\n";
+                if stream.write_all(head.as_bytes()).await.is_err()
+                    || stream.write_all(body.as_bytes()).await.is_err()
+                    || stream.flush().await.is_err()
+                {
+                    return;
+                }
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/v1")
+}

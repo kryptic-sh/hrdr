@@ -354,6 +354,11 @@ impl Agent {
 
 /// Short human label for a retry cause, used in retry notices.
 fn retry_cause_label(err: &anyhow::Error) -> std::borrow::Cow<'static, str> {
+    if let Some(ce) = err.downcast_ref::<hrdr_llm::ChatError>()
+        && ce.kind == hrdr_llm::ChatErrorKind::Timeout
+    {
+        return std::borrow::Cow::Borrowed("stream timeout");
+    }
     match err
         .downcast_ref::<hrdr_llm::ChatError>()
         .and_then(|ce| ce.status)
@@ -400,6 +405,17 @@ mod tests {
             retry_cause_label(&anyhow::anyhow!("connection reset by peer")),
             "network error"
         );
+    }
+
+    #[test]
+    fn retry_cause_label_names_stream_timeouts() {
+        let timeout = anyhow::Error::new(ChatError {
+            status: None,
+            retry_after: None,
+            kind: ChatErrorKind::Timeout,
+            message: "stream timed out: no data for 60s mid-response".to_string(),
+        });
+        assert_eq!(retry_cause_label(&timeout), "stream timeout");
     }
 
     /// A retry notice names a sub-second wait in milliseconds rather than
