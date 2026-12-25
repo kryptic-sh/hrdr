@@ -102,6 +102,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (sandbox denials, timeout notes, timing) and tool errors remain outside the
   envelope. The bare `ToolContext::new` policy (`SandboxPolicy::unconfined()`)
   stays unwrapped (`crates/hrdr-tools`, `crates/hrdr-agent`).
+- **The missing-`evidence` refusal shows the corrected call:** a `todo_update`
+  or `todo_create` refused because it completes items without `evidence` no
+  longer only restates the rule — the error now embeds a concrete corrected JSON
+  call for the first offending item
+  (`{"updates": [{"id": …, "status": "completed", "evidence": …}]}` for update,
+  the `items` equivalent for create), so the model can resend a valid call
+  instead of repeating the refused one (`crates/hrdr-tools`).
 
 ### Fixed
 
