@@ -122,6 +122,7 @@ impl App {
                 if self.turn_handle.take().is_none() && !self.running() {
                     return;
                 }
+                self.note_idle_nudge_activity();
                 self.turn_handle_is_compaction = false;
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
@@ -369,6 +370,7 @@ impl App {
             }
             TurnMsg::Compacted(pane, res) => {
                 self.turn_handle = None;
+                self.note_idle_nudge_activity();
                 self.turn_handle_is_compaction = false;
                 self.registry.end_turn(pane.key());
                 // The gauge's reading described the pre-compaction history.
@@ -398,6 +400,7 @@ impl App {
             }
             TurnMsg::CacheExpiryCompacted(report) => {
                 self.turn_handle = None;
+                self.note_idle_nudge_activity();
                 self.turn_handle_is_compaction = false;
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 if let Some(report) = report {

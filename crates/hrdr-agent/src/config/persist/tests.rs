@@ -365,6 +365,7 @@ fn apply_file_sets_all_fields() {
         stream_usage: Some(false),
         request_timeout: Some(30),
         goal_nudge_timeout_secs: Some(900),
+        idle_nudge_timeout_secs: Some(900),
         retention_session_compress_after: Some(111),
         retention_session_purge_after: Some(222),
         retention_subagent_compress_after: Some(333),
@@ -445,6 +446,7 @@ fn apply_file_sets_all_fields() {
     assert!(!cfg.stream_usage);
     assert_eq!(cfg.request_timeout, Some(30));
     assert_eq!(cfg.goal_nudge_timeout_secs, Some(900));
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(900));
     assert_eq!(cfg.retention_session_compress_after, Some(111));
     assert_eq!(cfg.retention_session_purge_after, Some(222));
     assert_eq!(cfg.retention_subagent_compress_after, Some(333));

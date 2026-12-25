@@ -26,6 +26,7 @@ mod compaction;
 mod config_reload;
 mod file_watch;
 mod hub;
+mod idle_nudge;
 mod input;
 mod interrupt;
 mod jail_resume;
@@ -591,6 +592,11 @@ pub(crate) struct App {
     /// take the queue the flush is holding. (In production the driver is blocked
     /// inside the flush, so this is defence in depth rather than the guarantee.)
     flush_in_flight: bool,
+    /// Idle-wait nudge timer and its next poll instant. Tracked by the frontend
+    /// (not `Agent`) because it exists only while no turn is running; reads
+    /// `self.cfg.idle_nudge_timeout_secs` live so config reloads apply.
+    idle_nudge: hrdr_agent::IdleNudgeTracker,
+    idle_nudge_deadline: Option<Instant>,
     /// Clickable screen rects for the live panels that close the transcript (the
     /// agent switcher's rows, the TODO list's "finished" row) → what a click on
     /// each one does. They scroll with the transcript, so the frame recomputes

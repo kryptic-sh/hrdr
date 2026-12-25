@@ -17,6 +17,7 @@ impl App {
     /// `Steered` event `run` emits — not by pushing an entry here — so a normal
     /// message and a steering message reach the transcript the same way.
     pub(super) fn launch_turn(&mut self) {
+        self.note_idle_nudge_activity();
         // An Esc armed against the *previous* turn must not carry over and kill
         // this one on a single press.
         self.cancel_armed = false;

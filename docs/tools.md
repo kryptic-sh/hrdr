@@ -319,7 +319,19 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **Reminders.** A `pending` goal drives the turn-end nudge and the mid-turn
   reminder (`Agent::active_goal`); a paused one drives neither. Compaction
   carries the goal into the continuation (`render_carried_lists`), or says it is
-  set but too long to show.
+  set but too long to show. Separately, `idle_nudge_timeout_secs`
+  (`HRDR_IDLE_NUDGE_TIMEOUT_SECS`, default 30 minutes / `1800` seconds, `0`
+  disables) drives an idle-wait nudge in the TUI and headless drivers: when the
+  main agent has no turn running, background work (a running background command,
+  tool call, or active sub-agent) is still running, and an unfinished TODO or
+  active goal remains, a timed system note names the running `#id`s and asks the
+  agent to check whether the work is stuck — leaving it running if it is still
+  making progress, or cancelling with `agent_cancel` / steering with
+  `session_message`. It re-arms for another full interval after each fire or
+  change in state, never fires without running background work, the TUI reads
+  the setting live on each poll while headless `hrdr run` reads it once at
+  startup, applies it only while waiting on active sub-agent work, and does not
+  idle-nudge delegated sub-agents directly.
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 

@@ -849,6 +849,27 @@ that delegated to it.
 goal_nudge_timeout_secs = 1800  # seconds between mid-turn goal reminders (0 disables)
 ```
 
+### Idle nudges
+
+`idle_nudge_timeout_secs` (env `$HRDR_IDLE_NUDGE_TIMEOUT_SECS`; default 30
+minutes / `1800` seconds; `0` disables; config/env only, no CLI flag) is how
+long the main agent may sit idle — no turn running — while background work (a
+running background command, tool call, or active sub-agent) is still running and
+it has an unfinished TODO or an active (non-paused) goal before a timed nudge
+asks it to check that work in case it is stuck. The nudge names the running
+`#id`s and tells the agent to leave work that is still making progress running,
+or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
+It repeats after another full interval while the same work runs, and does not
+fire when nothing is running in the background. The TUI reads the setting live
+on each idle poll, so config reloads apply (unlike mid-turn goal reminders,
+which are fixed at agent construction). Headless `hrdr run` applies it only
+while waiting on active sub-agent work; delegated sub-agents are not idle-nudged
+directly.
+
+```toml
+idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)
+```
+
 ### MCP servers
 
 Connect [Model Context Protocol](https://modelcontextprotocol.io) servers to add

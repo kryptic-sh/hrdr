@@ -269,6 +269,11 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         c.goal_nudge_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
         Ok(())
     }),
+    ("HRDR_IDLE_NUDGE_TIMEOUT_SECS", |c, v| {
+        // 0 is the documented "disable idle nudges" sentinel — accepted.
+        c.idle_nudge_timeout_secs = Some(env_parse(v, "a whole number of seconds (0 disables)")?);
+        Ok(())
+    }),
     ("HRDR_RETENTION_SESSION_COMPRESS_AFTER", |c, v| {
         c.retention_session_compress_after =
             Some(env_parse(v, "a whole number of seconds (0 disables)")?);
