@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-26
+
 ### Breaking
 
 - **`Client::set_timeout` now sets only the TCP/TLS connect timeout, and `None`
@@ -27,6 +29,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `apps/hrdr`).
 
 ### Added
+
+- **`idle_nudge_timeout_secs` and `HRDR_IDLE_NUDGE_TIMEOUT_SECS` add a timed
+  idle-wait nudge** (default 30 minutes / `1800` seconds; `0` disables; config
+  and env only, no CLI flag). While the main agent is idle with an unfinished
+  TODO or active goal and background work (a running background command, tool
+  call, or active sub-agent) is still running, a system note names the running
+  `#id`s and asks it to check for stuck work — leaving it running if it is
+  making progress, or cancelling with `agent_cancel` or steering with
+  `session_message` — and repeats after another full interval while the same
+  work runs. The TUI reads the setting live on each poll; headless `hrdr run`
+  applies it only while waiting on active sub-agent work, and delegated
+  sub-agents are not idle-nudged directly. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 
 - **Periodic progress heartbeat while `hrdr run` waits on background
   sub-agents:** every 30 seconds (`HEADLESS_SUBAGENT_HEARTBEAT_SECS = 30` in
@@ -172,19 +187,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asks. (`apps/hrdr`).
 
 ### Added
-
-- **`idle_nudge_timeout_secs` and `HRDR_IDLE_NUDGE_TIMEOUT_SECS` add a timed
-  idle-wait nudge** (default 30 minutes / `1800` seconds; `0` disables; config
-  and env only, no CLI flag). While the main agent is idle with an unfinished
-  TODO or active goal and background work (a running background command, tool
-  call, or active sub-agent) is still running, a system note names the running
-  `#id`s and asks it to check for stuck work — leaving it running if it is
-  making progress, or cancelling with `agent_cancel` or steering with
-  `session_message` — and repeats after another full interval while the same
-  work runs. The TUI reads the setting live on each poll; headless `hrdr run`
-  applies it only while waiting on active sub-agent work, and delegated
-  sub-agents are not idle-nudged directly. (`crates/hrdr-agent`,
-  `crates/hrdr-tui`, `apps/hrdr`).
 
 - **`--trust` and `--trust-always` for the bare TUI, `hrdr run` and
   `hrdr models`.** `--trust` trusts the working directory for this process only
@@ -11281,7 +11283,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/kryptic-sh/hrdr/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/kryptic-sh/hrdr/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/kryptic-sh/hrdr/compare/v0.31.0...v0.32.0
