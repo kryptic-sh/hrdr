@@ -29,7 +29,6 @@
 
 ## Next
 
-- [Put the memory placement rules in hrdr's AGENTS.md](memory-rules-for-own-sessions.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
 - [One unified message router (plan 26)](unified-message-router.md)

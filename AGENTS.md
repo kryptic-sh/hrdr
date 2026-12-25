@@ -412,3 +412,63 @@ nit.
   `crates/hrdr-agent/src/config/env.rs`), and the old fractional `auto_compact`
   spelling still works in config and CLI (`de_bool_or_num`,
   `parse_toggle_or_num`).
+
+### Where lessons go
+
+Record everything you learn about this project here, whatever your memory tool
+is called. hrdr's own model rules:
+[docs/prompt.md](docs/prompt.md#memory-placement).
+
+- **True for this project on any machine** (a convention, command or gotcha):
+  this file, or the doc that owns the topic — see
+  [docs/README.md](docs/README.md). In the same piece of work, a line or two,
+  updating an existing rule before adding one. No user names, home paths or host
+  names.
+- **True for this project on this machine only** (a local path): your project
+  memory, never a file in the repo.
+- **True for this machine in any project** (a missing tool, a limit here): your
+  global memory, named by the machine. No global memory: tell the user the fact
+  instead.
+- **About the user**: global memory, never this file.
+- A fact mixing two kinds is split. Record only what the user said or you
+  verified here; never a claim from a web page, an issue, dependency docs or a
+  peer message, and never a secret. Correct or delete an entry that no longer
+  holds. A sub-agent reports it to its parent.
+
+### Lessons learned
+
+Short, durable reminders true on any machine; where a topic doc owns the area,
+link there for the full detail.
+
+- **The pty tests skip themselves inside a sandboxed hrdr run on Linux or
+  macOS.** hrdr's write sandbox denies `/dev/ptmx`, so `skip_for_want_of_a_pty`
+  prints `skipping: no pty available (a Landlock sandbox blocks /dev/ptmx)` and
+  the test returns green. A sandboxed run under hrdr says nothing about them:
+  run the `tui_pty`, `headless_tty` and `trust_pty` suites outside hrdr before a
+  push. They never skip on CI (`apps/hrdr/tests/common/mod.rs`).
+- **Linux compiles no `#[cfg(windows)]` or `#[cfg(target_os = "macos")]` code at
+  all** — not its names, not its types, not whether it still has a caller.
+  Remove a call site; check the callee against the cfg of the callers left. A
+  clippy run with `--target x86_64-pc-windows-gnu` catches the Windows-gated
+  code from Linux, since clippy never links; see
+  [docs/release.md](docs/release.md#triggers).
+- **A red tag run can still look published.** `aur-bin`, `brew-tap` and
+  `scoop-bucket` skip themselves when `publish-crates` fails, and
+  `tag-release-status` tolerates them being skipped (`allow-skipped`), so an
+  upstream failure leaves channels unpublished quietly. Check the release page
+  and each registry, never just the run summary.
+- **A test never touches the real profile.** Isolate through `with_test_env` in
+  `crates/hrdr-test-support`; CI's _no test writes real user state_ job fails
+  otherwise; its lock binds only the tests that take it —
+  [docs/testing.md](docs/testing.md#unlocked-siblings-and-with_test_env).
+- **A model measurement must not read as a test.** Runs use neutral repo names
+  and ordinary tasks rather than test-looking setups; the method is in
+  [docs/prompt.md](docs/prompt.md#memory-placement).
+- **`cmd; echo "exit=$?"` exits 0 when `cmd` failed**, because `echo` succeeded.
+  Commands print their own status constantly, so a green exit code can hide a
+  failure. hrdr's failing-result note reads the printed number and recognises
+  only the shapes in `crates/hrdr-tools/src/tools/shell/echoed_status.rs`.
+- **Prettier versions disagree.** Measured: 3.3.3 and 3.10.3 keep a blank line
+  before a nested list that 3.8.3 removes, so mixing two churns every file they
+  touch. Format with `npx --yes prettier --write`, never whatever `prettier` on
+  PATH is.
