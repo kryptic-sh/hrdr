@@ -250,7 +250,8 @@ impl Entry {
 /// A thought's duration is *not* measured here, because this runs where the
 /// entry's own timestamp does not mean what [`finish_open_reasoning`] needs it
 /// to mean. On the jsonl fold the entry is rebuilt with [`Entry::now`] — the
-/// durable `hrdr_agent::transcript_log::Record` carries no timestamps — so its
+/// durable line has a time (`at_ms`), but the fold reads only its
+/// `hrdr_agent::transcript_log::Record`, which has none for a thought — so its
 /// `time` is when it was folded, and `now - time` would be an elapsed measured
 /// from the resume; on an older session file with an embedded transcript the
 /// `time` is the original one, and the same subtraction yields days. So the

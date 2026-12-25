@@ -5,13 +5,14 @@
 //! **One log per agent, one format for all of them.** The session's own agent
 //! attaches to its `<session-id>.jsonl` ([`AgentRegistry::attach_transcript`]);
 //! a delegated agent owns a `<NNN-label>.jsonl` of its own. Neither is a
-//! different kind of artifact, and neither has a reader of its own: each line is
-//! a [`Record`], a complete serializable projection of that agent's `AgentEvent`
-//! stream — tool calls keep their full args and results, so the record shows
-//! exactly which files and paths a tool touched — and on read each `Record` maps
-//! back to an `AgentEvent` and folds through the SAME [`crate::apply_event`]
-//! reducer the live panes use. So a durable transcript renders identically to
-//! the run it recorded, whichever agent produced it.
+//! different kind of artifact, and neither has a reader of its own: each line
+//! is a [`Record`] and the time it was logged. The record is a complete
+//! serializable projection of that agent's `AgentEvent` stream — tool calls
+//! keep their full args and results, so the record shows exactly which files
+//! and paths a tool touched — and on read each `Record` maps back to an
+//! `AgentEvent` and folds through the SAME [`crate::apply_event`] reducer the
+//! live panes use. So a durable transcript renders identically to the run it
+//! recorded, whichever agent produced it.
 //!
 //! Persistence is best-effort: every write error is swallowed, because writing a
 //! transcript must never break the run it is recording. A brand-new, never-saved
@@ -28,7 +29,7 @@
 //! instead of stopping at it (a torn file from an older build must still resume).
 //!
 //! Streamed deltas are **coalesced** before they reach the disk: one `write(2)`
-//! per token is pure waste — a few bytes of payload behind ~25 bytes of JSON
+//! per token is pure waste — a few bytes of payload behind ~45 bytes of JSON
 //! framing — when consecutive deltas of one stream fold to exactly the same
 //! transcript as a single record holding their concatenation. See
 //! [`TranscriptLog::write`] for the buffer and the boundaries that end it.
@@ -55,11 +56,12 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-/// One line in an agent's transcript. A complete, serializable projection of
-/// that agent's `AgentEvent` stream — tool calls keep their full args and
-/// results — plus the `Start`/`End`/`Error` framing needed for orphan
-/// detection, and the session's running cost ([`Record::Cost`]). Serialized
-/// with a `t` discriminator so a reader can dispatch on the record kind.
+/// What one line of an agent's transcript records; the line adds the time
+/// (`Line`). A complete, serializable projection of that agent's `AgentEvent`
+/// stream — tool calls keep their full args and results — plus the
+/// `Start`/`End`/`Error` framing needed for orphan detection, and the session's
+/// running cost ([`Record::Cost`]). Serialized with a `t` discriminator so a
+/// reader can dispatch on the record kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Record {
@@ -141,6 +143,22 @@ pub enum Record {
     /// land in counter order and the last one is the total; a reader takes the
     /// last.
     Cost(TranscriptCost),
+}
+
+/// One line as [`TranscriptLog`] writes it: a [`Record`]'s own fields, then the
+/// time. Readers parse the `Record` alone and ignore `at_ms`, so a line without
+/// it, from an older build, folds the same.
+#[derive(Serialize)]
+struct Line<'a> {
+    #[serde(flatten)]
+    record: &'a Record,
+    /// Unix time (milliseconds) at which the log was handed the record: for a
+    /// coalesced line, its first delta. Wall-clock time, so it can step back
+    /// when the clock is set. An event the registry held back has the time it
+    /// was released to the log, not the time it happened: a notice that arrived
+    /// mid-thought, or a parked call's `ToolEnd` waiting for a later call with
+    /// its id (`AgentRegistry::record_parked_tool_end`), possibly much later.
+    at_ms: u64,
 }
 
 /// Micro-dollars in a dollar: [`TranscriptCost`]'s unit.
@@ -300,18 +318,22 @@ impl Record {
 }
 
 /// How much coalesced delta payload buys a line of its own. A streamed delta is
-/// a few bytes behind ~25 bytes of JSON framing plus a `write(2)`, so writing one
+/// a few bytes behind ~45 bytes of JSON framing plus a `write(2)`, so writing one
 /// per token spends most of the file and nearly all of the syscalls on framing.
-/// At this size the framing is noise and a crash can lose at most this much
-/// streamed prose — which [`COALESCE_AGE`] bounds in wall-clock terms too.
+/// At this size the framing is noise, and a crash can lose at most this much
+/// streamed prose.
 const COALESCE_BYTES: usize = 512;
 
-/// How long a partial line may sit unwritten. The size threshold alone is a
-/// *token* bound, and a slow model (or a long, quiet reasoning burst) can hold a
-/// buffer open for minutes under it — so the crash trail would lag arbitrarily
-/// far behind the run in wall-clock time. This caps that lag: a run being
-/// watched, or killed, is at most this stale on disk.
-const COALESCE_AGE: Duration = Duration::from_millis(500);
+/// How long one line may go on taking deltas, counted from its first. The size
+/// threshold alone is a *token* bound, and a slow model (or a long, quiet
+/// reasoning burst) could keep one line open for minutes under it. With this cap
+/// a line covers less than this much time, so its [`Line::at_ms`] is that close
+/// to every delta in it, and a delta that follows a silence starts a new line.
+///
+/// Not a timer: the age is checked when the next record arrives, so the last
+/// deltas before a silence stay buffered until then, or until a
+/// [`TranscriptLog::flush`].
+pub(crate) const COALESCE_AGE: Duration = Duration::from_millis(500);
 
 /// An open append-only transcript file for one sub-agent run.
 pub struct TranscriptLog {
@@ -328,11 +350,20 @@ pub struct TranscriptLog {
     /// prefixed with `\n` so the fragment stays one broken line instead of
     /// swallowing the next record too. See [`Self::write`].
     torn: bool,
-    /// The streamed record still accumulating deltas, not yet on disk. Held as a
-    /// `Record` rather than a loose string so the flush cannot mislabel it.
-    pending: Option<Record>,
-    /// When [`Self::pending`] took its first delta, for the [`COALESCE_AGE`] cap.
-    opened_at: Option<Instant>,
+    /// The streamed record still accumulating deltas, not yet on disk.
+    pending: Option<Pending>,
+}
+
+/// A streamed record that is still accumulating deltas.
+struct Pending {
+    /// Held as a `Record` rather than a loose string so the flush cannot
+    /// mislabel it.
+    record: Record,
+    /// The first delta's [`Line::at_ms`].
+    at_ms: u64,
+    /// When the first delta arrived, for the [`COALESCE_AGE`] cap: monotonic,
+    /// which `at_ms` is not.
+    opened_at: Instant,
 }
 
 /// Append `next` onto the open streamed record `open`, if they are the same
@@ -424,7 +455,6 @@ impl TranscriptLog {
             len: 0,
             torn: false,
             pending: None,
-            opened_at: None,
         })
     }
 
@@ -474,7 +504,6 @@ impl TranscriptLog {
             len,
             torn,
             pending: None,
-            opened_at: None,
         })
     }
 
@@ -491,26 +520,38 @@ impl TranscriptLog {
     ///   can ever blur one.
     /// * **[`COALESCE_BYTES`] of payload**, so a long stream still lands in
     ///   pieces rather than as one enormous line at the end.
-    /// * **[`COALESCE_AGE`]**, so a slow stream's trail cannot lag the run by an
-    ///   unbounded amount of wall-clock time.
+    /// * **[`COALESCE_AGE`]**, checked when the next record arrives: an open line
+    ///   that old lands without it, and a delta opens a line of its own.
     /// * **[`Self::flush`]**, which the owner calls at a turn boundary, and
     ///   `Drop` calls for a writer that is abandoned mid-stream.
     ///
-    /// A crash inside the window loses the buffered deltas — bounded by the two
-    /// thresholds above, and only ever streamed prose: a tool's `args` and its
-    /// `result` ride on non-streaming records, and `ToolEnd` restates the whole
-    /// result that the `ToolOutput` deltas were progressively building.
+    /// A crash inside the window loses the buffered deltas — less than
+    /// [`COALESCE_BYTES`] of payload, and only ever streamed prose: a tool's
+    /// `args` and its `result` ride on non-streaming records, and `ToolEnd`
+    /// restates the whole result that the `ToolOutput` deltas were
+    /// progressively building.
     pub fn write(&mut self, rec: &Record) {
+        self.write_at(rec, crate::unix_millis(), Instant::now());
+    }
+
+    /// [`Self::write`] for a record that reached the log at `at_ms` on the wall
+    /// clock and `now` on the monotonic one.
+    fn write_at(&mut self, rec: &Record, at_ms: u64, now: Instant) {
+        // Too old to take more: checked before the merge, so that a delta after
+        // a silence gets a line, and a time, of its own.
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|open| now.duration_since(open.opened_at) >= COALESCE_AGE)
+        {
+            self.flush();
+        }
         // Same stream as the open line: append and stay buffered, unless this
-        // delta is what tips it over a threshold.
-        let full = match self.pending.as_mut() {
-            Some(open) => {
-                merge(open, rec).then(|| delta_len(open).is_some_and(|n| n >= COALESCE_BYTES))
-            }
-            None => None,
-        };
-        if let Some(full) = full {
-            if full || self.opened_at.is_some_and(|t| t.elapsed() >= COALESCE_AGE) {
+        // delta fills it. The line keeps its first delta's time.
+        if let Some(open) = self.pending.as_mut()
+            && merge(&mut open.record, rec)
+        {
+            if delta_len(&open.record).is_some_and(|n| n >= COALESCE_BYTES) {
                 self.flush();
             }
             return;
@@ -522,20 +563,22 @@ impl TranscriptLog {
         // amortizes its own framing, and buffering it would only delay it (and
         // copy it) waiting for a partner it does not need.
         if delta_len(rec).is_some_and(|n| n < COALESCE_BYTES) {
-            self.pending = Some(rec.clone());
-            self.opened_at = Some(Instant::now());
+            self.pending = Some(Pending {
+                record: rec.clone(),
+                at_ms,
+                opened_at: now,
+            });
             return;
         }
-        self.append_line(rec);
+        self.append_line(rec, at_ms);
     }
 
     /// Land the buffered deltas, if any. Idempotent, and the boundary an owner
     /// asserts by hand: the end of a turn, where the next event may be minutes
     /// away and the on-disk transcript is what a resume folds back.
     pub fn flush(&mut self) {
-        self.opened_at = None;
-        if let Some(rec) = self.pending.take() {
-            self.append_line(&rec);
+        if let Some(open) = self.pending.take() {
+            self.append_line(&open.record, open.at_ms);
         }
     }
 
@@ -558,8 +601,8 @@ impl TranscriptLog {
     /// * If even the rollback fails, [`Self::torn`] is set and the next record
     ///   opens with a newline — the damage stays confined to one line, which
     ///   [`read_transcript`] skips.
-    fn append_line(&mut self, rec: &Record) {
-        let Ok(json) = serde_json::to_string(rec) else {
+    fn append_line(&mut self, record: &Record, at_ms: u64) {
+        let Ok(json) = serde_json::to_string(&Line { record, at_ms }) else {
             return;
         };
         let mut line = String::with_capacity(json.len() + 2);
@@ -1537,6 +1580,15 @@ mod tests {
             .collect()
     }
 
+    /// Writes records as if they arrived together, so that a stalled machine
+    /// cannot age an open line between two of them.
+    fn write_together(t: &mut TranscriptLog, records: impl IntoIterator<Item = Record>) {
+        let now = Instant::now();
+        for rec in records {
+            t.write_at(&rec, 1_000, now);
+        }
+    }
+
     /// The IO the coalescing exists to remove: a token-sized delta must not cost
     /// a line (and a `write(2)`) of its own.
     #[test]
@@ -1544,9 +1596,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("009-coalesce.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        for word in ["The ", "quick ", "brown ", "fox"] {
-            t.write(&Record::Text { chunk: word.into() });
-        }
+        write_together(
+            &mut t,
+            ["The ", "quick ", "brown ", "fox"].map(|word| Record::Text { chunk: word.into() }),
+        );
         t.flush();
         assert_eq!(
             records(&path),
@@ -1557,6 +1610,238 @@ mod tests {
         );
     }
 
+    /// The `at_ms` of each line of a transcript, `None` for a line without one.
+    fn line_times(path: &Path) -> Vec<Option<u64>> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["at_ms"].as_u64())
+            .collect()
+    }
+
+    /// One of every record kind, with a coalescing run of each delta kind.
+    fn one_of_each_record() -> Vec<Record> {
+        let sender = crate::PeerIdentity {
+            session_id: "s1".into(),
+            session_name: "worker".into(),
+            cwd: "/repo".into(),
+            agent: "main".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        vec![
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 1_700_000_001,
+            },
+            Record::Reasoning {
+                text: "think".into(),
+            },
+            Record::Reasoning { text: "ing".into() },
+            Record::Text {
+                chunk: "say".into(),
+            },
+            Record::Text {
+                chunk: "ing".into(),
+            },
+            Record::ToolStart {
+                id: "c1".into(),
+                name: "read".into(),
+                args: "{}".into(),
+            },
+            Record::ToolOutput {
+                id: "c1".into(),
+                chunk: "o".into(),
+            },
+            Record::ToolOutput {
+                id: "c1".into(),
+                chunk: "k".into(),
+            },
+            Record::ToolEnd {
+                id: "c1".into(),
+                name: "read".into(),
+                result: "ok".into(),
+                ok: true,
+            },
+            Record::Notice { msg: "n".into() },
+            Record::PeerDelivered {
+                sender,
+                text: "in".into(),
+            },
+            Record::PeerRelayed {
+                from: "a".into(),
+                to: "b".into(),
+                text: "out".into(),
+            },
+            Record::Steered {
+                text: "next".into(),
+            },
+            Record::Cost(TranscriptCost::from_usd(0.5, true)),
+            Record::Error {
+                msg: "boom".into(),
+                ts: 1_700_000_002,
+            },
+            Record::End {
+                status: EndStatus::Failed,
+                bytes: 6,
+                ts: 1_700_000_003,
+            },
+        ]
+    }
+
+    /// Every kind of line says when it happened, on the wall clock.
+    #[test]
+    fn every_written_line_carries_the_time_it_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("014-times.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let before = crate::unix_millis();
+        for rec in one_of_each_record() {
+            t.write(&rec);
+        }
+        drop(t);
+        let after = crate::unix_millis();
+        let times = line_times(&path);
+        assert!(times.len() >= 13, "a line per kind: {times:?}");
+        for time in &times {
+            let time = time.expect("every line carries at_ms");
+            assert!((before..=after).contains(&time), "{before} {time} {after}");
+        }
+    }
+
+    /// Writes text deltas at chosen times, in milliseconds after a common start
+    /// on both clocks.
+    fn write_text_at(t: &mut TranscriptLog, start: Instant, deltas: &[(&str, u64)]) {
+        for (chunk, ms) in deltas {
+            t.write_at(
+                &Record::Text {
+                    chunk: (*chunk).into(),
+                },
+                1_000 + ms,
+                start + Duration::from_millis(*ms),
+            );
+        }
+    }
+
+    /// A coalesced line covers a short span, and its time is where that starts,
+    /// whichever rule ends the line.
+    #[test]
+    fn a_coalesced_line_carries_the_time_of_its_first_delta() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("015-first-delta.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let start = Instant::now();
+        write_text_at(&mut t, start, &[("a", 0), ("b", 100), ("c", 200)]);
+        // A boundary flushes the open line, which keeps its own time.
+        t.write_at(
+            &Record::Notice { msg: "n".into() },
+            1_300,
+            start + Duration::from_millis(300),
+        );
+        // A new stream has a new time, also when it lands by size.
+        let filling = "x".repeat(COALESCE_BYTES);
+        let filling = filling.as_str();
+        write_text_at(&mut t, start, &[("d", 400), (filling, 500)]);
+        // Too big to buffer: written straight through with its own time.
+        write_text_at(&mut t, start, &[(filling, 600)]);
+        assert_eq!(
+            line_times(&path),
+            [Some(1_000), Some(1_300), Some(1_400), Some(1_600)]
+        );
+    }
+
+    /// Output after a silence starts a line, and so a time, of its own. Joined to
+    /// the line before the silence it would hide the wait: a tool that prints,
+    /// works for ten minutes and prints again would show one time, the first.
+    #[test]
+    fn a_delta_after_a_silence_opens_a_line_with_its_own_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("016-silence.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let age = COALESCE_AGE.as_millis() as u64;
+        let later = 600_000;
+        write_text_at(
+            &mut t,
+            Instant::now(),
+            &[
+                ("a", 0),
+                ("b", age - 1),
+                ("c", age),
+                ("done", later),
+                ("!", later + 1),
+            ],
+        );
+        t.flush();
+        let text = |chunk: &str| Record::Text {
+            chunk: chunk.into(),
+        };
+        assert_eq!(records(&path), [text("ab"), text("c"), text("done!")]);
+        assert_eq!(
+            line_times(&path),
+            [Some(1_000), Some(1_000 + age), Some(1_000 + later)]
+        );
+        // The split is invisible to a reader: still one reply.
+        assert_eq!(
+            normalised_kinds(&read_transcript(&path)),
+            [crate::EntryKind::Assistant("abcdone!".into())]
+        );
+    }
+
+    /// The time changes nothing a reader sees: the same log with the times taken
+    /// out, which is what an older build wrote, reads the same everywhere.
+    #[test]
+    fn a_log_without_line_times_reads_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let timed = dir.path().join("timed.jsonl");
+        let mut t = TranscriptLog::append(&timed).unwrap();
+        for rec in one_of_each_record().iter().chain(&one_of_each_record()) {
+            t.write(rec);
+        }
+        drop(t);
+        let untimed = dir.path().join("untimed.jsonl");
+        let stripped: String = std::fs::read_to_string(&timed)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let (record, time) = line.rsplit_once(",\"at_ms\":").unwrap();
+                assert!(time.trim_end_matches('}').parse::<u64>().is_ok(), "{line}");
+                format!("{record}}}\n")
+            })
+            .collect();
+        std::fs::write(&untimed, stripped).unwrap();
+
+        assert_eq!(records(&timed), records(&untimed));
+        let (timed_entries, timed_cost) = read_transcript_with_cost(&timed);
+        let (untimed_entries, untimed_cost) = read_transcript_with_cost(&untimed);
+        assert_eq!(
+            normalised_kinds(&timed_entries),
+            normalised_kinds(&untimed_entries)
+        );
+        assert_eq!(timed_cost, Some(TranscriptCost::from_usd(0.5, true)));
+        assert_eq!(timed_cost, untimed_cost);
+        assert_eq!(
+            inspect_transcript_retention(&timed),
+            inspect_transcript_retention(&untimed)
+        );
+        for path in [&timed, &untimed] {
+            // The newest turn starts at the second `Start` line.
+            let tail = read_transcript_tail(path, 1).unwrap();
+            assert!(tail.prefix_end_offset > 0, "{}", path.display());
+            assert_eq!(tail.cost, timed_cost);
+            let mut file = File::open(path).unwrap();
+            assert_eq!(
+                last_cost_before(&mut file, tail.prefix_end_offset).unwrap(),
+                timed_cost
+            );
+            let mut whole = read_transcript_prefix(path, tail.prefix_end_offset).unwrap();
+            whole.extend(tail.entries);
+            assert_eq!(normalised_kinds(&whole), normalised_kinds(&timed_entries));
+        }
+    }
+
     /// The boundaries the coalescing must not blur: reasoning giving way to
     /// output, and a tool call opening and closing mid-stream. Each is a distinct
     /// record on disk, in call order.
@@ -1565,30 +1850,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("010-boundary.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        t.write(&Record::Reasoning {
-            text: "think".into(),
-        });
-        t.write(&Record::Reasoning { text: "ing".into() });
-        t.write(&Record::Text {
-            chunk: "say".into(),
-        });
-        t.write(&Record::Text {
-            chunk: "ing".into(),
-        });
-        t.write(&Record::ToolStart {
-            id: "c1".into(),
-            name: "read".into(),
-            args: "{}".into(),
-        });
-        t.write(&Record::ToolEnd {
-            id: "c1".into(),
-            name: "read".into(),
-            result: "ok".into(),
-            ok: true,
-        });
-        t.write(&Record::Text {
-            chunk: "after".into(),
-        });
+        write_together(
+            &mut t,
+            [
+                Record::Reasoning {
+                    text: "think".into(),
+                },
+                Record::Reasoning { text: "ing".into() },
+                Record::Text {
+                    chunk: "say".into(),
+                },
+                Record::Text {
+                    chunk: "ing".into(),
+                },
+                Record::ToolStart {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    args: "{}".into(),
+                },
+                Record::ToolEnd {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    result: "ok".into(),
+                    ok: true,
+                },
+                Record::Text {
+                    chunk: "after".into(),
+                },
+            ],
+        );
         t.flush();
 
         assert_eq!(
@@ -1626,12 +1916,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("011-two-tools.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        for (id, chunk) in [("a", "a1"), ("a", "a2"), ("b", "b1"), ("a", "a3")] {
-            t.write(&Record::ToolOutput {
-                id: id.into(),
-                chunk: chunk.into(),
-            });
-        }
+        write_together(
+            &mut t,
+            [("a", "a1"), ("a", "a2"), ("b", "b1"), ("a", "a3")].map(|(id, chunk)| {
+                Record::ToolOutput {
+                    id: id.into(),
+                    chunk: chunk.into(),
+                }
+            }),
+        );
         t.flush();
         assert_eq!(
             records(&path),
@@ -1691,9 +1984,10 @@ mod tests {
         let path = dir.path().join("012-fold.jsonl");
         {
             let mut t = TranscriptLog::append(&path).unwrap();
-            for ev in &events {
-                t.write(&Record::from_event(ev).unwrap());
-            }
+            write_together(
+                &mut t,
+                events.iter().map(|ev| Record::from_event(ev).unwrap()),
+            );
             // No explicit flush: the writer going out of scope owes the file its
             // last buffered deltas, and that is exactly a run ending mid-stream.
         }
