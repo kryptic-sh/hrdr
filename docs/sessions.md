@@ -160,7 +160,7 @@ The durable contract every writer of session files has to match
   time it happened: a notice that arrives mid-thought, or a parked call's
   `ToolEnd` that waits for a later call with its id
   (`AgentRegistry::record_parked_tool_end`), possibly much later. Lines written
-  by hrdr 0.34.0 and older have none. No reader uses it yet: it is there for
+  before the field was added have none. No reader uses it yet: it is there for
   whoever reads the file, and `Record` ignores it.
 - **`Start`, `Error` and `End` also carry `ts`** (unix seconds; `0` means
   absent), the agent's own activity. The sub-agent sweep takes a run's age from
