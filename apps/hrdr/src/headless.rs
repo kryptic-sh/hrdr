@@ -130,6 +130,10 @@ pub(crate) async fn run_headless(
     config.child_transcript_dir = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
         subagent_dir,
     ))));
+    // The idle-wait timer's config read once here: a live config reload is the
+    // interactive TUI's, not this run's.
+    let idle_nudge_timeout_secs = config.idle_nudge_timeout_secs;
+    let mut idle_nudge = hrdr_agent::IdleNudgeTracker::default();
     let mut agent = match Agent::new(config) {
         Ok(agent) => agent,
         Err(error) => return Err(headless_failure(json, RunExitClass::Config, error)),
@@ -324,6 +328,7 @@ pub(crate) async fn run_headless(
     let mut hit_max_steps = false;
     let mut result = agent.run(mailbox.clone(), &mut on_event).await;
     note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
+    idle_nudge.reset();
     let mut messaging_closed = false;
     loop {
         drain_headless_notices(&main_notices, json, quiet);
@@ -337,13 +342,20 @@ pub(crate) async fn run_headless(
             messaging_closed = true;
         }
         if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
-            headless_messaging::wait_for_main_work(
+            let snapshot = || agent.idle_nudge_snapshot();
+            if let Some(notice) = headless_messaging::wait_for_main_work(
                 &mailbox,
                 &registry,
                 &background_tasks,
                 &main_wake,
+                snapshot,
+                &mut idle_nudge,
+                idle_nudge_timeout_secs,
             )
-            .await;
+            .await
+            {
+                emit_startup_notice(&notice, json, quiet);
+            }
             drain_headless_notices(&main_notices, json, quiet);
         }
         if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
@@ -351,6 +363,7 @@ pub(crate) async fn run_headless(
         }
         result = agent.run(mailbox.clone(), &mut on_event).await;
         note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
+        idle_nudge.reset();
     }
     drain_headless_notices(&main_notices, json, quiet);
     if let Some(messaging) = messaging {

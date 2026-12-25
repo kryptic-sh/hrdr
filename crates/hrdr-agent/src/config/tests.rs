@@ -2013,6 +2013,72 @@ fn goal_nudge_timeout_walks_default_then_config_then_env() {
     }
 }
 
+/// `idle_nudge_timeout_secs` walks the whole ladder in one pass: the shipped
+/// 30-minute default, then `config.toml`, then
+/// `$HRDR_IDLE_NUDGE_TIMEOUT_SECS` over the file — and `0` is the documented
+/// "disable idle nudges" sentinel, accepted by both the file and the env var.
+#[test]
+fn idle_nudge_timeout_walks_default_then_config_then_env() {
+    const VAR: &str = "HRDR_IDLE_NUDGE_TIMEOUT_SECS";
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let previous = std::env::var_os(VAR);
+    // SAFETY: the lock serializes the tests that mutate or read this
+    // module's variables. Under nextest's process-per-test model that makes
+    // it airtight; under plain `cargo test` another module's
+    // `AgentConfig::load_diagnosed()` can still call `apply_env()` and read
+    // VAR without taking the lock (as with the other env tests here).
+    unsafe { std::env::remove_var(VAR) };
+    let warning_for = |warnings: Vec<String>| -> Option<String> {
+        warnings.into_iter().find(|w| w.contains(VAR))
+    };
+
+    // Rung 1 — nothing set: the shipped 30-minute default.
+    assert_eq!(DEFAULT_IDLE_NUDGE_TIMEOUT_SECS, 1800);
+    let mut cfg = AgentConfig::default();
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(1800));
+
+    // Rung 2 — config.toml, and `0` accepted as the documented sentinel.
+    let fc: FileConfig = toml::from_str("idle_nudge_timeout_secs = 60\n").unwrap();
+    assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+    cfg.apply_file(fc);
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(60));
+    let fc: FileConfig = toml::from_str("idle_nudge_timeout_secs = 0\n").unwrap();
+    assert!(fc.validate(true).is_empty(), "{:?}", fc.validate(true));
+    cfg.apply_file(fc);
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(0));
+
+    // Rung 3 — the env var, over the file.
+    unsafe { std::env::set_var(VAR, "45") };
+    assert_eq!(warning_for(cfg.apply_env()), None);
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(45));
+
+    // `0` from the env is the same documented sentinel.
+    unsafe { std::env::set_var(VAR, "0") };
+    assert_eq!(warning_for(cfg.apply_env()), None);
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(0));
+
+    // Not a number: warned about by name, and the value already resolved
+    // stays — an env typo must not brick a session.
+    unsafe { std::env::set_var(VAR, "soon") };
+    let warning = warning_for(cfg.apply_env()).expect("an unparseable value must warn");
+    assert!(
+        warning.contains("\"soon\"")
+            && warning.contains("expected a whole number of seconds (0 disables)")
+            && warning.contains("keeping the current value"),
+        "{warning}"
+    );
+    assert_eq!(
+        cfg.idle_nudge_timeout_secs,
+        Some(0),
+        "an unparseable value keeps the current one"
+    );
+
+    match previous {
+        Some(v) => unsafe { std::env::set_var(VAR, v) },
+        None => unsafe { std::env::remove_var(VAR) },
+    }
+}
+
 /// `max_attachment_bytes` walks the whole ladder in one pass: unset by
 /// default (each media type keeps its provider cap), then `config.toml`, then
 /// `$HRDR_MAX_ATTACHMENT_BYTES` over the file — and a value the env cannot

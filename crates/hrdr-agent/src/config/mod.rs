@@ -33,7 +33,9 @@
 //! Deliberate exceptions to "zero is nonsense": `request_timeout = 0` is the
 //! documented sentinel for *disable the timeout* (see
 //! [`AgentConfig::request_timeout`]), `goal_nudge_timeout_secs = 0` disables
-//! mid-turn goal reminders (see [`AgentConfig::goal_nudge_timeout_secs`]), and
+//! mid-turn goal reminders (see [`AgentConfig::goal_nudge_timeout_secs`]),
+//! `idle_nudge_timeout_secs = 0` disables idle-wait nudges (see
+//! [`AgentConfig::idle_nudge_timeout_secs`]), and
 //! `compaction_reserved = 0` / `preserve_recent_tokens = 0` mean *no buffer /
 //! no verbatim tail* — all valid choices, so they are accepted. The semantic
 //! check only fires when a reserve exceeds the window it is carved out of.
@@ -93,6 +95,10 @@ pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
 /// Seconds between mid-turn goal reminders: how often a long tool-calling turn
 /// is prompted to report progress toward the active goal(s).
 pub const DEFAULT_GOAL_NUDGE_TIMEOUT_SECS: u64 = 1800;
+
+/// Seconds a main agent may sit idle waiting on running background work before
+/// it is nudged to check on that work (`idle_nudge_timeout_secs`).
+pub const DEFAULT_IDLE_NUDGE_TIMEOUT_SECS: u64 = 1800;
 
 /// How long an `[lsp] mode = "auto"` language server may sit without a
 /// diagnostics request before it is stopped (`idle_secs`, `$HRDR_LSP_IDLE_SECS`).
@@ -394,6 +400,17 @@ pub struct AgentConfig {
     /// mid-turn reminder; the turn-end goal nudge is unaffected. Default 30
     /// minutes ([`DEFAULT_GOAL_NUDGE_TIMEOUT_SECS`]).
     pub goal_nudge_timeout_secs: Option<u64>,
+    /// Seconds the main agent may sit idle — no turn running or compacting —
+    /// while background work (a running background command, tool call, or active
+    /// sub-agent) is still running and it has an unfinished TODO or active goal
+    /// before a timed nudge asks it to check on that work
+    /// (`idle_nudge_timeout_secs`, `HRDR_IDLE_NUDGE_TIMEOUT_SECS`). Separate from
+    /// `goal_nudge_timeout_secs`, which fires mid-turn and is fixed at agent
+    /// construction: this timer lives in the TUI and headless drivers, is read
+    /// live on each TUI idle poll, while headless `hrdr run` reads it once at
+    /// startup, and never fires without running background work. `None` or `0`
+    /// disables it. Default 30 minutes ([`DEFAULT_IDLE_NUDGE_TIMEOUT_SECS`]).
+    pub idle_nudge_timeout_secs: Option<u64>,
     /// Session retention: compress a session file whose stored `updated`
     /// timestamp is older than this many seconds (zstd). `None` or `0`
     /// disables compression. Default one week.
@@ -731,6 +748,7 @@ impl Default for AgentConfig {
             stream_usage: true,
             request_timeout: Some(300),
             goal_nudge_timeout_secs: Some(DEFAULT_GOAL_NUDGE_TIMEOUT_SECS),
+            idle_nudge_timeout_secs: Some(DEFAULT_IDLE_NUDGE_TIMEOUT_SECS),
             retention_session_compress_after: Some(DEFAULT_RETENTION_SESSION_COMPRESS_AFTER),
             retention_session_purge_after: Some(DEFAULT_RETENTION_SESSION_PURGE_AFTER),
             retention_subagent_compress_after: Some(DEFAULT_RETENTION_SUBAGENT_COMPRESS_AFTER),

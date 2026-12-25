@@ -247,6 +247,9 @@ impl AgentConfig {
         if let Some(v) = fc.goal_nudge_timeout_secs {
             self.goal_nudge_timeout_secs = Some(v);
         }
+        if let Some(v) = fc.idle_nudge_timeout_secs {
+            self.idle_nudge_timeout_secs = Some(v);
+        }
         if let Some(v) = fc.retention_session_compress_after {
             self.retention_session_compress_after = Some(v);
         }

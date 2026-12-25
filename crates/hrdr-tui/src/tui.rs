@@ -287,6 +287,9 @@ pub(crate) async fn run_loop(
         // behind the running turn) the next message another session sent.
         app.sync_messaging();
         app.maybe_deliver_peer();
+        // Backstop for a turn that ended to wait on background work that never
+        // delivers: nudge the model after the idle-wait interval.
+        app.maybe_idle_nudge_at(Instant::now());
         // A warning or error the subscriber captured since the last frame is
         // never drawn over the alt screen; toast it and let `/errors` show it.
         dirty |= app.poll_error_log();
@@ -372,10 +375,7 @@ pub(crate) async fn run_loop(
             ));
             trace_next_wait = false;
         }
-        let next_wake = match (deferred_frame, app.file_watch_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let next_wake = app.next_event_wake(deferred_frame);
         let wake = wait_for_event_until(app, &mut events, &mut rx, &mut ticker, next_wake).await;
         woken_by_messages = matches!(wake, Wake::Message(_));
         match wake {
@@ -406,6 +406,7 @@ pub(crate) async fn run_loop(
                     Some(Ok(Event::Key(key))) => {
                         dirty = true;
                         retention_activity.note_user_input();
+                        app.note_idle_nudge_activity();
                         match app.on_key(key) {
                             // Leaving the alt screen for `$EDITOR` resets the cursor
                             // shape; forget ours so the next frame asks for it again.
@@ -435,6 +436,7 @@ pub(crate) async fn run_loop(
                     Some(Ok(Event::Mouse(m))) => {
                         if m.kind != crossterm::event::MouseEventKind::Moved {
                             retention_activity.note_user_input();
+                            app.note_idle_nudge_activity();
                         }
                         if app.on_mouse(m) {
                             dirty = true;
@@ -443,6 +445,7 @@ pub(crate) async fn run_loop(
                     Some(Ok(Event::Paste(text))) => {
                         dirty = true;
                         retention_activity.note_user_input();
+                        app.note_idle_nudge_activity();
                         app.on_paste(&text);
                     }
                     Some(Ok(Event::Resize(cols, rows))) => {

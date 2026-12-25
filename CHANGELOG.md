@@ -97,6 +97,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`idle_nudge_timeout_secs` and `HRDR_IDLE_NUDGE_TIMEOUT_SECS` add a timed
+  idle-wait nudge** (default 30 minutes / `1800` seconds; `0` disables; config
+  and env only, no CLI flag). While the main agent is idle with an unfinished
+  TODO or active goal and background work (a running background command, tool
+  call, or active sub-agent) is still running, a system note names the running
+  `#id`s and asks it to check for stuck work — leaving it running if it is
+  making progress, or cancelling with `agent_cancel` or steering with
+  `session_message` — and repeats after another full interval while the same
+  work runs. The TUI reads the setting live on each poll; headless `hrdr run`
+  applies it only while waiting on active sub-agent work, and delegated
+  sub-agents are not idle-nudged directly. (`crates/hrdr-agent`,
+  `crates/hrdr-tui`, `apps/hrdr`).
+
 - **`--trust` and `--trust-always` for the bare TUI, `hrdr run` and
   `hrdr models`.** `--trust` trusts the working directory for this process only
   and writes nothing. `--trust-always` does the same and also records the

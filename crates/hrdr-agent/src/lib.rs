@@ -67,6 +67,10 @@ pub use provider_catalog::{
 };
 mod input_queue;
 pub use input_queue::{Admitted, Due, InputQueue, InputRefused, QueuedCommand};
+mod idle_nudge;
+pub use idle_nudge::{
+    IDLE_NUDGE_NOTICE, IdleNudgePoll, IdleNudgeSnapshot, IdleNudgeTracker, IdleWaitTask,
+};
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
@@ -162,6 +166,7 @@ pub use config::{
     DEFAULT_COMPACTION_RESERVED,
     // Constants
     DEFAULT_GOAL_NUDGE_TIMEOUT_SECS,
+    DEFAULT_IDLE_NUDGE_TIMEOUT_SECS,
     DEFAULT_LSP_IDLE_SECS,
     DEFAULT_MAX_READONLY_SUBAGENTS,
     DEFAULT_MAX_WRITE_SUBAGENTS,
