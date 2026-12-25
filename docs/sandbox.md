@@ -15,9 +15,11 @@ accepted risks that shaped it.
     most once per agent, through `SandboxNotices`). `read` degrading to
     write-confinement under Landlock is decided and allowed — being quiet about
     it is not.
-  - _The writable set is all of it, minus any default root dropped because it
-    would open hrdr's own directories (see
-    [Hrdr's own directories](#hrdrs-own-directories)):_ cwd +
+  - _In `write` mode the writable set is all of it, minus any default root
+    dropped because it would open hrdr's own directories (see
+    [Hrdr's own directories](#hrdrs-own-directories)); in `read` mode only the
+    private cache root (see
+    [Read mode's private cache](#read-modes-private-cache)):_ cwd +
     `env::temp_dir()` + session scratch + tool-output + in a linked worktree the
     parent repo's whole git directory + configured extras. Drop temp and
     compilers die (so a dropped temp root points the shell's
@@ -36,9 +38,10 @@ accepted risks that shaped it.
   - _`SECTION_SANDBOX` stays after `SECTION_ENVIRONMENT`_ (its roots name the
     per-agent cwd, so it belongs in the volatile tail), and the prompt-cache
     split anchor stays `SECTION_ENVIRONMENT`.
-  - _Broad reads in `write` mode and full env passthrough to the confined shell_
-    are decided v1 tradeoffs, not oversights. Narrowing either is follow-up
-    work, not a bug fix.
+  - _Broad reads in `write` and `read` mode and full env passthrough to the
+    confined shell (apart from the temp/cache overrides below)_ are decided
+    tradeoffs, not oversights. Narrowing either is follow-up work, not a bug
+    fix.
 
 ## Lessons from the redesign
 
@@ -93,35 +96,92 @@ Seatbelt builds its profile from the policy's root paths per command. A symlink
 inside a writable root pointing at hrdr's directories is outside a kept default
 root once resolved.
 
-`$XDG_CACHE_HOME/hrdr` stays writable because the package caches grant
-`$XDG_CACHE_HOME` whole. It holds only the models.dev catalog (`models.json`:
-model metadata), the ChatGPT account catalog (`chatgpt_models.json`: model
-metadata and request framing flags for the same endpoint) and per-provider model
-lists (`providers/<name>.json`). Changing them cannot send a credential or
-prompt to another address, weaken the sandbox or run anything.
+In `write` mode `$XDG_CACHE_HOME/hrdr` stays writable because the package caches
+grant `$XDG_CACHE_HOME` whole. It holds only the models.dev catalog
+(`models.json`: model metadata), the ChatGPT account catalog
+(`chatgpt_models.json`: model metadata and request framing flags for the same
+endpoint) and per-provider model lists (`providers/<name>.json`). Changing them
+cannot send a credential or prompt to another address, weaken the sandbox or run
+anything. `read` mode never grants `$XDG_CACHE_HOME` at all.
+
+## Read mode's private cache
+
+`read` mode (`read_only` agents, the `reviewer`/`explorer`/`planner` profiles)
+refuses every workspace and host write, with **one private exception**: a
+scratch root holding `npm-cache/` and `tmp/`. Without it
+`npx --yes prettier@<ver> --check` failed in `reviewer` runs with
+`EACCES`/`EROFS` on `~/.npm`, and reviewers fell back to stale system/editor
+`prettier` versions on `PATH`.
+
+- **Where the root lives.** Unix: `<session_scratch_dir>/read` (`0700`, with
+  `npm-cache/` and `tmp/` also `0700`, reclaimed by the session scratch sweep
+  once the process is gone). Windows:
+  `%USERPROFILE%\AppData\LocalLow\hrdr\read-<pid>-<8 hex rand>` — under
+  **LocalLow**, which Windows already labels Low integrity, so a Low-integrity
+  child writes it without any `icacls` relabelling (and without granting `Write`
+  roots). Medium-labelled `%TEMP%` is refused to a Low-integrity child, which is
+  why Windows never uses `<session scratch>/read` there. The Windows path comes
+  from `USERPROFILE` (checked absolute), not `SHGetKnownFolderPath`, so
+  test-support's `USERPROFILE` redirect keeps tests inside the test sandbox; it
+  is cached in a `OnceLock` per process (rebuilding the policy in `/cwd` or
+  `set_cwd` keeps the same root) and sweeps stale `read-<pid>-*` siblings via
+  `sweep_stale_session_dirs` once at first use.
+- **What the policy carries.** When `read_scratch_root` succeeds and the root
+  neither touches nor sits inside hrdr's private data/config/state directories
+  (`root_touches_private` / `root_inside_private`), both `writable_roots` and
+  `cache_roots` hold that one canonicalized root and `dropped_default_roots` is
+  empty; `project_writable_roots()` is empty, so Landlock and Seatbelt grant it
+  straight from `writable_roots` with no backend-specific code. On failure (or a
+  private-dir overlap) `writable_roots` and `cache_roots` are empty, no env is
+  overridden, and the prompt/denial text fall back to "nothing is writable".
+  `jail` always keeps `writable_roots` and `cache_roots` empty.
+- **Shell env.** In `shell_command_with_backend`, when `policy.mode == Read` and
+  `cache_roots.first()` exists, `npm_config_cache` is set unconditionally to
+  `<root>/npm-cache` (an inherited user path is unwritable there) and
+  `TMPDIR`/`TMP`/`TEMP` to `<root>/tmp` — Landlock/Seatbelt pass the environment
+  through and the Windows `__sandbox-exec` wrapper passes its own environment to
+  the child, so every backend delivers the same four variables.
+  `npm_config_cache` is chosen over `XDG_CACHE_HOME` so unrelated caches are not
+  redirected. None of these four variables is set in `Write`, `None` or `Jail`
+  (`Write` only sets `TMPDIR`/`TMP`/`TEMP` to session scratch when temp itself
+  was dropped). On Windows, `npm` run from PowerShell or Git Bash reads
+  `npm_config_cache`; Windows environment lookup is case-insensitive, and hrdr
+  sets the variable as `npm_config_cache`, so cmd's `set` matches it too.
+- **Refusals and prompt.** `check_write`, `sandbox_denial_note` and
+  `sandbox_section` name the private cache/temp allowance (`$npm_config_cache`,
+  `$TMPDIR`) instead of printing an empty `You may write only under: ,` list or
+  claiming the machine's package caches are writable. The Windows hedged "access
+  denied" note likewise says Low integrity writes only inside the private
+  LocalLow cache.
 
 ## Backends
 
 - Landlock grants full `AccessFs::from_all` (incl. `REFER`) on writable roots —
   safe only because the `/` rule lacks REFER on the source side of a cross-root
-  rename; the `NotEnforced` → refuse-spawn check is the backstop. A default root
-  dropped by the private-dir rule has no write rule, and a root swapped after
-  the policy was built is opened, checked and left out before the ruleset is
-  built, so the kernel refuses a write there. On a kernel whose Landlock ABI is
-  below v3 (Linux 6.2) the best-effort ruleset has no `Truncate` right: `shell`
-  can still truncate files outside the writable roots. hrdr says so once per
-  agent through its sandbox-notice channel and still runs the command; kernel
-  6.2 or newer covers it.
+  rename; the `NotEnforced` → refuse-spawn check is the backstop. In `read` mode
+  that rule covers only the private cache root above (besides `/dev/null` and
+  GPU device nodes, which are always read-write). A default root dropped by the
+  private-dir rule has no write rule, and a root swapped after the policy was
+  built is opened, checked and left out before the ruleset is built, so the
+  kernel refuses a write there. On a kernel whose Landlock ABI is below v3
+  (Linux 6.2) the best-effort ruleset has no `Truncate` right: `shell` can still
+  truncate files outside the writable roots. hrdr says so once per agent through
+  its sandbox-notice channel and still runs the command; kernel 6.2 or newer
+  covers it.
 
 - Seatbelt profiles are author-written (`seatbelt_profile`,
   `sandbox/backend_macos.rs`). The `write` profile is validated by the kernel on
   macOS CI — `shell_write_outside_roots_is_denied_under_seatbelt` runs a real
   `sandbox-exec` and passed in run `39411371973` (checked 2026-10-20). The
-  `read` (strict) profile and the network allowance are only compared as text. A
-  dropped default root has no `file-write*` subpath, so Seatbelt's
-  `(deny default)` refuses writes there.
+  `read` profile's private cache root and `jail` (strict) profile are only
+  compared as text locally (`read` gets device writes plus the canonical and
+  `/private/var` ↔ `/var` literal-sibling `(subpath …)` filters for its cache
+  root, nothing else). A dropped default root has no `file-write*` subpath, so
+  Seatbelt's `(deny default)` refuses writes there.
 
-- Windows `write` mode is the exception: its shell is unconfined (see
+- Windows `read` mode runs at Low integrity: it writes LocalLow (its private
+  cache root) and refuses Medium-labelled directories such as the workspace and
+  `%TEMP%`. Windows `write` mode is the exception: its shell is unconfined (see
   [Where shell runs unconfined](#where-shell-runs-unconfined)), so nothing
   OS-level keeps a write-mode shell off hrdr's own directories there; the
   in-process file tools still refuse through `check_write`.
@@ -418,9 +478,10 @@ arise.
 hardening, with the trace that disproved the repro: the claim
 "`SandboxMode::Read` does not confine the `memory` tool's writes" (the writers
 use bare `fs::write`/`remove_file`; in `Read` mode
-`SandboxPolicy::writable_roots` is empty by construction). Traced unreachable in
-the default configuration: `effective_sandbox` floors a write-capable session's
-`read` request to `Write` (test-pinned by
+`SandboxPolicy::writable_roots` holds at most a private cache root no `memory_*`
+path ever names, and file-tool writes go through `check_write`). Traced
+unreachable in the default configuration: `effective_sandbox` floors a
+write-capable session's `read` request to `Write` (test-pinned by
 `effective_sandbox_matches_the_decision_table`), so `SandboxMode::Read` is only
 ever entered with `read_only = true` — and the read-only tool scoping withholds
 the writers (`memory_write`, `memory_edit`, `memory_delete` are write tools;
@@ -464,3 +525,15 @@ Do not "fix" these: each was checked and is correct as it stands.
   per-project cache overlay ever gets cheap. Hrdr's own cache directory stays
   under the same grant; see [Hrdr's own directories](#hrdrs-own-directories) for
   what it holds and why that is not trust or credentials.
+
+- **`read` mode's private npm cache is writable by that session's shells.** It
+  is private to the process (Unix `0700` inside per-session scratch), so no
+  other user or project shares it and host `~/.npm` and the workspace stay
+  read-only; `npm`/`npx` integrity-check what they fetch into `_cacache`. On
+  Windows the root sits in `%USERPROFILE%\AppData\LocalLow\hrdr`, which is
+  shared with any same-user Low-integrity process (for example a sandboxed
+  browser renderer) — accepted rather than relabelling user directories or
+  granting a Medium root that a Low-integrity child cannot write. Actual
+  Low-integrity writes to a real user `LocalLow` folder are **unverified in
+  automated tests** — test-support redirects `USERPROFILE` to a Medium-labelled
+  temp directory — and need a manual check against a real Windows profile.

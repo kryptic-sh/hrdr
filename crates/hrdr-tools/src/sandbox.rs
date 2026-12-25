@@ -69,7 +69,8 @@ pub enum SandboxMode {
     /// within the writable roots (cwd + temp/scratch + tool-output dir + git
     /// metadata roots for a linked worktree + configured extras).
     Write,
-    /// Read broadly, write NOWHERE. What a read-only agent gets.
+    /// Read broadly, write nowhere outside a private npm/temp scratch root
+    /// (when one can be created). What a read-only agent gets.
     ///
     /// "Read-only" is a restriction on WRITING, not on reading — the same
     /// meaning Codex gives its `read-only` mode, and for the same reason: a
@@ -183,7 +184,10 @@ impl std::fmt::Display for SandboxMode {
 pub struct SandboxPolicy {
     pub mode: SandboxMode,
     /// Canonicalized (via [`canonicalize_nearest`]) writable roots. Empty when
-    /// mode is `None` (meaning "everything") or `Read` (meaning "nothing").
+    /// mode is `None` (meaning "everything") or `Jail` (meaning "nothing").
+    /// In `Read` mode holds at most one entry: the private cache/scratch root
+    /// (also in [`cache_roots`](Self::cache_roots)), or nothing when that
+    /// directory could not be created.
     pub writable_roots: Vec<PathBuf>,
     /// Canonicalized default roots left out of [`writable_roots`](Self::writable_roots)
     /// for opening hrdr's own directories; kept for the notice and temp redirect.
@@ -328,10 +332,22 @@ impl SandboxPolicy {
             Some(cwd.to_path_buf()),
             vec![scratch.clone(), output.clone()],
         );
-        let (writable_roots, dropped_default_roots, cache_roots) =
-            if matches!(mode, SandboxMode::Read | SandboxMode::Jail) {
-                (Vec::new(), Vec::new(), Vec::new())
-            } else {
+        let (writable_roots, dropped_default_roots, cache_roots) = match mode {
+            SandboxMode::None | SandboxMode::Jail => (Vec::new(), Vec::new(), Vec::new()),
+            SandboxMode::Read => match scratch::read_scratch_root(&scratch) {
+                Some(root) => {
+                    let private = hrdr_private_dirs();
+                    if root_touches_private(&root, &private) || root_inside_private(&root, &private)
+                    {
+                        (Vec::new(), Vec::new(), Vec::new())
+                    } else {
+                        let canon = canonicalize_nearest(&root);
+                        (vec![canon.clone()], Vec::new(), vec![canon])
+                    }
+                }
+                None => (Vec::new(), Vec::new(), Vec::new()),
+            },
+            SandboxMode::Write => {
                 let caches = package_cache_roots();
                 let git_roots: Vec<PathBuf> = git_metadata_roots_resolved(cwd)
                     .into_iter()
@@ -376,7 +392,8 @@ impl SandboxPolicy {
                     .filter(|c| roots.contains(c))
                     .collect();
                 (roots, dropped, caches)
-            };
+            }
+        };
         Self {
             mode,
             writable_roots,
@@ -434,14 +451,17 @@ impl SandboxPolicy {
             .collect()
     }
 
-    /// One clause naming the caches [`project_writable_roots`](Self::project_writable_roots) leaves out, or
-    /// empty when none were granted. Written to be appended to a sentence.
+    /// One clause naming Write mode's package-manager caches that
+    /// [`project_writable_roots`](Self::project_writable_roots) leaves out, or
+    /// empty in `Read`/`Jail`/`None` or in `Write` when none were granted.
+    /// `Read` renders its private cache itself.
+    /// Written to be appended to a sentence.
     pub fn cache_roots_clause(&self) -> &'static str {
-        if self.cache_roots.is_empty() {
-            ""
-        } else {
+        if self.mode == SandboxMode::Write && !self.cache_roots.is_empty() {
             ", plus this machine's package-manager caches (cargo, npm, pip, go, … \
              — so dependency fetches and builds work without asking)"
+        } else {
+            ""
         }
     }
 
@@ -481,6 +501,30 @@ impl SandboxPolicy {
             return Ok(());
         }
         if !is_under_any(canon, &self.writable_roots) {
+            if self.mode == SandboxMode::Read {
+                if let Some(root) = self.cache_roots.first() {
+                    anyhow::bail!(
+                        "sandbox: refusing to write {} — read-only mode refuses writes outside \
+                         this agent's private cache and temp directory. You may write only under: \
+                         {}. Keep throwaway files in $TMPDIR and package-runner caches in \
+                         $npm_config_cache.",
+                        crate::display_path(shown, unix_style_paths),
+                        crate::display_path(root, unix_style_paths)
+                    );
+                }
+                anyhow::bail!(
+                    "sandbox: refusing to write {} — this agent is in read-only mode and nothing \
+                     is writable.",
+                    crate::display_path(shown, unix_style_paths)
+                );
+            }
+            if self.writable_roots.is_empty() {
+                anyhow::bail!(
+                    "sandbox: refusing to write {} — {} mode allows no writes.",
+                    crate::display_path(shown, unix_style_paths),
+                    self.mode.as_str()
+                );
+            }
             anyhow::bail!(
                 "sandbox: refusing to write {} — it is outside this agent's writable roots. \
                  You may write only under: {}{}. Keep work inside your working directory; \
@@ -488,15 +532,15 @@ impl SandboxPolicy {
                 crate::display_path(shown, unix_style_paths),
                 join_paths(self.project_writable_roots(), unix_style_paths),
                 self.cache_roots_clause()
-            )
+            );
         }
         Ok(())
     }
 
-    /// Err iff the mode is `Strict` and `canon` (already canonicalized) is
-    /// outside every readable root. A no-op in every other mode — `Read` means
-    /// "writes nowhere", not "reads nowhere", so like `Write` it reads broadly
-    /// (builds and review tools read all over the filesystem).
+    /// Err iff the mode is `Jail` and `canon` (already canonicalized) is
+    /// outside every readable root. A no-op in every other mode — `Read` only
+    /// restricts writing outside its private cache, so like `Write` it reads
+    /// broadly (builds and review tools read all over the filesystem).
     pub fn check_read(
         &self,
         canon: &Path,
@@ -767,13 +811,14 @@ pub enum OsSandboxBackend {
     Seatbelt,
     /// Windows Mandatory Integrity Control: the child lowers its own token to
     /// Low integrity, after which the kernel refuses every write to an object
-    /// labelled Medium or higher — which is everything the user owns.
+    /// labelled Medium or higher — which is everything the user owns outside
+    /// Low-labelled areas such as LocalLow.
     ///
     /// Reads are unaffected (MIC's default policy is NO_WRITE_UP only), so this
-    /// is exactly [`SandboxMode::Read`]'s shape and needs no filesystem change
-    /// to deliver it. Granting writes back to the policy's writable roots is a
-    /// second step (labelling those roots Low) and is NOT part of this variant
-    /// yet — see `low_integrity_args`.
+    /// fits [`SandboxMode::Read`] with no relabelling: its private cache root
+    /// lives in LocalLow, which is already writable at Low integrity. Granting
+    /// arbitrary `Write` roots is a second step (labelling those roots Low) and
+    /// is NOT part of this variant yet — see `low_integrity_args`.
     LowIntegrity,
     /// Nothing available: the shell runs unconfined and says so.
     None,
@@ -837,15 +882,6 @@ pub fn sandboxed_shell_command(
 /// that did is not silenced by whoever got here first. Backend detection is cached
 /// process-wide; the notice is not, so every command re-earns it.
 ///
-/// `policy` is read only by the two real backends, and each is behind its own
-/// `cfg` — so on a platform with neither (Windows) every use of it compiles out
-/// and `-D warnings` calls the parameter unused. Waived rather than renamed:
-/// `_policy` would read as "this function ignores the policy", which is false
-/// everywhere it matters.
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
-    allow(unused_variables)
-)]
 fn shell_command_with_backend(
     backend: OsSandboxBackend,
     shell: crate::Shell,
@@ -881,10 +917,11 @@ fn shell_command_with_backend(
             notices.set(NO_OS_SANDBOX_NOTICE.to_string());
             shell.command(cmd_str)
         }
-        // Windows: only `Read` is confined so far. `Write` needs its roots
-        // labelled Low before a Low-integrity child could write to them, so it
-        // keeps the notice rather than getting a backend that would refuse every
-        // write it is supposed to allow.
+        // Windows: only `Read` is confined so far. Its one writable root lives
+        // in LocalLow (already Low integrity). `Write` needs its roots labelled
+        // Low before a Low-integrity child could write to them, so it keeps the
+        // notice rather than getting a backend that would refuse every write it
+        // is supposed to allow.
         #[cfg(windows)]
         OsSandboxBackend::LowIntegrity if policy.mode == SandboxMode::Read => {
             match std::env::current_exe() {
@@ -925,12 +962,22 @@ fn shell_command_with_backend(
         notices.set(notice);
     }
     if policy.mode == SandboxMode::Write && policy.temp_root_dropped() {
-        let scratch = session_scratch_dir();
-        cmd.env("TMPDIR", scratch)
-            .env("TMP", scratch)
-            .env("TEMP", scratch);
+        set_temp_env(&mut cmd, session_scratch_dir());
+    }
+    // `Read` gives `npx`/`npm` one private cache and temp dir; an inherited
+    // `npm_config_cache` or `TMPDIR` would point at paths the sandbox refuses.
+    if policy.mode == SandboxMode::Read
+        && let Some(root) = policy.cache_roots.first()
+    {
+        cmd.env("npm_config_cache", root.join("npm-cache"));
+        set_temp_env(&mut cmd, root.join("tmp"));
     }
     cmd
+}
+
+fn set_temp_env(cmd: &mut tokio::process::Command, dir: impl AsRef<Path>) {
+    let dir = dir.as_ref();
+    cmd.env("TMPDIR", dir).env("TMP", dir).env("TEMP", dir);
 }
 
 /// A [`crate::ToolContext`] rooted at `dir` and confined to it *alone*, for

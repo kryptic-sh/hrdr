@@ -547,10 +547,10 @@ fn a_read_only_allow_list_cannot_add_a_write_tool() {
 
 /// Confinement is derived in `Agent::new`, from the session default and the
 /// agent's own permissions: a write-capable agent gets `Write` (its cwd and
-/// the scratch dirs), a read-only one `Read` (broad reads, no writable root
-/// anywhere), and a read-only one in a `strict` session gets `Strict` (reads
-/// confined too). Sub-agents clone the base config, so this single
-/// derivation is the only one there is.
+/// the scratch dirs), a read-only one `Read` (broad reads, only a private
+/// cache/temp root writable — never the workspace), and a read-only one in a
+/// `jail` session gets `Jail` (reads confined too). Sub-agents clone the base
+/// config, so this single derivation is the only one there is.
 #[test]
 fn a_read_only_agent_gets_read_confinement() {
     let dir = tempfile::tempdir().unwrap();
@@ -587,7 +587,8 @@ fn a_read_only_agent_gets_read_confinement() {
         .ctx
         .resolve_read("/etc/hostname")
         .expect("read mode reads broadly");
-    // …but every write is still refused, everywhere.
+    // …but writes outside its private cache/temp root are refused, workspace
+    // included.
     reader.ctx.resolve_write("out.txt").unwrap_err();
     let err = reader
         .ctx
@@ -595,10 +596,24 @@ fn a_read_only_agent_gets_read_confinement() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("You may write only under"), "{err}");
-    assert!(
-        reader.ctx.sandbox.writable_roots.is_empty(),
-        "no writable root at all is what makes it read-only"
-    );
+    assert!(!err.contains("You may write only under: ,"), "{err}");
+    let cache_root = reader
+        .ctx
+        .sandbox
+        .cache_roots
+        .first()
+        .expect("read mode carries one private cache root");
+    assert_eq!(reader.ctx.sandbox.writable_roots, vec![cache_root.clone()]);
+    assert!(reader.ctx.sandbox.project_writable_roots().is_empty());
+    reader
+        .ctx
+        .sandbox
+        .check_write(
+            &cache_root.join("npm-cache").join("probe"),
+            cache_root,
+            true,
+        )
+        .expect("the private npm cache stays writable");
 
     // `jail` is the old strict behavior, kept and made opt-in: reads confined
     // to the roots, writes refused everywhere.

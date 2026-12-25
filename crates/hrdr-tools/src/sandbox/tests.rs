@@ -511,9 +511,17 @@ fn the_caches_are_enforced_but_not_narrated() {
         "the omission is summarized in one clause"
     );
 
-    // Read mode grants nothing at all, caches included.
+    // Read mode grants only its one private cache/temp root, never a project root
+    // or the machine's package caches.
     let read = SandboxPolicy::for_agent(SandboxMode::Read, dir.path(), &[]);
-    assert!(read.cache_roots.is_empty() && read.writable_roots.is_empty());
+    assert_eq!(
+        read.cache_roots.len(),
+        1,
+        "read mode has one private cache root"
+    );
+    assert_eq!(read.writable_roots, read.cache_roots);
+    assert!(read.project_writable_roots().is_empty());
+    assert!(read.cache_roots_clause().is_empty());
 }
 
 /// A cache whose location is overridden by an env var must be resolved from
@@ -596,11 +604,26 @@ fn a_sandboxed_write_denial_is_named_as_the_sandbox() {
     );
     assert!(note.contains("run the copy already on PATH"), "{note}");
 
-    // A read-mode agent has no writable root at all — say that, rather than
-    // printing an empty list.
+    // A read-mode agent has only its private cache/temp root — name that, not an
+    // empty project-root list and not this machine's package caches. When even
+    // that root is absent (fallback), say nothing is writable.
     let read = SandboxPolicy::for_agent(SandboxMode::Read, dir.path(), &[]);
     let ro_note = sandbox_denial_note(&read, NPX_EROFS, true).expect("recognized in read mode too");
     assert!(ro_note.contains("read-only mode"), "{ro_note}");
+    assert!(ro_note.contains("private cache"), "{ro_note}");
+    assert!(ro_note.contains("npm_config_cache"), "{ro_note}");
+    assert!(!ro_note.contains("cargo, npm, pip"), "{ro_note}");
+    assert!(!ro_note.contains("writable here: ,"), "{ro_note}");
+    let bare_read = SandboxPolicy {
+        writable_roots: Vec::new(),
+        cache_roots: Vec::new(),
+        ..read
+    };
+    let bare_note = sandbox_denial_note(&bare_read, NPX_EROFS, true).expect("fallback note");
+    assert!(
+        bare_note.contains("nothing is writable for this agent (read-only mode)"),
+        "{bare_note}"
+    );
 
     // Unconfined: the sandbox did not do this, so it says nothing.
     assert_eq!(
@@ -655,6 +678,9 @@ fn a_windows_read_mode_access_denied_gets_the_hedged_note() {
     let note = sandbox_denial_note(&read, "Access is denied.", false)
         .expect("read mode explains an access-denied");
     assert!(note.contains("may be hrdr's sandbox"), "{note}");
+    assert!(note.contains("LocalLow"), "{note}");
+    assert!(note.contains("npm_config_cache"), "{note}");
+    assert!(!note.contains("cannot write anywhere"), "{note}");
     let write = SandboxPolicy::for_agent(SandboxMode::Write, dir.path(), &[]);
     assert_eq!(
         sandbox_denial_note(&write, "Access is denied.", false),
@@ -1051,7 +1077,7 @@ fn strict_mode_refuses_reads_outside_roots_and_allows_cwd() {
         )),
         "{err}"
     );
-    // Read mode writes nothing anywhere.
+    // Jail writes nothing anywhere.
     check_write(&policy, &dir.path().join("out.txt")).unwrap_err();
 
     // `check_read` is a no-op in the other two modes.
@@ -2115,8 +2141,41 @@ fn every_seatbelt_profile_allows_the_network() {
     }
 }
 
-/// Read mode grants no writes at all and narrows reads to the system
-/// directories plus the readable roots.
+/// Read mode with a private cache root: broad reads, device writes plus the
+/// canonical and literal-sibling spellings of that one root, and nothing else
+/// (`(deny default)` refuses every other write).
+#[test]
+fn seatbelt_read_profile_allows_only_the_private_cache_root() {
+    let root = PathBuf::from("/private/var/folders/ab/cd/T/hrdr-scratch-1-a/read");
+    let policy = SandboxPolicy {
+        mode: SandboxMode::Read,
+        writable_roots: vec![root.clone()],
+        readable_roots: vec![PathBuf::from("/work/wt")],
+        cache_roots: vec![root],
+        wrap_tool_results: false,
+        dropped_default_roots: Vec::new(),
+    };
+    assert_eq!(
+        seatbelt_profile(SandboxMode::Read, &policy),
+        concat!(
+            "(version 1)\n",
+            "(deny default)\n",
+            "(allow process-fork)\n",
+            "(allow process-exec*)\n",
+            "(allow signal)\n",
+            "(allow sysctl-read)\n",
+            "(allow mach-lookup)\n",
+            "(allow ipc-posix*)\n",
+            "(allow file-read*)\n",
+            "(allow file-write* (subpath \"/dev/null\") (subpath \"/dev/zero\") (subpath \"/dev/random\") (subpath \"/dev/urandom\"))\n",
+            "(allow file-write* (subpath \"/private/var/folders/ab/cd/T/hrdr-scratch-1-a/read\") (subpath \"/var/folders/ab/cd/T/hrdr-scratch-1-a/read\"))\n",
+            "(allow network*)\n",
+        )
+    );
+}
+
+/// Jail grants no writes at all and narrows reads to the system directories
+/// plus the readable roots.
 #[test]
 fn seatbelt_strict_profile_allows_no_writes_and_only_the_read_roots() {
     let policy = SandboxPolicy {
@@ -2249,6 +2308,10 @@ fn low_integrity_args_pass_the_shell_invocation_on_unchanged_for_both_styles() {
 fn read_backend_forwards_path_style_without_changing_shell_argv() {
     let dir = tempfile::tempdir().unwrap();
     let policy = SandboxPolicy::for_agent(SandboxMode::Read, dir.path(), &[]);
+    let root = policy
+        .cache_roots
+        .first()
+        .expect("read policy carries its LocalLow cache root");
     for style in [true, false] {
         let shell = crate::Shell::Bash;
         let command = r"-- C:\raw\path";
@@ -2266,12 +2329,34 @@ fn read_backend_forwards_path_style_without_changing_shell_argv() {
             low_integrity_args(shell, &shell.invocation(command), style)
         );
         // The command itself travels in the environment, which the shell
-        // inherits from the wrapper: the same as an unconfined spawn's.
+        // inherits from the wrapper. Besides the Read cache/temp overrides,
+        // the environment matches an unconfined spawn's.
+        let overrides = ["npm_config_cache", "TMPDIR", "TMP", "TEMP"];
         let unconfined = shell.command(command);
-        assert_eq!(
-            cmd.as_std().get_envs().collect::<Vec<_>>(),
-            unconfined.as_std().get_envs().collect::<Vec<_>>()
-        );
+        let rest = |cmd: &tokio::process::Command| {
+            cmd.as_std()
+                .get_envs()
+                .filter(|(key, _)| {
+                    !overrides
+                        .iter()
+                        .any(|name| key.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
+                })
+                .map(|(k, v)| (k.to_os_string(), v.map(ToOwned::to_owned)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rest(&cmd), rest(&unconfined));
+        for (key, expected) in [
+            ("npm_config_cache", root.join("npm-cache")),
+            ("TMPDIR", root.join("tmp")),
+            ("TMP", root.join("tmp")),
+            ("TEMP", root.join("tmp")),
+        ] {
+            assert_eq!(
+                cmd_env(&cmd, key),
+                Some(expected.clone().into_os_string()),
+                "{key} must point inside the Read cache root"
+            );
+        }
         assert!(
             cmd.as_std()
                 .get_envs()
@@ -2280,10 +2365,62 @@ fn read_backend_forwards_path_style_without_changing_shell_argv() {
             "the wrapper carries the command"
         );
     }
+
+    // Write and None never get `npm_config_cache` set on them, and Write with
+    // an ordinary (non-dropped) temp root keeps its inherited temp vars.
+    for mode in [SandboxMode::Write, SandboxMode::None] {
+        let other = SandboxPolicy::for_agent(mode, dir.path(), &[]);
+        let cmd = shell_command_with_backend(
+            OsSandboxBackend::LowIntegrity,
+            crate::Shell::Bash,
+            "echo hi",
+            &other,
+            &notices(),
+            true,
+        );
+        assert_eq!(cmd_env(&cmd, "npm_config_cache"), None, "{mode:?}");
+        assert_ne!(
+            cmd_env(&cmd, "TMPDIR"),
+            Some(root.join("tmp").into_os_string()),
+            "{mode:?} must never borrow the Read mode's temp dir"
+        );
+    }
 }
 
-/// A Low-integrity child can write nowhere the user owns, so the backend is
-/// only wired up for `Read` — the mode whose whole definition that is.
+#[cfg(windows)]
+#[test]
+fn windows_read_scratch_root_lives_in_the_profile_locallow_hrdr_dir() {
+    let profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .expect("the test sandbox set USERPROFILE");
+    assert!(profile.is_absolute());
+    let parent = super::scratch::windows_read_parent_from_profile(&profile);
+    assert_eq!(
+        parent,
+        profile.join("AppData").join("LocalLow").join("hrdr"),
+        "LocalLow, never Medium-labelled Local\\Temp"
+    );
+    let root = super::scratch::read_scratch_root(Path::new("ignored")).expect("LocalLow root");
+    assert!(root.starts_with(&parent), "{root:?}");
+    assert!(
+        root.starts_with(&profile),
+        "inside test-sandboxed USERPROFILE"
+    );
+    assert_eq!(
+        super::scratch::read_scratch_root(Path::new("also-ignored")),
+        Some(root.clone()),
+        "cached across calls so set_cwd keeps the same root"
+    );
+    for sub in ["", "npm-cache", "tmp"] {
+        assert!(root.join(sub).is_dir(), "{sub} created");
+    }
+    let jail = SandboxPolicy::for_agent(SandboxMode::Jail, &profile, &[]);
+    assert!(jail.writable_roots.is_empty() && jail.cache_roots.is_empty());
+}
+
+/// A Low-integrity child can write nowhere the user owns outside Low-labelled
+/// LocalLow (where `Read`'s private cache lives), so the backend is wired up
+/// only for `Read` — the mode whose writable roots all sit there.
 /// `Write` must keep falling through to the notice until its roots can be
 /// labelled, or it would refuse every write it exists to permit.
 #[cfg(windows)]
@@ -3145,4 +3282,354 @@ fn more_confined_keeps_the_stricter_of_two_modes() {
             assert_eq!(b.more_confined(*a), expected, "{b:?} vs {a:?}");
         }
     }
+}
+
+/// The value `cmd` explicitly sets for `key` (`None` when it inherits `key`).
+fn cmd_env(cmd: &tokio::process::Command, key: &str) -> Option<std::ffi::OsString> {
+    cmd.as_std()
+        .get_envs()
+        .filter(|(k, _)| k.eq_ignore_ascii_case(std::ffi::OsStr::new(key)))
+        .last()
+        .and_then(|(_, v)| v.map(ToOwned::to_owned))
+}
+
+#[test]
+fn read_policy_grants_only_private_cache_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside_temp = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let policy = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::Read,
+        dir.path(),
+        &[],
+        scratch.path(),
+        output.path(),
+    );
+    assert_eq!(policy.mode, SandboxMode::Read);
+    assert_eq!(policy.writable_roots.len(), 1, "exactly one writable root");
+    assert_eq!(policy.cache_roots, policy.writable_roots);
+    #[cfg(unix)]
+    assert_eq!(
+        policy.cache_roots[0],
+        canonicalize_nearest(&scratch.path().join("read")),
+        "the root sits under the passed scratch on Unix"
+    );
+    #[cfg(windows)]
+    {
+        let profile = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .expect("test-support redirects USERPROFILE to an absolute path");
+        let parent = super::scratch::windows_read_parent_from_profile(&profile);
+        assert!(
+            policy.cache_roots[0].starts_with(parent.canonicalize().as_deref().unwrap_or(&parent)),
+            "the root sits under LocalLow\\hrdr on Windows, got {:?}",
+            policy.cache_roots[0]
+        );
+    }
+    let root = policy.cache_roots[0].clone();
+    assert!(root.join("npm-cache").is_dir(), "npm-cache subdir exists");
+    assert!(root.join("tmp").is_dir(), "tmp subdir exists");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for sub in ["", "npm-cache", "tmp"] {
+            let mode = std::fs::metadata(root.join(sub))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "{sub} must be 0700");
+        }
+    }
+    assert!(policy.dropped_default_roots.is_empty());
+    assert!(policy.project_writable_roots().is_empty());
+
+    check_write(&policy, &root.join("npm-cache/probe")).unwrap();
+    check_write(&policy, &root.join("tmp/scratch-file")).unwrap();
+    let cwd_err = check_write(&policy, &dir.path().join("out.txt"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        cwd_err.contains(&crate::display_path(&root, true)),
+        "{cwd_err}"
+    );
+    assert!(
+        !cwd_err.contains("You may write only under: ,"),
+        "{cwd_err}"
+    );
+    assert!(!cwd_err.contains("cargo, npm, pip"), "{cwd_err}");
+    check_write(&policy, &outside_temp.path().join("out.txt")).unwrap_err();
+    check_write(&policy, &scratch.path().join("outside-root.txt")).unwrap_err();
+
+    // Rebuilding the policy (e.g. `set_cwd` to a new workspace) keeps the same
+    // scratch root, and a `Jail` policy never gets it.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::Read,
+        elsewhere.path(),
+        &[],
+        scratch.path(),
+        output.path(),
+    );
+    assert_eq!(moved.writable_roots, policy.writable_roots);
+    check_write(&moved, &elsewhere.path().join("out.txt")).unwrap_err();
+    let jail = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::Jail,
+        dir.path(),
+        &[],
+        scratch.path(),
+        output.path(),
+    );
+    assert!(jail.writable_roots.is_empty() && jail.cache_roots.is_empty());
+    // None mode stays unconfined and unlabelled.
+    let none = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::None,
+        dir.path(),
+        &[],
+        scratch.path(),
+        output.path(),
+    );
+    assert!(none.writable_roots.is_empty() && none.cache_roots.is_empty());
+}
+
+/// A confined mode with no writable roots refuses writes without rendering the
+/// empty-root sentence — `Jail` has none by design, and the message must not
+/// read "You may write only under: ." with nothing after the colon.
+#[test]
+fn jail_check_write_names_no_empty_root_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::Jail,
+        dir.path(),
+        &[],
+        dir.path(),
+        dir.path(),
+    );
+    assert!(policy.writable_roots.is_empty() && policy.cache_roots.is_empty());
+    let err = check_write(&policy, &dir.path().join("out.txt"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("jail mode allows no writes"), "{err}");
+    assert!(!err.contains("You may write only under: ."), "{err}");
+}
+
+/// Both failure injections here rely on `scratch` being honoured: on Windows
+/// `read_scratch_root` ignores it for the `OnceLock`-cached `LocalLow` root, so
+/// the test is Unix-only by construction.
+#[cfg(unix)]
+#[test]
+fn read_policy_omits_cache_root_it_cannot_create_or_that_touches_private_dirs() {
+    // A regular file where `<scratch>/read` would go makes the scratch root
+    // uncreatable: fall back to granting nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    std::fs::write(scratch.path().join("read"), b"not a directory").unwrap();
+    let fallback = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::Read,
+        dir.path(),
+        &[],
+        scratch.path(),
+        scratch.path(),
+    );
+    assert!(fallback.writable_roots.is_empty() && fallback.cache_roots.is_empty());
+    let err = check_write(&fallback, &dir.path().join("out.txt"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("nothing is writable"), "{err}");
+    assert!(!err.contains("You may write only under"), "{err}");
+
+    // A scratch root inside hrdr's own private data dir would open that
+    // directory to writes and must be dropped.
+    if let Ok(private_data) = hjkl_xdg::data_dir("hrdr") {
+        let private_fallback = SandboxPolicy::for_agent_with_dirs(
+            SandboxMode::Read,
+            dir.path(),
+            &[],
+            &private_data,
+            scratch.path(),
+        );
+        assert!(
+            private_fallback.writable_roots.is_empty() && private_fallback.cache_roots.is_empty(),
+            "a read cache root inside hrdr's data dir must never be granted"
+        );
+    }
+}
+
+#[test]
+fn shell_env_sets_private_cache_only_in_read_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    // Never spawned: only `Command::get_envs` is inspected, so every backend arm
+    // is reachable on every OS.
+    for backend in [
+        OsSandboxBackend::Landlock,
+        OsSandboxBackend::Seatbelt,
+        OsSandboxBackend::LowIntegrity,
+        OsSandboxBackend::None,
+    ] {
+        for mode in [
+            SandboxMode::Read,
+            SandboxMode::Write,
+            SandboxMode::Jail,
+            SandboxMode::None,
+        ] {
+            let policy = SandboxPolicy::for_agent_with_dirs(
+                mode,
+                dir.path(),
+                &[],
+                scratch.path(),
+                scratch.path(),
+            );
+            let cmd = shell_command_with_backend(
+                backend,
+                crate::Shell::Bash,
+                "echo hi",
+                &policy,
+                &notices(),
+                true,
+            );
+            if mode == SandboxMode::Read {
+                let root = policy.cache_roots.first().expect("Read has a cache root");
+                assert_eq!(
+                    cmd_env(&cmd, "npm_config_cache"),
+                    Some(root.join("npm-cache").into_os_string()),
+                    "{backend:?} {mode:?}"
+                );
+                for key in ["TMPDIR", "TMP", "TEMP"] {
+                    assert_eq!(
+                        cmd_env(&cmd, key),
+                        Some(root.join("tmp").into_os_string()),
+                        "{backend:?} {key}"
+                    );
+                }
+            } else {
+                assert_eq!(
+                    cmd_env(&cmd, "npm_config_cache"),
+                    None,
+                    "{backend:?} {mode:?}"
+                );
+                if mode != SandboxMode::Write {
+                    assert_eq!(cmd_env(&cmd, "TMPDIR"), None, "{backend:?} {mode:?}");
+                }
+            }
+        }
+
+        // A Read policy whose cache root is absent sets NO cache or temp
+        // override, even when `writable_roots` is non-empty.
+        let bare_read = SandboxPolicy {
+            mode: SandboxMode::Read,
+            cache_roots: Vec::new(),
+            writable_roots: vec![dir.path().to_path_buf()],
+            readable_roots: Vec::new(),
+            dropped_default_roots: Vec::new(),
+            wrap_tool_results: false,
+        };
+        let cmd = shell_command_with_backend(
+            backend,
+            crate::Shell::Bash,
+            "echo hi",
+            &bare_read,
+            &notices(),
+            true,
+        );
+        assert_eq!(cmd_env(&cmd, "npm_config_cache"), None);
+        assert_eq!(cmd_env(&cmd, "TMPDIR"), None);
+    }
+}
+
+/// A real confined Read shell writes inside `$npm_config_cache` and `$TMPDIR`
+/// and is refused in the workspace and a foreign temp dir.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn read_shell_writes_private_cache_and_temp_but_not_workspace() {
+    let shell = match detect_backend() {
+        OsSandboxBackend::Landlock
+            if std::fs::read_to_string("/sys/kernel/security/lsm")
+                .unwrap_or_default()
+                .contains("landlock") =>
+        {
+            crate::Shell::detect()
+        }
+        OsSandboxBackend::Seatbelt => crate::Shell::detect(),
+        _ => None,
+    };
+    let Some(shell) = shell else {
+        return; // best-effort: exercise the real backend when available
+    };
+    // Isolate the policy's private root inside a tempdir we delete on drop, so
+    // the test leaves nothing in the process-wide session scratch.
+    let scratch_base = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let policy = SandboxPolicy::for_agent_with_dirs(
+        SandboxMode::Read,
+        dir.path(),
+        &[],
+        scratch_base.path(),
+        scratch_base.path(),
+    );
+    let root = policy.cache_roots.first().expect("read cache root").clone();
+    assert!(
+        root.starts_with(canonicalize_nearest(scratch_base.path())),
+        "this test needs a private root per tempdir: {root:?}"
+    );
+    let mut ctx = crate::ToolContext::new(dir.path().to_path_buf());
+    ctx.cwd = canonicalize_nearest(dir.path());
+    ctx.sandbox = std::sync::Arc::new(policy);
+
+    let out = run_real_shell(
+        shell,
+        &ctx,
+        "echo cache > \"$npm_config_cache/probe\" && echo tmp > \"$TMPDIR/probe\" \
+         && cat \"$npm_config_cache/probe\" \"$TMPDIR/probe\"",
+    )
+    .await;
+    assert!(!out.contains("[exit status"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("npm-cache/probe"))
+            .unwrap()
+            .trim(),
+        "cache"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("tmp/probe"))
+            .unwrap()
+            .trim(),
+        "tmp"
+    );
+
+    let refused = |out: &str| {
+        out.contains("Read-only file system")
+            || out.contains("Permission denied")
+            || out.contains("Operation not permitted")
+    };
+    let cwd_out = run_real_shell(shell, &ctx, "echo x > workspace-escape").await;
+    assert!(refused(&cwd_out), "cwd write must be refused: {cwd_out}");
+    assert!(!dir.path().join("workspace-escape").exists());
+    assert!(
+        !canonicalize_nearest(dir.path())
+            .join("workspace-escape")
+            .exists()
+    );
+
+    let target = outside.path().join("outside-escape");
+    let outside_out = run_real_shell(shell, &ctx, &format!("echo x > {}", target.display())).await;
+    assert!(
+        refused(&outside_out),
+        "outside write must be refused: {outside_out}"
+    );
+    assert!(!target.exists(), "the outside write landed anyway");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn run_real_shell(shell: crate::Shell, ctx: &crate::ToolContext, command: &str) -> String {
+    use crate::Tool as _;
+    crate::ShellTool::new(shell)
+        .execute(
+            serde_json::json!({"command": command, "timeout_secs": 60, "description": "probe"}),
+            ctx,
+        )
+        .await
+        .unwrap()
 }

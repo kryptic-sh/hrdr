@@ -54,10 +54,11 @@ pub(super) fn seatbelt_args(
 /// the process machinery a shell needs, then open exactly the file access the
 /// mode grants.
 ///
-/// `Write` reads everywhere and writes only under the policy's writable roots;
-/// `Read` narrows reads to the system directories an interpreter or compiler
-/// needs plus the readable roots, and grants no writes at all. The network is
-/// always allowed: no mode confines it.
+/// `Write` and `Read` both read everywhere and write only under the policy's
+/// writable roots (`Read` carries only its private cache/temp root, or nothing
+/// when that could not be created); `Jail` narrows reads to the system
+/// directories an interpreter or compiler needs plus the readable roots, and
+/// grants no writes at all. The network is always allowed: no mode confines it.
 ///
 /// **Caveat carried from the spec:** the `Read` variant is author-written and
 /// **unvalidated** — no Mac was available when this landed, so it has never
@@ -139,10 +140,10 @@ pub(super) fn seatbelt_profile(mode: SandboxMode, policy: &SandboxPolicy) -> Str
             );
             // An empty root list must stay closed: `(allow file-write*)` with
             // no filter allows every write there is, so the line is omitted
-            // and `(deny default)` answers instead. `Read` has no writable
-            // roots at all, so it always takes that branch — broad reads, no
-            // project writes anywhere (the device line above is the only
-            // exception).
+            // and `(deny default)` answers instead. `Read` reaches this branch
+            // only when its private cache root could not be created; otherwise
+            // it grants just that one root (no project writes, and the device
+            // line above is the only other exception).
             if !policy.writable_roots.is_empty() {
                 // Grant the literal spellings too: the roots are canonicalized
                 // (macOS resolves `/var` to `/private/var`), but Seatbelt

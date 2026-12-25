@@ -134,8 +134,9 @@ pub struct SubagentProfile {
     pub prompt: Option<String>,
     /// Restrict this sub-agent to the read-only tool set — the observing tools
     /// **plus a shell**, since the confinement that makes it read-only is the
-    /// sandbox (`SandboxMode::Read` grants no writable root at all), not the absence
-    /// of a shell. Without one, an `explorer` or `reviewer` agent could not run the
+    /// sandbox (`SandboxMode::Read` leaves only a private cache/temp root
+    /// writable, never the workspace), not the absence of a shell. Without one,
+    /// an `explorer` or `reviewer` agent could not run the
     /// thing reviewing a change is mostly made of: `git log`, `git diff`, a linter,
     /// a test. Ignored when `tools` is set explicitly.
     ///

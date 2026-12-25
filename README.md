@@ -1804,8 +1804,12 @@ own permissions:
   at the scratch dir, and a notice says so (one notice names each dropped
   default root).
 - **`read`** — what a read-only agent or `--agent` profile gets automatically:
-  reads are unrestricted, and **no writes are permitted anywhere** (there is no
-  writable root at all). "Read-only" restricts writing, not reading — the same
+  reads are unrestricted, and **writes are permitted only inside one private
+  scratch root** for tool caches and temporary files — never the workspace, the
+  user's `~/.npm` cache, or anywhere else (if that private root cannot be
+  created, nothing is writable at all). `npm_config_cache` and
+  `TMPDIR`/`TMP`/`TEMP` point into it, so `npx --yes prettier@<ver> --check`
+  works in reviewer runs. "Read-only" restricts writing, not reading — the same
   meaning Codex gives its `read-only` mode. Reads stay broad on purpose: a
   read-only agent has a shell, and the tools it must run (`git`, a linter, a
   formatter) live outside the workspace — under `~/.cargo/bin`, a
@@ -1846,11 +1850,11 @@ symlinks and `..` resolved first — and refuse with
 That guard can only see paths a tool is given, so `shell` children are confined
 by the OS instead:
 
-| Platform    | Backend                                       | What a violation looks like                                                                                     |
-| ----------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| **Linux**   | Landlock (kernel 5.13+; truncation needs 6.2) | a write outside the roots → `Permission denied`                                                                 |
-| **macOS**   | `/usr/bin/sandbox-exec` (Seatbelt)            | a write outside the roots → `Operation not permitted`                                                           |
-| **Windows** | Low integrity, `read` mode only               | a write in `read` mode is refused; in `write` mode shell commands are **not** OS-confined, and a notice says so |
+| Platform    | Backend                                       | What a violation looks like                                                                                                                          |
+| ----------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Linux**   | Landlock (kernel 5.13+; truncation needs 6.2) | a write outside the roots → `Permission denied`                                                                                                      |
+| **macOS**   | `/usr/bin/sandbox-exec` (Seatbelt)            | a write outside the roots → `Operation not permitted`                                                                                                |
+| **Windows** | Low integrity, `read` mode only               | a write in `read` mode outside the private `LocalLow` cache is refused; in `write` mode shell commands are **not** OS-confined, and a notice says so |
 
 hrdr never pretends to confine more than it does: a machine with no backend
 surfaces a notice —
@@ -1859,7 +1863,10 @@ Landlock has no read axis, so `jail`'s read confinement is the in-process guard
 rather than a mount — which is why it holds no tool that could spawn a shell.
 
 **The network is never confined, in any mode**, and the environment is inherited
-whole, so `PATH`, `HOME`, `CARGO_HOME` and ordinary builds behave as before.
+whole — apart from `TMPDIR`/`TMP`/`TEMP` when a dropped temp root is redirected
+(`write`) or pointed at the private cache root (`read`), and `npm_config_cache`
+in `read` — so `PATH`, `HOME`, `CARGO_HOME` and ordinary builds behave as
+before.
 
 #### Dependency fetches work out of the box
 
@@ -1893,6 +1900,14 @@ persistence vector, so `cargo install` and `go install` are refused by default,
 with the denial note naming the flag. A missing cache root is created, but only
 inside a layout that already exists, so hrdr does not scatter empty directories
 through the home of anyone who runs it once.
+
+`read` mode grants **none** of these machine-wide caches (they stay read-only to
+it). Instead it gets one private root — `<session scratch>/read` on Unix,
+`%USERPROFILE%\AppData\LocalLow\hrdr\read-<pid>-<rand>` on Windows (where
+`LocalLow` is already Low-integrity-writable) — with `npm_config_cache` pointed
+at its `npm-cache/` and `TMPDIR`/`TMP`/`TEMP` at its `tmp/`. That is enough for
+package runners like `npx --yes prettier@<ver> --check` to download and run into
+an isolated cache without touching the workspace or your `~/.npm`.
 
 ```toml
 sandbox = "write"          # write (default) | read | jail | none
