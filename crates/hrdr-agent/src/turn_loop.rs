@@ -49,6 +49,41 @@ pub(crate) fn checkpoint_warning_round(max_steps: usize) -> Option<usize> {
     (at >= 1 && at < max_steps).then_some(at)
 }
 
+/// Minimum budget worth a pacing reminder: budgets of 1-3 are too short for
+/// either note, and budgets of 4-5 already get the three-rounds-left wrap-up
+/// note (which only fires at `remaining == 3`).
+const PACING_NUDGE_MIN_STEPS: usize = 6;
+/// Warn no later than this many rounds before the cap for small budgets.
+const PACING_NUDGE_REMAINING: usize = 5;
+
+/// The round after which the one-per-turn pacing nudge fires, or `None` when
+/// the budget is too small to be worth one. The earlier of the 75% mark and
+/// `PACING_NUDGE_REMAINING` rounds before the cap, guaranteeing at least that
+/// many rounds remain and never landing on or inside the wrap-up note's window.
+pub(crate) fn pacing_nudge_round(max_steps: usize) -> Option<usize> {
+    if max_steps < PACING_NUDGE_MIN_STEPS {
+        return None;
+    }
+    // ceil(3 * max_steps / 4) without overflow: max_steps - floor(max_steps / 4)
+    let at_three_quarters = max_steps - max_steps / 4;
+    let by_remaining = max_steps.saturating_sub(PACING_NUDGE_REMAINING);
+    let at = at_three_quarters.min(by_remaining);
+    // Never land on or inside the wrap-up note's "remaining == 3" window.
+    (at >= 1 && max_steps - at > WRAP_UP_WARNING_ROUNDS).then_some(at)
+}
+
+/// The pacing reminder text pushed after the round [`pacing_nudge_round`]
+/// names: how many tool rounds are left and what to spend them on.
+pub(crate) fn pacing_nudge_text(used: usize, max_steps: usize) -> String {
+    let remaining = max_steps - used;
+    format!(
+        "[Pacing reminder: {remaining} of {max_steps} tool rounds remain this turn \
+         ({used} used). Prioritize finishing the edits you have started, then formatting, \
+         then verification, before starting another exploratory sweep. The turn ends at \
+         {max_steps} unless a new user message resets the count.]"
+    )
+}
+
 /// Error classification lives in hrdr-llm, next to the [`hrdr_llm::ChatError`]
 /// it reads — the agent decides what to *do* about a failure ("compact and
 /// retry", "give up on this round"), not what the failure *is*. `is_transient`
@@ -214,6 +249,8 @@ impl Agent {
         let mut last_goal_nudge = std::time::Instant::now();
         // One soft checkpoint warning per turn at 80% of the round budget.
         let mut checkpoint_warned = false;
+        // One pacing reminder per turn, after the round the pacing helper names.
+        let mut pacing_nudged = false;
 
         let mut step = 0usize;
         while step < self.max_steps {
@@ -568,6 +605,30 @@ impl Agent {
                      and summarize]"
                 ));
             }
+
+            // The pacing reminder: one per turn, after the round the pacing
+            // helper names. A separate synthetic user message (not a note riding
+            // a tool result) so it stands out from the checkpoint warning and
+            // reaches the model ahead of the next request.
+            if !pacing_nudged
+                && pacing_nudge_round(self.max_steps)
+                    .is_some_and(|at| used >= at && used < self.max_steps)
+            {
+                pacing_nudged = true;
+                let remaining = self.max_steps - used;
+                on_event(AgentEvent::Notice(format!(
+                    "pacing reminder sent — {remaining} of {} tool rounds remain",
+                    self.max_steps
+                )));
+                self.push_user_message(
+                    pacing_nudge_text(used, self.max_steps),
+                    MessageOrigin::Nudge,
+                );
+                // The round's snapshot above predates this push; persist it now
+                // so a failing next request still leaves the nudge in the
+                // transcript.
+                on_event(AgentEvent::History(Arc::clone(&self.messages)));
+            }
         }
 
         // Budget exhausted: instead of failing the turn, run one final round
@@ -775,5 +836,46 @@ mod tests {
         // Exactly on a boundary keeps both units (the finer one is zero).
         assert_eq!(format_duration(Duration::from_secs(2)), "2s 0ms");
         assert_eq!(format_duration(Duration::from_secs(7_200)), "2h 0m");
+    }
+
+    /// The pacing nudge fires from six rounds up, at the earlier of the 75%
+    /// mark and five rounds before the cap, always outside the wrap-up
+    /// note's three-round window; tiny budgets stay quiet.
+    #[test]
+    fn pacing_nudge_round_scales_with_the_budget_and_skips_tiny_caps() {
+        use crate::turn_loop::pacing_nudge_round;
+        for tiny in 1..=5 {
+            assert_eq!(pacing_nudge_round(tiny), None, "max_steps = {tiny}");
+        }
+        assert_eq!(pacing_nudge_round(6), Some(1));
+        assert_eq!(pacing_nudge_round(8), Some(3));
+        assert_eq!(pacing_nudge_round(12), Some(7));
+        assert_eq!(pacing_nudge_round(35), Some(27));
+        assert_eq!(pacing_nudge_round(60), Some(45));
+        assert_eq!(pacing_nudge_round(1_000), Some(750));
+        // Every budget with a nudge lands outside the wrap-up window, and
+        // no budget overflows or underflows computing it.
+        for max in 1..=200 {
+            if let Some(at) = pacing_nudge_round(max) {
+                assert!(
+                    at >= 1 && max - at > WRAP_UP_WARNING_ROUNDS,
+                    "{max} -> {at}"
+                );
+            }
+        }
+        // usize::MAX must not overflow or panic.
+        assert!(pacing_nudge_round(usize::MAX).is_some());
+    }
+
+    /// The pacing reminder names the rounds remaining, the rounds used, and
+    /// the priority order to spend them on.
+    #[test]
+    fn pacing_nudge_text_names_remaining_rounds_and_the_priority() {
+        use crate::turn_loop::pacing_nudge_text;
+        let text = pacing_nudge_text(3, 8);
+        assert!(text.contains("5 of 8 tool rounds remain"), "{text}");
+        assert!(text.contains("(3 used)"), "{text}");
+        assert!(text.contains("formatting"), "{text}");
+        assert!(text.contains("verification"), "{text}");
     }
 }

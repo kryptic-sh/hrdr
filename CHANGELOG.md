@@ -28,6 +28,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **One-per-turn pacing reminder before the tool-round cap:** at the earlier of
+  the ~75% mark and five rounds before `max_steps` (guaranteeing at least five
+  rounds remain; budgets of 1-3 are too short for either note and budgets of 4-5
+  already get the three-rounds-left wrap-up note, which only fires at
+  `remaining == 3`), a synthetic harness message (`Role::User` /
+  `MessageOrigin::Nudge`, so compaction never counts it as a user turn) tells
+  the model how many tool rounds remain and to prioritize finishing edits, then
+  formatting, then verification, over starting another exploratory sweep.
+  Delivered with a `pacing reminder` `Notice` and a history snapshot
+  (`crates/hrdr-agent`). The 80% checkpoint note, the three-rounds-left wrap-up
+  note, and the tools-stripped wrap-up turn are unchanged.
 - **Configurable stream TTFB and idle timeouts:** `stream_ttfb_timeout_secs`
   (`$HRDR_STREAM_TTFB_TIMEOUT_SECS`, default 120 s) bounds the wait from sending
   a chat request to receiving response headers, and `stream_idle_timeout_secs`

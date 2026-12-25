@@ -246,6 +246,128 @@ fn the_checkpoint_warning_needs_a_budget_worth_checkpointing() {
     assert_eq!(checkpoint_warning_round(300), Some(240));
 }
 
+/// One pacing reminder per turn, delivered as a synthetic harness message
+/// (not a user turn, not a tool-result note) after the round the pacing
+/// helper names — here round 3 of an 8-round budget, five rounds left —
+/// and never again; the turn runs on to the hard cap unchanged.
+#[tokio::test]
+async fn agent_run_pacing_nudge_fires_once_with_remaining_rounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let test_file = dir.path().join("data.txt");
+    std::fs::write(&test_file, "content").unwrap();
+    let args_json = serde_json::to_string(&json!({"path": test_file.to_string_lossy()})).unwrap();
+    let round = |n: usize| {
+        MockResp::Sse(vec![
+            tool_start_chunk(&format!("c{n}"), &format!("call_{n}"), "read"),
+            tool_args_chunk(&format!("c{n}"), &args_json),
+            tool_calls_stop_chunk(&format!("c{n}")),
+            "[DONE]".to_string(),
+        ])
+    };
+    let server = MockServer::start(
+        (1..=8)
+            .map(round)
+            .chain([MockResp::Sse(vec![
+                text_chunk("c9", "Out of rounds."),
+                stop_chunk("c9"),
+                "[DONE]".to_string(),
+            ])])
+            .collect::<Vec<_>>(),
+    )
+    .await;
+
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.max_steps = 8;
+    let mut agent = Agent::new(cfg).unwrap();
+
+    let mut events: Vec<AgentEvent> = Vec::new();
+    agent
+        .run_input("do the thing", |ev| events.push(ev))
+        .await
+        .unwrap();
+
+    let nudges: Vec<&ChatMessage> = agent
+        .messages()
+        .iter()
+        .filter(|m| {
+            m.origin == MessageOrigin::Nudge
+                && m.content
+                    .as_deref()
+                    .is_some_and(|c| c.contains("Pacing reminder"))
+        })
+        .collect();
+    assert_eq!(nudges.len(), 1, "exactly one pacing nudge: {nudges:?}");
+    assert!(
+        !nudges[0]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("tool-call budget"),
+        "the nudge is the pacing reminder, not the wrap-up prompt: {nudges:?}"
+    );
+    let nudge = nudges[0].content.as_deref().unwrap();
+    assert!(nudge.contains("Pacing reminder"), "{nudge}");
+    assert!(nudge.contains("5 of 8 tool rounds remain"), "{nudge}");
+    assert!(nudge.contains("formatting"), "{nudge}");
+    assert!(nudge.contains("verification"), "{nudge}");
+    assert!(
+        !crate::compaction::is_user_turn(nudges[0]),
+        "the pacing nudge is the harness speaking, not a user turn"
+    );
+
+    let notice_idx = events
+        .iter()
+        .position(|e| matches!(
+            e,
+            AgentEvent::Notice(n) if n.contains("pacing reminder sent — 5 of 8 tool rounds remain")
+        ))
+        .expect("the pacing reminder Notice was emitted");
+    let has_nudge = |msgs: &[ChatMessage]| {
+        msgs.iter().any(|m| {
+            m.origin == MessageOrigin::Nudge
+                && m.content
+                    .as_deref()
+                    .is_some_and(|c| c.contains("Pacing reminder"))
+        })
+    };
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::History(msgs) if has_nudge(msgs))),
+        "a History snapshot carries the pacing reminder: {events:?}"
+    );
+    let snapshot_after_notice = events[notice_idx + 1..]
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::History(msgs) => Some(msgs),
+            _ => None,
+        })
+        .expect("a History snapshot immediately follows the pacing reminder Notice");
+    assert!(
+        has_nudge(snapshot_after_notice),
+        "the snapshot right after the pacing reminder Notice carries the nudge: {events:?}"
+    );
+
+    // Nothing about the hard cap changed: all eight rounds ran and the
+    // tools-stripped wrap-up round still closed the turn.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ToolEnd { .. }))
+            .count(),
+        8,
+        "the pacing nudge must not cut the turn short: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Notice(n) if n.contains("tool-round limit reached")
+        )),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::TurnDone)));
+}
+
 /// The wrap-up user message (pushed when the tool-round budget is
 /// exhausted) is a user turn the round's snapshot — emitted at the top
 /// of the loop, before the push — does not cover. It is snapshotted

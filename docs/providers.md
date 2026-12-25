@@ -52,6 +52,15 @@ vendor-doc facts.
 
 ## Wrap-up round wire shape (`--max-steps`)
 
+- **One pacing reminder before the cap.** At the round
+  `pacing_nudge_round(max_steps)` names (the earlier of the ~75% mark and five
+  rounds before the cap, guaranteeing at least five rounds remain; budgets below
+  6 stay quiet), a synthetic user message — `Role::User` /
+  `MessageOrigin::Nudge`, so compaction never counts it as a user turn — is
+  pushed after that round and before the next request, with a `pacing reminder`
+  `Notice` and a history snapshot. It adds no tools and no protocol changes; the
+  80% checkpoint note, the three-rounds-left wrap-up note, and the
+  tools-stripped wrap-up turn below are unchanged.
 - **The wrap-up round omits tools and flattens the tool protocol.** It calls
   `connect_and_drain(&[], RequestHistory::ProtocolFree, …)`: `tools` and
   `tool_choice` are omitted on the wire on every dialect (never `tools: []`, and
