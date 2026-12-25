@@ -190,6 +190,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
                         hrdr_tools::BackgroundKind::Command => "background command",
                         hrdr_tools::BackgroundKind::Cron => "cron reminder",
                         hrdr_tools::BackgroundKind::Tool => "detached tool call",
+                        hrdr_tools::BackgroundKind::WatchRun { .. } => "watch's run report",
                         hrdr_tools::BackgroundKind::Task => "sub-agent",
                     };
                     anyhow::bail!(

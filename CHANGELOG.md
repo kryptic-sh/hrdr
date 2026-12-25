@@ -16,6 +16,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with an old name is just an ordinary custom profile). The `/review` and
   `/plan` command names are unchanged (`crates/hrdr-agent`, `crates/hrdr-app`,
   `apps/hrdr`).
+- **`hrdr_tools` background API:** `BackgroundCommand` has a new required field
+  `repeat`, `BackgroundKind` a new variant `WatchRun`, and `ToolContext` a new
+  public field `wakes_when_idle`. `BackgroundTask` has the new public fields
+  `repeating_command` and `on_removed`, `CommandRun` the new public field
+  `saved_output` (`crates/hrdr-tools`), and `PersistedBackgroundTask` the new
+  public field `repeating_command` (`crates/hrdr-agent`).
+
+### Added
+
+- **`shell` has a `repeat` argument that keeps a background watch listening.**
+  With `background: true` and `type: "watch"`, `repeat: true` starts the command
+  again after every run that exits 0, at most once every 10 seconds and only
+  once the last run's report was delivered, and wakes the model with each run's
+  output. A non-zero exit, a timeout (`timeout_secs` applies to each run) or a
+  failure to start ends the watch, and its last report says so. `agent_cancel`
+  stops it and discards its unread report. It also stops on exit, on `/new` and
+  on a switch to another session, and the next resume of its session tells the
+  model so. A TODO's `waits_on` cannot name it. Only the main agent of an
+  interactive session can start one: a sub-agent or `hrdr run`, which no report
+  wakes, is refused (`crates/hrdr-tools`, `crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 
 ### Changed
 
@@ -39,6 +60,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   grounded in live state covering active work and recent landings, the active
   goal (or plainly that none is set), and what is next in the queue, without
   naming tools a jailed agent lacks.
+- **A finished one-shot watch says that it has ended** and is no longer
+  listening, and that `repeat: true` keeps one listening (`crates/hrdr-tools`).
+- **The start message and the `background` description of a `shell` command say
+  where nothing wakes the agent** (a sub-agent, `hrdr run`) instead of promising
+  a wake there (`crates/hrdr-tools`).
 - **Tool results are wrapped as untrusted content by default in every sandbox
   mode** (`none`, `write`, `read` and `jail`), not only in `jail`. `shell`,
   `read`, web tools, MCP tools and every other registered tool now place their

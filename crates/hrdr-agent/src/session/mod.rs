@@ -877,9 +877,12 @@ impl Session {
         state.cwd = cwd.to_string();
         // A fork copies a live busy session's snapshot; it is a fresh copy, not
         // a crashed/restarted process, so clear in-flight restart markers before
-        // saving.
+        // saving. A repeating watch stays listed: the copied history says that it
+        // listens, and the copy is told that it does not listen here.
         state.turn_in_progress = false;
-        state.active_background_tasks.clear();
+        state
+            .active_background_tasks
+            .retain(|t| t.repeating_command.is_some());
         // A fork is a live session of its own: whatever the source's last exit
         // looked like, the copy has not shut down.
         state.clean_shutdown = false;

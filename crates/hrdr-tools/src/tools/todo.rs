@@ -18,10 +18,10 @@ use crate::{TodoItem, Tool, ToolContext};
 macro_rules! waits_on_description {
     () => {
         "The id of what this item cannot progress without: another todo, a running background \
-         `shell` command, or an `agent` sub-agent — `#N` from its own output. While that todo \
-         is open or that task runs, ending your turn does not count the item as left \
-         unfinished. Only for pending or in_progress items; no self-links and no cycles. A link \
-         to a task that has already finished is dropped with a note."
+         `shell` command (not a repeating watch), or an `agent` sub-agent — `#N` from its own \
+         output. While that todo is open or that task runs, ending your turn does not count the \
+         item as left unfinished. Only for pending or in_progress items; no self-links and no \
+         cycles. A link to a task that has already finished is dropped with a note."
     };
 }
 
@@ -317,6 +317,9 @@ impl LinkTargets {
             } else if !task.done && !task.cancelled {
                 let what = match task.kind {
                     crate::BackgroundKind::Cron => "a running cron delivery",
+                    crate::BackgroundKind::Command => {
+                        "a repeating watch (it stays running, so wait on a one-shot watch)"
+                    }
                     _ => "a running detached tool call",
                 };
                 other.insert(task.id, what);
@@ -690,12 +693,14 @@ fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem]) -> Option<Stri
 }
 
 /// Whether `task` is something a todo can wait on while it runs: a background
-/// `shell` command or an `agent` sub-agent, not yet finished or cancelled.
+/// `shell` command or an `agent` sub-agent, not yet finished or cancelled. A
+/// repeating watch is neither: it stays running, so the item would never unblock.
 fn task_can_be_waited_on(task: &crate::BackgroundTask) -> bool {
     matches!(
         task.kind,
         crate::BackgroundKind::Command | crate::BackgroundKind::Task
-    ) && !task.done
+    ) && task.repeating_command.is_none()
+        && !task.done
         && !task.cancelled
 }
 
@@ -1367,6 +1372,28 @@ mod tests {
             );
             assert_eq!(stored(&ctx)[0].waits_on, None, "{what}");
         }
+    }
+
+    /// A repeating watch runs until it fails or is cancelled, so an item waiting on
+    /// it would read as blocked for good.
+    #[tokio::test]
+    async fn a_link_to_a_repeating_watch_is_refused_naming_the_one_shot_kind() {
+        let ctx = ctx_with(vec![item(1, "answer the message", "pending")]);
+        let watch = ctx.ids.next();
+        let row = crate::BackgroundTask {
+            repeating_command: Some("listen".to_string()),
+            ..task(watch, crate::BackgroundKind::Command, false)
+        };
+        ctx.background_tasks.lock().unwrap().push(row);
+        let err = update(&ctx, json!([{"id": 1, "waits_on": watch}]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("a repeating watch") && err.contains("one-shot watch"),
+            "{err}"
+        );
+        assert_eq!(stored(&ctx)[0].waits_on, None);
     }
 
     /// A finished item's old link is cleared before the loop check, so it

@@ -1561,10 +1561,11 @@ Remote command semantics:
   `{"option": <0-based index>}`, `{"chat_about_it": true}`, or neither to
   cancel; sending both `option` and `chat_about_it: true` returns `400`.
   Guardrail approvals arrive as ordinary ask prompts with options
-  `["Deny", "Allow once"]` and are answered through this same route, not a
-  separate approval endpoint. The TUI validates the open request id, option
-  bounds, and the not-both rule before changing state; invalid replies leave the
-  ask untouched and acknowledge failure.
+  `["Deny", "Allow once"]`, or `["Deny", "Allow every run"]` for a repeating
+  watch, and are answered through this same route, not a separate approval
+  endpoint. The TUI validates the open request id, option bounds, and the
+  not-both rule before changing state; invalid replies leave the ask untouched
+  and acknowledge failure.
 - **Acknowledgements and capabilities:** a command acknowledgement means the
   session accepted and handled the command (or its local UI action, for
   recognized slash commands); a failed ack becomes `409` with the error message.

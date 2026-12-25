@@ -17,6 +17,8 @@ struct CancelSnapshot {
     /// to stop. A sub-agent row is never this: cancelling its retention is
     /// still something to do.
     finished: Option<hrdr_tools::FinishedBackground>,
+    /// The row is a repeating watch, which may be waiting between two runs.
+    repeating: bool,
 }
 
 /// The reply for a cancel that found the row already ended with nothing
@@ -28,6 +30,7 @@ fn already_finished_reply(id: u64, row: &hrdr_tools::FinishedBackground) -> Stri
         hrdr_tools::BackgroundKind::Cron => "cron reminder",
         hrdr_tools::BackgroundKind::Command => "command",
         hrdr_tools::BackgroundKind::Tool => "detached tool call",
+        hrdr_tools::BackgroundKind::WatchRun { .. } => "watch run",
     };
     let ending = if row.cancelled {
         // Not "its result was discarded": a row cancelled mid-flight never
@@ -151,6 +154,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
             mid_flight,
             already_released,
             finished,
+            repeating,
         } = {
             let v = ctx
                 .background_tasks
@@ -202,7 +206,11 @@ impl hrdr_tools::Tool for TaskCancelTool {
                     already_released: t.cancelled,
                     ..Default::default()
                 },
-                _ => CancelSnapshot::default(),
+                Some(t) => CancelSnapshot {
+                    repeating: t.repeating_command.is_some(),
+                    ..Default::default()
+                },
+                None => CancelSnapshot::default(),
             }
         };
         // Nothing was running, so nothing is aborted, cancelled or stamped.
@@ -362,6 +370,13 @@ impl hrdr_tools::Tool for TaskCancelTool {
                          its result will not be delivered; anything it had already written to \
                          your working directory remains there.{dependents}"
                     ))
+                } else if repeating {
+                    Ok(format!(
+                        "Cancelled repeating watch #{id}. It will not run again, a run in progress \
+                         was terminated, and the report of its last run will not be delivered if \
+                         you have not received it; anything it had already written to your \
+                         working directory remains there.{dependents}"
+                    ))
                 } else {
                     Ok(format!(
                         "Cancelled background command #{id}. Its subprocess was terminated and \
@@ -426,6 +441,10 @@ impl hrdr_tools::Tool for TaskCancelTool {
             hrdr_tools::BackgroundKind::Cron => Ok(format!(
                 "Cancelled cron reminder #{id} — this cancels only this one delivery; the cron \
                  itself keeps firing (cancel it with `cron_cancel`)."
+            )),
+            hrdr_tools::BackgroundKind::WatchRun { watch } => Ok(format!(
+                "Discarded report #{id}, one run of watch #{watch}. This does not end the watch \
+                 itself: `agent_cancel {watch}` does."
             )),
             hrdr_tools::BackgroundKind::Tool => Ok(format!(
                 "Cancelled detached tool call #{id}. Its result will not be delivered."

@@ -207,6 +207,30 @@ fn the_prompt_says_to_end_the_turn_rather_than_wait() {
             && says(&p, "the command is killed at the end of it"),
         "a command that may block on a lock runs in the background, and why: {p}"
     );
+    // The section is shared by agents that nothing wakes.
+    assert!(
+        says(
+            &p,
+            "In a sub-agent or `hrdr run`, nothing wakes you once your turn ends"
+        ),
+        "{p}"
+    );
+    assert!(
+        says(
+            &p,
+            "which nothing wakes, run the wait command in the foreground instead"
+        ),
+        "an agent nothing wakes must not end its turn to wait: {p}"
+    );
+    // A repeating event needs a watch that starts itself again; a condition that
+    // flips once does not.
+    assert!(
+        says(
+            &p,
+            "adds `repeat: true` (refused in a sub-agent or `hrdr run`)"
+        ) && says(&p, "A condition that flips once needs no `repeat`"),
+        "when to repeat a watch: {p}"
+    );
     // `watch` is no longer registered as a separate tool — `shell` handles it.
     assert!(
         !tools.defs().iter().any(|d| d.function.name == "watch"),

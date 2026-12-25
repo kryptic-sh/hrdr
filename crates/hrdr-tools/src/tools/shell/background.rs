@@ -44,6 +44,32 @@ fn append_background_log(
     entry.log.push_str(chunk);
 }
 
+/// The shortest time between two starts of a repeating watch.
+///
+/// Every run that exits 0 wakes the model, and a wake costs a request that
+/// carries the whole context, so a command that exits 0 at once must not run as
+/// fast as it can. Ten seconds caps that at six wakes a minute, about as fast as
+/// a model takes its turns, and is a delay a mailbox can bear: a run that
+/// waited longer than this for its event starts again at once.
+pub(super) const WATCH_REPEAT_MIN_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How many saved outputs of its runs a repeating watch keeps.
+///
+/// Each run over the display cap saves its whole output, in a directory that is
+/// often memory, and a watch can run for days. Five leaves the model time to read
+/// a file after it was told of it, since each run waits until the report of the
+/// one before was delivered.
+pub(super) const WATCH_KEPT_OUTPUTS: usize = 5;
+
+/// How a watch is run again after each run that exits 0.
+pub struct RepeatingWatch {
+    /// Builds the command of the next run, configured like the first: a
+    /// [`tokio::process::Command`] cannot be handed on once it was spawned.
+    pub next_command: Box<dyn Fn() -> tokio::process::Command + Send + Sync>,
+    /// The shortest time between two starts.
+    pub min_interval: Duration,
+}
+
 /// A command to run detached: everything [`start_background_command`] needs
 /// besides the [`ToolContext`] whose registry it lands in.
 pub struct BackgroundCommand {
@@ -59,6 +85,8 @@ pub struct BackgroundCommand {
     pub keep_ansi: bool,
     /// Panel classification (`normal`, `watch` or `verify`).
     pub command_type: crate::ShellCommandType,
+    /// Set for a watch that keeps listening; `None` runs the command once.
+    pub repeat: Option<RepeatingWatch>,
     /// The tool call that started it, so the panel can jump to that call.
     pub tool_id: Option<String>,
 }
@@ -102,6 +130,7 @@ pub fn start_background_command(
         raised_from,
         keep_ansi,
         command_type,
+        repeat,
         tool_id,
     } = spec;
     let id = ctx.ids.next();
@@ -117,6 +146,8 @@ pub fn start_background_command(
             id,
             kind: crate::BackgroundKind::Command,
             command_type,
+            repeating_command: repeat.is_some().then(|| command.clone()),
+            on_removed: None,
             tool_id,
             label,
             log: String::new(),
@@ -151,6 +182,8 @@ pub fn start_background_command(
         timeout,
         raised_from,
         keep_ansi,
+        command_type,
+        repeat,
         cancel,
         bg_ctx,
     };
@@ -167,25 +200,31 @@ struct BackgroundCommandJob {
     timeout: Duration,
     raised_from: Option<u64>,
     keep_ansi: bool,
+    command_type: crate::ShellCommandType,
+    repeat: Option<RepeatingWatch>,
     cancel: std::sync::Arc<tokio::sync::Notify>,
     bg_ctx: ToolContext,
 }
 
 /// Drive a detached `shell` command (`background: true`) until it finishes or
-/// is cancelled via `cancel`.
+/// is cancelled via `cancel`. A repeating watch is run again after every run
+/// that exits 0, and finishes with the first one that does not.
 async fn run_background_command(job: BackgroundCommandJob) {
     let BackgroundCommandJob {
         id,
-        cmd,
+        mut cmd,
         command,
         timeout,
-        raised_from,
+        mut raised_from,
         keep_ansi,
+        command_type,
+        repeat,
         cancel,
         mut bg_ctx,
     } = job;
     // Register for cancellation BEFORE checking `cancelled` in the registry so
     // an `agent_cancel` that landed right after `v.push(...)` cannot be missed.
+    // The one registration covers every run and every wait between two.
     let notified = cancel.notified();
     tokio::pin!(notified);
     notified.as_mut().enable();
@@ -206,19 +245,99 @@ async fn run_background_command(job: BackgroundCommandJob) {
     // puts the spool pointer.
     bg_ctx.max_output = bg_ctx.max_output.min(COMMAND_REPORT_MAX_BYTES);
 
-    let outcome = tokio::select! {
-        biased;
-        _ = &mut notified => None,
-        run = run_streamed_command(cmd, &command, timeout, keep_ansi, &bg_ctx) => Some(run),
+    let place = if repeat.is_some() {
+        RunPlace::RepeatingWatch
+    } else {
+        RunPlace::Background
     };
-    let Some(run) = outcome else {
-        // Cancelled: dropping `run_streamed_command` already killed the process
-        // tree via `ProcessGroup`'s `Drop` + `kill_on_drop`.
-        return;
-    };
+    let mut run_number: u64 = 1;
+    let mut saved_outputs = std::collections::VecDeque::new();
+    loop {
+        let started = tokio::time::Instant::now();
+        // The note about a raised deadline is told once, not on every wake.
+        let raised_from = raised_from.take();
+        let run = run_reported(
+            cmd,
+            &command,
+            timeout,
+            raised_from,
+            keep_ansi,
+            place,
+            &bg_ctx,
+        );
+        let report = tokio::select! {
+            biased;
+            // Dropping the run kills the process tree via `ProcessGroup`'s
+            // `Drop` + `kill_on_drop`.
+            _ = &mut notified => return,
+            report = run => report,
+        };
+        let Some(repeat) = repeat.as_ref().filter(|_| report.passed) else {
+            settle(&bg_ctx, id, command_type, repeat.is_some(), report.text);
+            return;
+        };
+        let mut text = report.text;
+        if report.saved_output.is_some() {
+            text.push_str(&format!(
+                "\n[the saved output of this run is deleted once the watch has saved \
+                 {WATCH_KEPT_OUTPUTS} newer ones: read it soon if you need it.]"
+            ));
+        }
+        saved_outputs.extend(report.saved_output);
+        while saved_outputs.len() > WATCH_KEPT_OUTPUTS {
+            if let Some(oldest) = saved_outputs.pop_front() {
+                // Best effort: a file somebody holds open is not worth ending
+                // the watch for.
+                let _ = std::fs::remove_file(oldest);
+            }
+        }
+        let Some(removed) = deliver_watch_run(&bg_ctx, id, run_number, &command, text) else {
+            return;
+        };
+        run_number += 1;
+        // One unread report at a time: while the model is busy, events wait at
+        // their source instead of piling up here as reports.
+        let next_start = async {
+            // Nothing is sent: the sender goes with the row.
+            let _ = removed.await;
+            tokio::time::sleep_until(started + repeat.min_interval).await;
+        };
+        tokio::select! {
+            biased;
+            _ = &mut notified => return,
+            () = next_start => {}
+        }
+        cmd = (repeat.next_command)();
+    }
+}
 
-    let mut result = match run {
+/// One run of a background command, as the wake report tells it.
+struct RunReport {
+    text: String,
+    /// The run exited 0.
+    passed: bool,
+    /// The file that holds the whole output, when the report is cut.
+    saved_output: Option<std::path::PathBuf>,
+}
+
+/// Run `cmd` to its end and write its report: the wrapped output, the sandbox
+/// note, the exit status and the note about a raised deadline.
+async fn run_reported(
+    cmd: tokio::process::Command,
+    command: &str,
+    timeout: Duration,
+    raised_from: Option<u64>,
+    keep_ansi: bool,
+    place: RunPlace,
+    bg_ctx: &ToolContext,
+) -> RunReport {
+    bg_ctx.clear_shell_failure();
+    let run = run_streamed_command(cmd, command, timeout, keep_ansi, place, bg_ctx).await;
+    let passed = run.as_ref().is_ok_and(|run| run.passed);
+    let mut saved_output = None;
+    let mut text = match run {
         Ok(run) => {
+            saved_output = run.saved_output;
             let mut text = if bg_ctx.sandbox.wrap_tool_results {
                 crate::wrap_untrusted(&format!("$ {command}"), &run.output)
             } else {
@@ -245,10 +364,41 @@ async fn run_background_command(job: BackgroundCommandJob) {
     };
     if let Some(asked) = raised_from {
         let note = crate::timeout_floor_note(asked, timeout.as_secs());
-        result.push('\n');
-        result.push_str(&note);
+        text.push('\n');
+        text.push_str(&note);
     }
+    RunReport {
+        text,
+        passed,
+        saved_output,
+    }
+}
 
+/// Record the command's last report on its row. A watch's says that the watch
+/// has ended: a session that believes it is still listening goes idle and hears
+/// nothing.
+fn settle(
+    bg_ctx: &ToolContext,
+    id: u64,
+    command_type: crate::ShellCommandType,
+    repeating: bool,
+    mut report: String,
+) {
+    if repeating {
+        report.push_str(&format!(
+            "\n[watch #{id} has ended and is no longer listening: a repeating watch stops at the \
+             first run that does not exit 0. Start it again if you still need it.]"
+        ));
+    } else if command_type == crate::ShellCommandType::Watch {
+        let hint = if bg_ctx.wakes_when_idle {
+            " For an event that repeats, `repeat: true` keeps one listening."
+        } else {
+            ""
+        };
+        report.push_str(&format!(
+            "\n[watch #{id} has ended and is no longer listening.{hint}]"
+        ));
+    }
     let mut v = bg_ctx
         .background_tasks
         .lock()
@@ -260,9 +410,55 @@ async fn run_background_command(job: BackgroundCommandJob) {
             bg_ctx.record_background_shell_failure(id);
         }
         entry.done = true;
-        entry.result = Some(result);
+        entry.result = Some(report);
         entry.finished_at = Some(std::time::SystemTime::now());
     }
+}
+
+/// Deliver one successful run of repeating watch `watch` as a finished row of
+/// its own, which wakes the model while the watch's row stays running.
+///
+/// Returns what resolves once that row is gone, or `None` when the watch was
+/// cancelled or cleared: nothing is pushed and the caller stops. The check and
+/// the push share one lock with [`crate::cancel_background_task`], so a cancel
+/// either comes first and is seen here, or comes after and discards this report.
+pub(super) fn deliver_watch_run(
+    bg_ctx: &ToolContext,
+    watch: u64,
+    run_number: u64,
+    command: &str,
+    mut report: String,
+) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    report.push_str(&format!(
+        "\n[watch #{watch} is still listening and wakes you again on its own: do not start it \
+         again. `agent_cancel {watch}` ends it.]"
+    ));
+    let mut v = bg_ctx
+        .background_tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !v.iter().any(|t| t.id == watch && !t.cancelled) {
+        return None;
+    }
+    let (on_removed, removed) = tokio::sync::oneshot::channel();
+    let id = bg_ctx.ids.next();
+    if bg_ctx.shell_failure() {
+        bg_ctx.record_background_shell_failure(id);
+    }
+    v.push(crate::BackgroundTask {
+        id,
+        kind: crate::BackgroundKind::WatchRun { watch },
+        label: format!(
+            "watch #{watch} run {run_number}: {}",
+            command_preview(command)
+        ),
+        done: true,
+        result: Some(report),
+        finished_at: Some(std::time::SystemTime::now()),
+        on_removed: Some(std::sync::Arc::new(on_removed)),
+        ..Default::default()
+    });
+    Some(removed)
 }
 
 /// Start a user-typed shell command detached, with no sandbox and no guardrails
@@ -295,6 +491,7 @@ pub fn start_user_command(
             raised_from: None,
             keep_ansi,
             command_type: crate::ShellCommandType::Normal,
+            repeat: None,
             tool_id: None,
         },
     )

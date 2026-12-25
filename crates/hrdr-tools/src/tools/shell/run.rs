@@ -143,6 +143,16 @@ pub(super) async fn read_line_capped<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// Who started a run and who waits for it, which decides what hrdr's notes on its
+/// output can advise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunPlace {
+    Foreground,
+    Background,
+    /// One run of a repeating watch, started by hrdr rather than by a call.
+    RepeatingWatch,
+}
+
 /// Spawn a configured command, streaming its stdout/stderr line-by-line to the
 /// UI sink while accumulating a length-bounded view of the output. Full output
 /// is written incrementally to an overflow file so the model can read/grep it
@@ -156,11 +166,18 @@ pub(crate) async fn run_streamed_command(
     command: &str,
     timeout: Duration,
     keep_ansi: bool,
+    place: RunPlace,
     ctx: &ToolContext,
 ) -> Result<CommandRun> {
     // Looked up *before* the run, so this run's own spool (recorded at the end)
     // can't answer for itself: the note is about output the model already had.
-    let prior_spool = ctx.spooled_output_for(command);
+    // A repeating watch gets no such note: the model did not re-run it, and the
+    // earlier output is about another event.
+    let prior_spool = if place == RunPlace::RepeatingWatch {
+        None
+    } else {
+        ctx.spooled_output_for(command)
+    };
     if !keep_ansi {
         // Ask first, strip second. Most tools honour these, and output that was
         // never coloured costs nothing to clean — but `rustfmt --check` colours its
@@ -636,7 +653,11 @@ pub(crate) async fn run_streamed_command(
         total_bytes,
         ctx.unix_style_paths,
     );
-    finish(format!("{body}{notes}"), timed_out, passed, exit_code)
+    let run = finish(format!("{body}{notes}"), timed_out, passed, exit_code)?;
+    Ok(CommandRun {
+        saved_output: overflow_path,
+        ..run
+    })
 }
 
 /// What a finished command produced.
@@ -651,6 +672,8 @@ pub struct CommandRun {
     pub output: String,
     pub passed: bool,
     pub exit_code: Option<i32>,
+    /// The file that holds the whole output, when it was over the display cap.
+    pub saved_output: Option<std::path::PathBuf>,
 }
 
 /// The tool result for a finished run: `Ok` normally, `Err` when the deadline
@@ -679,6 +702,7 @@ fn finish(
         output: body,
         passed,
         exit_code,
+        saved_output: None,
     })
 }
 

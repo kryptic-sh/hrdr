@@ -198,9 +198,9 @@ impl Agent {
                                 || hrdr_tools::report_is_owed(t)
                                 || !retention_expired(t.finished_at, now, window))
                     }
-                    hrdr_tools::BackgroundKind::Cron | hrdr_tools::BackgroundKind::Tool => {
-                        !(t.delivered || t.cancelled)
-                    }
+                    hrdr_tools::BackgroundKind::Cron
+                    | hrdr_tools::BackgroundKind::Tool
+                    | hrdr_tools::BackgroundKind::WatchRun { .. } => !(t.delivered || t.cancelled),
                 }
             });
             // The main agent now has these answers, so the live entries are no

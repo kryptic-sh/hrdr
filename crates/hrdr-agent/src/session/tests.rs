@@ -673,6 +673,7 @@ fn forking_a_busy_session_clears_restart_markers() {
             label: "ci".to_string(),
             command_type: None,
             last_log: None,
+            repeating_command: None,
         }];
         // And a delegated run, whose pointer names a transcript under the
         // source's sub-agent dir — a dir the fork does not own.
@@ -717,6 +718,48 @@ fn forking_a_busy_session_clears_restart_markers() {
                 .any(|e| matches!(e.kind, crate::EntryKind::Notice(_))),
             "restoring a fork must not append a false restart notice"
         );
+    });
+}
+
+/// The copied history says that the watch is listening, but its reports go to the
+/// source's process, so the copy has to be told.
+#[test]
+fn a_fork_is_told_that_the_watches_of_its_source_do_not_listen_in_it() {
+    with_test_env(|tmp| {
+        let cwd = tmp.path().join("watch-fork");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.to_str().unwrap().to_string();
+        let task = |id, repeating_command: Option<&str>| PersistedBackgroundTask {
+            id,
+            kind: "command".to_string(),
+            label: format!("watch: {id}"),
+            command_type: Some("watch".to_string()),
+            last_log: None,
+            repeating_command: repeating_command.map(str::to_string),
+        };
+        let mut source = state("listening-parent", &cwd);
+        source.messages = vec![Message::user("listen for messages")];
+        source.active_background_tasks =
+            vec![task(5, Some("mail listen --box main")), task(6, None)];
+        let saved = crate::save_session(&source, false)
+            .expect("save the source")
+            .expect("saveable");
+
+        let (fork_id, forked, _lock) =
+            Session::fork(&cwd, &session_file_path(&cwd, &saved.id), false).expect("fork");
+        let on_disk = Session::load_path(&session_file_path(&cwd, &fork_id), false)
+            .expect("the fork is saved");
+        for fork in [forked, on_disk] {
+            let restored = fork.state.restored();
+            assert_eq!(restored.messages.len(), 2, "one notice");
+            let told = restored.messages[1].content.as_deref().unwrap_or_default();
+            assert!(
+                told.contains("not listening in this session")
+                    && told.contains("#5 `mail listen --box main`"),
+                "{told}"
+            );
+            assert!(!told.contains("#6"), "only repeating watches: {told}");
+        }
     });
 }
 

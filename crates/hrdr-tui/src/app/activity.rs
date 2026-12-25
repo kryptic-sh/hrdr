@@ -3,6 +3,23 @@
 
 use super::*;
 
+/// How often the run loop wakes without input or a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TickRate {
+    /// Nothing moves and nothing can finish.
+    Off,
+    /// Only a repeating watch is listening: every [`LISTENING_TICK`].
+    Listening,
+    /// Every spinner frame.
+    Animated,
+}
+
+/// The tick while a listening repeating watch is all there is. It listens for as
+/// long as the session is open, so spinner frames would redraw an idle terminal
+/// for days. The tick is still what notices its next report: a second is the
+/// longest that one waits.
+pub(crate) const LISTENING_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl App {
     /// Whether the session's agent has a turn in flight.
     ///
@@ -39,13 +56,17 @@ impl App {
         if any_agent_busy {
             return true;
         }
-        if hrdr_app::running_count_across(&self.background_task_sources()) > 0 {
-            return true;
-        }
-        self.background_tasks
-            .lock()
-            .map(|tasks| tasks.iter().any(|t| !t.done && !t.cancelled))
-            .unwrap_or(false)
+        // A repeating watch listens for as long as the session is open, so counting
+        // it would put the sweep off for good. The sweep touches only the sessions
+        // directory, and there it skips a session whose open-lock is held: nothing
+        // the watch runs in or writes its output to.
+        self.background_task_sources().iter().any(|(_, tasks)| {
+            tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|t| !t.done && !t.cancelled && t.repeating_command.is_none())
+        })
     }
 
     /// Whether a turn is in flight on any pane — the main agent's, or a
@@ -70,8 +91,9 @@ impl App {
     /// block), an in-progress todo row, a running detached `shell` command
     /// (its live panel row and the status count), a finished background entry
     /// that has not been delivered yet, or logo glyphs in the last viewport.
-    /// The run loop polls its ticker only while this is true.
-    pub(crate) fn spinner_live(&self) -> bool {
+    ///
+    /// A listening repeating watch is left out: see [`Self::tick_rate`].
+    fn animates(&self) -> bool {
         if self.logo_visible {
             return true;
         }
@@ -109,17 +131,42 @@ impl App {
         // [`Self::maybe_deliver_background`], and without it a completion
         // landing between the draw and the select would sit there until the
         // next keypress.
-        if hrdr_app::running_count_across(&self.background_task_sources()) > 0 {
+        if self.any_running_command(|task| task.repeating_command.is_none()) {
             return true;
         }
         self.background_tasks
             .lock()
-            .map(|tasks| {
-                tasks.iter().any(|task| {
-                    hrdr_app::is_running_command(task) || hrdr_tools::report_is_owed(task)
-                })
-            })
+            .map(|tasks| tasks.iter().any(hrdr_tools::report_is_owed))
             .unwrap_or(false)
+    }
+
+    /// Whether a detached command matching `pred` is running anywhere in the
+    /// session.
+    fn any_running_command(&self, pred: impl Fn(&hrdr_tools::BackgroundTask) -> bool) -> bool {
+        self.background_task_sources().iter().any(|(_, tasks)| {
+            tasks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .any(|task| hrdr_app::is_running_command(task) && pred(task))
+        })
+    }
+
+    /// How often the run loop wakes by itself: what is on screen decides, and a
+    /// repeating watch that only listens needs far less than an animation.
+    pub(crate) fn tick_rate(&self) -> TickRate {
+        if self.animates() {
+            TickRate::Animated
+        } else if self.any_running_command(|task| task.repeating_command.is_some()) {
+            TickRate::Listening
+        } else {
+            TickRate::Off
+        }
+    }
+
+    /// Whether the run loop wakes by itself at all.
+    pub(crate) fn spinner_live(&self) -> bool {
+        self.tick_rate() != TickRate::Off
     }
 
     /// Snapshot every live agent's background-task registry in this session

@@ -83,6 +83,41 @@ async fn interactive_auto_resume_enter_stays_jailed_and_runs_deferred_startup_wo
     );
 }
 
+/// The resume replaces the agent and its registry: a watch left in the old one
+/// would run on, unreachable, under the sandbox the jail was to replace.
+#[tokio::test]
+async fn a_resume_into_jail_stops_the_repeating_watches_of_the_session_left() {
+    let mut h = trusted_harness().await;
+    h.app.sync_panes();
+    let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+    let left = std::sync::Arc::clone(&h.app.background_tasks);
+    left.lock().unwrap().push(hrdr_tools::BackgroundTask {
+        id: 41,
+        kind: hrdr_tools::BackgroundKind::Command,
+        command_type: hrdr_tools::ShellCommandType::Watch,
+        label: "watch: listen".to_string(),
+        repeating_command: Some("listen".to_string()),
+        cancel_notify: Some(std::sync::Arc::clone(&cancel)),
+        ..Default::default()
+    });
+    let stopped = cancel.notified();
+    tokio::pin!(stopped);
+    stopped.as_mut().enable();
+
+    let (id, path) = save_jailed_session(&h, "stops-watches");
+    h.app.resume_locked_path(id, &path);
+    h.press(KeyCode::Enter);
+    assert!(h.app.session_jailed(), "Enter stays jailed");
+    assert!(
+        !std::sync::Arc::ptr_eq(&left, &h.app.background_tasks),
+        "the registry was replaced"
+    );
+    assert!(left.lock().unwrap().is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(5), stopped)
+        .await
+        .expect("the watch is told to stop");
+}
+
 /// `y` — plain or Shift+Y, as crossterm reports a shifted letter — resumes the
 /// jailed conversation outside jail.
 #[tokio::test]

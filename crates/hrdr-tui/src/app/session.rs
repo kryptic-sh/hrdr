@@ -68,14 +68,18 @@ impl super::App {
 
     /// Snapshot of currently running (`!done && !cancelled`) background tasks
     /// for session persistence, so a resume after a restart can report which
-    /// background work died with the old process.
+    /// background work died with the old process. A repeating watch that ended
+    /// stays in it until its last report is read, since nothing else says so.
     fn active_background_tasks_snapshot(&self) -> Vec<hrdr_agent::PersistedBackgroundTask> {
         self.background_tasks
             .lock()
             .map(|tasks| {
                 tasks
                     .iter()
-                    .filter(|t| !t.done && !t.cancelled)
+                    .filter(|t| {
+                        (!t.done && !t.cancelled)
+                            || (t.repeating_command.is_some() && hrdr_tools::report_is_owed(t))
+                    })
                     .map(hrdr_agent::PersistedBackgroundTask::from_task)
                     .collect()
             })
@@ -1105,6 +1109,13 @@ impl super::App {
                     .push(format!("session save on exit failed: {err}"));
             }
         }
+        // Taken before the abort empties the registry: the history says that a
+        // repeating watch is still listening, so the next resume has to correct it.
+        let stopped_watches: Vec<_> = self
+            .active_background_tasks_snapshot()
+            .into_iter()
+            .filter(|t| t.repeating_command.is_some())
+            .collect();
         // The exit is deliberate: stop the background work it is about to end,
         // instead of leaving it to die with the process.
         self.with_agent(|agent| agent.abort_background_tasks());
@@ -1121,8 +1132,9 @@ impl super::App {
         state.jailed |= jailed;
         state.clean_shutdown = true;
         state.turn_in_progress = false;
-        // The abort just emptied the live registry; the file says the same.
-        state.active_background_tasks.clear();
+        // The abort just emptied the live registry; the file says the same, but
+        // for the watches.
+        state.active_background_tasks = stopped_watches;
         self.enqueue_save();
         if let Err(errs) = self.await_saves().await {
             for err in errs {
@@ -1227,6 +1239,9 @@ impl super::App {
         preserve_model: bool,
         new_cwd: Option<std::path::PathBuf>,
     ) {
+        // The session being left keeps its repeating watches in its file, and
+        // hears on its own next resume that they stopped.
+        hrdr_tools::stop_repeating_watches(&self.background_tasks);
         // Attachments the load could not restore. Taken before the state is
         // adopted, and reported below once the swap is done — a resumed message
         // still carries the "--- Attached files ---" block naming the file, so a

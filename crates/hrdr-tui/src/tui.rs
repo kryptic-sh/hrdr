@@ -13,7 +13,7 @@ use crossterm::execute;
 use crossterm::terminal::SetTitle;
 use futures_util::StreamExt;
 
-use crate::app::{Action, App, draft_from_editor, run_editor};
+use crate::app::{Action, App, LISTENING_TICK, TickRate, draft_from_editor, run_editor};
 use crate::{Tui, resume_terminal, suspend_terminal, ui};
 
 /// Tell the terminal what the cursor should look like, when it changes.
@@ -133,13 +133,23 @@ pub(crate) async fn wait_for_event_until(
             None => std::future::pending().await,
         }
     };
+    let rate = app.tick_rate();
     tokio::select! {
         event = events.next() => Wake::Input(event),
         Some(msg) = rx.recv() => Wake::Message(msg),
         // An offscreen logo must not keep an idle transcript redrawing.
-        _ = ticker.tick(), if app.spinner_live() => Wake::Animation,
+        _ = ticker.tick(), if rate == TickRate::Animated => Wake::Animation,
+        () = tokio::time::sleep(LISTENING_TICK), if rate == TickRate::Listening => Wake::Animation,
         () = deferred => Wake::Animation,
     }
+}
+
+/// The ticker of animated frames. It goes unpolled while nothing is animated,
+/// which can be days, and must not make up for the frames it missed.
+pub(crate) fn animation_ticker() -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(Duration::from_millis(ui::SPINNER_FRAME_MS));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker
 }
 
 /// Clear the terminal when the app asks for a full repaint — a reload that
@@ -224,7 +234,7 @@ pub(crate) async fn run_loop(
     let mut events = input_events();
     let mut rx = app.rx.take().expect("run_loop called once");
     // Periodic wake so the inference spinner animates between tokens.
-    let mut ticker = tokio::time::interval(Duration::from_millis(ui::SPINNER_FRAME_MS));
+    let mut ticker = animation_ticker();
     // Shared config watch (OS watcher with polling fallback); pings arrive as
     // TurnMsg::ConfigChanged. Kept alive for the loop.
     let _config_watch = app.start_config_watch();

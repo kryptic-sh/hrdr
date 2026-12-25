@@ -482,6 +482,8 @@ fn a_detected_shell_can_actually_run_a_command() {
 }
 use super::*;
 
+mod repeating_watch;
+
 /// Every dialect answers the whole seam, and the answers agree with each
 /// other: `command` invokes `program` with `invoke_args`, and `quote`
 /// produces something that shell would read as one literal argument. A new
@@ -1199,6 +1201,7 @@ async fn backgrounded_child_survives_a_successful_run() {
         &command,
         Duration::from_secs(60),
         false,
+        super::RunPlace::Foreground,
         &ctx,
     )
     .await

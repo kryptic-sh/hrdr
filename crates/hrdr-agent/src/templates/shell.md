@@ -94,13 +94,16 @@ Shell:
   the command finishes (cancel with `agent_cancel <id>`). Tag background
   commands with `type: "watch"` when waiting on an external event or
   `type: "verify"` for a CI gate check; when your tool set includes a task list,
-  a TODO item can name the returned id in `waits_on`. A command that may first
-  wait on something else — a lock another process holds, a shared build queue,
-  a job scheduler — runs with `background: true` even when your next step needs
-  its result. In the foreground the wait can spend the whole `timeout_secs`,
-  the command is killed at the end of it with its work lost, and your turn is
-  blocked all the while; in the background your turn is free, and you are woken
-  with its result. Give it a `timeout_secs` that covers the wait either way.
+  a TODO item can name the returned id in `waits_on`, except that of a watch
+  with `repeat: true`. A command that may first wait on something else — a lock
+  another process holds, a shared build queue, a job scheduler — runs with
+  `background: true` even when your next step needs its result. In the
+  foreground the wait can spend the whole `timeout_secs`, the command is killed
+  at the end of it with its work lost, and your turn is blocked all the while;
+  in the background your turn is free, and you are woken with its result. Give
+  it a `timeout_secs` that covers the wait either way. In a sub-agent or
+  `hrdr run`, nothing wakes you once your turn ends: run a command whose result
+  you need in the foreground there.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a
@@ -110,7 +113,16 @@ Shell:
   twice over: it blocks the turn and tells you nothing until it ends, and a
   check-think-sleep-check loop spends a model round-trip per look. Run the wait
   in a background `shell` command with `background: true` and `type: "watch"` so
-  it runs outside your turn.
+  it runs outside your turn. In a sub-agent or `hrdr run`, which nothing wakes,
+  run the wait command in the foreground instead, with a `timeout_secs` that
+  covers it.
+- A watch ends when its command exits, and then nothing is listening. For an
+  event that repeats, such as a mailbox, the main agent of an interactive
+  session adds `repeat: true` (refused in a sub-agent or `hrdr run`): each run
+  that exits 0 wakes you with its output and the command starts again by itself,
+  so the command must wait for the event and exit 0 only when there is something
+  to report. A non-zero exit or a timeout ends it, so give a `timeout_secs` that
+  covers the longest quiet wait. A condition that flips once needs no `repeat`.
 - Wait on the process, never on a pattern that names it. An
   `until ! pgrep -f "<pattern>"` loop never exits: the shell running the loop
   has the pattern in its own command line, so `pgrep -f` matches the waiter
