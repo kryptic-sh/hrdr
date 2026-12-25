@@ -83,6 +83,34 @@ fn env_setter_retry_attempts_moves_only_the_count() {
 }
 
 #[test]
+fn env_setter_stream_timeouts_accept_seconds_and_zero_and_reject_bad_values() {
+    for (name, get) in [
+        (
+            "HRDR_STREAM_TTFB_TIMEOUT_SECS",
+            (|c: &AgentConfig| c.stream_ttfb_timeout_secs) as fn(&AgentConfig) -> Option<u64>,
+        ),
+        ("HRDR_STREAM_IDLE_TIMEOUT_SECS", |c| {
+            c.stream_idle_timeout_secs
+        }),
+    ] {
+        let setter = find_setter(name);
+        let mut cfg = AgentConfig::default();
+        setter(&mut cfg, " 37 ").unwrap();
+        assert_eq!(get(&cfg), Some(37), "{name}");
+        setter(&mut cfg, "0").unwrap();
+        assert_eq!(get(&cfg), Some(0), "{name}: 0 disables");
+        for bad in ["-1", "1.5", "soon", ""] {
+            assert!(setter(&mut cfg, bad).is_err(), "{name} must refuse {bad:?}");
+            assert_eq!(
+                get(&cfg),
+                Some(0),
+                "{name} must keep its value after {bad:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn env_setter_auto_compact_accepts_bool_and_legacy_numeric() {
     let setter = find_setter("HRDR_AUTO_COMPACT");
     let mut cfg = AgentConfig::default();

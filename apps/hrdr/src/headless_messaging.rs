@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrdr_agent::messaging::Messaging;
-use hrdr_agent::{AgentEvent, AgentRegistry, MAIN_KEY, Mailbox};
+use hrdr_agent::{
+    AgentEvent, AgentRegistry, IdleNudgeSnapshot, IdleNudgeTracker, MAIN_KEY, Mailbox,
+};
 
 /// The session id for a headless run (`run-<pid>`), shared by IPC discovery and
 /// the sub-agent transcript directory.
@@ -125,18 +127,29 @@ fn has_active_subagent_work(registry: &AgentRegistry) -> bool {
 /// accepted; a short poll notices a sub-agent settling (which publishes an owed
 /// report or queues a retained follow-up) without needing a notify per state
 /// transition, so the headless run still exits promptly once nothing is left.
+///
+/// While the wait is open, `idle` advances against `snapshot()` under
+/// `timeout_secs`; when the interval elapses the nudge note is submitted onto
+/// the main queue (which the caller runs as the next turn) and `Some(notice)`
+/// says so — the wait's first deliverable work. The tracker's state lives only
+/// inside this wait: the caller resets it after every turn, so each wait arms
+/// from scratch.
 pub(crate) async fn wait_for_main_work(
     mailbox: &Mailbox,
     registry: &AgentRegistry,
     background_tasks: &std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>,
     main_wake: &tokio::sync::Notify,
-) {
+    snapshot: impl Fn() -> Option<IdleNudgeSnapshot>,
+    idle: &mut IdleNudgeTracker,
+    timeout_secs: Option<u64>,
+) -> Option<String> {
     const POLL_INTERVAL: Duration = Duration::from_millis(25);
     loop {
         if main_has_deliverable_work(mailbox, background_tasks)
             || !has_active_subagent_work(registry)
         {
-            return;
+            idle.reset();
+            return None;
         }
         let notified = main_wake.notified();
         tokio::pin!(notified);
@@ -144,11 +157,28 @@ pub(crate) async fn wait_for_main_work(
         if main_has_deliverable_work(mailbox, background_tasks)
             || !has_active_subagent_work(registry)
         {
-            return;
+            idle.reset();
+            return None;
+        }
+        let poll = idle.poll(std::time::Instant::now(), timeout_secs, snapshot());
+        if let Some(text) = poll.nudge {
+            match registry.input_queue(MAIN_KEY).submit_note(text) {
+                Ok(_) => {
+                    return Some(hrdr_agent::IDLE_NUDGE_NOTICE.to_string());
+                }
+                Err(_) => {
+                    // Queue full or unavailable: nothing was queued, and the
+                    // timer's post-fire reset still spaces the next attempt.
+                }
+            }
         }
         tokio::select! {
             _ = &mut notified => {}
-            _ = tokio::time::sleep(POLL_INTERVAL) => {}
+            _ = tokio::time::sleep(poll
+                .deadline
+                .map_or(POLL_INTERVAL, |deadline| deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .min(POLL_INTERVAL))) => {}
         }
     }
 }
@@ -185,5 +215,171 @@ impl MainNoticeSink {
                 )
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{has_active_subagent_work, main_has_deliverable_work, wait_for_main_work};
+    use hrdr_agent::{AgentEntry, AgentRegistry, IdleNudgeTracker, MAIN_KEY, Mailbox, Origin};
+    use hrdr_tools::SandboxMode;
+
+    fn todo(id: u64, status: &str) -> hrdr_tools::TodoItem {
+        hrdr_tools::TodoItem {
+            id,
+            content: format!("todo {id}"),
+            status: status.to_string(),
+            evidence: None,
+            waits_on: None,
+        }
+    }
+
+    /// A registry entry the tests can build without an `Agent`: a headless
+    /// main row (`bg_id` none) or a running sub-agent, with the shared
+    /// TODO/goal/background handles a snapshot reads.
+    fn entry(key: u64, bg_id: Option<u64>, label: &str, running: bool) -> AgentEntry {
+        AgentEntry {
+            key,
+            bg_id,
+            tool_id: None,
+            label: label.to_string(),
+            model: String::new(),
+            provider: None,
+            base_url: String::new(),
+            effort: None,
+            auto_compact: true,
+            compaction_reserved: 0,
+            auto_compact_at: None,
+            sandbox: SandboxMode::None,
+            todos: Default::default(),
+            goal: Default::default(),
+            background_tasks: Default::default(),
+            usage: Default::default(),
+            events: Default::default(),
+            reasoning_open: false,
+            pending_notices: Vec::new(),
+            turn: Default::default(),
+            agent: None,
+            mailbox: Mailbox::new(),
+            running,
+            compacting: false,
+            done: false,
+            delivered: false,
+            pinned: false,
+            transcript: None,
+            transcript_dir: None,
+            transcript_stem: None,
+            restored: None,
+            retention: Default::default(),
+            peer_access: false,
+        }
+    }
+
+    type State = (
+        Arc<std::sync::Mutex<Vec<hrdr_tools::TodoItem>>>,
+        Arc<std::sync::Mutex<Option<hrdr_tools::Goal>>>,
+        Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    );
+
+    fn state() -> State {
+        (
+            Arc::new(std::sync::Mutex::new(vec![todo(1, "pending")])),
+            Arc::new(std::sync::Mutex::new(None)),
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_elapsed_idle_wait_submits_the_nudge_and_says_so() {
+        let registry = AgentRegistry::new();
+        let main = entry(MAIN_KEY, None, "main", false);
+        let mailbox = Arc::clone(&main.mailbox);
+        registry.register(main);
+        let sub = entry(11, Some(7), "worker", true);
+        registry.register(sub);
+
+        let (todos, goal, tasks) = state();
+        registry.update(MAIN_KEY, |entry| {
+            entry.todos = Arc::clone(&todos);
+            entry.goal = Arc::clone(&goal);
+            entry.background_tasks = Arc::clone(&tasks);
+        });
+
+        let background_tasks = std::sync::Mutex::new(Vec::<hrdr_tools::BackgroundTask>::new());
+        let snapshot =
+            || hrdr_agent::IdleNudgeSnapshot::from_state(&todos, &goal, &tasks, &registry);
+        let mut idle = IdleNudgeTracker::default();
+        let wait = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_for_main_work(
+                &mailbox,
+                &registry,
+                &background_tasks,
+                &tokio::sync::Notify::new(),
+                snapshot,
+                &mut idle,
+                Some(1),
+            ),
+        )
+        .await
+        .expect("the idle wait fires within the test timeout");
+        assert_eq!(wait, Some(hrdr_agent::IDLE_NUDGE_NOTICE.to_string()));
+
+        // The note reached the main queue as a harness nudge (`Origin::System`)
+        // naming the running sub-agent, which makes it deliverable: the run
+        // loop's next `agent.run` drains it as the opener.
+        let queued = mailbox.drain_all();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].from, Origin::System);
+        assert!(
+            queued[0].body.sent.contains("sub-agent #7: worker"),
+            "{}",
+            queued[0].body.sent
+        );
+        assert!(has_active_subagent_work(&registry), "work still running");
+    }
+
+    #[tokio::test]
+    async fn no_running_subagent_work_returns_none_promptly() {
+        let registry = AgentRegistry::new();
+        let main = entry(MAIN_KEY, None, "main", false);
+        let mailbox = Arc::clone(&main.mailbox);
+        registry.register(main);
+
+        let (todos, goal, tasks) = state();
+        registry.update(MAIN_KEY, |entry| {
+            entry.todos = Arc::clone(&todos);
+            entry.goal = Arc::clone(&goal);
+            entry.background_tasks = Arc::clone(&tasks);
+        });
+
+        let background_tasks = std::sync::Mutex::new(Vec::<hrdr_tools::BackgroundTask>::new());
+        let snapshot =
+            || hrdr_agent::IdleNudgeSnapshot::from_state(&todos, &goal, &tasks, &registry);
+        let mut idle = IdleNudgeTracker::default();
+        let started = std::time::Instant::now();
+        let wait = wait_for_main_work(
+            &mailbox,
+            &registry,
+            &background_tasks,
+            &tokio::sync::Notify::new(),
+            snapshot,
+            &mut idle,
+            Some(1),
+        )
+        .await;
+        assert_eq!(wait, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "returned before the timeout could matter: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !main_has_deliverable_work(&mailbox, &background_tasks),
+            "nothing was queued without running work"
+        );
     }
 }

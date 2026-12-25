@@ -4,10 +4,10 @@
 use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
-use super::AgentRegistry;
 #[cfg(doc)]
 use super::MAIN_KEY;
 use super::record::close_reasoning_stream;
+use super::{AgentEntry, AgentRegistry};
 
 /// How a turn ended, for whoever asked for it.
 #[derive(Debug, Default)]
@@ -141,6 +141,12 @@ impl AgentRegistry {
         self.with(|v| v.iter().any(|e| e.key == key && e.running))
     }
 
+    /// Whether an entry is active: running a turn, or a retained sub-agent with
+    /// a queued steer waiting for its lingering worker to wake.
+    fn is_active_subagent(e: &AgentEntry) -> bool {
+        e.running || (e.retention.linger.is_some() && !e.mailbox.is_empty())
+    }
+
     /// Whether any background sub-agent is currently active: either a turn is
     /// in flight (`running == true`) or a settled, retained sub-agent has a
     /// queued steer waiting for its worker to wake and reopen
@@ -151,10 +157,23 @@ impl AgentRegistry {
     /// empty mailbox.
     pub fn has_running_subagent(&self) -> bool {
         self.with(|v| {
-            v.iter().any(|e| {
-                e.bg_id.is_some()
-                    && (e.running || (e.retention.linger.is_some() && !e.mailbox.is_empty()))
-            })
+            v.iter()
+                .any(|e| e.bg_id.is_some() && Self::is_active_subagent(e))
+        })
+    }
+
+    /// Every background sub-agent counted by [`Self::has_running_subagent`], as
+    /// `(key, bg_id, label)` — the registry entry key, the `task#N` id the model
+    /// sees, and the entry's display label. Both share `is_active_subagent`,
+    /// kept beside them so the two do not drift.
+    pub fn running_subagents(&self) -> Vec<(u64, u64, String)> {
+        self.with(|v| {
+            v.iter()
+                .filter_map(|e| {
+                    let bg_id = e.bg_id?;
+                    Self::is_active_subagent(e).then(|| (e.key, bg_id, e.label.clone()))
+                })
+                .collect()
         })
     }
 

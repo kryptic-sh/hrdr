@@ -66,7 +66,7 @@ pub(crate) use hrdr_llm::is_context_overflow;
 pub(crate) fn render_unfinished_todos(todos: &[TodoItem]) -> String {
     todos
         .iter()
-        .filter(|t| !matches!(t.status.as_str(), "completed" | "cancelled"))
+        .filter(|t| t.is_unfinished())
         .map(|t| {
             let mark = if t.status.as_str() == "in_progress" {
                 "~"
@@ -91,6 +91,16 @@ fn render_pending_goal(goal: &Goal) -> String {
 /// the reminder. Otherwise one is due once `timeout` has elapsed since `last`
 /// (the turn's start, or the previous reminder).
 pub(crate) fn goal_nudge_due(
+    last: std::time::Instant,
+    now: std::time::Instant,
+    timeout: Option<std::time::Duration>,
+) -> bool {
+    nudge_due(last, now, timeout)
+}
+
+/// Whether a timed nudge is due after `timeout` has elapsed since `last`.
+/// `None` and `Some(Duration::ZERO)` both mean disabled, never due.
+pub(crate) fn nudge_due(
     last: std::time::Instant,
     now: std::time::Instant,
     timeout: Option<std::time::Duration>,
@@ -374,9 +384,7 @@ impl Agent {
                     let unfinished: Vec<TodoItem> = todos
                         .iter()
                         .filter(|t| {
-                            t.status.as_str() != "completed"
-                                && t.status.as_str() != "cancelled"
-                                && !hrdr_tools::todo_is_blocked(t, &watches, &todos)
+                            t.is_unfinished() && !hrdr_tools::todo_is_blocked(t, &watches, &todos)
                         })
                         .cloned()
                         .collect();
@@ -386,9 +394,7 @@ impl Agent {
                     let waiting: Vec<&TodoItem> = todos
                         .iter()
                         .filter(|t| {
-                            t.status.as_str() != "completed"
-                                && t.status.as_str() != "cancelled"
-                                && hrdr_tools::todo_is_blocked(t, &watches, &todos)
+                            t.is_unfinished() && hrdr_tools::todo_is_blocked(t, &watches, &todos)
                         })
                         .collect();
                     if !unfinished.is_empty() {
@@ -627,6 +633,21 @@ impl Agent {
             quota: spend.quota,
         });
         let mut wrap_up_reply = acc.into_message();
+        // A model (or gateway-side tool parser) can still emit `tool_calls` even
+        // though `tools` was omitted. They cannot run in a tools-less round, and
+        // keeping them on the reply would both suppress the `"(no response)"`
+        // placeholder in `ensure_assistant_has_content` (leaving `content: None`
+        // when no text came) and leave a dangling tool-call turn in canonical
+        // history that violates the tool protocol on the next turn.
+        if let Some(calls) = wrap_up_reply.tool_calls.take()
+            && !calls.is_empty()
+        {
+            let names: Vec<&str> = calls.iter().map(|c| c.function.name.as_str()).collect();
+            on_event(AgentEvent::Notice(format!(
+                "model tried to call tools during the wrap-up round ({}) — ignored",
+                names.join(", ")
+            )));
+        }
         ensure_assistant_has_content(&mut wrap_up_reply);
         Arc::make_mut(&mut self.messages).push(wrap_up_reply);
         self.fire_turn_end_hooks(&mut on_event).await;

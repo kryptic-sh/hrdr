@@ -368,6 +368,8 @@ impl App {
             park_intent,
             park_waitouts,
             flush_in_flight: false,
+            idle_nudge: hrdr_agent::IdleNudgeTracker::default(),
+            idle_nudge_deadline: None,
             row_hits: Vec::new(),
             show_done_todos: false,
             show_all_todos: false,

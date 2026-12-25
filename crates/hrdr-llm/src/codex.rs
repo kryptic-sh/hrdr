@@ -380,6 +380,7 @@ pub(crate) async fn chat_stream(
     extra_headers: &[(String, String)],
     messages: &[ChatMessage],
     tools: &[ToolDef],
+    timeouts: crate::client::StreamTimeouts,
 ) -> Result<crate::ChatStream> {
     let body = build_body_with_mode(
         model,
@@ -416,7 +417,7 @@ pub(crate) async fn chat_stream(
     // in `input[]`). Only the body goes in — the credential is the `Bearer`
     // header, and `build_body` never sees it.
     crate::client::log_wire("request", || json!({"url": url, "body": body}));
-    let resp = req.send().await.context("chat stream request failed")?;
+    let resp = crate::client::timeouts::send_with_ttfb(req, timeouts.ttfb).await?;
     if !resp.status().is_success() {
         return Err(crate::client::error_from_response(resp).await);
     }
@@ -437,6 +438,7 @@ pub(crate) async fn chat_stream(
     *quota.lock().unwrap_or_else(|p| p.into_inner()) =
         crate::codex_quota::codex_quota_from_headers(resp.headers(), crate::client::now_unix());
     let quota = std::sync::Arc::clone(quota);
+    let idle = timeouts.idle;
     let stream = async_stream::try_stream! {
         let mut bytes = resp.bytes_stream();
         let mut state = StreamState::default();
@@ -446,8 +448,13 @@ pub(crate) async fn chat_stream(
         // UTF-8 (see SseDecoder docs).
         let mut decoder = SseDecoder::new();
         loop {
-            let (events, at_eof) =
-                crate::sse::next_sse_events(&mut decoder, &mut bytes, retry_after).await?;
+            let (events, at_eof) = crate::sse::next_sse_events(
+                &mut decoder,
+                &mut bytes,
+                retry_after,
+                idle,
+            )
+            .await?;
             for sse_ev in events {
                 let data = sse_ev.data.trim();
                 if data.is_empty() { continue; }

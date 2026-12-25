@@ -67,6 +67,10 @@ pub use provider_catalog::{
 };
 mod input_queue;
 pub use input_queue::{Admitted, Due, InputQueue, InputRefused, QueuedCommand};
+mod idle_nudge;
+pub use idle_nudge::{
+    IDLE_NUDGE_NOTICE, IdleNudgePoll, IdleNudgeSnapshot, IdleNudgeTracker, IdleWaitTask,
+};
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
@@ -162,12 +166,14 @@ pub use config::{
     DEFAULT_COMPACTION_RESERVED,
     // Constants
     DEFAULT_GOAL_NUDGE_TIMEOUT_SECS,
+    DEFAULT_IDLE_NUDGE_TIMEOUT_SECS,
     DEFAULT_LSP_IDLE_SECS,
     DEFAULT_MAX_READONLY_SUBAGENTS,
     DEFAULT_MAX_WRITE_SUBAGENTS,
     DEFAULT_MODEL,
     DEFAULT_MODEL_REF,
     DEFAULT_PRESERVE_RECENT_TOKENS,
+    DEFAULT_REQUEST_TIMEOUT_SECS,
     DEFAULT_RETENTION_COMMAND_PURGE_AFTER,
     DEFAULT_RETENTION_KEEP_RECENT,
     DEFAULT_RETENTION_PURGE_NAMED_SESSIONS,
@@ -178,6 +184,8 @@ pub use config::{
     DEFAULT_RETENTION_SWEEP_IDLE_AFTER,
     DEFAULT_RETENTION_SWEEP_INTERVAL_SECS,
     DEFAULT_RETENTION_SWEEP_START_AFTER,
+    DEFAULT_STREAM_IDLE_TIMEOUT_SECS,
+    DEFAULT_STREAM_TTFB_TIMEOUT_SECS,
     DEFAULT_TAIL_TURNS,
     DEFAULT_TODO_TTL_TURNS,
     GuardrailConfig,

@@ -287,9 +287,10 @@ impl Default for SseDecoder {
 /// and return the complete events plus whether the stream ended. Errors are
 /// typed the same way in all three backends — a mid-body transport error is
 /// `Transient` (the reply was partial, safe to retry; an untyped error would
-/// slip past the agent's retry classifier), and overflow is `Other` — so the
-/// retry loop classifies them identically no matter which backend produced
-/// them.
+/// slip past the agent's retry classifier), a gap past `idle` is `Timeout`,
+/// and overflow is `Other` — so the retry loop classifies them identically no
+/// matter which backend produced them. `idle` is per byte chunk, so any body
+/// bytes (including SSE comment keepalives) reset it; `None` disables it.
 ///
 /// On EOF, `finish()` flushes a final `data:` line that had no blank-line
 /// terminator (lenient servers end with `data: [DONE]\n` rather than a spec
@@ -300,13 +301,31 @@ pub(crate) async fn next_sse_events<B, E>(
     decoder: &mut SseDecoder,
     bytes: &mut (impl futures_util::Stream<Item = Result<B, E>> + Unpin),
     retry_after: Option<std::time::Duration>,
+    idle: Option<std::time::Duration>,
 ) -> Result<(Vec<SseEvent>, bool), crate::client::ChatError>
 where
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
     use futures_util::StreamExt;
-    match bytes.next().await {
+    let next = bytes.next();
+    let chunk = match idle {
+        Some(limit) => match tokio::time::timeout(limit, next).await {
+            Ok(chunk) => chunk,
+            Err(_) => {
+                return Err(crate::client::timeouts::timeout_error(
+                    format!(
+                        "stream timed out: no data for {} mid-response \
+                         (stream_idle_timeout_secs; 0 disables the timeout)",
+                        crate::client::timeouts::format_timeout(limit)
+                    ),
+                    retry_after,
+                ));
+            }
+        },
+        None => next.await,
+    };
+    match chunk {
         Some(chunk) => {
             let chunk = chunk.map_err(|e| crate::client::ChatError {
                 status: None,

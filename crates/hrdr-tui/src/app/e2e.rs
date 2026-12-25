@@ -37,6 +37,7 @@ mod goal;
 mod harness;
 mod header;
 mod hub;
+mod idle_nudge;
 mod jail;
 mod jail_resume;
 mod keys;

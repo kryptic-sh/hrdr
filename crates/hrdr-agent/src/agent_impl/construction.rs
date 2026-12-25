@@ -589,6 +589,16 @@ impl Agent {
                 .filter(|seconds| *seconds > 0)
                 .map(std::time::Duration::from_secs),
         );
+        client.set_stream_timeouts(hrdr_llm::StreamTimeouts {
+            ttfb: config
+                .stream_ttfb_timeout_secs
+                .filter(|seconds| *seconds > 0)
+                .map(std::time::Duration::from_secs),
+            idle: config
+                .stream_idle_timeout_secs
+                .filter(|seconds| *seconds > 0)
+                .map(std::time::Duration::from_secs),
+        });
 
         // Is the model we are about to run on even a model? Network-free, from the
         // catalogs already on disk — see `preflight_notices`. Queued rather than

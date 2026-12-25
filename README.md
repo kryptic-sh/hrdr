@@ -808,13 +808,18 @@ max_tokens = 8192        # output cap; sent as max_completion_tokens for o-serie
 stop = ["<END>"]         # stop sequences
 stream_usage = true      # set false only if a server rejects stream_options
 prompt_cache_ttl = "5m"  # or "1h" for the extended cache TTL
-request_timeout = 120    # seconds; connect + idle-read timeout (default: none)
+request_timeout = 120    # seconds; TCP/TLS connect timeout (default: 300; 0 disables)
+stream_ttfb_timeout_secs = 120   # seconds from send to response headers (default: 120; 0 disables)
+stream_idle_timeout_secs = 60    # max seconds between body chunks (default: 60; 0 disables)
 max_attachment_bytes = 5000000  # ceiling on ONE image/PDF, in base64 bytes
 ```
 
 Scalars also honor `$HRDR_MAX_TOKENS` / `$HRDR_TOP_P` / `$HRDR_SEED` /
 `$HRDR_STREAM_USAGE` / `$HRDR_PROMPT_CACHE_TTL` / `$HRDR_REQUEST_TIMEOUT` /
-`$HRDR_MAX_ATTACHMENT_BYTES`.
+`$HRDR_STREAM_TTFB_TIMEOUT_SECS` / `$HRDR_STREAM_IDLE_TIMEOUT_SECS` /
+`$HRDR_MAX_ATTACHMENT_BYTES`. A stream timeout is retryable (reported as a
+`stream timeout` retry notice on connect, or `stream interrupted` mid-stream);
+set `0` to disable either stream timer.
 
 `max_attachment_bytes` is measured on the **base64** payload the providers count
 (~4/3 the size of the file on disk), and a request carrying more than that in
@@ -847,6 +852,27 @@ that delegated to it.
 
 ```toml
 goal_nudge_timeout_secs = 1800  # seconds between mid-turn goal reminders (0 disables)
+```
+
+### Idle nudges
+
+`idle_nudge_timeout_secs` (env `$HRDR_IDLE_NUDGE_TIMEOUT_SECS`; default 30
+minutes / `1800` seconds; `0` disables; config/env only, no CLI flag) is how
+long the main agent may sit idle — no turn running — while background work (a
+running background command, tool call, or active sub-agent) is still running and
+it has an unfinished TODO or an active (non-paused) goal before a timed nudge
+asks it to check that work in case it is stuck. The nudge names the running
+`#id`s and tells the agent to leave work that is still making progress running,
+or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
+It repeats after another full interval while the same work runs, and does not
+fire when nothing is running in the background. The TUI reads the setting live
+on each idle poll, so config reloads apply (unlike mid-turn goal reminders,
+which are fixed at agent construction). Headless `hrdr run` applies it only
+while waiting on active sub-agent work; delegated sub-agents are not idle-nudged
+directly.
+
+```toml
+idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)
 ```
 
 ### MCP servers

@@ -364,7 +364,10 @@ fn apply_file_sets_all_fields() {
         stop: vec!["<END>".to_string()],
         stream_usage: Some(false),
         request_timeout: Some(30),
+        stream_ttfb_timeout_secs: Some(45),
+        stream_idle_timeout_secs: Some(20),
         goal_nudge_timeout_secs: Some(900),
+        idle_nudge_timeout_secs: Some(900),
         retention_session_compress_after: Some(111),
         retention_session_purge_after: Some(222),
         retention_subagent_compress_after: Some(333),
@@ -444,7 +447,10 @@ fn apply_file_sets_all_fields() {
     assert_eq!(cfg.stop, vec!["<END>".to_string()]);
     assert!(!cfg.stream_usage);
     assert_eq!(cfg.request_timeout, Some(30));
+    assert_eq!(cfg.stream_ttfb_timeout_secs, Some(45));
+    assert_eq!(cfg.stream_idle_timeout_secs, Some(20));
     assert_eq!(cfg.goal_nudge_timeout_secs, Some(900));
+    assert_eq!(cfg.idle_nudge_timeout_secs, Some(900));
     assert_eq!(cfg.retention_session_compress_after, Some(111));
     assert_eq!(cfg.retention_session_purge_after, Some(222));
     assert_eq!(cfg.retention_subagent_compress_after, Some(333));
@@ -473,6 +479,36 @@ fn apply_file_sets_all_fields() {
         cfg.sandbox_writable_roots,
         vec![std::path::PathBuf::from("/opt/cache")]
     );
+}
+
+#[test]
+fn stream_timeouts_persist_and_reload_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    for (ttfb, idle) in [(45_i64, 15_i64), (0, 0)] {
+        persist_setting_at(
+            &path,
+            "stream_ttfb_timeout_secs",
+            ConfigValue::Int(ttfb),
+            true,
+        )
+        .unwrap();
+        persist_setting_at(
+            &path,
+            "stream_idle_timeout_secs",
+            ConfigValue::Int(idle),
+            true,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(config_file_errors(&path).is_empty(), "{text}");
+        let fc: FileConfig = toml::from_str(&text).unwrap();
+        assert!(fc.validate(true).is_empty());
+        let mut cfg = AgentConfig::default();
+        cfg.apply_file(fc);
+        assert_eq!(cfg.stream_ttfb_timeout_secs, Some(ttfb as u64));
+        assert_eq!(cfg.stream_idle_timeout_secs, Some(idle as u64));
+    }
 }
 
 #[test]

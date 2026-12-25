@@ -251,3 +251,85 @@ async fn a_graft_reaches_the_wire_through_body_json() {
         "the cache breakpoint graft reached the wire: {body}"
     );
 }
+
+/// Body builders given `tools: &[]` over a tool-free (flattened) history omit
+/// `tools` and `tool_choice` and emit no tool blocks. Codex Responses Lite is
+/// the one documented exception to a bare body: it always carries an
+/// `input[0]` `additional_tools` envelope whose `tools` array is empty here.
+#[test]
+fn body_builders_omit_tools_and_tool_choice_for_tool_free_requests() {
+    let messages = vec![
+        ChatMessage::system("instructions"),
+        ChatMessage::user("read data.txt"),
+        ChatMessage::assistant("Earlier I read a file."),
+        ChatMessage::user("[tool result] file contents"),
+        ChatMessage::user("summarize"),
+    ];
+
+    let openai = openai_body(&messages);
+    assert!(openai.get("tools").is_none(), "{openai}");
+    assert!(openai.get("tool_choice").is_none(), "{openai}");
+
+    let anthropic = crate::anthropic::build_body(
+        "claude-sonnet-4-6",
+        1024,
+        None,
+        None,
+        None,
+        &[],
+        CacheMode::Off,
+        false,
+        None,
+        &messages,
+        &[],
+    );
+    assert!(anthropic.get("tools").is_none(), "{anthropic}");
+    assert!(anthropic.get("tool_choice").is_none(), "{anthropic}");
+
+    let codex = crate::codex::build_body("gpt-5.5", None, None, None, None, None, &messages, &[]);
+    assert!(codex.get("tools").is_none(), "{codex}");
+    assert!(codex.get("tool_choice").is_none(), "{codex}");
+
+    for (label, body) in [
+        ("openai", &openai),
+        ("anthropic", &anthropic),
+        ("codex", &codex),
+    ] {
+        let text = body.to_string();
+        for forbidden in ["tool_calls", "tool_use", "tool_result"] {
+            assert!(
+                !text.contains(forbidden),
+                "{label} body must carry no {forbidden} with empty tools: {text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_responses_lite_empty_tools_envelope_carries_no_functions() {
+    let (base_url, request) = serve_once_capturing(MINIMAL_CODEX_STREAM).await;
+    let mut client = Client::new(base_url, Some("key".to_string()), "gpt-5.5");
+    client.set_backend_for_test(Backend::Codex);
+    client.set_responses_lite(true);
+    let mut stream = client
+        .chat_stream(&[ChatMessage::user("summarize")], &[])
+        .await
+        .expect("the mock answers 200");
+    while stream.next().await.is_some() {}
+
+    let (body, headers) = request.await.expect("the server captured the request");
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("x-openai-internal-codex-responses-lite: true\r\n")
+    );
+    assert!(body.get("tools").is_none(), "{body}");
+    assert!(body.get("tool_choice").is_none(), "{body}");
+    assert_eq!(body["input"][0]["type"], "additional_tools");
+    assert_eq!(
+        body["input"][0]["tools"],
+        serde_json::json!([]),
+        "Responses Lite always wraps tools in additional_tools; with none it is empty: {body}"
+    );
+    assert_eq!(body["parallel_tool_calls"], false);
+}

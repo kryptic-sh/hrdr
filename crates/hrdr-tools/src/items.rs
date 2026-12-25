@@ -33,6 +33,17 @@ pub struct TodoItem {
     pub waits_on: Option<u64>,
 }
 
+impl TodoItem {
+    /// Whether the item still represents work to do.
+    ///
+    /// Excludes `"completed"` and `"cancelled"` because both end an item's
+    /// claim on the agent's attention: neither should keep a turn-end nudge
+    /// or an idle-wait nudge armed.
+    pub fn is_unfinished(&self) -> bool {
+        !matches!(self.status.as_str(), "completed" | "cancelled")
+    }
+}
+
 fn default_status() -> String {
     "pending".to_string()
 }
