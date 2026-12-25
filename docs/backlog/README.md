@@ -144,6 +144,7 @@
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [Headless `hrdr run` drops background command reports](headless-run-drops-background-reports.md)
+- [Update `hudr` integration for new layout options](hudr-layout-options.md)
 - [hudr status row: compatibility shapes, wrap layout, config refresh, and a panicking runner](hudr-status-row.md)
 - [The single `turn_handle` slot: late `Done`, a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
