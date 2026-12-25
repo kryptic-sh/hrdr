@@ -347,7 +347,12 @@ async fn agent_usage_answers_with_the_cards_the_usage_page_shows() {
             _ => None,
         })
         .expect("the agent called agent_usage");
-    let (heading, cards) = result
+    assert!(result.starts_with("<untrusted-content-"), "{result}");
+    let (_, after_open) = result.split_once(">\n").expect("envelope header");
+    let (body, _) = after_open
+        .split_once("\n</untrusted-content-")
+        .expect("envelope footer");
+    let (heading, cards) = body
         .split_once("\n\n")
         .unwrap_or_else(|| panic!("a heading, then the cards:\n{result}"));
     assert!(heading.contains("collected it"), "{result}");

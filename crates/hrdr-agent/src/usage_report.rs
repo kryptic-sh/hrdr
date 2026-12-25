@@ -915,7 +915,9 @@ mod tests {
         );
         let call = |args: serde_json::Value| agent.tools.execute("agent_usage", args, &agent.ctx);
         let before = call(serde_json::json!({})).await.unwrap();
-        assert_eq!(before, AGENT_USAGE_NOTHING_COLLECTED);
+        assert!(before.starts_with("<untrusted-content-"), "{before}");
+        assert!(before.contains("source=\"agent_usage\""), "{before}");
+        assert!(before.contains(AGENT_USAGE_NOTHING_COLLECTED), "{before}");
 
         cache.store(fixture_cards(), NOW);
         let after = call(serde_json::json!({})).await.unwrap();

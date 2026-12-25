@@ -1,5 +1,196 @@
 use super::*;
 
+fn sandbox_config(dir: &std::path::Path, mode: hrdr_tools::SandboxMode) -> AgentConfig {
+    AgentConfig {
+        cwd: dir.to_path_buf(),
+        sandbox: mode,
+        session_sandbox: mode,
+        read_only: mode == hrdr_tools::SandboxMode::Read,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn default_agent_wraps_tool_results_in_every_sandbox_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "note-body").unwrap();
+    assert!(AgentConfig::default().wrap_tool_results);
+
+    for mode in [
+        hrdr_tools::SandboxMode::None,
+        hrdr_tools::SandboxMode::Write,
+        hrdr_tools::SandboxMode::Read,
+        hrdr_tools::SandboxMode::Jail,
+    ] {
+        let agent = Agent::new(sandbox_config(dir.path(), mode)).unwrap();
+        assert_eq!(agent.ctx.sandbox.mode, mode);
+        assert!(
+            agent.ctx.sandbox.wrap_tool_results,
+            "{mode:?} wraps by default"
+        );
+        let read = agent
+            .tools
+            .execute(
+                "read",
+                serde_json::json!({"path": dir.path().join("note.txt")}),
+                &agent.ctx,
+            )
+            .await
+            .unwrap();
+        assert!(read.starts_with("<untrusted-content-"), "{mode:?}: {read}");
+        assert!(read.contains("note-body"), "{mode:?}: {read}");
+    }
+
+    for mode in [
+        hrdr_tools::SandboxMode::None,
+        hrdr_tools::SandboxMode::Write,
+    ] {
+        let agent = Agent::new(sandbox_config(dir.path(), mode)).unwrap();
+        if hrdr_tools::Shell::detect().is_some() {
+            let shell = agent
+                .tools
+                .execute(
+                    "shell",
+                    serde_json::json!({
+                        "command": "echo shell-body",
+                        "description": "print a test line"
+                    }),
+                    &agent.ctx,
+                )
+                .await
+                .unwrap();
+            assert!(
+                shell.starts_with("<untrusted-content-"),
+                "{mode:?}: {shell}"
+            );
+            assert!(shell.contains("shell-body"), "{mode:?}: {shell}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn wrap_tool_results_false_opts_out_outside_jail_and_not_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "note-body").unwrap();
+
+    for mode in [
+        hrdr_tools::SandboxMode::None,
+        hrdr_tools::SandboxMode::Write,
+        hrdr_tools::SandboxMode::Read,
+    ] {
+        let cfg = AgentConfig {
+            wrap_tool_results: false,
+            ..sandbox_config(dir.path(), mode)
+        };
+        let agent = Agent::new(cfg).unwrap();
+        assert!(
+            !agent.ctx.sandbox.wrap_tool_results,
+            "{mode:?} honors wrap_tool_results = false"
+        );
+        let read = agent
+            .tools
+            .execute(
+                "read",
+                serde_json::json!({"path": dir.path().join("note.txt")}),
+                &agent.ctx,
+            )
+            .await
+            .unwrap();
+        assert!(!read.contains("<untrusted-content-"), "{mode:?}: {read}");
+        assert!(read.contains("note-body"), "{mode:?}: {read}");
+    }
+
+    let jailed = Agent::new(AgentConfig {
+        wrap_tool_results: false,
+        ..sandbox_config(dir.path(), hrdr_tools::SandboxMode::Jail)
+    })
+    .unwrap();
+    assert!(
+        jailed.ctx.sandbox.wrap_tool_results,
+        "jail forces wrapping on"
+    );
+    let read = jailed
+        .tools
+        .execute(
+            "read",
+            serde_json::json!({"path": dir.path().join("note.txt")}),
+            &jailed.ctx,
+        )
+        .await
+        .unwrap();
+    assert!(read.starts_with("<untrusted-content-"), "{read}");
+}
+
+#[tokio::test]
+async fn set_cwd_preserves_wrap_tool_results_choice_and_jail_invariant() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+
+    for (mode, configured, expected) in [
+        (hrdr_tools::SandboxMode::Jail, false, true),
+        (hrdr_tools::SandboxMode::Jail, true, true),
+        (hrdr_tools::SandboxMode::Write, false, false),
+        (hrdr_tools::SandboxMode::Write, true, true),
+        (hrdr_tools::SandboxMode::Read, false, false),
+        (hrdr_tools::SandboxMode::None, false, false),
+    ] {
+        let mut agent = Agent::new(AgentConfig {
+            wrap_tool_results: configured,
+            ..sandbox_config(&first, mode)
+        })
+        .unwrap();
+        assert_eq!(
+            agent.ctx.sandbox.wrap_tool_results, expected,
+            "initial {mode:?}, configured {configured}"
+        );
+        agent.set_cwd(second.clone());
+        assert_eq!(
+            agent.ctx.sandbox.wrap_tool_results, expected,
+            "after set_cwd in {mode:?}, configured {configured}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ask_answer_stays_unwrapped_under_default_agent_policy() {
+    use hrdr_tools::{AskQueue, AskReply};
+
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::new(sandbox_config(dir.path(), hrdr_tools::SandboxMode::Write)).unwrap();
+    assert!(agent.ctx.sandbox.wrap_tool_results);
+
+    let (queue, mut rx) = AskQueue::channel();
+    let mut ctx = agent.ctx.clone();
+    ctx.ask = Some(queue);
+
+    let answerer = tokio::spawn(async move {
+        let req = rx.recv().await.expect("ask request");
+        req.reply
+            .send(AskReply::Chosen {
+                option: 1,
+                text: "Ship it".into(),
+            })
+            .unwrap();
+    });
+
+    let out = agent
+        .tools
+        .execute(
+            "ask",
+            serde_json::json!({"question": "Ready?", "options": ["Ship it", "Wait"]}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    answerer.await.unwrap();
+
+    assert!(out.contains("Ship it"), "{out}");
+    assert!(!out.contains("<untrusted-content"), "{out}");
+}
+
 /// **`--sandbox jail` on a write-capable session is jailed like every agent —
 /// tool set, read-only posture, no floor notice.** There is no write floor and
 /// no notice declining the request.

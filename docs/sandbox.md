@@ -152,6 +152,14 @@ walk root through `resolve_read`, with or without an explicit `path`.
 `SandboxPolicy::check_read` enforces this in-process on canonical paths, so it
 is the same on every platform, with no OS backend.
 
+Tool-result wrapping defaults on in every sandbox mode (`none`, `write`, `read`
+and `jail`); `wrap_tool_results = false` in config opts out of the registry's
+and `shell`'s wrapping outside `jail` (self-wrapping tools such as `web`, MCP
+tools and `session_list` still wrap their own output unconditionally), while
+`jail` forces `SandboxPolicy::wrap_tool_results` on in both `Agent::new` and
+`set_cwd` regardless of config. Bare `SandboxPolicy::unconfined()` — what
+`ToolContext::new` installs outside `Agent` — stays unwrapped.
+
 While jailed, a path is refused by its **form** before any filesystem call: on
 Windows a UNC, device, verbatim-UNC or other verbatim prefix (except `\\?\X:\`
 and `\\?\Volume{GUID}\`), a drive prefix without a root, or a colon in a later

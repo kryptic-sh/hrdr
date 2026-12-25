@@ -76,7 +76,8 @@ pub(crate) struct FileConfig {
     pub(crate) sandbox: Option<SandboxMode>,
     #[serde(default)]
     pub(crate) sandbox_writable_roots: Vec<String>,
-    /// `wrap_tool_results = true` — mark every tool result as untrusted content.
+    /// `wrap_tool_results` — mark every tool result as untrusted content.
+    /// Unset follows the default (`true`); `false` opts out outside `jail`.
     pub(crate) wrap_tool_results: Option<bool>,
     #[serde(default)]
     pub(crate) providers: HashMap<String, ProviderConfig>,

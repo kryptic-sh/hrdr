@@ -393,12 +393,12 @@ impl Agent {
                 &output,
             ),
         };
-        // Config can turn the untrusted-content envelope on outside jail, but never
-        // off inside it: `for_agent` already set it for the mode, and this only ever
-        // ORs. A knob that could switch it off in jail would let a config file
-        // silently remove the marking from the one mode whose whole premise is that
-        // the content is hostile.
-        sandbox.wrap_tool_results |= config.wrap_tool_results;
+        // Wrapping defaults on in every mode. Outside jail config can turn it
+        // off (`wrap_tool_results = false`); inside jail it stays on no matter
+        // what config says, so a config file cannot silently remove the marking
+        // from the one mode whose whole premise is that the content is hostile.
+        sandbox.wrap_tool_results =
+            sandbox_mode == hrdr_tools::SandboxMode::Jail || config.wrap_tool_results;
         if let Some((own_scratch, own_output)) = &isolated_dirs {
             ctx.scratch_dir = Some(own_scratch.clone());
             ctx.output_dir = Some(own_output.clone());

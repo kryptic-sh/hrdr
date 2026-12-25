@@ -580,6 +580,23 @@ mod tests {
     use crate::model_ref::r;
     use hrdr_tools::Tool;
 
+    /// Extract the JSON body from a tool result, unwrapping the default
+    /// `<untrusted-content-…>` envelope when one is present.
+    fn models_body(out: &str) -> &str {
+        if !out.starts_with("<untrusted-content-") {
+            return out;
+        }
+        let (_, after_open) = out.split_once(">\n").expect("envelope header");
+        let (body, _) = after_open
+            .split_once("\n</untrusted-content-")
+            .expect("envelope footer");
+        body
+    }
+
+    fn models_json(out: &str) -> serde_json::Value {
+        serde_json::from_str(models_body(out)).expect("valid JSON in tool result")
+    }
+
     #[tokio::test]
     async fn models_reports_live_state_without_secrets() {
         let mut agent = Agent::new(AgentConfig {
@@ -595,7 +612,7 @@ mod tests {
             .execute("models", serde_json::json!({}), &agent.ctx)
             .await
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let value = models_json(&out);
         assert_eq!(value["model"], "new");
         assert_eq!(value["effort"], "high");
         assert_eq!(value["effective_effort"], "high");
@@ -632,7 +649,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let value = models_json(&out);
         let rows = value["models"].as_array().expect("rows");
 
         let current: Vec<&serde_json::Value> = rows
@@ -667,11 +684,15 @@ mod tests {
             .execute("models", serde_json::json!({}), &agent.ctx)
             .await
             .unwrap();
-        assert!(current.contains('\n'), "pretty JSON must be multiline");
-        serde_json::from_str::<serde_json::Value>(&current).unwrap();
+        assert!(
+            models_body(&current).contains('\n'),
+            "pretty JSON must be multiline"
+        );
+        models_json(&current);
 
         // The envelope carries `scope` now, so the smallest honest budget is a
         // little larger than it was; the bound is still what this asserts.
+        // `max_output` bounds the tool's own payload, before registry wrapping.
         agent.ctx.max_output = 900;
         let listed = agent
             .tools
@@ -682,8 +703,11 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(listed.len() <= agent.ctx.max_output, "{listed}");
-        serde_json::from_str::<serde_json::Value>(&listed).unwrap();
+        assert!(
+            models_body(&listed).len() <= agent.ctx.max_output,
+            "{listed}"
+        );
+        models_json(&listed);
 
         agent.ctx.max_output = 1;
         let err = agent
@@ -719,7 +743,7 @@ mod tests {
                 .tools
                 .execute("models", args, &agent.ctx)
                 .await
-                .map(|out| serde_json::from_str::<serde_json::Value>(&out).expect("valid JSON"))
+                .map(|out| models_json(&out))
         };
 
         // `providers`: one row each, with a count, and the session's own flagged.
@@ -819,18 +843,16 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let value: serde_json::Value = serde_json::from_str(
-            &agent
-                .tools
-                .execute(
-                    "models",
-                    serde_json::json!({"mode": "providers"}),
-                    &agent.ctx,
-                )
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let out = agent
+            .tools
+            .execute(
+                "models",
+                serde_json::json!({"mode": "providers"}),
+                &agent.ctx,
+            )
+            .await
+            .unwrap();
+        let value = models_json(&out);
         let scope = value["scope"]
             .as_str()
             .expect("the providers list states its scope");
@@ -841,14 +863,12 @@ mod tests {
             "and where the wider list lives: {scope}"
         );
 
-        let current: serde_json::Value = serde_json::from_str(
-            &agent
-                .tools
-                .execute("models", serde_json::json!({}), &agent.ctx)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let current_out = agent
+            .tools
+            .execute("models", serde_json::json!({}), &agent.ctx)
+            .await
+            .unwrap();
+        let current = models_json(&current_out);
         assert!(
             current.get("scope").is_none(),
             "`current` is free and unchanged: {current}"
@@ -871,7 +891,7 @@ mod tests {
                 .tools
                 .execute("models", args, &agent.ctx)
                 .await
-                .map(|out| serde_json::from_str::<serde_json::Value>(&out).expect("valid JSON"))
+                .map(|out| models_json(&out))
         };
 
         let miss = call(serde_json::json!({
@@ -964,18 +984,16 @@ mod tests {
             },
         );
         let agent = Agent::new(cfg).unwrap();
-        let value: serde_json::Value = serde_json::from_str(
-            &agent
-                .tools
-                .execute(
-                    "models",
-                    serde_json::json!({"mode": "providers"}),
-                    &agent.ctx,
-                )
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let out = agent
+            .tools
+            .execute(
+                "models",
+                serde_json::json!({"mode": "providers"}),
+                &agent.ctx,
+            )
+            .await
+            .unwrap();
+        let value = models_json(&out);
         let rows = value["providers"].as_array().expect("provider rows");
 
         let row = |name: &str| {
@@ -1046,7 +1064,7 @@ mod tests {
             .execute("models", serde_json::json!({}), &agent.ctx)
             .await
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let value = models_json(&out);
         assert!(
             value["warnings"]
                 .as_array()
@@ -1065,7 +1083,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let value = models_json(&out);
         // Whatever else is reachable here, the placeholder-only `local` provider is
         // never one of the rows offered.
         assert!(
@@ -1087,7 +1105,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let listed = models_json(&out);
             assert!(
                 listed["models"]
                     .as_array()
@@ -1108,7 +1126,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let listed = models_json(&out);
         assert_eq!(listed["models"].as_array().unwrap().len(), 0, "{out}");
         // The empty result is explained rather than silent. Which explanation
         // applies depends on how much this session can reach — an empty
@@ -1201,7 +1219,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let value = models_json(&out);
         let session_provider = value["provider"].as_str().unwrap().to_string();
         assert_eq!(session_provider, "openai", "the alias folded on the way in");
         let rows = value["providers"].as_array().unwrap();
@@ -1266,7 +1284,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let value = models_json(&out);
         let rows = value["models"].as_array().expect("rows");
         assert!(!rows.is_empty(), "{out}");
         for row in rows {

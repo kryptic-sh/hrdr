@@ -17,6 +17,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/plan` command names are unchanged (`crates/hrdr-agent`, `crates/hrdr-app`,
   `apps/hrdr`).
 
+### Changed
+
+- **Tool results are wrapped as untrusted content by default in every sandbox
+  mode** (`none`, `write`, `read` and `jail`), not only in `jail`. `shell`,
+  `read`, web tools, MCP tools and every other registered tool now place their
+  output inside `<untrusted-content-<nonce> source="…">` (self-wrapping tools
+  are not wrapped twice), adding the envelope and its trailing instruction to
+  each wrapped result's context cost. `wrap_tool_results = false` opts out of
+  the registry's and `shell`'s wrapping outside `jail` (self-wrapping tools such
+  as `web`, MCP tools and `session_list` still wrap their own output
+  unconditionally), and `jail` still forces wrapping on regardless of config,
+  including after `set_cwd`. `ask` answers stay unwrapped and verified peer
+  messages keep their `<verified-agent-message-…>` marker; harness notes
+  (sandbox denials, timeout notes, timing) and tool errors remain outside the
+  envelope. The bare `ToolContext::new` policy (`SandboxPolicy::unconfined()`)
+  stays unwrapped (`crates/hrdr-tools`, `crates/hrdr-agent`).
+
 ### Fixed
 
 - Retry notices now name the HTTP cause (rate limit, timeout, server error, or

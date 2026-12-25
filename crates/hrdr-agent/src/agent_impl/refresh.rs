@@ -251,7 +251,8 @@ impl Agent {
             &scratch,
             &output,
         );
-        sandbox.wrap_tool_results |= self.wrap_tool_results_config;
+        sandbox.wrap_tool_results =
+            mode == hrdr_tools::SandboxMode::Jail || self.wrap_tool_results_config;
         sandbox.allow_read(skills::skill_dirs(
             &self.ctx.resolved_cwd,
             self.project_instructions,

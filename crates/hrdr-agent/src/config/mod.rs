@@ -671,15 +671,16 @@ pub struct AgentConfig {
     /// defaults do not cover, not the mechanism by which mainstream tooling works.
     /// Absolute paths only; a relative entry is a config-file error.
     pub sandbox_writable_roots: Vec<PathBuf>,
-    /// Wrap every tool result in an untrusted-content envelope
-    /// (`wrap_tool_results = true`). Default `false`; always on in
-    /// [`SandboxMode::Jail`] regardless, where the content under audit is the thing
-    /// being distrusted.
+    /// Wrap tool results that do not wrap their own output in an
+    /// untrusted-content envelope (`wrap_tool_results = true`). Default `true` in
+    /// every sandbox mode; `false` opts out outside [`SandboxMode::Jail`], which
+    /// is always on regardless, where the content under audit is the thing being
+    /// distrusted.
     ///
     /// One bool rather than a mode, because wanting provenance markers on tool
-    /// output does not mean wanting a read-only agent with no shell. The cost is
-    /// tokens and a little noise on every result, which is why it is off by
-    /// default.
+    /// output does not mean wanting a read-only agent with no shell. Each wrapped
+    /// result adds the envelope and its trailing instruction; outside jail a user
+    /// who prefers to spend fewer tokens on framing can turn it off.
     pub wrap_tool_results: bool,
     /// Shared cell holding the parent session's sub-agent transcript directory
     /// (`sessions/<slug>/subagents/<id>/`), resolved lazily because the session
@@ -783,7 +784,7 @@ impl Default for AgentConfig {
             config_sandbox: SandboxMode::Write,
             project_trusted: true,
             sandbox_writable_roots: Vec::new(),
-            wrap_tool_results: false,
+            wrap_tool_results: true,
             child_transcript_dir: None,
             provider_usage_cache: crate::ProviderUsageCache::default(),
             lsp: LspMode::Off,

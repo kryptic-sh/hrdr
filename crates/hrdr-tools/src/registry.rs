@@ -671,7 +671,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let args = serde_json::json!({"path": "vendor/sketchy/lib.rs"});
 
-        // Unwrapped by default: the marker means something only while it is rare.
+        // Bare unconfined context is unwrapped; a real sandbox policy wraps.
         let mut ctx = ToolContext::new(dir.path().to_path_buf());
         let plain = registry
             .execute("payload", args.clone(), &ctx)
@@ -786,6 +786,47 @@ mod tests {
             "not wrapped twice: {once}"
         );
         assert!(once.contains("source=\"https://example.test\""), "{once}");
+    }
+
+    #[tokio::test]
+    async fn write_policy_wraps_tool_results_by_default() {
+        struct Plain;
+        #[async_trait::async_trait]
+        impl Tool for Plain {
+            fn name(&self) -> &'static str {
+                "plain"
+            }
+            fn description(&self) -> &'static str {
+                ""
+            }
+            fn parameters(&self) -> serde_json::Value {
+                serde_json::json!({})
+            }
+            fn read_only(&self) -> bool {
+                true
+            }
+            async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> Result<String> {
+                Ok("payload body".to_string())
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(Plain));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path().to_path_buf());
+        ctx.sandbox = Arc::new(SandboxPolicy::for_agent(
+            SandboxMode::Write,
+            dir.path(),
+            &[],
+        ));
+
+        let out = registry
+            .execute("plain", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert!(out.starts_with("<untrusted-content-"), "{out}");
+        assert!(out.contains("source=\"plain\""), "{out}");
+        assert!(out.contains("payload body"), "{out}");
     }
 
     // ---- tool scoping ----

@@ -190,18 +190,21 @@ pub struct SandboxPolicy {
     pub dropped_default_roots: Vec<PathBuf>,
     /// Canonicalized readable roots; only consulted in `Read` mode.
     pub readable_roots: Vec<PathBuf>,
-    /// Whether every tool result is wrapped in an untrusted-content envelope
-    /// ([`crate::wrap_untrusted`]) before the model sees it.
+    /// Whether tool results that do not wrap their own output are wrapped in an
+    /// untrusted-content envelope ([`crate::wrap_untrusted`]) before the model
+    /// sees them.
     ///
-    /// Always true in [`SandboxMode::Jail`], where the premise is that the content
-    /// under audit may try to act through the agent, and where the envelope's
-    /// `source` label is exactly what you want attached to every byte. Settable
-    /// from config in the other modes too — it is one bool, and wanting it does not
-    /// mean wanting a whole different mode.
+    /// Default `true` in every mode built by [`for_agent`](Self::for_agent) and
+    /// [`for_agent_with_dirs`](Self::for_agent_with_dirs). Outside
+    /// [`SandboxMode::Jail`], `Agent::new` and `set_cwd` may turn it off from
+    /// `wrap_tool_results = false` in config; in `Jail` it is always forced on,
+    /// where the premise is that the content under audit may try to act through
+    /// the agent. Bare [`unconfined`](Self::unconfined) — the policy
+    /// `ToolContext::new` installs for direct tool calls and tests — stays `false`.
     ///
-    /// **Read in exactly one place**, [`crate::ToolRegistry::execute`], because
-    /// that is the only place every tool passes through. Two readers would be two
-    /// chances to disagree about whether a payload was already wrapped.
+    /// Checked in [`crate::ToolRegistry::execute`] for tools that do not wrap
+    /// their own output, and by `shell` so its own payload is wrapped before its
+    /// harness notes are appended outside the envelope.
     pub wrap_tool_results: bool,
     /// Which of [`writable_roots`](Self::writable_roots) are package-manager
     /// caches ([`package_cache_roots`]).
@@ -222,9 +225,12 @@ pub struct SandboxPolicy {
 }
 
 impl SandboxPolicy {
-    /// The no-op policy: mode None, no roots. What `ToolContext::new` installs
-    /// — the bare constructor stays unconfined on purpose; only `Agent::new`
-    /// installs a real policy.
+    /// The bare no-op policy: mode None, no roots, no wrapping. What
+    /// `ToolContext::new` installs — the bare constructor stays unconfined on
+    /// purpose; only `Agent::new` installs an agent policy (see [`for_agent`],
+    /// which wraps by default even in `None` mode).
+    ///
+    /// [`for_agent`]: Self::for_agent
     pub fn unconfined() -> Self {
         Self {
             mode: SandboxMode::None,
@@ -233,6 +239,15 @@ impl SandboxPolicy {
             readable_roots: Vec::new(),
             cache_roots: Vec::new(),
             wrap_tool_results: false,
+        }
+    }
+
+    /// Policy for [`SandboxMode::None`] on an agent: no confinement roots, but
+    /// tool-result wrapping still on by default.
+    fn unconfined_with_default_wrap() -> Self {
+        Self {
+            wrap_tool_results: true,
+            ..Self::unconfined()
         }
     }
 
@@ -256,9 +271,13 @@ impl SandboxPolicy {
     /// Non-existent `extras` are skipped silently — a user config typo is not
     /// worth failing a session over, and everything in the default set is
     /// created by its own accessor before canonicalization.
+    ///
+    /// [`wrap_tool_results`](Self::wrap_tool_results) starts `true` in every mode
+    /// (including `None`); `Agent::new` and `set_cwd` apply config's opt-out
+    /// outside `jail`.
     pub fn for_agent(mode: SandboxMode, cwd: &Path, extras: &[PathBuf]) -> Self {
         if mode == SandboxMode::None {
-            return Self::unconfined();
+            return Self::unconfined_with_default_wrap();
         }
         let scratch = session_scratch_dir().to_path_buf();
         let output = tool_output_dir();
@@ -269,7 +288,7 @@ impl SandboxPolicy {
     ///
     /// A jailed agent gets isolated per-agent directories here, so its readable
     /// roots never include a parent's or another agent's scratch or output.
-    /// `None` mode still returns [`unconfined`](Self::unconfined).
+    /// `None` mode carries no confinement roots and still wraps tool results.
     pub fn for_agent_with_dirs(
         mode: SandboxMode,
         cwd: &Path,
@@ -300,7 +319,7 @@ impl SandboxPolicy {
         output: &Path,
     ) -> Self {
         if mode == SandboxMode::None {
-            return Self::unconfined();
+            return Self::unconfined_with_default_wrap();
         }
         let cwd = resolved_cwd;
         let scratch = scratch.to_path_buf();
@@ -364,9 +383,9 @@ impl SandboxPolicy {
             dropped_default_roots,
             readable_roots,
             cache_roots,
-            // Jail always wraps: the content it reads is the thing being distrusted.
-            // Every other mode starts off and is turned on from config.
-            wrap_tool_results: mode == SandboxMode::Jail,
+            // Every agent mode starts wrapped; config can opt out outside jail,
+            // while jail always forces wrapping back on in `Agent`.
+            wrap_tool_results: true,
         }
     }
 
@@ -385,7 +404,7 @@ impl SandboxPolicy {
     /// execution are untouched.
     ///
     /// A no-op under [`SandboxMode::None`], which reads everything already and
-    /// whose policy stays byte-identical to [`unconfined`](Self::unconfined).
+    /// carries no readable roots to render.
     pub fn allow_read(&mut self, roots: Vec<PathBuf>) {
         if self.mode == SandboxMode::None {
             return;

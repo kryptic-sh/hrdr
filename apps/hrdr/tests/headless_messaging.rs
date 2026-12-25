@@ -325,10 +325,14 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
         "PeerDelivered recorded/emitted: {stdout}"
     );
     let bodies = server.chat_bodies();
-    let delivered = bodies
-        .iter()
-        .map(|body| body.to_string())
-        .find(|body| body.contains("[Verified sub-agent message"));
+    let delivered = bodies.iter().find_map(|json| {
+        json["messages"]
+            .as_array()?
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .find(|c| c.contains("[Verified sub-agent message"))
+            .map(str::to_string)
+    });
     let delivered = delivered.unwrap_or_else(|| panic!("no verified subagent request: {bodies:?}"));
     assert!(
         delivered.contains("semi-trusted coordination input")

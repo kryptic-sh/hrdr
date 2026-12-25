@@ -397,7 +397,13 @@ async fn a_dropped_temp_root_uses_scratch_and_is_noticed() {
     )
     .await;
     let scratch = session_scratch_dir().to_string_lossy().into_owned();
-    let lines: Vec<&str> = out.lines().map(str::trim).take(3).collect();
+    assert!(out.starts_with("<untrusted-content-"), "{out}");
+    let body = out
+        .split_once(">\n")
+        .and_then(|(_, rest)| rest.split_once("\n</untrusted-content-"))
+        .map(|(body, _)| body)
+        .expect("shell payload inside its envelope");
+    let lines: Vec<&str> = body.lines().map(str::trim).collect();
     assert_eq!(
         lines,
         vec![scratch.as_str(), scratch.as_str(), scratch.as_str()],
@@ -1087,11 +1093,51 @@ fn allow_read_widens_jail_reads_only() {
     check_write(&policy, &skills.join("x")).unwrap_err();
     check_write(&policy, &dir.path().join("x")).unwrap_err();
 
-    // Unconfined stays byte-identical to `unconfined()` — mode None answers
-    // every question with "allowed" and must carry no roots to render.
+    // Mode None grants no extra roots and still answers every access with
+    // "allowed", while carrying an agent's default tool-result wrapping.
     let mut none = SandboxPolicy::for_agent(SandboxMode::None, dir.path(), &[]);
     none.allow_read(vec![skills]);
     assert!(none.readable_roots.is_empty());
+    assert!(none.wrap_tool_results);
+    assert!(!SandboxPolicy::unconfined().wrap_tool_results);
+}
+
+#[test]
+fn agent_sandbox_policies_wrap_tool_results_in_every_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let output = dir.path().join("output");
+    for mode in [
+        SandboxMode::None,
+        SandboxMode::Write,
+        SandboxMode::Read,
+        SandboxMode::Jail,
+    ] {
+        assert!(
+            SandboxPolicy::for_agent(mode, dir.path(), &[]).wrap_tool_results,
+            "for_agent({mode:?}) wraps by default"
+        );
+        assert!(
+            SandboxPolicy::for_agent_with_dirs(mode, dir.path(), &[], &scratch, &output)
+                .wrap_tool_results,
+            "for_agent_with_dirs({mode:?}) wraps by default"
+        );
+        assert!(
+            SandboxPolicy::for_agent_with_dirs_resolved(
+                mode,
+                &canonicalize_nearest(dir.path()),
+                &[],
+                &scratch,
+                &output,
+            )
+            .wrap_tool_results,
+            "for_agent_with_dirs_resolved({mode:?}) wraps by default"
+        );
+    }
+    assert!(
+        !SandboxPolicy::unconfined().wrap_tool_results,
+        "the bare ToolContext::new policy stays unwrapped"
+    );
 }
 
 /// `allow_read` must not resolve existing readable roots again: a validated

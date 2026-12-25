@@ -518,8 +518,8 @@ pub struct Agent {
     /// Configured writable-root extras, kept so `set_cwd` rebuilds the policy
     /// with the same extras the agent was constructed with.
     sandbox_extras: Vec<PathBuf>,
-    /// Whether config asked for untrusted-content wrapping outside jail; kept so
-    /// a `set_cwd` policy rebuild does not drop it.
+    /// The configured (or default) untrusted-content wrapping request; kept so
+    /// `set_cwd` can resolve it with the jail-always-wraps invariant on rebuild.
     wrap_tool_results_config: bool,
     /// A jailed agent's isolated scratch and tool-output directories, kept for
     /// the agent's life so `set_cwd` keeps the same readable roots and earlier
