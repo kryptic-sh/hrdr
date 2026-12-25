@@ -207,6 +207,11 @@ fn the_prompt_says_to_end_the_turn_rather_than_wait() {
             && says(&p, "the command is killed at the end of it"),
         "a command that may block on a lock runs in the background, and why: {p}"
     );
+    assert!(
+        says(&p, "time spent waiting counts against it")
+            && says(&p, "run one background command per lock wait"),
+        "a chain of lock waits outlives its one timeout: {p}"
+    );
     // The section is shared by agents that nothing wakes.
     assert!(
         says(

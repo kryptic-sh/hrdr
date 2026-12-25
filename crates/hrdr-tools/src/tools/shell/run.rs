@@ -153,6 +153,25 @@ pub(crate) enum RunPlace {
     RepeatingWatch,
 }
 
+impl RunPlace {
+    /// What the timeout message adds for a command that waited rather than
+    /// worked: hrdr cannot see another program's lock, so it can only say "if".
+    /// The background is advised only to an agent that is woken by its report.
+    fn timeout_advice(self, wakes_when_idle: bool) -> &'static str {
+        match self {
+            Self::Foreground if wakes_when_idle => {
+                "; if it may have been waiting on a lock or a queue, run it with \
+                 `background: true` and a timeout_secs that covers the wait"
+            }
+            Self::Foreground => {
+                "; if it may have been waiting on a lock or a queue, give it a timeout_secs \
+                 that covers the wait"
+            }
+            Self::Background | Self::RepeatingWatch => "",
+        }
+    }
+}
+
 /// Spawn a configured command, streaming its stdout/stderr line-by-line to the
 /// UI sink while accumulating a length-bounded view of the output. Full output
 /// is written incrementally to an overflow file so the model can read/grep it
@@ -487,8 +506,9 @@ pub(crate) async fn run_streamed_command(
             close_cleaners!();
             let mut msg = format!(
                 "[command timed out after {}s; process killed — raise timeout_secs or \
-                 run a narrower command]",
-                timeout.as_secs()
+                 run a narrower command{}]",
+                timeout.as_secs(),
+                place.timeout_advice(ctx.wakes_when_idle)
             );
             msg.push('\n');
             ingest_line!(msg);

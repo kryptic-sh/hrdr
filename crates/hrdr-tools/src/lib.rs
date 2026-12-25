@@ -323,7 +323,7 @@ pub struct ToolContext {
     /// a turn for it. True only for the main agent of an interactive session,
     /// whose frontend sets it (`Agent::set_wakes_when_idle`); false for
     /// sub-agents, headless runs and by default. `shell` refuses a repeating
-    /// watch where it is false.
+    /// watch, and never advises the background, where it is false.
     pub wakes_when_idle: bool,
     /// Per-agent scratch dir override (jailed agents get their own isolated
     /// root). `None` uses the process-wide [`session_scratch_dir`].

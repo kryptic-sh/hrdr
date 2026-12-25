@@ -16,7 +16,6 @@
 - [Should a sandbox flag cap delegated agent profiles](sandbox-flag-caps-delegated-agents.md)
 - [Memory drift detection](memory-drift-detection.md)
 - [Clipboard: PNG wins over text and UI-thread calls](clipboard-prefers-image-over-text.md)
-- [A build under `gatr` outlives the shell tool's default timeout](gatr-job-outlives-shell-timeout.md)
 - [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
 - [Live-provider smoke tests: DeepSeek, images/PDF, head-only summarization](live-provider-smoke-tests.md)
 - [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)

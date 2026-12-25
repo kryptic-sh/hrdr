@@ -101,9 +101,11 @@ Shell:
   foreground the wait can spend the whole `timeout_secs`, the command is killed
   at the end of it with its work lost, and your turn is blocked all the while;
   in the background your turn is free, and you are woken with its result. Give
-  it a `timeout_secs` that covers the wait either way. In a sub-agent or
-  `hrdr run`, nothing wakes you once your turn ends: run a command whose result
-  you need in the foreground there.
+  it a `timeout_secs` that covers the wait either way: time spent waiting counts
+  against it. So run one background command per lock wait, not a chain of
+  several lock-taking commands under one timeout. In a sub-agent or `hrdr run`,
+  nothing wakes you once your turn ends: run a command whose result you need in
+  the foreground there.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a

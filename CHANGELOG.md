@@ -82,6 +82,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A foreground `shell` command killed at its deadline suggests the
+  background** when it may have been waiting on a lock or a queue:
+  `background: true` with a `timeout_secs` that covers the wait; in a sub-agent
+  or `hrdr run` it suggests a larger foreground `timeout_secs` instead. The
+  prompt asks for one background command per lock wait instead of a chain under
+  one timeout (`crates/hrdr-tools`, `crates/hrdr-agent`).
 - Retry notices now name the HTTP cause (rate limit, timeout, server error, or
   other status) instead of labelling every retryable failure as a network error.
 

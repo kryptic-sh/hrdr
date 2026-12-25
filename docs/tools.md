@@ -323,6 +323,21 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 
+## Shell timeouts and lock waits
+
+- **Time spent waiting for a lock counts against `timeout_secs`.** A foreground
+  build behind a machine-wide lock was killed at the default 300 s (2026-12-21),
+  and a background chain of three commands that each waited for the same lock
+  was killed at 3600 s before the third had started (2026-12-26). So the timeout
+  message of a foreground command suggests `background: true` with a
+  `timeout_secs` that covers the wait, and the prompt asks for one background
+  command per lock wait. A background command's message does not suggest it, and
+  a sub-agent or `hrdr run` is told to give the foreground command a larger
+  `timeout_secs`: `hrdr run` exits without waiting for background commands.
+- **Not chosen** (decided 2026-12-26): a longer default timeout for commands
+  that start with `gatr`, and starting the timeout when the lock is taken. hrdr
+  cannot see when another program takes its lock.
+
 ## Background watches
 
 - **A repeating watch restarts itself** (decided 2026-12-26). `shell` with

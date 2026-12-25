@@ -1355,6 +1355,65 @@ async fn a_timeout_fails_the_call_but_a_non_zero_exit_does_not() {
     }
 }
 
+/// A command that waits on a lock spends its deadline doing nothing. In the
+/// foreground the way out is the background; one that is there already must not
+/// be sent there.
+#[tokio::test]
+async fn only_a_foreground_timeout_suggests_the_background() {
+    let Some(shell) = test_env::shell() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = ToolContext::new(dir.path());
+    ctx.enforce_timeout_floor = false;
+    let tool = ShellTool::new(shell);
+    let command = if shell.is_powershell() {
+        "Start-Sleep -Seconds 30"
+    } else {
+        "sleep 30"
+    };
+
+    // A sub-agent or a headless run is not woken by a background report, so it
+    // is told to wait longer where it is.
+    let unwoken = tool
+        .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
+        .await
+        .expect_err("the command is killed at its deadline")
+        .to_string();
+    assert!(
+        unwoken.contains("waiting on a lock or a queue")
+            && unwoken.contains("timeout_secs that covers the wait")
+            && !unwoken.contains("background: true"),
+        "{unwoken}"
+    );
+
+    ctx.wakes_when_idle = true;
+    let foreground = tool
+        .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
+        .await
+        .expect_err("the command is killed at its deadline")
+        .to_string();
+    assert!(foreground.contains("timed out after 1s"), "{foreground}");
+    assert!(
+        foreground.contains("waiting on a lock or a queue")
+            && foreground.contains("`background: true`")
+            && foreground.contains("timeout_secs that covers the wait"),
+        "{foreground}"
+    );
+
+    let ack = tool
+        .execute(
+            json!({"command": command, "timeout_secs": 1, "background": true}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let task = wait_bg_done(&ctx, parse_bg_id(&ack), Duration::from_secs(20)).await;
+    let background = task.result.unwrap_or_default();
+    assert!(background.contains("timed out after 1s"), "{background}");
+    assert!(!background.contains("background: true"), "{background}");
+}
+
 #[tokio::test]
 async fn overflow_pointer_styles_preserve_shell_spool_and_reminder() {
     let Some(shell) = test_env::shell() else {
