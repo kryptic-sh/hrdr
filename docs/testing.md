@@ -164,6 +164,16 @@ between resolving the path and writing it:
   store twice and a swap can fall between the two
   ([backlog](backlog/test-env-locks.md)).
 
+**Reading a swapped root needs the lock too.** A test that resolves a data or
+config path more than once does it under the lock that the swapping tests of its
+binary take: inside `with_test_env` in hrdr-agent, hrdr-app and apps/hrdr, under
+the e2e data-home guard in hrdr-tui (`isolated_data_home`, or its shared side
+`shared_data_home` for a test that only reads). Otherwise a sibling's swap can
+land between two of the reads. What `with_test_env` leaves behind can only be
+read after its lock is free, so that test (`tests/with_test_env_restores.rs`)
+has a binary to itself. Like the other races between tests, this shows only
+under `cargo test`: the leak guard hit it on 2026-12-25.
+
 ## CI know-how
 
 - CI runs only on pushes to `main`, `v*` tags and `workflow_dispatch`; see
