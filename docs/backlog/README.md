@@ -52,6 +52,7 @@
 - [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
 - [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
 - [Headless `hrdr run --agent reviewer` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
+- [Headless `hrdr run` goes silent while waiting on background sub-agents](headless-subagent-progress-heartbeat.md)
 - [Writable temp cache for `npx` inside read-only reviewer sandbox](reviewer-sandbox-npx-cache.md)
 - [Warn headless runs before hitting `--max-steps`](step-cap-pacing-nudge.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
