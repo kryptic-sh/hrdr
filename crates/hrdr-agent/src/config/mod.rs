@@ -997,7 +997,8 @@ impl AgentConfig {
 ///   boundary is its read-only tool set and confined reads, so it cannot rely on
 ///   the agent being read-only. A jailed agent gets the jail posture even when
 ///   the profile did not say `read_only: true`.
-/// - A read-only agent takes `read`: broad reads, no writable root anywhere.
+/// - A read-only agent takes `read`: broad reads, no workspace writes — only a
+///   private npm cache/temp scratch root is writable (when it can be created).
 ///   That is what makes it read-only now that it has a shell — the tool set no
 ///   longer does it.
 /// - A write-capable agent still floors at `write` when it asks for `read` — its

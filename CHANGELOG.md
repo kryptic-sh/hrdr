@@ -107,6 +107,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`read` sandbox mode grants a private npm cache and temp scratch so pinned
+  `npx` checks work:** read-only agents (such as `--agent reviewer` and
+  `reviewer` sub-agents) previously had no writable root at all, so
+  `npx --yes prettier@<ver> --check` failed writing to `~/.npm` and pushed
+  reviewers onto older `prettier` binaries on `PATH` that disagreed with CI.
+  `SandboxMode::Read` now grants one private cache root
+  (`<session scratch>/read` on Unix;
+  `%USERPROFILE%\AppData\LocalLow\hrdr\read-<pid>-<rand>` on Windows, already
+  writable at Low integrity) and points `npm_config_cache` and
+  `TMPDIR`/`TMP`/`TEMP` inside it in sandboxed shells. The workspace, host
+  `~/.npm`, and hrdr's own data/config/state directories stay unwritable, and
+  prompts and refusal messages name the private cache instead of claiming
+  nothing is writable (`crates/hrdr-tools`, `crates/hrdr-agent`).
 - **A foreground `shell` command killed at its deadline suggests the
   background** when it may have been waiting on a lock or a queue:
   `background: true` with a `timeout_secs` that covers the wait; in a sub-agent

@@ -32,6 +32,63 @@ pub fn session_scratch_dir() -> &'static Path {
     DIR.get_or_init(isolated_scratch_dir).as_path()
 }
 
+/// The one writable root a read-only sandbox gets: its private npm cache and
+/// temp directory, with `npm-cache/` and `tmp/` inside it.
+///
+/// Returns `None` when a directory cannot be created, so the policy falls back
+/// to granting nothing.
+///
+/// On Unix this is `<scratch>/read` (`0700`). On Windows `scratch` is ignored:
+/// a Low-integrity child cannot write the Medium-labelled `%TEMP%`, so the root
+/// lives under `<USERPROFILE>\AppData\LocalLow\hrdr\read-<pid>-<8 hex rand>`
+/// instead — the OS's Low-integrity-writable area, needing no relabelling.
+/// `USERPROFILE` rather than the shell known-folder API keeps tests inside the
+/// profile `hrdr-test-support` redirected it to. Cached once per process on
+/// Windows so rebuilding a policy (`/cwd`, `set_cwd`) keeps the same root.
+pub(super) fn read_scratch_root(scratch: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        prepare_read_root(&scratch.join("read"))
+    }
+    #[cfg(windows)]
+    {
+        let _ = scratch;
+        static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let profile = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())?;
+            let parent = windows_read_parent_from_profile(&profile);
+            let keep = parent.join(format!("read-{}-{}", std::process::id(), rand_hex8()));
+            sweep_stale_session_dirs(&parent, "read-", &keep);
+            prepare_read_root(&keep)
+        })
+        .clone()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = scratch;
+        None
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn windows_read_parent_from_profile(profile: &Path) -> PathBuf {
+    profile.join("AppData").join("LocalLow").join("hrdr")
+}
+
+/// Create `root` and its `npm-cache`/`tmp` children, or `None` if any of them is
+/// missing afterwards (e.g. `root` is an existing regular file).
+fn prepare_read_root(root: &Path) -> Option<PathBuf> {
+    for dir in [root, &root.join("npm-cache"), &root.join("tmp")] {
+        crate::ensure_private_dir(dir);
+        if !dir.is_dir() {
+            return None;
+        }
+    }
+    Some(root.to_path_buf())
+}
+
 /// Eight hex characters of randomness for a per-session directory name, so a
 /// recycled pid cannot land on a directory somebody else created first.
 pub(crate) fn rand_hex8() -> String {

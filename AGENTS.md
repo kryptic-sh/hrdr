@@ -391,12 +391,14 @@ nit.
   (`crates/hrdr-tools/src/tools/shell/run.rs`), codex's `CODEX_HOME`
   (`crates/hrdr-agent/src/skills.rs`), `GH_TOKEN`
   (`crates/hrdr-tools/src/proc.rs`), rustup's `RUSTUP_HOME`
-  (`crates/hrdr-tools/src/sandbox/package_caches.rs`), the `GIT_*` injection
-  variables `sanitize_git_environment` removes (`crates/hrdr-tools/src/proc.rs`:
-  `GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`,
-  `GIT_CONFIG_VALUE_*` and the rest), and the provider keys `OPENAI_API_KEY`,
-  `OPENCODE_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`,
-  `DEEPSEEK_API_KEY`, `COMMAND_CODE_API_KEY`.
+  (`crates/hrdr-tools/src/sandbox/package_caches.rs`), npm's `npm_config_cache`
+  (set to the private read cache in `crates/hrdr-tools/src/sandbox.rs`), the
+  `GIT_*` injection variables `sanitize_git_environment` removes
+  (`crates/hrdr-tools/src/proc.rs`: `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` and the rest),
+  and the provider keys `OPENAI_API_KEY`, `OPENCODE_API_KEY`,
+  `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`,
+  `COMMAND_CODE_API_KEY`.
 - **CLI flags:** a value's shape is named when it is not obvious
   (`--model <PROVIDER://MODEL|MODEL>`).
 - **Constants:** `COMMAND_OUTPUT_MAX_BYTES` and `LISTING_DESCRIPTION_MAX_CHARS`

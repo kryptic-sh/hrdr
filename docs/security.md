@@ -129,6 +129,12 @@ per-agent scratch and tool-output roots, no memory index/recall/probe, and
   A session's folder is kept in its resolved form from when it opens; if that
   folder now resolves elsewhere, starting or restoring a sub-agent in it is
   refused. See [sandbox.md](sandbox.md#hrdrs-own-directories).
+- **`read` mode's only writable root is a private cache/temp scratch** — never
+  hrdr's data, config, state or trust directories, and never the workspace. It
+  sits under the session scratch (`<session scratch>/read`, `0700`) on Unix and
+  `%USERPROFILE%\AppData\LocalLow\hrdr\read-<pid>-<rand>` on Windows, and is
+  dropped entirely if creating it fails or it touches a private hrdr directory
+  ([sandbox.md](sandbox.md#read-modes-private-cache)).
 - **Headless `hrdr run` refuses an untrusted directory instead of jailing it**
   (owner, 2026-12-22). Nobody is at the keyboard to answer the gate, and a
   jailed run looked like success: it exited 0 after the model spent its steps on

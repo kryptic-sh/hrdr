@@ -371,10 +371,11 @@ async fn a_second_bang_command_while_one_runs_leaves_no_phantom_block() {
 /// delete the last way out and no other test would notice.
 ///
 /// Proved as a property of the real backend rather than by inspecting a flag: the
-/// session runs in `read` mode, where an *agent's* shell may write nowhere at all,
-/// and the probe is a write into the working directory. Unconfined, it lands.
-/// Confined — under Landlock or Seatbelt alike, since `read` grants no
-/// writable root on any of them — it would die on EROFS. Read mode rather than a
+/// session runs in `read` mode, where an *agent's* shell may write only inside its
+/// private cache/temp root (never the working directory), and the probe is a write
+/// into the working directory. Unconfined, it lands. Confined — under Landlock or
+/// Seatbelt alike, since `read` grants no writable root covering the working
+/// directory on any of them — it would die on EROFS/EACCES. Read mode rather than a
 /// path outside the roots on purpose: in `write` mode `env::temp_dir()` is
 /// writable, and every path a test can write to lives under it.
 ///
@@ -388,17 +389,18 @@ async fn a_second_bang_command_while_one_runs_leaves_no_phantom_block() {
 async fn a_bang_command_runs_unsandboxed() {
     let _data_home = isolated_data_home();
     let mut h = Harness::read_only_sandbox().await;
-    // The confinement is real for the agent: nothing is writable to it.
-    assert!(
-        h.app
-            .agent
-            .try_lock()
-            .expect("idle")
-            .sandbox_policy()
-            .writable_roots
-            .is_empty(),
-        "read mode must grant the agent no writable root, or this proves nothing"
-    );
+    // The confinement is real for the agent: no writable root covers its cwd.
+    {
+        let agent = h.app.agent.try_lock().expect("idle");
+        let policy = agent.sandbox_policy();
+        let cwd = hrdr_tools::canonicalize_nearest(h._tmp.path());
+        assert!(
+            policy.project_writable_roots().is_empty()
+                && policy.writable_roots == policy.cache_roots
+                && policy.writable_roots.iter().all(|r| !r.starts_with(&cwd)),
+            "read mode must grant no writable root under the working directory, or this proves nothing"
+        );
+    }
 
     let probe = h._tmp.path().join("bang-ran-as-the-user");
     h.type_str(&format!("!touch {}", probe.display()));

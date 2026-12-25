@@ -14,10 +14,11 @@ pub(super) fn is_access_denied(lower: &str) -> bool {
 /// The hedged note for a refused write in Windows read-only mode — see
 /// [`sandbox_denial_note`].
 const WINDOWS_READ_DENIAL_NOTE: &str = "\n\n[sandbox] this \"access denied\" may be hrdr's \
-     sandbox: in read-only mode on Windows, commands run at Low integrity and cannot write \
-     anywhere — though an ordinary permission error prints the same words. If the write is \
-     genuinely needed, say so: the user can run the command themselves with `!<command>`. Do not \
-     report the tool as missing or broken.";
+     sandbox: in read-only mode on Windows, commands run at Low integrity and can write only \
+     inside hrdr's private LocalLow cache and temp directory (`$npm_config_cache` and \
+     `$TMPDIR`, when granted) — though an ordinary permission error prints the same words. If \
+     the write is genuinely needed, say so: the user can run the command themselves with \
+     `!<command>`. Do not report the tool as missing or broken.";
 
 /// The note alone — the only thing any caller wants, now that there is exactly one
 /// kind of denial to report.
@@ -45,20 +46,44 @@ pub fn sandbox_denial_note(
     if !lower.contains("read-only file system") && !lower.contains("erofs") {
         return None;
     }
-    let where_writable = if policy.writable_roots.is_empty() {
-        "nothing is writable for this agent (read-only mode)".to_string()
+    let (where_writable, runner_hint) = if policy.mode == SandboxMode::Read {
+        match policy.cache_roots.first() {
+            Some(root) => (
+                format!(
+                    "in read-only mode writes are refused everywhere except this agent's private \
+                     cache and temp directory: {}",
+                    crate::display_path(root, unix_style_paths)
+                ),
+                "Point package runners at `$npm_config_cache` (already set for `npm`/`npx`) and \
+                 throwaway files at `$TMPDIR` — or run a copy already on PATH.",
+            ),
+            None => (
+                "nothing is writable for this agent (read-only mode)".to_string(),
+                "If it was a package runner fetching a tool (`npx`, `uvx`, `pipx`), run the copy \
+                 already on PATH instead of downloading one.",
+            ),
+        }
+    } else if policy.writable_roots.is_empty() {
+        (
+            "nothing is writable for this agent".to_string(),
+            "If it was a package runner fetching a tool (`npx`, `uvx`, `pipx`), run the copy \
+             already on PATH instead of downloading one.",
+        )
     } else {
-        format!(
-            "writable here: {}{}",
-            join_paths(policy.project_writable_roots(), unix_style_paths),
-            policy.cache_roots_clause(),
+        (
+            format!(
+                "writable here: {}{}",
+                join_paths(policy.project_writable_roots(), unix_style_paths),
+                policy.cache_roots_clause(),
+            ),
+            "If it was a package runner fetching a tool (`npx`, `uvx`, `pipx`), run the copy \
+             already on PATH instead of downloading one.",
         )
     };
     Some(format!(
         "\n\n[sandbox] the \"read-only file system\" above is hrdr's sandbox refusing a write \
          outside this agent's roots — {where_writable}. The program is installed and working; it \
-         tried to write somewhere it may not. If it was a package runner fetching a tool (`npx`, \
-         `uvx`, `pipx`), run the copy already on PATH instead of downloading one. If the write is \
+         tried to write somewhere it may not. {runner_hint} If the write is \
          genuinely needed, say so and name the directory — the user can allow it with \
          `sandbox_writable_roots` in the config or `--sandbox-writable-root <PATH>` on the \
          command line, and they can run the command themselves with `!<command>` — but do not \

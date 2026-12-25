@@ -841,15 +841,32 @@ pub fn sandbox_section(unix_style_paths: bool, policy: &hrdr_tools::SandboxPolic
             paths(&policy.project_writable_roots()),
             cache_roots_line(policy),
         ),
-        hrdr_tools::SandboxMode::Read => String::from(
-            "\n\nSandbox:\n\
-             - Mode: read — this agent may read anything but write NOTHING.\n\
-             - Reads are unrestricted, so run the tools you need: `git log`/`diff`/`blame`, \
-             a linter, a checker, anything that only inspects.\n\
-             - Every write is refused, everywhere — there is no writable root at all. Do not \
-             attempt to create, edit or delete a file, and do not try to work around it; \
-             report what you found instead.",
-        ),
+        hrdr_tools::SandboxMode::Read => match policy.cache_roots.first() {
+            Some(_) => String::from(
+                "\n\nSandbox:\n\
+                 - Mode: read — reads are unrestricted; the workspace and everything outside \
+                 your private cache and temp directory are read-only.\n\
+                 - Run the tools you need: `git log`/`diff`/`blame`, a linter, a checker, \
+                 anything that only inspects.\n\
+                 - You have one private scratch area for tool caches and temporary files: \
+                 `npm_config_cache` (`$npm_config_cache` or `%npm_config_cache%`) and \
+                 `TMPDIR`/`TMP`/`TEMP` point inside it. Package runners such as \
+                 `npx --yes prettier@<ver> --check` use that cache and temp directory \
+                 automatically — do not pass `--cache` or write into the workspace.\n\
+                 - Every other write is refused, including creating, editing or deleting \
+                 files in the working directory; do not try to work around it — report what \
+                 you found instead.",
+            ),
+            None => String::from(
+                "\n\nSandbox:\n\
+                 - Mode: read — this agent may read anything but write NOTHING.\n\
+                 - Reads are unrestricted, so run the tools you need: `git log`/`diff`/`blame`, \
+                 a linter, a checker, anything that only inspects.\n\
+                 - Every write is refused, everywhere — there is no writable root at all. Do not \
+                 attempt to create, edit or delete a file, and do not try to work around it; \
+                 report what you found instead.",
+            ),
+        },
         hrdr_tools::SandboxMode::Jail => format!(
             "\n\nSandbox:\n\
              - Mode: jail — you read, you do not run. This agent writes nothing, executes \

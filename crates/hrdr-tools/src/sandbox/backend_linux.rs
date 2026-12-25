@@ -111,14 +111,14 @@ fn gpu_device_nodes() -> Vec<std::path::PathBuf> {
 ///
 /// The limits are decided and noticed: reads are unrestricted, because
 /// Landlock's read axis cannot express "everything except…" without enumerating
-/// the filesystem. That costs `Read` nothing (no writable roots IS the whole
-/// mode) and costs `Strict` its read confinement for shell children, which
-/// [`STRICT_DEGRADES_UNDER_LANDLOCK_NOTICE`] admits. A blocked write surfaces
-/// as EACCES rather than EROFS; on an ABI before v3, truncation is not confined
-/// and `landlock_truncate_notice` tells the agent so.
+/// the filesystem. `Read` allows unrestricted reads too, and `Jail` holds no
+/// shell for a subprocess to run in. A blocked write surfaces as EACCES rather
+/// than EROFS; on an ABI before v3, truncation is not confined and
+/// `landlock_truncate_notice` tells the agent so.
 ///
-/// In `Read` mode the policy's writable roots are empty, which is exactly
-/// right here: the child may then write nowhere at all but `/dev/null`.
+/// In `Read` mode the policy's writable roots hold only its private cache/temp
+/// root (empty if none could be created), so the child may write only there and
+/// `/dev/null` (plus any GPU device nodes).
 pub(super) fn landlock_command(
     shell: crate::Shell,
     cmd_str: &str,
