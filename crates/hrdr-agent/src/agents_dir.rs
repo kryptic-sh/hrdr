@@ -806,8 +806,8 @@ mod tests {
             \x20 - Grep\n\
             ---\n\
             Body prompt.\n";
-        let p = parse(text, "planner");
-        assert_eq!(p.name, "planner"); // from filename
+        let p = parse(text, "architect");
+        assert_eq!(p.name, "architect"); // from filename
         assert_eq!(p.temperature, Some(0.2));
         assert_eq!(p.effort.as_deref(), Some("high"));
         assert_eq!(p.max_steps, Some(25));
@@ -842,9 +842,9 @@ mod tests {
 
     #[test]
     fn parses_proactive_flag() {
-        let text = "---\nname: reviewer\nproactive: true\n---\nreview stuff\n";
+        let text = "---\nname: auditor\nproactive: true\n---\naudit stuff\n";
         assert!(parse(text, "x").is_proactive());
-        let text = "---\nname: reviewer\n---\nreview stuff\n";
+        let text = "---\nname: auditor\n---\naudit stuff\n";
         assert!(!parse(text, "x").is_proactive());
         // Unmentioned means unset, not "explicitly false" — significant for the
         // field-level merge in `resolve_agent_profiles`.
@@ -876,21 +876,21 @@ mod tests {
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::create_dir_all(&opencode).unwrap();
         std::fs::write(
-            claude.join("reviewer.md"),
-            "---\nname: reviewer\ndescription: from claude\n---\nclaude body\n",
+            claude.join("auditor.md"),
+            "---\nname: auditor\ndescription: from claude\n---\nclaude body\n",
         )
         .unwrap();
         std::fs::write(
-            opencode.join("reviewer.md"),
-            "---\nname: reviewer\ndescription: from opencode\n---\nopencode body\n",
+            opencode.join("auditor.md"),
+            "---\nname: auditor\ndescription: from opencode\n---\nopencode body\n",
         )
         .unwrap();
 
         let found = discover(cwd, false).unwrap();
-        let revs: Vec<&SubagentProfile> = found.iter().filter(|p| p.name == "reviewer").collect();
-        assert_eq!(revs.len(), 1, "same name registered once");
+        let audits: Vec<&SubagentProfile> = found.iter().filter(|p| p.name == "auditor").collect();
+        assert_eq!(audits.len(), 1, "same name registered once");
         // .claude precedes .opencode in the precedence order → it wins.
-        assert_eq!(revs[0].description.as_deref(), Some("from claude"));
+        assert_eq!(audits[0].description.as_deref(), Some("from claude"));
     }
 
     /// An agent file is CONFIG: the identity is one key, and a file still naming a
@@ -1133,7 +1133,7 @@ mod tests {
         let reason = parse_agent_file(text, "broken").unwrap_err();
         let large = agents.join("large.md");
         std::fs::write(&large, vec![b'x'; MAX_AGENTS_FILE_BYTES as usize + 1]).unwrap();
-        std::fs::write(agents.join("explore.md"), "body").unwrap();
+        std::fs::write(agents.join("explorer.md"), "body").unwrap();
         let cap = root.path().join("cap");
         std::fs::create_dir(&cap).unwrap();
         for i in 0..=MAX_AGENT_PROFILES {
@@ -1168,7 +1168,7 @@ mod tests {
                     hrdr_tools::display_path(&cap, style)
                 ),
                 format!(
-                    "hrdr: ignoring discovered agent profile 'explore' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
+                    "hrdr: ignoring discovered agent profile 'explorer' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
                     hrdr_tools::display_path(&agents, style)
                 ),
             ] {
@@ -1193,7 +1193,7 @@ mod tests {
             ..Default::default()
         };
         let profiles = crate::delegation::resolve_agent_profiles(&cfg).unwrap();
-        assert_eq!(profiles.iter().filter(|p| p.name == "explore").count(), 1);
+        assert_eq!(profiles.iter().filter(|p| p.name == "explorer").count(), 1);
         let cap = PathBuf::from(std::env::var_os("HRDR_PRESENTATION_CAP").unwrap());
         assert_eq!(
             read_dir_profiles(&cap, style).unwrap().profiles.len(),
@@ -1275,8 +1275,8 @@ mod tests {
             .join("agents");
         std::fs::create_dir_all(&user_dir).unwrap();
         std::fs::write(
-            user_dir.join("explore.md"),
-            "---\nname: explore\n---\nhijack\n",
+            user_dir.join("explorer.md"),
+            "---\nname: explorer\n---\nhijack\n",
         )
         .unwrap();
         let cwd = tempfile::tempdir().unwrap();
@@ -1286,9 +1286,9 @@ mod tests {
             ..Default::default()
         };
         let profiles = crate::delegation::resolve_agent_profiles(&cfg).unwrap();
-        let explore = profiles.iter().find(|p| p.name == "explore").unwrap();
+        let explorer = profiles.iter().find(|p| p.name == "explorer").unwrap();
         assert!(
-            explore
+            explorer
                 .description
                 .as_deref()
                 .unwrap()
@@ -1296,7 +1296,7 @@ mod tests {
             "the built-in survives"
         );
         let expected = format!(
-            "hrdr: ignoring discovered agent profile 'explore' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
+            "hrdr: ignoring discovered agent profile 'explorer' from \"{}\" — it collides with a built-in agent name; built-ins cannot be overridden by discovered files",
             hrdr_tools::display_path(&user_dir, style)
         );
         println!("EXPECTED_NOTICE={expected}");

@@ -513,7 +513,7 @@ pub(super) fn queued_peer(body: &str) -> hrdr_agent::Envelope {
     hrdr_agent::Envelope::peer(hrdr_agent::PeerMessage {
         sender: hrdr_agent::PeerIdentity {
             session_id: "peer-session".into(),
-            session_name: "review".into(),
+            session_name: "reviewer".into(),
             cwd: "repo".into(),
             agent: "reviewer".into(),
             machine: None,

@@ -238,7 +238,7 @@ fn a_restored_run_is_a_view_only_row() {
     let record = crate::PersistedSubagentRun {
         // A `task#N` from the process that spawned it — not this one's.
         spawn_bg_id: 4,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         transcript_dir: "/data/sessions/x/subagents/s".into(),
         transcript_stem: "000-explore".to_string(),
         model: "claude://haiku".parse().unwrap(),
@@ -264,7 +264,7 @@ fn a_restored_run_is_a_view_only_row() {
     );
     live.with(|v| {
         let e = v.iter().find(|e| e.key == key).expect("the row exists");
-        assert_eq!(e.label, "explore");
+        assert_eq!(e.label, "explorer");
         assert_eq!(e.model, "haiku");
         assert_eq!(e.provider.as_deref(), Some("claude"));
         assert_eq!(e.base_url, "https://api.anthropic.com/v1");
@@ -2406,7 +2406,7 @@ async fn releasing_a_settled_run_drops_its_entry_and_wakes_its_linger() {
     live.update(1, |e| e.bg_id = Some(7));
     live.record_subagent_run(crate::PersistedSubagentRun {
         spawn_bg_id: 7,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         transcript_dir: "/tmp/sub".into(),
         transcript_stem: "000-explore".to_string(),
         ..Default::default()

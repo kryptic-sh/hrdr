@@ -128,7 +128,7 @@ async fn a_merged_delivery_carries_one_budget_and_one_hand_back_note() {
     registry.lock().unwrap().push(hrdr_tools::BackgroundTask {
         id,
         kind: hrdr_tools::BackgroundKind::Task,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         ..Default::default()
     });
 
@@ -190,7 +190,7 @@ fn a_settle_after_the_cancel_does_not_revive_the_row() {
     registry.lock().unwrap().push(hrdr_tools::BackgroundTask {
         id,
         kind: hrdr_tools::BackgroundKind::Task,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         done: true,
         cancelled: true,
         delivered: true,

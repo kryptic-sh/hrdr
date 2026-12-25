@@ -13,7 +13,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         key: 1,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -93,7 +93,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         key: 1,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -200,7 +200,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         key: 1,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: Some("claude".to_string()),
         base_url: String::new(),
@@ -260,7 +260,7 @@ async fn the_agent_list_switches_the_focused_agent() {
     // The list appeared, main first, and the sub-agent is on it.
     assert!(h.app.panes.show_switcher(), "delegating brings the list up");
     let main_y = row_of(&screen, "· main").expect("main is listed");
-    let sub_y = row_of(&screen, "explore").expect("the sub-agent is listed");
+    let sub_y = row_of(&screen, "explorer").expect("the sub-agent is listed");
     assert!(
         main_y < sub_y,
         "main is first — it is the way back:\n{screen}"
@@ -347,7 +347,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
         key: 1,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "qwen3".to_string(),
         provider: Some("local".to_string()),
         base_url: "http://127.0.0.1:8080/v1".to_string(),
@@ -481,7 +481,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         key: sub_key,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -551,7 +551,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         key,
         bg_id: Some(1),
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -875,7 +875,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
     std::fs::write(
         dir.join(format!("{stem}.jsonl")),
         concat!(
-            r#"{"t":"start","model":"model","label":"explore","prompt":"audit the auth module"}"#,
+            r#"{"t":"start","model":"model","label":"explorer","prompt":"audit the auth module"}"#,
             "\n",
             r#"{"t":"text","chunk":"the token leak is in auth.rs:42"}"#,
             "\n",
@@ -885,7 +885,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
     // The run's settled state snapshot: a real session file, which is what a
     // restore loads (its transcript folds from the `.jsonl` beside it).
     hrdr_app::Session::new(hrdr_app::SessionState {
-        name: "explore".to_string(),
+        name: "explorer".to_string(),
         ..Default::default()
     })
     .save_to_path(&dir.join(format!("{stem}.json")), true)
@@ -893,7 +893,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
 
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 3,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         transcript_dir: dir.clone(),
         transcript_stem: stem.to_string(),
         snapshot: Some(dir.join(format!("{stem}.json"))),
@@ -934,7 +934,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
         .collect();
     assert_eq!(
         rows,
-        vec!["explore".to_string(), "gone".to_string()],
+        vec!["explorer".to_string(), "gone".to_string()],
         "both runs come back as rows — a dangling pointer is not a missing run"
     );
 
@@ -1048,7 +1048,7 @@ async fn conversation_commands_are_refused_on_a_restored_row() {
         .registry
         .register_restored_run(
             hrdr_agent::PersistedSubagentRun {
-                label: "explore".to_string(),
+                label: "explorer".to_string(),
                 ..Default::default()
             },
             vec![hrdr_agent::Entry::assistant(
@@ -1113,7 +1113,7 @@ async fn restoring_the_same_run_list_twice_does_not_duplicate_rows() {
     std::fs::write(
         dir.join("000-explore.jsonl"),
         concat!(
-            r#"{"t":"start","model":"model","label":"explore","prompt":"audit the auth module"}"#,
+            r#"{"t":"start","model":"model","label":"explorer","prompt":"audit the auth module"}"#,
             "\n",
             r#"{"t":"text","chunk":"the token leak is in auth.rs:42"}"#,
             "\n",
@@ -1121,7 +1121,7 @@ async fn restoring_the_same_run_list_twice_does_not_duplicate_rows() {
     )
     .unwrap();
     let run = hrdr_agent::PersistedSubagentRun {
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         transcript_dir: dir,
         transcript_stem: "000-explore".to_string(),
         ..Default::default()
@@ -1142,7 +1142,7 @@ async fn restoring_the_same_run_list_twice_does_not_duplicate_rows() {
     };
     assert_eq!(
         titles(&b.app),
-        vec!["explore".to_string()],
+        vec!["explorer".to_string()],
         "the resumed run comes back once"
     );
 
@@ -1151,7 +1151,7 @@ async fn restoring_the_same_run_list_twice_does_not_duplicate_rows() {
     b.app.sync_panes();
     assert_eq!(
         titles(&b.app),
-        vec!["explore".to_string()],
+        vec!["explorer".to_string()],
         "an unchanged run list restores the same one row"
     );
     assert_eq!(
@@ -1215,7 +1215,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
         .registry
         .record_subagent_run(hrdr_agent::PersistedSubagentRun {
             spawn_bg_id: 7,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             transcript_dir: dir.path().to_path_buf(),
             transcript_stem: stem.to_string(),
             snapshot: Some(dir.path().join(format!("{stem}.json"))),
@@ -1237,7 +1237,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
             id: 7,
             kind: hrdr_tools::BackgroundKind::Task,
             tool_id: Some("call-1".to_string()),
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: true,
             finished_at: Some(std::time::SystemTime::now()),
@@ -1545,14 +1545,14 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
     let jsonl_path = sub_dir.join("000-explore.jsonl");
     std::fs::write(
         &jsonl_path,
-        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"explore\",\"prompt\":\"PRIOR_PANE_PROMPT\"}\n\
+        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"explorer\",\"prompt\":\"PRIOR_PANE_PROMPT\"}\n\
          {\"t\":\"text\",\"chunk\":\"PRIOR_PANE_ANSWER\"}\n\
          {\"t\":\"end\",\"status\":\"ok\",\"bytes\":17}\n",
     )
     .unwrap();
     let snap_path = sub_dir.join("000-explore.json");
     let snap_state = hrdr_agent::SessionState {
-        name: "explore".into(),
+        name: "explorer".into(),
         read_only: true,
         model: model.clone(),
         base_url: base_url.clone(),
@@ -1570,7 +1570,7 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
 
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 42,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         transcript_dir: sub_dir,
         transcript_stem: "000-explore".to_string(),
         snapshot: Some(snap_path),

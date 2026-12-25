@@ -64,7 +64,7 @@ pub(super) struct Cli {
     )]
     pub(super) subagent_model: Option<String>,
 
-    /// Run the main agent AS a named agent (a built-in like `explore`/`plan`, a
+    /// Run the main agent AS a named agent (a built-in like `explorer`/`planner`, a
     /// discovered `.claude`/`.opencode`/`.hrdr` agent file, or a `[[subagent]]`):
     /// adopt its system prompt, tool scope, model, and knobs.
     #[arg(long = "agent", global = true, value_name = "NAME")]

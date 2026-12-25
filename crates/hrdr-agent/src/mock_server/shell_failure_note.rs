@@ -390,7 +390,7 @@ async fn a_cancelled_entry_is_dropped_from_the_shell_failure_set_on_drain() {
         .push(hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Task,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             cancelled: true,
             result: Some("report".to_string()),

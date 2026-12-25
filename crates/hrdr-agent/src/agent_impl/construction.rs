@@ -315,7 +315,7 @@ impl Agent {
             let mut keep = tools.read_only_names();
             // …plus a SHELL. A read-only agent is confined by
             // `effective_sandbox` (`SandboxMode::Read`), not by the absence of a
-            // shell, and without one an `explore` or `review` agent cannot run
+            // shell, and without one an `explorer` or `reviewer` agent cannot run
             // the one thing reviewing a change is mostly made of — `git log`,
             // `git blame`, `git diff` — nor a test, a linter, or any other
             // read-only command. It read whole files where a diff would have

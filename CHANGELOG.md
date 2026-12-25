@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **Built-in sub-agent profiles are renamed to uniform agent nouns:** `explore`
+  → `explorer`, `review` → `reviewer`, `plan` → `planner`, and `general` →
+  `generalist`; `coder` and `prisoner` are unchanged. `--agent`, `@` mentions,
+  the `agent` tool, and profile overlays now use the new names; the old names
+  are not accepted as built-ins and there are no aliases (a custom profile named
+  with an old name is just an ordinary custom profile). The `/review` and
+  `/plan` command names are unchanged (`crates/hrdr-agent`, `crates/hrdr-app`,
+  `apps/hrdr`).
+
 ### Fixed
 
 - Retry notices now name the HTTP cause (rate limit, timeout, server error, or

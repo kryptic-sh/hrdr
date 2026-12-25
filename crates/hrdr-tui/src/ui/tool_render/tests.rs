@@ -271,11 +271,11 @@ mod block_tests {
     /// `agent` (and any MCP tool) renders its args as aligned `key  value` rows
     /// under the tool's name — the header carries no JSON.
     ///
-    /// Regression: the header line was `✓ agent {"agent": "explore", …}`.
+    /// Regression: the header line was `✓ agent {"agent": "explorer", …}`.
     #[test]
     fn a_task_call_shows_aligned_detail_rows_under_its_name() {
         let t = Theme::default();
-        let args = r#"{"agent":"explore","description":"Explore hrdr-editor","prompt":"line one\nline two"}"#;
+        let args = r#"{"agent":"explorer","description":"Explore hrdr-editor","prompt":"line one\nline two"}"#;
         let rows: Vec<String> = tool_lines(
             &t,
             true,
@@ -296,7 +296,7 @@ mod block_tests {
 
         assert_eq!(rows[0], "✓ agent", "no args on the header line");
         // Keys padded to the widest ("description"), values aligned after it.
-        assert_eq!(rows[1], "agent        explore");
+        assert_eq!(rows[1], "agent        explorer");
         assert_eq!(rows[2], "description  Explore hrdr-editor");
         assert_eq!(rows[3], "prompt       line one line two", "one row per arg");
         assert_eq!(rows.len(), 4);

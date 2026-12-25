@@ -766,11 +766,11 @@ fn sandbox_flag_and_declared_profile_mode_keep_the_more_confined_one() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Default read-only agents (`--agent explore`, `review`, `plan`) derive `read`
+/// Default read-only agents (`--agent explorer`, `reviewer`, `planner`) derive `read`
 /// from the default session with nothing displaced, so no sandbox notice prints.
 #[test]
 fn default_read_only_agents_print_no_sandbox_notice() {
-    for agent in ["explore", "review", "plan"] {
+    for agent in ["explorer", "reviewer", "planner"] {
         let server = MockServer::start(vec![text_turn("ok")]);
         let project = tempfile::tempdir().expect("temp project");
         let out = run_hrdr_trusted(&server, &["run", "--agent", agent, "hi"], project.path());
@@ -816,7 +816,7 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `write`",
                 "`read` needs a read-only agent",
                 "floors at `write`",
-                "--agent explore",
+                "--agent explorer",
             ][..],
             &["runs under `read`", "prisoner"][..],
         ),
@@ -845,7 +845,7 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `write`",
                 "`read` needs a read-only agent",
                 "floors at `write`",
-                "--agent explore",
+                "--agent explorer",
             ][..],
             &["overriding the session", "prisoner"][..],
         ),
@@ -860,7 +860,7 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `write`",
                 "`read` needs a read-only agent",
                 "floors at `write`",
-                "--agent explore",
+                "--agent explorer",
             ][..],
             &["it declares", "prisoner"][..],
         ),
@@ -1817,8 +1817,8 @@ fn untrusted_jail_uses_the_users_agent_over_a_same_named_checkout_agent() {
 }
 
 /// A malformed checkout agent file (one discovery would treat as a hard error)
-/// is never read in an untrusted directory: `--agent explore` and
-/// `models --agent explore` both proceed.
+/// is never read in an untrusted directory: `--agent explorer` and
+/// `models --agent explorer` both proceed.
 #[test]
 fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
     let server = MockServer::start(vec![text_turn("jailed ok")]);
@@ -1836,7 +1836,7 @@ fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
     let out = spawn_hrdr_raw(
         home.path(),
         project.path(),
-        &["run", "--sandbox", "jail", "--agent", "explore", "hi"],
+        &["run", "--sandbox", "jail", "--agent", "explorer", "hi"],
         &[],
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1855,7 +1855,7 @@ fn a_malformed_checkout_agent_does_not_stop_an_untrusted_jail_run_or_models() {
     let out = spawn_hrdr_raw(
         home.path(),
         project.path(),
-        &["models", "--agent", "explore"],
+        &["models", "--agent", "explorer"],
         &[],
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2366,7 +2366,7 @@ fn run_json_reports_a_user_prompt_hook_block_as_other_and_exits_one() {
 #[test]
 fn run_exits_max_steps_when_an_earlier_turn_hit_the_limit() {
     let agent_args = serde_json::json!({
-        "agent": "explore",
+        "agent": "explorer",
         "description": "worker",
         "prompt": "SUBAGENT_LIMIT_TASK"
     })

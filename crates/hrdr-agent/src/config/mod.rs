@@ -941,7 +941,7 @@ impl AgentConfig {
 /// Called ONCE, in `Agent::new`, for every agent — main or sub, since both come
 /// through the same constructor and a sub-agent's config is a clone of the base
 /// with `read_only` already final. There is deliberately no delegation-side
-/// branch: a revived sub-agent, a `--agent explore` main agent, and a write
+/// branch: a revived sub-agent, a `--agent explorer` main agent, and a write
 /// sub-agent all derive here, from the same two inputs.
 ///
 /// - Session `none` (aka `yolo`) is an explicit global opt-out and wins

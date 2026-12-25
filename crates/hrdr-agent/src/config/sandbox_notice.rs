@@ -73,11 +73,11 @@ pub(crate) fn sandbox_notice(
             let how = match (declared.is_some(), delegated) {
                 (true, false) => Some(
                     "set `read_only: true` on the profile, or use `--sandbox read` with a \
-                     read-only agent such as `--agent explore`"
+                     read-only agent such as `--agent explorer`"
                         .to_string(),
                 ),
                 (false, false) => Some(
-                    "use `--sandbox read` with a read-only agent such as `--agent explore`"
+                    "use `--sandbox read` with a read-only agent such as `--agent explorer`"
                         .to_string(),
                 ),
                 (true, true) => Some("set `read_only: true` on the profile".to_string()),
@@ -301,7 +301,7 @@ mod tests {
                                         );
                                     }
                                 } else {
-                                    for expected in ["--sandbox read", "--agent explore"] {
+                                    for expected in ["--sandbox read", "--agent explorer"] {
                                         assert!(
                                             notice.contains(expected),
                                             "{row}: read advice should name {expected:?}: {notice}"
@@ -314,9 +314,9 @@ mod tests {
                                         "{row}: read advice names only routes that give read: {notice}"
                                     );
                                     assert_eq!(
-                                        route(session, Some(SandboxMode::Read), "explore"),
+                                        route(session, Some(SandboxMode::Read), "explorer"),
                                         SandboxMode::Read,
-                                        "{row}: --sandbox read with --agent explore is read"
+                                        "{row}: --sandbox read with --agent explorer is read"
                                     );
                                 }
                             } else {

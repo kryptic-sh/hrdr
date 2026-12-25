@@ -455,7 +455,7 @@ mod tool_display_tests {
     fn other_tools_show_their_args_as_detail_rows() {
         let d = tool_display(
             "agent",
-            r#"{"agent":"explore","description":"Explore the crate","prompt":"You are\n  an agent"}"#,
+            r#"{"agent":"explorer","description":"Explore the crate","prompt":"You are\n  an agent"}"#,
             true,
         );
         assert_eq!(d.headline, "", "nothing beside the tool name");
@@ -463,7 +463,7 @@ mod tool_display_tests {
             d.body,
             // Sorted by key: serde_json's Map is a BTreeMap here.
             ToolBody::Details(vec![
-                ("agent".into(), "explore".into()),
+                ("agent".into(), "explorer".into()),
                 ("description".into(), "Explore the crate".into()),
                 // Newlines and runs of spaces collapse: a row stays one row.
                 ("prompt".into(), "You are an agent".into()),

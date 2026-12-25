@@ -683,7 +683,7 @@ fn the_agents_md_rule_matches_what_each_agent_can_do() {
     assert!(!says(&p, report_user), "replace-only main agent: {p}");
     assert!(!says(&p, report_parent), "replace-only main agent: {p}");
 
-    // `--agent` profiles: `coder` edits, read-only `explore` reports, and the
+    // `--agent` profiles: `coder` edits, read-only `explorer` reports, and the
     // jailed `prisoner` reports.
     fn profile(name: &str) -> crate::SubagentProfile {
         crate::builtin_subagent_profiles()
@@ -691,7 +691,7 @@ fn the_agents_md_rule_matches_what_each_agent_can_do() {
             .find(|p| p.name == name)
             .unwrap_or_else(|| panic!("no built-in profile {name}"))
     }
-    for (name, edits) in [("coder", true), ("explore", false), ("prisoner", false)] {
+    for (name, edits) in [("coder", true), ("explorer", false), ("prisoner", false)] {
         let cfg = crate::config_for_agent_profile(&config(), &profile(name)).unwrap();
         let agent = Agent::new(cfg).unwrap();
         let p = system_prompt(&agent);

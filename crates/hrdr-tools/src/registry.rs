@@ -178,7 +178,7 @@ impl ToolRegistry {
 
     /// Whether the registry holds any mutating (non-read-only) tool. Drives
     /// whether the system prompt bothers with the edit/git guidance — a purely
-    /// read-only sub-agent (`explore`/`review`) has none of those tools.
+    /// read-only sub-agent (`explorer`/`reviewer`) has none of those tools.
     pub fn has_write_tool(&self) -> bool {
         self.order.iter().any(|n| !self.is_read_only(n))
     }

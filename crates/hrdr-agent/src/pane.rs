@@ -1199,7 +1199,7 @@ mod tests {
         let key = live
             .register_restored_run(
                 crate::PersistedSubagentRun {
-                    label: "explore".to_string(),
+                    label: "explorer".to_string(),
                     ..Default::default()
                 },
                 vec![

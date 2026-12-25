@@ -197,10 +197,10 @@ fn every_builtin_profile_holds_the_memory_tools_its_permissions_allow() {
 #[test]
 fn read_only_subagent_scopes_tools_and_appends_persona() {
     use super::{builtin_subagent_profiles, config_for_agent_profile, subagent_base_config};
-    // A read-only profile (like `explore`) drops the mutating tools and
+    // A read-only profile (like `explorer`) drops the mutating tools and
     // appends its persona to the system prompt.
     let base = AgentConfig::default();
-    let prof = &builtin_subagent_profiles()[0]; // explore
+    let prof = &builtin_subagent_profiles()[0]; // explorer
     let cfg = config_for_agent_profile(&subagent_base_config(&base), prof).unwrap();
     assert!(cfg.read_only);
     let agent = Agent::new(cfg).unwrap();
@@ -219,18 +219,18 @@ fn read_only_subagent_scopes_tools_and_appends_persona() {
     // A read-only sub-agent can't itself delegate.
     assert!(!tools.iter().any(|n| n == "agent"));
     // The persona made it into the system prompt.
-    assert!(system_prompt(&agent).contains("EXPLORE sub-agent"));
+    assert!(system_prompt(&agent).contains("EXPLORER sub-agent"));
 }
 
 #[test]
-fn plan_agent_is_read_only() {
+fn planner_agent_is_read_only() {
     use super::{builtin_subagent_profiles, config_for_agent_profile, subagent_base_config};
     let base = AgentConfig::default();
-    let plan = builtin_subagent_profiles()
+    let planner = builtin_subagent_profiles()
         .into_iter()
-        .find(|p| p.name == "plan")
+        .find(|p| p.name == "planner")
         .unwrap();
-    let cfg = config_for_agent_profile(&subagent_base_config(&base), &plan).unwrap();
+    let cfg = config_for_agent_profile(&subagent_base_config(&base), &planner).unwrap();
     // Fully read-only now (a dedicated plan-file capability is future work).
     assert!(cfg.read_only);
     let agent = Agent::new(cfg).unwrap();
@@ -240,15 +240,15 @@ fn plan_agent_is_read_only() {
     assert!(!tools.iter().any(|n| n == "write"));
     assert!(!tools.iter().any(|n| n == "edit"));
     assert!(tools.iter().any(|n| n == "shell"));
-    assert!(system_prompt(&agent).contains("PLAN sub-agent"));
+    assert!(system_prompt(&agent).contains("PLANNER sub-agent"));
 }
 
 /// The exact tool set each built-in sub-agent gets — the security boundary,
 /// asserted rather than assumed.
 ///
 /// `read_only` is not a flag the sub-agent is asked to respect: the tool
-/// registry is *pruned* before it runs, so `explore`, `review`, and `plan`
-/// have no `bash` at all and cannot write by shelling out.
+/// registry is *pruned* before it runs, so `explorer`, `reviewer`, and
+/// `planner` have no `bash` at all and cannot write by shelling out.
 #[test]
 fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
     let base = AgentConfig {
@@ -277,7 +277,7 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
     // The todo tools likewise: they change a list held in this agent's own
     // `ToolContext` and touch nothing on disk. They are in the set because the
     // unconditional prompt block tells *every* agent to plan multi-step work
-    // with them, `plan` above all — naming a tool the agent does not have is
+    // with them, `planner` above all — naming a tool the agent does not have is
     // how a prompt sends a model after something it cannot call, and
     // `the_unconditional_prompt_names_only_tools_a_read_only_agent_has`
     // (in `prompt.rs`) now fails if the two ever drift apart again.
@@ -328,10 +328,10 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
         "todo_list",
         "todo_update",
     ];
-    assert_eq!(tools("explore"), readers);
-    assert_eq!(tools("review"), readers);
-    // `plan` is read-only too: same reader set, no writers.
-    assert_eq!(tools("plan"), readers);
+    assert_eq!(tools("explorer"), readers);
+    assert_eq!(tools("reviewer"), readers);
+    // `planner` is read-only too: same reader set, no writers.
+    assert_eq!(tools("planner"), readers);
 
     // The old single `goal` tool is gone from every built-in profile, with
     // no alias; each that carries the todo tools has the five goal tools
@@ -361,13 +361,19 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
         }
     }
 
-    // A general sub-agent has the full set, shell included…
-    let general = tools("general");
+    // A generalist sub-agent has the full set, shell included…
+    let generalist = tools("generalist");
     for t in ["shell", "edit", "write", "replace", "read", "todo_update"] {
-        assert!(general.contains(&t.to_string()), "general should have {t}");
+        assert!(
+            generalist.contains(&t.to_string()),
+            "generalist should have {t}"
+        );
     }
     for t in MEMORY_TOOLS {
-        assert!(general.contains(&t.to_string()), "general should have {t}");
+        assert!(
+            generalist.contains(&t.to_string()),
+            "generalist should have {t}"
+        );
     }
     // …and not the tools that were cut: `shell` is how you copy, move, delete,
     // verify, watch and search now, and the search four belong to jail.
@@ -375,17 +381,18 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
         "move", "delete", "copy", "grep", "find", "ls", "tree", "verify", "watch",
     ] {
         assert!(
-            !general.contains(&gone.to_string()),
-            "`{gone}` was removed: {general:?}"
+            !generalist.contains(&gone.to_string()),
+            "`{gone}` was removed: {generalist:?}"
         );
     }
     // …but still cannot delegate further: sub-agents don't nest.
     assert!(
-        !general.contains(&"agent".to_string()),
+        !generalist.contains(&"agent".to_string()),
         "no nested delegation"
     );
 
-    // `coder` is write-capable like `general` — same full set, shell included.
+    // `coder` is write-capable like `generalist` — same full set, shell
+    // included.
     let coder = tools("coder");
     for t in ["shell", "edit", "write", "replace", "read", "todo_update"] {
         assert!(coder.contains(&t.to_string()), "coder should have {t}");
@@ -398,7 +405,7 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
     // Every sub-agent gets a shell — a read-only one is confined by the
     // sandbox, not by having no command line — but NONE of them may write or
     // delegate further.
-    for ro in ["explore", "review", "plan"] {
+    for ro in ["explorer", "reviewer", "planner"] {
         let t = tools(ro);
         assert!(
             t.contains(&"shell".to_string()),

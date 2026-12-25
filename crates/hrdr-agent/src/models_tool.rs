@@ -28,7 +28,7 @@ impl hrdr_tools::Tool for ModelsTool {
          Rows come back as {id, provider, model, label, current}; the `id` is the coupled \
          `provider://model`, and it is what `agent` accepts. A spec is written `canonical://model`; \
          an alias folds onto its canonical name. \
-         Call it when the user names a model to delegate to (\"@explore with big pickle\"): \
+         Call it when the user names a model to delegate to (\"@explorer with big pickle\"): \
          `providers` to see who is reachable, then `models` with a `query` of what they said. \
          Read-only, and it changes nothing — it cannot switch your model."
     }
@@ -609,7 +609,7 @@ mod tests {
     /// The `models` rows flag the model the agent is itself running on, and the
     /// prompt tells it what that flag is for.
     ///
-    /// "@explore the codebase using big pickle" names the model the *sub-agent*
+    /// "@explorer the codebase using big pickle" names the model the *sub-agent*
     /// should run on. To honour it, the agent has to turn a human name into an id
     /// (`models` → the row that matches) and then decide which provider to run it
     /// on. The answer is almost always "the one I am already on" — same endpoint,

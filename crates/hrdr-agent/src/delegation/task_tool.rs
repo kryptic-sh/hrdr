@@ -475,7 +475,7 @@ impl hrdr_tools::Tool for SubagentTool {
                 bail!(
                     "this session is jailed, so it can start only jailed read-only sub-agents — \
                      {who} is write-capable (set `read_only: true` on the profile, or use a \
-                     read-only profile such as `explore`)"
+                     read-only profile such as `explorer`)"
                 );
             }
             if !cfg.is_jailed() {

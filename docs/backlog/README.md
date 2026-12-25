@@ -51,7 +51,7 @@
 
 - [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
 - [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
-- [Headless `hrdr run --agent review` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
+- [Headless `hrdr run --agent reviewer` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
 - [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
 

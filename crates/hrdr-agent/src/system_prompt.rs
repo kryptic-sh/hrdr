@@ -169,8 +169,8 @@ const MEMORY_PREAMBLE: &str = "Durable notes you saved in earlier sessions (via 
 /// everything up to (4) is a cache hit.
 ///
 /// Persona sits at (4) rather than earlier on purpose. The common case is
-/// several *different* profiles working the *same* project — an `explore`, a
-/// `review` and a `coder` sub-agent — and they share the project's docs and
+/// several *different* profiles working the *same* project — an `explorer`, a
+/// `reviewer` and a `coder` sub-agent — and they share the project's docs and
 /// memory while differing in persona. Putting persona last-but-one lets all of
 /// them share everything above it. The reverse case (one profile across
 /// different projects) shares less, but switching projects is far rarer than
@@ -228,7 +228,7 @@ pub(super) fn build_system_prompt_sections(
     );
     // 6. the capability-gated group, each fragment its own named section so which
     // ones an agent got is inspectable. After the project content on purpose: a
-    // read-only `explore` and a write `coder` in the same project then share every
+    // read-only `explorer` and a write `coder` in the same project then share every
     // byte above this line and diverge only here.
     for (name, body) in prompt::capability_sections(tools, delegated) {
         p.push(name, prompt::section_text(body));

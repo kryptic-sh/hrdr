@@ -1605,7 +1605,7 @@ async fn resuming_with_a_view_only_pane_focused_switches_the_main_agent() {
         .registry
         .register_restored_run(
             hrdr_agent::PersistedSubagentRun {
-                label: "explore".to_string(),
+                label: "explorer".to_string(),
                 ..Default::default()
             },
             vec![hrdr_agent::Entry::assistant("restored history")],

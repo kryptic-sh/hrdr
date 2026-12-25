@@ -378,7 +378,7 @@ async fn a_finished_background_task_wakes_an_idle_model() {
     let task = |done: bool, delivered: bool, cancelled: bool| hrdr_tools::BackgroundTask {
         id: 1,
         tool_id: Some("call-1".into()),
-        label: "explore".into(),
+        label: "explorer".into(),
         log: "↳ task#1".into(),
         done,
         result: done.then(|| "found it".to_string()),
@@ -437,7 +437,7 @@ async fn an_owed_report_wakes_the_model_while_the_run_is_in_flight() {
         id: 1,
         kind: hrdr_tools::BackgroundKind::Task,
         tool_id: Some("call-1".into()),
-        label: "explore".into(),
+        label: "explorer".into(),
         log: "↳ task#1".into(),
         done: false,
         result: Some("found it".to_string()),

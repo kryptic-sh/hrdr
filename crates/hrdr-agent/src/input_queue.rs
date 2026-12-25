@@ -223,7 +223,7 @@ mod tests {
         Envelope::peer(PeerMessage {
             sender: PeerIdentity {
                 session_id: "peer-session".to_string(),
-                session_name: "review".to_string(),
+                session_name: "reviewer".to_string(),
                 cwd: "repo".to_string(),
                 agent: "reviewer".to_string(),
                 machine: None,

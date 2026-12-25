@@ -20,7 +20,7 @@ fn trim_token(s: &str) -> &str {
 pub fn extract_agent_mention(input: &str, names: &[String]) -> Option<(String, String)> {
     // Track each token's byte offset through the iteration instead of
     // re-searching the input: the first occurrence of a token's bytes can live
-    // inside an earlier word (`foo@explore` contains `@explore`), which a
+    // inside an earlier word (`foo@explorer` contains `@explorer`), which a
     // `find` would splice out of the wrong place.
     let mut offset = 0;
     for raw in input.split_whitespace() {
@@ -1021,7 +1021,7 @@ mod tests {
         let image = format!("{folder}/shot.png");
         let bytes = png_bytes(16);
         std::fs::write(root.join(&image), &bytes).unwrap();
-        let names = vec!["explore".to_string()];
+        let names = vec!["explorer".to_string()];
         let prose = format!(
             r"prose\keeps/its separators @{rel} @{rel} @{folder}/ @{folder} @{image} @{image}"
         );
@@ -1043,7 +1043,7 @@ mod tests {
             );
             for routed in [false, true] {
                 let input = if routed {
-                    format!("@explore {prose}")
+                    format!("@explorer {prose}")
                 } else {
                     prose.clone()
                 };
@@ -1052,7 +1052,7 @@ mod tests {
                 assert_eq!(
                     out.text(),
                     if routed {
-                        agent_mention_message("explore", &expanded)
+                        agent_mention_message("explorer", &expanded)
                     } else {
                         expanded.clone()
                     }
@@ -1094,7 +1094,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("note.txt"), "the note").unwrap();
-        let names = vec!["explore".to_string()];
+        let names = vec!["explorer".to_string()];
 
         let out = prepare_outgoing_tracked(
             &unconfined(),
@@ -1109,14 +1109,14 @@ mod tests {
 
         let out = prepare_outgoing_tracked(
             &unconfined(),
-            "@explore read @note.txt",
+            "@explorer read @note.txt",
             &names,
             root,
             LOAD,
             &[],
             true,
         );
-        assert!(out.text().contains("`explore`") && out.text().contains("the note"));
+        assert!(out.text().contains("`explorer`") && out.text().contains("the note"));
     }
 
     #[test]
@@ -1172,7 +1172,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("note.txt"), "the note").unwrap();
-        let names = vec!["explore".to_string()];
+        let names = vec!["explorer".to_string()];
         let todos = vec![hrdr_tools::TodoItem {
             content: "add a test".to_string(),
             id: 2,
@@ -1200,7 +1200,7 @@ mod tests {
         // Routed at a sub-agent: same expansion, wrapped in the directive.
         let sent = prepare_outgoing_tracked(
             &unconfined(),
-            "@explore do todo#2",
+            "@explorer do todo#2",
             &names,
             root,
             LOAD,
@@ -1209,7 +1209,7 @@ mod tests {
         )
         .into_text();
         assert!(
-            sent.contains("`explore`") && sent.contains("add a test"),
+            sent.contains("`explorer`") && sent.contains("add a test"),
             "{sent}"
         );
         assert!(sent.contains("--- Referenced todos ---"), "{sent}");
@@ -1217,21 +1217,21 @@ mod tests {
 
     #[test]
     fn extract_agent_mention_routes_known_agents_only() {
-        let names = vec!["explore".to_string(), "review".to_string()];
+        let names = vec!["explorer".to_string(), "reviewer".to_string()];
         // A known agent is matched (case-insensitive) and stripped from the body.
-        let (a, body) = extract_agent_mention("@Explore find the auth flow", &names).unwrap();
-        assert_eq!(a, "explore");
+        let (a, body) = extract_agent_mention("@Explorer find the auth flow", &names).unwrap();
+        assert_eq!(a, "explorer");
         assert_eq!(body, "find the auth flow");
         // Trailing punctuation on the token is tolerated.
-        let (a, _) = extract_agent_mention("hey @review, look here", &names).unwrap();
-        assert_eq!(a, "review");
+        let (a, _) = extract_agent_mention("hey @reviewer, look here", &names).unwrap();
+        assert_eq!(a, "reviewer");
         // An unknown `@token` (e.g. a file mention) is left for file expansion.
         assert!(extract_agent_mention("open @src/main.rs", &names).is_none());
         assert!(extract_agent_mention("no mention here", &names).is_none());
         // The directive names the agent and carries the body.
-        let msg = agent_mention_message("explore", "find X");
+        let msg = agent_mention_message("explorer", "find X");
         assert!(
-            msg.contains("`explore`")
+            msg.contains("`explorer`")
                 && msg.contains("via the agent tool")
                 && msg.ends_with("find X")
         );
@@ -1239,15 +1239,15 @@ mod tests {
 
     #[test]
     fn extract_agent_mention_splices_the_matched_token_not_the_first_occurrence() {
-        let names = vec!["explore".to_string()];
-        // `foo@explore` contains the token's bytes but is not a mention; the real
-        // mention is the last token. The old code spliced `input.find("@explore")`
+        let names = vec!["explorer".to_string()];
+        // `foo@explorer` contains the token's bytes but is not a mention; the real
+        // mention is the last token. The old code spliced `input.find("@explorer")`
         // — the occurrence inside the email — gutting it, keeping the mention, and
-        // jamming the words ("contact foothen @explore run audit").
-        let input = "contact foo@explore then @explore run audit";
+        // jamming the words ("contact foothen @explorer run audit").
+        let input = "contact foo@explorer then @explorer run audit";
         let (a, body) = extract_agent_mention(input, &names).unwrap();
-        assert_eq!(a, "explore");
-        assert_eq!(body, "contact foo@explore then run audit");
+        assert_eq!(a, "explorer");
+        assert_eq!(body, "contact foo@explorer then run audit");
     }
 
     /// Stripping the `@name` token must only tidy the whitespace it leaves
@@ -1822,7 +1822,7 @@ mod tests {
         let root = dir.path();
         std::fs::write(root.join("shot.png"), png_bytes(16)).unwrap();
         std::fs::write(root.join("note.txt"), "the note").unwrap();
-        let names = vec!["explore".to_string()];
+        let names = vec!["explorer".to_string()];
 
         let out = prepare_outgoing_tracked(
             &unconfined(),
@@ -1838,17 +1838,17 @@ mod tests {
 
         let out = prepare_outgoing_tracked(
             &unconfined(),
-            "@explore what is @shot.png",
+            "@explorer what is @shot.png",
             &names,
             root,
             LOAD,
             &[],
             true,
         );
-        assert!(out.text().contains("`explore`"), "{:?}", out.text());
+        assert!(out.text().contains("`explorer`"), "{:?}", out.text());
         assert_eq!(out.attachments().len(), 1);
         // The label block trails the delegation directive it belongs to.
-        let sent = out.into_steer("@explore what is @shot.png").sent;
+        let sent = out.into_steer("@explorer what is @shot.png").sent;
         assert!(
             sent.ends_with("--- Attached files ---\nImage 1: `shot.png`\n"),
             "{sent}"
@@ -2269,9 +2269,9 @@ mod mention_seam_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join(".env"), "SECRET=1").unwrap();
-        let names = vec!["explore".to_string()];
+        let names = vec!["explorer".to_string()];
 
-        for input in ["@.env", "@explore @.env"] {
+        for input in ["@.env", "@explorer @.env"] {
             let out = prepare_outgoing_tracked(
                 &unconfined(),
                 input,

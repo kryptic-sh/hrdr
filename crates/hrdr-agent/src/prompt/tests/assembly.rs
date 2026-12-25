@@ -283,7 +283,7 @@ fn read_only_tool_set_omits_edit_and_git_guidance() {
 /// Every tool the **unconditional** block names must be one a read-only agent
 /// actually has.
 ///
-/// That block goes to every agent hrdr runs — `explore`, `review`, `plan`, and
+/// That block goes to every agent hrdr runs — `explorer`, `reviewer`, `planner`, and
 /// any custom profile whose `tools:` allow-list pruned the registry. A tool
 /// named there but pruned away is an instruction to call something that is not
 /// in the request's `tools[]`: the model either invents the call and eats an
@@ -564,7 +564,7 @@ fn an_agent_without_task_is_not_told_how_to_delegate() {
 }
 
 /// A delegator is told to scope work before handing it off (investigate, or
-/// use `explore`), to read the whole diff before merging, and to verify
+/// use `explorer`), to read the whole diff before merging, and to verify
 /// findings that don't sound right.
 #[test]
 fn the_delegation_guidance_scopes_and_verifies() {
@@ -588,7 +588,7 @@ fn the_delegation_guidance_scopes_and_verifies() {
     assert!(says(&p, "run in SEQUENCE"), "{p}");
     // Investigate/scope before delegating mechanical work.
     assert!(says(&p, "Scope the work before you hand it off"), "{p}");
-    assert!(says(&p, "delegate the investigation to `explore`"), "{p}");
+    assert!(says(&p, "delegate the investigation to `explorer`"), "{p}");
     assert!(says(&p, "Investigate, THEN delegate the change"), "{p}");
     assert!(
         says(&p, "REVIEW IT BEFORE YOU BUILD ON IT") && says(&p, "COMMIT IT YOURSELF"),
@@ -731,7 +731,7 @@ fn subagent_prompt_carries_commit_discipline() {
     );
 }
 
-/// A read-only sub-agent (explore/review: delegated but no write tools)
+/// A read-only sub-agent (explorer/reviewer: delegated but no write tools)
 /// must NOT be told to commit or pointed at a Git section that never renders.
 #[test]
 fn read_only_subagent_is_not_told_to_commit() {

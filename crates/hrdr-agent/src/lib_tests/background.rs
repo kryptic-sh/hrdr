@@ -81,7 +81,7 @@ async fn drain_background_delivers_finished_and_prunes() {
         v.push(hrdr_tools::BackgroundTask {
             id: 1,
             tool_id: None,
-            label: "explore: x".to_string(),
+            label: "explorer: x".to_string(),
             log: "…".to_string(),
             done: true,
             result: Some("found it".to_string()),
@@ -106,7 +106,7 @@ async fn drain_background_delivers_finished_and_prunes() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n == "background task #1 (explore: x) finished")),
+            .any(|e| matches!(e, AgentEvent::Notice(n) if n == "background task #1 (explorer: x) finished")),
         "a settled, done row is reported as finished: {events:?}"
     );
     assert!(
@@ -137,7 +137,7 @@ async fn drain_background_appends_retention_note_only_for_subagent_reports() {
         v.push(hrdr_tools::BackgroundTask {
             id: 1,
             kind: hrdr_tools::BackgroundKind::Task,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             result: Some("subagent answer".to_string()),
             delivered: false,
@@ -231,7 +231,7 @@ async fn a_background_report_is_context_without_user_processing() {
         let mut v = reg.lock().unwrap();
         v.push(hrdr_tools::BackgroundTask {
             id: 1,
-            label: "explore: deploy the widget service".to_string(),
+            label: "explorer: deploy the widget service".to_string(),
             done: true,
             result: Some("deploy the widget service now".to_string()),
             ..Default::default()
@@ -246,7 +246,7 @@ async fn a_background_report_is_context_without_user_processing() {
     assert_eq!(delivered.origin, MessageOrigin::Tool);
     let body = delivered.content.as_deref().unwrap_or_default();
     assert!(
-        body.contains("explore: deploy the widget service"),
+        body.contains("explorer: deploy the widget service"),
         "{body}"
     );
     assert!(
@@ -330,7 +330,7 @@ async fn drain_background_words_a_steered_continuation_as_a_settled_stretch() {
         let mut v = reg.lock().unwrap();
         v.push(hrdr_tools::BackgroundTask {
             id: 7,
-            label: "review".to_string(),
+            label: "reviewer".to_string(),
             // The earlier stretch's answer, still owed; the continuation has
             // already cleared `done`.
             done: false,
@@ -349,7 +349,7 @@ async fn drain_background_words_a_steered_continuation_as_a_settled_stretch() {
             _ => None,
         })
         .expect("a delivery notice");
-    assert_eq!(notice, "background task #7 (review) settled a stretch");
+    assert_eq!(notice, "background task #7 (reviewer) settled a stretch");
     assert!(
         !notice.contains("finished"),
         "the run is still going: {notice}"
@@ -667,7 +667,7 @@ async fn drain_background_retains_only_unexpired_commands() {
         // prompt can reach it.
         v.push(hrdr_tools::BackgroundTask {
             id: 4,
-            label: "explore: x".to_string(),
+            label: "explorer: x".to_string(),
             done: true,
             result: Some("found it".to_string()),
             finished_at: Some(std::time::SystemTime::now()),
@@ -676,7 +676,7 @@ async fn drain_background_retains_only_unexpired_commands() {
         // A sub-agent whose window has passed: delivered and pruned.
         v.push(hrdr_tools::BackgroundTask {
             id: 5,
-            label: "explore: old".to_string(),
+            label: "explorer: old".to_string(),
             done: true,
             result: Some("old news".to_string()),
             finished_at: Some(long_ago),
@@ -687,7 +687,7 @@ async fn drain_background_retains_only_unexpired_commands() {
         // and it is pruned at once.
         v.push(hrdr_tools::BackgroundTask {
             id: 6,
-            label: "explore: cancelled".to_string(),
+            label: "explorer: cancelled".to_string(),
             done: true,
             cancelled: true,
             finished_at: Some(std::time::SystemTime::now()),
@@ -736,7 +736,7 @@ async fn drain_background_keeps_the_row_of_a_still_addressable_run() {
         for id in [1, 2] {
             v.push(hrdr_tools::BackgroundTask {
                 id,
-                label: format!("explore: {id}"),
+                label: format!("explorer: {id}"),
                 done: true,
                 delivered: true,
                 result: Some(format!("report {id}")),
@@ -753,7 +753,7 @@ async fn drain_background_keeps_the_row_of_a_still_addressable_run() {
             key,
             bg_id: Some(1),
             tool_id: None,
-            label: "explore: 1".to_string(),
+            label: "explorer: 1".to_string(),
             model: String::new(),
             provider: None,
             base_url: String::new(),

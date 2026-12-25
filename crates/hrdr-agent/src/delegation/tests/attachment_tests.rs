@@ -586,7 +586,7 @@ async fn cancelling_a_retained_sub_agent_ends_its_wait() {
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 77,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: true,
             result: Some("report".to_string()),
@@ -651,7 +651,7 @@ async fn a_cancel_that_takes_a_settled_runs_wait_is_named_by_the_refusal() {
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 66,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: false,
             result: Some("report".to_string()),
@@ -720,7 +720,7 @@ async fn a_first_cancel_after_the_window_closed_does_not_call_itself_a_repeat() 
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 88,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: false,
             result: Some("report".to_string()),
@@ -760,7 +760,7 @@ async fn a_cancel_with_no_entry_left_is_already_released() {
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 99,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: false,
             result: Some("report".to_string()),
@@ -1011,7 +1011,7 @@ async fn cancelling_a_delivered_task_row_marks_it_cancelled_without_restamping()
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 96,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: true,
             result: Some("report".to_string()),
@@ -1070,7 +1070,7 @@ async fn steering_a_cancelled_run_says_its_report_was_discarded() {
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 91,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             ..Default::default()
         });
     let cancel = TaskCancelTool {
@@ -1126,7 +1126,7 @@ async fn a_repeat_cancel_keeps_the_discarded_report_known() {
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 95,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             ..Default::default()
         });
     let cancel = TaskCancelTool {
@@ -1234,7 +1234,7 @@ async fn cancelling_a_running_stretch_classifies_it_before_the_abort_stamps_it_d
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             ..Default::default()
         });
     let handles = bg_handles();
@@ -1309,7 +1309,7 @@ async fn cancelling_a_finished_drained_run_says_it_finished_not_discarded() {
         .unwrap()
         .push(hrdr_tools::BackgroundTask {
             id: 92,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             done: true,
             delivered: true,
             result: Some("report".to_string()),
@@ -1427,9 +1427,9 @@ fn running_tasks_hint_lists_running_and_still_steerable_ids() {
     );
 
     let running = register_probe(&live, 3, true);
-    live.update(running, |e| e.label = "explore".to_string());
+    live.update(running, |e| e.label = "explorer".to_string());
     let hint = running_tasks_hint(&live);
-    assert!(hint.contains("Running now: #3 explore."), "{hint}");
+    assert!(hint.contains("Running now: #3 explorer."), "{hint}");
     assert!(
         !hint.contains("steerable"),
         "nothing has settled yet, so there is no second group: {hint}"
@@ -1437,13 +1437,13 @@ fn running_tasks_hint_lists_running_and_still_steerable_ids() {
 
     let retained = register_probe(&live, 5, false);
     live.update(retained, |e| {
-        e.label = "review".to_string();
+        e.label = "reviewer".to_string();
         e.retention.linger = Some(Arc::new(tokio::sync::Notify::new()));
     });
     let hint = running_tasks_hint(&live);
-    assert!(hint.contains("Running now: #3 explore."), "{hint}");
+    assert!(hint.contains("Running now: #3 explorer."), "{hint}");
     assert!(
-        hint.contains("Finished but still steerable: #5 review."),
+        hint.contains("Finished but still steerable: #5 reviewer."),
         "a retained run's id is offered beside the running ones: {hint}"
     );
 
@@ -1451,7 +1451,7 @@ fn running_tasks_hint_lists_running_and_still_steerable_ids() {
     live.with(|v| v.retain(|e| e.key != running));
     let hint = running_tasks_hint(&live);
     assert!(hint.contains("Nothing is running right now."), "{hint}");
-    assert!(hint.contains("#5 review"), "{hint}");
+    assert!(hint.contains("#5 reviewer"), "{hint}");
     assert!(
         !hint.contains("no id will work"),
         "the retained run's id still works: {hint}"

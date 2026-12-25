@@ -218,7 +218,7 @@ async fn a_headless_run_with_messaging_off_is_not_discoverable() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() {
     let agent_call_args = serde_json::json!({
-        "agent": "explore",
+        "agent": "explorer",
         "description": "worker",
         "prompt": "SUBAGENT_WORKER_PROMPT"
     })
@@ -341,7 +341,7 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finished_subagent_normal_report_reaches_headless_main() {
     let agent_args = serde_json::json!({
-        "agent": "explore",
+        "agent": "explorer",
         "description": "reporter",
         "prompt": "NORMAL_REPORT_TASK"
     })
@@ -425,7 +425,7 @@ async fn a_finished_subagent_normal_report_reaches_headless_main() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retained_subagent_followup_runs_before_headless_exit_and_delivers_progress_and_report() {
     let agent_args = serde_json::json!({
-        "agent": "explore",
+        "agent": "explorer",
         "description": "retained worker",
         "prompt": "RETAINED_WORKER_TASK"
     })

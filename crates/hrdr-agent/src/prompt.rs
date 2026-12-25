@@ -130,7 +130,7 @@ mod frag {
 /// The payoff: start a new session in a project whose AGENTS.md and memory are
 /// unchanged and every byte up to the persona is a cache hit. Persona sits at (4)
 /// rather than earlier because the common case is several *different* profiles
-/// working the *same* project — `explore`, `review` and `coder` sub-agents share
+/// working the *same* project — `explorer`, `reviewer` and `coder` sub-agents share
 /// its docs and memory and differ only below that line.
 ///
 /// **Reorder these blocks only with that in mind** — anything volatile moved
@@ -317,7 +317,7 @@ pub const SECTION_GLOBAL_MEMORY: &str = "global_memory";
 pub const SECTION_PROJECT_AGENTS_MD: &str = "project_agents_md";
 pub const SECTION_PROJECT_MEMORY: &str = "project_memory";
 // The capability-gated group: everything that differs by tool set or by
-// main-vs-sub. Sits after the project content so a read-only `explore` and a
+// main-vs-sub. Sits after the project content so a read-only `explorer` and a
 // write `coder` in the same project share every byte above it.
 pub const SECTION_JAIL: &str = "jail";
 pub const SECTION_WRITE: &str = "write";

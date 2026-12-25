@@ -96,7 +96,7 @@ fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
         for record in [
             crate::transcript_log::Record::Start {
                 model: "local://model".into(),
-                label: "explore".into(),
+                label: "explorer".into(),
                 prompt: "audit the auth module".into(),
                 ts: 0,
             },
@@ -126,7 +126,7 @@ fn a_run_that_crashed_mid_run_restores_from_its_jsonl() {
         // nothing: that is gone, not an empty pane claiming a history.
         std::fs::remove_file(&jsonl).unwrap();
         Session::new(SessionState {
-            name: "explore".into(),
+            name: "explorer".into(),
             ..Default::default()
         })
         .save_to_path(&dir.join("000-explore.json"), true)
@@ -1421,7 +1421,7 @@ mod migration_tests {
         let sub = hrdr_tools::BackgroundTask {
             id: 6,
             kind: hrdr_tools::BackgroundKind::Task,
-            label: "review".to_string(),
+            label: "reviewer".to_string(),
             ..Default::default()
         };
         let snapped_sub = PersistedBackgroundTask::from_task(&sub);

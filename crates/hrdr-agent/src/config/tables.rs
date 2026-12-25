@@ -135,12 +135,12 @@ pub struct SubagentProfile {
     /// Restrict this sub-agent to the read-only tool set — the observing tools
     /// **plus a shell**, since the confinement that makes it read-only is the
     /// sandbox (`SandboxMode::Read` grants no writable root at all), not the absence
-    /// of a shell. Without one, an `explore` or `review` agent could not run the
+    /// of a shell. Without one, an `explorer` or `reviewer` agent could not run the
     /// thing reviewing a change is mostly made of: `git log`, `git diff`, a linter,
     /// a test. Ignored when `tools` is set explicitly.
     ///
     /// `None` means "not specified by this profile" — distinct from `Some(false)` —
-    /// so overlaying a profile onto a built-in (e.g. pinning `review`'s model)
+    /// so overlaying a profile onto a built-in (e.g. pinning `reviewer`'s model)
     /// doesn't silently clear a built-in's `read_only = true`. Use
     /// [`is_read_only`](Self::is_read_only) to read the effective value.
     #[serde(default)]
@@ -157,9 +157,9 @@ pub struct SubagentProfile {
     /// `write`, and the notice names the mode in effect.
     ///
     /// Therefore: **declare a mode only when containment is part of the agent's
-    /// identity.** `prisoner` declares `jail`. `coder`, `explore`, `review`,
-    /// `plan` and `general` declare nothing and keep deriving, so `--yolo` still
-    /// means yolo for them.
+    /// identity.** `prisoner` declares `jail`. `coder`, `explorer`, `reviewer`,
+    /// `planner` and `generalist` declare nothing and keep deriving, so `--yolo`
+    /// still means yolo for them.
     #[serde(default)]
     pub sandbox: Option<SandboxMode>,
     /// Explicit tool allow-list for this sub-agent (overrides `read_only`).

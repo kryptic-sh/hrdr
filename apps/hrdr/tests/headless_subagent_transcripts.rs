@@ -133,7 +133,7 @@ fn handle_connection(
         } else if parent_calls.fetch_add(1, Ordering::SeqCst) == 0 {
             // Parent's opening turn: delegate a background task.
             let args = serde_json::json!({
-                "agent": "explore",
+                "agent": "explorer",
                 "description": "scout work",
                 "prompt": "inspect and report back"
             })

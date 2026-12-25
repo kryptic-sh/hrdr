@@ -152,7 +152,7 @@ async fn task_release_drops_a_settled_run_and_message_reports_it_gone() {
     let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
     let live = AgentRegistry::new();
     let handles = bg_handles();
-    let key = register_bg_subagent(&live, &ctx, &handles, 42, "explore", false, true);
+    let key = register_bg_subagent(&live, &ctx, &handles, 42, "explorer", false, true);
 
     let release = TaskReleaseTool {
         bg_handles: Arc::clone(&handles),
@@ -225,7 +225,7 @@ async fn task_release_refuses_a_run_whose_report_is_still_owed() {
     let ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
     let live = AgentRegistry::new();
     let handles = bg_handles();
-    register_bg_subagent(&live, &ctx, &handles, 6, "review", false, false);
+    register_bg_subagent(&live, &ctx, &handles, 6, "reviewer", false, false);
 
     let release = TaskReleaseTool {
         bg_handles: Arc::clone(&handles),
@@ -406,7 +406,7 @@ fn write_settled_subagent_fixture(
             "{}\n{}\n{}\n",
             serde_json::to_string(&transcript_log::Record::Start {
                 model: "m".into(),
-                label: "explore".into(),
+                label: "explorer".into(),
                 prompt: prior_user.into(),
                 ts: 1,
             })
@@ -427,7 +427,7 @@ fn write_settled_subagent_fixture(
     let model: crate::ModelRef = "local://m".parse().unwrap();
     let snapshot_path = dir.join(format!("{stem}.json"));
     let state = crate::SessionState {
-        name: "explore".into(),
+        name: "explorer".into(),
         read_only: true,
         model: model.clone(),
         base_url: base_url.to_string(),
@@ -444,7 +444,7 @@ fn write_settled_subagent_fixture(
         .unwrap();
     let record = crate::PersistedSubagentRun {
         spawn_bg_id,
-        label: "explore".into(),
+        label: "explorer".into(),
         transcript_dir: dir.to_path_buf(),
         transcript_stem: stem.to_string(),
         snapshot: Some(snapshot_path),
@@ -1212,7 +1212,7 @@ async fn a_symlinked_project_folder_restores_as_the_resolved_folder() {
     assert_eq!(restored.ctx.cwd, canonical_real);
 }
 
-/// A restored `explore` run under a `write` parent runs under the recorded
+/// A restored `explorer` run under a `write` parent runs under the recorded
 /// `read` mode and announces nothing: it declared no mode, so no declaration
 /// displaced the parent's session.
 #[tokio::test]
@@ -2090,7 +2090,7 @@ fn agent_config_is_read_only_reflects_profile_and_jail() {
     let read = crate::config_for_agent_profile(
         &base,
         &crate::SubagentProfile {
-            name: "explore".into(),
+            name: "explorer".into(),
             read_only: Some(true),
             ..Default::default()
         },

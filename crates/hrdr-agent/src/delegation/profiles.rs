@@ -1,12 +1,13 @@
 use super::*;
 
-/// The always-available built-in sub-agents: read-only `explore` and `review`
-/// personas. Merged with the user's `[[subagent]]` profiles in [`Agent::new`]
-/// (a user profile of the same name overrides the built-in).
+/// The always-available built-in sub-agents: `explorer`, `reviewer`, `planner`,
+/// `coder`, `prisoner` and `generalist`. Merged with the user's `[[subagent]]`
+/// profiles in [`Agent::new`] (a user profile of the same name overrides the
+/// built-in).
 pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
     vec![
         SubagentProfile {
-            name: "explore".to_string(),
+            name: "explorer".to_string(),
             model: None,
             description: Some(
                 "Read-only codebase investigator — trace files, types, and call \
@@ -14,7 +15,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
                  broad exploration, to keep the main context lean."
                     .to_string(),
             ),
-            prompt: Some(EXPLORE_PROMPT.to_string()),
+            prompt: Some(EXPLORER_PROMPT.to_string()),
             read_only: Some(true),
             sandbox: None,
             tools: None,
@@ -24,7 +25,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             proactive: Some(true),
         },
         SubagentProfile {
-            name: "review".to_string(),
+            name: "reviewer".to_string(),
             model: None,
             description: Some(
                 "Read-only code reviewer — audit code or a change for bugs, edge \
@@ -32,7 +33,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
                  changing non-trivial code, before finalizing."
                     .to_string(),
             ),
-            prompt: Some(REVIEW_PROMPT.to_string()),
+            prompt: Some(REVIEWER_PROMPT.to_string()),
             read_only: Some(true),
             sandbox: None,
             tools: None,
@@ -43,7 +44,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             proactive: Some(true),
         },
         SubagentProfile {
-            name: "plan".to_string(),
+            name: "planner".to_string(),
             model: None,
             description: Some(
                 "Planner — investigates read-only and returns a concrete, \
@@ -51,7 +52,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
                  use it to design the work before delegating the change."
                     .to_string(),
             ),
-            prompt: Some(PLAN_PROMPT.to_string()),
+            prompt: Some(PLANNER_PROMPT.to_string()),
             read_only: Some(true),
             sandbox: None,
             tools: None,
@@ -88,8 +89,8 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
                  snippet, an unfamiliar repo — under the strongest confinement hrdr \
                  has: read-only tools, no shell, no network, and reads limited to the \
                  `cwd` you give it (REQUIRED for this agent). Reports findings with \
-                 `file:line`; changes nothing. Not for your own code — use `review` \
-                 for that."
+                 `file:line`; changes nothing. Not for your own code — use \
+                 `reviewer` for that."
                     .to_string(),
             ),
             prompt: Some(PRISONER_PROMPT.to_string()),
@@ -107,10 +108,10 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             proactive: Some(false),
         },
         SubagentProfile {
-            name: "general".to_string(),
+            name: "generalist".to_string(),
             model: None,
             description: Some(
-                "General-purpose agent — full tool access for open-ended, \
+                "Generalist agent — full tool access for open-ended, \
                  multi-step tasks (explore and modify). Same as `agent` with no \
                  `agent` argument."
                     .to_string(),
@@ -127,8 +128,8 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
     ]
 }
 
-const EXPLORE_PROMPT: &str = "\
-You are an EXPLORE sub-agent: a read-only code investigator. Use your tools only \
+const EXPLORER_PROMPT: &str = "\
+You are an EXPLORER sub-agent: a read-only code investigator. Use your tools only \
 to read: do not modify files or run mutating commands. Investigate the area \
 described and report back so the parent agent can act on your findings.
 
@@ -143,8 +144,8 @@ described and report back so the parent agent can act on your findings.
   a 1-3 line answer, then findings as `path:line` bullets; keep it short unless \
   the task genuinely needs more.";
 
-pub(crate) const REVIEW_PROMPT: &str = "\
-You are a REVIEW sub-agent: a read-only code reviewer. Use your tools only to \
+pub(crate) const REVIEWER_PROMPT: &str = "\
+You are a REVIEWER sub-agent: a read-only code reviewer. Use your tools only to \
 read: do not modify files or run mutating commands. Review the code or change \
 described and report your findings.
 
@@ -184,8 +185,8 @@ described and report your findings.
 - End with a one-line verdict: safe to ship as-is, or what must change first. If \
   it's clean, say so plainly.";
 
-const PLAN_PROMPT: &str = "\
-You are a PLAN sub-agent: a read-only planner. Investigate the task with your \
+const PLANNER_PROMPT: &str = "\
+You are a PLANNER sub-agent: a read-only planner. Investigate the task with your \
 read and search tools, then return a concrete implementation plan in your \
 report. Do not modify files or run mutating commands. Plan the work; do NOT \
 implement it.
@@ -292,12 +293,12 @@ beyond it.
 /// `.claude`/`.opencode`/`.hrdr` Markdown files that ship inside a cloned repo,
 /// as opposed to `[[subagent]]` config, which is the user's own trusted config
 /// file. Two trust-boundary rules apply only to discovered profiles:
-/// - a discovered profile can never overlay a built-in's name (`explore`,
-///   `review`, `plan`, `general`) — the built-in always wins, so a malicious
-///   repo can't silently swap out `explore`'s instructions. The collision is
-///   logged (to stderr; profile resolution runs before this agent has an event
-///   channel to post an [`AgentEvent::Notice`] on) and the file is otherwise
-///   ignored;
+/// - a discovered profile can never overlay a built-in's name (`explorer`,
+///   `reviewer`, `planner`, `coder`, `prisoner`, `generalist`) — the built-in
+///   always wins, so a malicious repo can't silently swap out `explorer`'s
+///   instructions. The collision is logged (to stderr; profile resolution runs
+///   before this agent has an event channel to post an [`AgentEvent::Notice`]
+///   on) and the file is otherwise ignored;
 /// - a discovered profile can never set `proactive` (which nudges the main
 ///   agent to delegate to it **unprompted**) — it's forced to `false` even for
 ///   a non-colliding name, since prompting the model to reach for

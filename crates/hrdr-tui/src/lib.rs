@@ -1128,7 +1128,7 @@ mod retention_tests {
             key: 1,
             bg_id: Some(1),
             tool_id: None,
-            label: "explore".to_string(),
+            label: "explorer".to_string(),
             model: String::new(),
             provider: None,
             base_url: String::new(),

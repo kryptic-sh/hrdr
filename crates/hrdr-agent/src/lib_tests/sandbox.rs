@@ -95,7 +95,7 @@ async fn a_jailed_agent_may_read_the_user_skill_roots() {
 /// emits a notice naming both modes.
 ///
 /// The other half matters as much: every agent that declares nothing keeps
-/// deriving, so `--yolo` still means yolo for `coder` and `explore`.
+/// deriving, so `--yolo` still means yolo for `coder` and `explorer`.
 #[tokio::test]
 async fn a_declared_sandbox_mode_beats_the_session_including_yolo() {
     use crate::{builtin_subagent_profiles, config_for_agent_profile};
@@ -466,12 +466,12 @@ async fn a_delegated_child_inherits_the_parents_mode_not_its_declaration() {
         "the parent's own declaration is announced"
     );
 
-    // Child `general` declares no mode: it inherits `none`, with no declaration.
+    // Child `generalist` declares no mode: it inherits `none`, with no declaration.
     let base = subagent_base_config(&parent_cfg);
     assert_eq!(base.sandbox, hrdr_tools::SandboxMode::None);
     assert_eq!(base.session_sandbox, hrdr_tools::SandboxMode::None);
     assert_eq!(base.declared_sandbox, None);
-    let child_cfg = config_for_agent_profile(&base, &by("general")).unwrap();
+    let child_cfg = config_for_agent_profile(&base, &by("generalist")).unwrap();
     assert_eq!(child_cfg.sandbox, hrdr_tools::SandboxMode::None);
     assert_eq!(child_cfg.session_sandbox, hrdr_tools::SandboxMode::None);
     assert_eq!(child_cfg.declared_sandbox, None);

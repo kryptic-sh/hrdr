@@ -790,7 +790,7 @@ async fn the_todo_panel_shows_the_active_agents_list() {
         key: sub_key,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -878,7 +878,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         key: sub_key,
         bg_id: None,
         tool_id: Some("call-1".to_string()),
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         model: "haiku".to_string(),
         provider: None,
         base_url: String::new(),
@@ -920,7 +920,7 @@ async fn the_todo_panel_stays_up_while_a_sub_agent_runs() {
         "the active agent's todos stay while a sub-agent runs:\n{screen}"
     );
     assert!(
-        screen.contains("explore"),
+        screen.contains("explorer"),
         "and so does the list:\n{screen}"
     );
 

@@ -1090,14 +1090,14 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
     std::fs::create_dir_all(&sub_dir).unwrap();
     std::fs::write(
         sub_dir.join("000-explore.jsonl"),
-        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"explore\",\"prompt\":\"audit\"}\n\
+        "{\"t\":\"start\",\"model\":\"m\",\"label\":\"explorer\",\"prompt\":\"audit\"}\n\
          {\"t\":\"text\",\"chunk\":\"done\"}\n\
          {\"t\":\"end\",\"status\":\"ok\",\"bytes\":4}\n",
     )
     .unwrap();
     let snap_path = sub_dir.join("000-explore.json");
     let snap_state = hrdr_agent::SessionState {
-        name: "explore".into(),
+        name: "explorer".into(),
         read_only: true,
         model: model.clone(),
         base_url: base_url.clone(),
@@ -1115,7 +1115,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
 
     let run = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 11,
-        label: "explore".to_string(),
+        label: "explorer".to_string(),
         transcript_dir: sub_dir,
         transcript_stem: "000-explore".to_string(),
         snapshot: Some(snap_path),

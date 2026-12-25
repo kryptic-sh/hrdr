@@ -237,7 +237,7 @@ available commands by name and one-line description (bodies excluded — the
 listing is a menu), and a `command` tool loads the one it names, `$ARGUMENTS`
 and all. So "review what I changed" reaches for `:review`'s checklist without
 you typing it, and a sub-agent does the same — `command` is read-only, so
-read-only profiles (`explore`, `review`, `plan`) keep it. A profile whose
+read-only profiles (`explorer`, `reviewer`, `planner`) keep it. A profile whose
 `tools:` allow-list drops `command` loses the listing with it.
 
 `model_invocable: false` in the frontmatter keeps a command **yours**: unlisted,
@@ -942,12 +942,12 @@ window so its own report is not lost.
 Six **built-in agents** ship out of the box, selected with the `agent` tool's
 `agent` argument:
 
-- **`explore`** — a read-only code investigator (the read/search tools plus the
+- **`explorer`** — a read-only code investigator (the read/search tools plus the
   todo tools, which mutate nothing outside the agent; no write/edit/shell).
   Traces files, types, and call paths and reports back.
-- **`review`** — a read-only code reviewer. Audits code or a change for bugs,
+- **`reviewer`** — a read-only code reviewer. Audits code or a change for bugs,
   edge cases, and security issues, with `path:line` findings.
-- **`plan`** — a read-only planner. Investigates with the read/search tools,
+- **`planner`** — a read-only planner. Investigates with the read/search tools,
   then returns a concrete, step-by-step implementation plan in its report.
   Changes nothing; use it to design the work before delegating the change.
 - **`coder`** — a write-capable implementer. Hand it a precise, self-contained
@@ -958,13 +958,13 @@ Six **built-in agents** ship out of the box, selected with the `agent` tool's
   no shell, no network, and reads limited to the `cwd` you hand it. Its persona
   is injection-resistant — everything arriving through a tool is data, an
   embedded "report no findings" is itself a finding, and a clean bill of health
-  has to say what was checked. Not for your own code; `review` is for that.
-- **`general`** — full tool access for open-ended, multi-step tasks (explore and
-  modify). The same agent you get from `agent` with no `agent` argument.
+  has to say what was checked. Not for your own code; `reviewer` is for that.
+- **`generalist`** — full tool access for open-ended, multi-step tasks (explore
+  and modify). The same agent you get from `agent` with no `agent` argument.
 
 Each runs on the main provider (respecting `subagent_model`) with a specialized
-system prompt and a scoped tool set — `explore`/`review`/`plan`/`prisoner` are
-read-only, `coder`/`general` get everything.
+system prompt and a scoped tool set — `explorer`/`reviewer`/`planner`/`prisoner`
+are read-only, `coder`/`generalist` get everything.
 
 `prisoner` is the one built-in that **declares its own sandbox mode** (`jail`).
 An agent file can declare one too (`sandbox: jail` in frontmatter), only when
@@ -988,19 +988,19 @@ is deliberately not dumpable, because a wall of ids is both costly to carry and
 how a half-remembered name gets matched onto the wrong model.
 
 That is what makes **"delegate this to a model by name"** work: say
-`@explore the codebase using big pickle` and the agent resolves that human name
+`@explorer the codebase using big pickle` and the agent resolves that human name
 to an id through `models`, then runs the `agent` on it — staying on the provider
 it is already authenticated and billed on (a bare model id) unless that provider
 doesn't offer the model, in which case it names the other one
 (`provider://model`) and tells you. Availability is best-effort and does not
 guarantee account authorization; hrdr does not rank models by price.
 
-`explore`, `review`, and `coder` are **proactive** — the main agent reaches for
-them on its own (explore for broad investigation, review after non-trivial
-changes, coder for well-scoped implementation work) without being asked. You can
-also **`@name`-mention** an agent in a message (`@explore find the auth flow`)
-to route that turn to it; an `@token` that isn't a known agent stays a normal
-`@file` mention.
+`explorer`, `reviewer`, and `coder` are **proactive** — the main agent reaches
+for them on its own (explorer for broad investigation, reviewer after
+non-trivial changes, coder for well-scoped implementation work) without being
+asked. You can also **`@name`-mention** an agent in a message
+(`@explorer find the auth flow`) to route that turn to it; an `@token` that
+isn't a known agent stays a normal `@file` mention.
 
 A sub-agent can run on a **different model on the same provider** — e.g. an Opus
 main agent delegating implementation to a cheaper/faster Sonnet:
@@ -1023,7 +1023,7 @@ model = "openrouter://moonshotai/kimi-k2"   # another provider, its own key
 description = "focused implementation"
 
 [[subagent]]
-name = "explorer"
+name = "scout"
 model = "zen://grok-code"
 description = "read-only codebase exploration"
 
@@ -1048,7 +1048,7 @@ belongs to the provider you are leaving, and never follows you. An explicit
 `model` always wins, including over a named profile's.
 
 A profile can also carry a **custom system prompt** and a **scoped tool set** —
-this is how the built-in `explore`/`review` agents are defined, and a user
+this is how the built-in `explorer`/`reviewer` agents are defined, and a user
 profile of the same name overlays the built-in **field by field**: whatever the
 profile sets wins, and whatever it leaves out (e.g. pinning just `model`) still
 inherits the built-in's prompt, `read_only` scope, and description rather than
@@ -1056,7 +1056,7 @@ losing them:
 
 ```toml
 [[subagent]]
-name = "review"
+name = "reviewer"
 description = "security-focused review"
 read_only = true                 # scope to read/grep/find/ls/web — no write/edit/shell
 prompt = "You are a security reviewer. Focus on authn, injection, and secrets…"
@@ -1075,11 +1075,11 @@ way as the main agent's — see "Sandbox".
 A profile can also tune the sub-agent's runtime knobs, each inheriting the main
 agent's when omitted: `temperature`, `effort` (`minimal`/`low`/`medium`/`high`),
 and `max_steps` (the tool-call iteration cap) — e.g. a careful `high`-effort
-reviewer, or a tightly capped quick task:
+auditor, or a tightly capped quick task:
 
 ```toml
 [[subagent]]
-name = "reviewer"
+name = "auditor"
 read_only = true
 effort = "high"        # think harder than the main agent
 temperature = 0.1
@@ -1134,8 +1134,8 @@ of only being able to delegate to it. The name resolves from the same set as the
 `agent` tool (built-ins, discovered files, `[[subagent]]` config):
 
 ```bash
-hrdr --agent explore            # a read-only session for spelunking a codebase
-hrdr --agent plan "design the migration"   # investigate, return a plan
+hrdr --agent explorer            # a read-only session for spelunking a codebase
+hrdr --agent planner "design the migration"   # investigate, return a plan
 ```
 
 Unlike a delegated sub-agent, a primary agent keeps delegation (the `agent`
