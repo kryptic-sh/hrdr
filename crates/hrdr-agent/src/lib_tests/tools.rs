@@ -275,12 +275,10 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
     // writes nothing —
     // what a loaded command can then *do* is bounded by this very tool set.
     // The todo tools likewise: they change a list held in this agent's own
-    // `ToolContext` and touch nothing on disk. They are in the set because the
-    // unconditional prompt block tells *every* agent to plan multi-step work
-    // with them, `planner` above all — naming a tool the agent does not have is
-    // how a prompt sends a model after something it cannot call, and
-    // `the_unconditional_prompt_names_only_tools_a_read_only_agent_has`
-    // (in `prompt.rs`) now fails if the two ever drift apart again.
+    // `ToolContext` and touch nothing on disk. They are in the set because
+    // read-only profiles plan tasks too, `planner` above all, and the
+    // tool-gated `todo.md` section covers them only while all three todo tools
+    // stay registered.
     // The goal tools are in on the same terms as the todo tools: they change the
     // goal held in this agent's own `ToolContext` and touch nothing on disk, and
     // the turn-end goal nudge (which reads that same goal) applies to a

@@ -105,6 +105,71 @@ fn the_shell_gates_follow_the_registered_tools() {
     );
 }
 
+/// Shell batching and working-directory guidance is shell-gated and never
+/// advertises concurrent `shell` calls.
+#[test]
+fn shell_prompt_forbids_redundant_cd_and_batches_shell_inspections() {
+    let mut with_shell = ToolRegistry::new();
+    with_shell.register(std::sync::Arc::new(hrdr_tools::ShellTool::new(
+        hrdr_tools::Shell::Bash,
+    )));
+    for delegated in [false, true] {
+        let p = render_system(&with_shell, delegated).unwrap();
+        assert!(says(&p, "Shell:"), "{p}");
+        assert!(
+            says(&p, "Never prefix commands with a redundant `cd <cwd> &&`"),
+            "{p}"
+        );
+        assert!(says(&p, "`Set-Location <cwd>`"), "{p}");
+        assert!(says(&p, "does not persist between calls"), "{p}");
+        assert!(
+            says(&p, "Consecutive `shell` calls run one at a time"),
+            "{p}"
+        );
+        assert!(
+            says(
+                &p,
+                "batch independent searches and inspections into one command"
+            ),
+            "{p}"
+        );
+        assert!(
+            says(
+                &p,
+                "Use parallel tool calls for independent non-shell reads and searches instead"
+            ),
+            "{p}"
+        );
+        assert!(
+            !says(&p, "Run independent checks in parallel instead"),
+            "old wording implying parallel `shell` calls must be gone: {p}"
+        );
+        assert!(!with_shell.is_concurrent("shell"));
+
+        let mut no_shell = ToolRegistry::new();
+        no_shell.register(std::sync::Arc::new(hrdr_tools::ReadTool));
+        let no_shell_prompt = render_system(&no_shell, delegated).unwrap();
+        assert!(!says(&no_shell_prompt, "Shell:"), "{no_shell_prompt}");
+        for shell_only in [
+            "`cd <cwd> &&`",
+            "`Set-Location <cwd>`",
+            "Consecutive `shell` calls run one at a time",
+            "batch independent searches and inspections into one command",
+            "starts every call fresh in the working directory",
+        ] {
+            assert!(
+                !says(&no_shell_prompt, shell_only),
+                "shell-less prompt must not contain {shell_only:?}: {no_shell_prompt}"
+            );
+        }
+    }
+
+    // A write agent on a machine with no shell also gets none of it.
+    let write_no_shell = render_flags(true, false, false, None, false);
+    assert!(!says(&write_no_shell, "Shell:"), "{write_no_shell}");
+    assert!(!says(&write_no_shell, "`cd <cwd> &&`"), "{write_no_shell}");
+}
+
 /// Waiting on something outside hrdr means calling `shell` with
 /// `background: true` and `type: "watch"` and ENDING THE TURN — the
 /// spawn-return-deliver contract that wakes the model when the command
@@ -400,4 +465,54 @@ fn the_prompt_sets_a_terse_voice_that_keeps_mechanical_detail_exact() {
     // Voice is base guidance — every agent has it, read-only ones included.
     let read_only = render_flags(false, false, false, None, false);
     assert!(says(&read_only, "TERSE IS NOT VAGUE"), "{read_only}");
+}
+
+/// Status questions get a short, structured report from live state, and the
+/// status-report rule names no tool that a jailed or read-only agent lacks
+/// (elsewhere `base.md` does name tools like `read`, so the check is scoped to
+/// that bullet alone).
+#[test]
+fn the_base_prompt_calls_for_a_structured_status_report() {
+    let b = base_section();
+    for rule in [
+        "When the user asks for status",
+        "`status`",
+        "`status?`",
+        "`status report?`",
+        "`report?`",
+        "short, structured report grounded in live state",
+        "what is actively in progress and what has recently landed",
+        "the active goal",
+        "or say plainly that none is set",
+        "what is next in the queue",
+    ] {
+        assert!(says(&b, rule), "base prompt misses {rule:?}: {b}");
+    }
+    // Scope the backticked-tool-name check to the status-report bullet: other
+    // parts of `base.md` legitimately name tools (`read`, `fetch`, `search`).
+    let start = b
+        .find("When the user asks for status")
+        .expect("status rule found above");
+    let rest = &b[start..];
+    let end = rest.find("\n- ").map_or(rest.len(), |i| i + 1);
+    let bullet = rest[..end].trim();
+    assert!(!bullet.is_empty());
+    assert!(bullet.contains("When the user asks for status"));
+    let known = known_tool_names();
+    let backticked: Vec<&str> = bullet
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|span| known.iter().any(|name| name == span))
+        .collect();
+    assert!(
+        backticked.is_empty(),
+        "status-report rule names tools a jailed agent may lack: {backticked:?}"
+    );
+    // The rule reaches every agent, including read-only and jailed ones.
+    let ro = render_flags(false, false, false, None, false);
+    assert!(
+        says(&ro, "short, structured report grounded in live state"),
+        "status rule missing from a read-only, shell-less prompt: {ro}"
+    );
 }

@@ -318,8 +318,9 @@ mod tests {
     fn system_prompt_is_ordered_least_volatile_first() {
         use super::prompt::{
             SECTION_BASE, SECTION_COMMANDS, SECTION_ENVIRONMENT, SECTION_GATE,
-            SECTION_GLOBAL_AGENTS_MD, SECTION_GLOBAL_MEMORY, SECTION_PERSONA,
+            SECTION_GLOBAL_AGENTS_MD, SECTION_GLOBAL_MEMORY, SECTION_GOAL, SECTION_PERSONA,
             SECTION_PROJECT_AGENTS_MD, SECTION_PROJECT_MEMORY, SECTION_SANDBOX, SECTION_SKILLS,
+            SECTION_TODO,
         };
         let mut tools = hrdr_tools::ToolRegistry::with_defaults();
         // The `command` and `skill` tools are registered by `Agent::new`, not by the
@@ -412,6 +413,8 @@ mod tests {
             SECTION_PROJECT_AGENTS_MD,
             SECTION_PROJECT_MEMORY,
             // the capability group: differs by tool set / main-vs-sub
+            SECTION_TODO,
+            SECTION_GOAL,
             "write",
             "shell",
         ];

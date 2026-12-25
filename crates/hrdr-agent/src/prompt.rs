@@ -26,6 +26,11 @@ mod frag {
     /// content, safety. Byte-identical for every agent hrdr runs — main or sub,
     /// read-only or write — which is what makes it the shared cache prefix.
     pub const BASE: &str = include_str!("templates/base.md");
+    /// `todo_create`, `todo_update`, and `todo_list` registered: how to track
+    /// tasks on the agent's own list.
+    pub const TODO: &str = include_str!("templates/todo.md");
+    /// `goal_set` and `goal_clear` registered: when to set and clear a session goal.
+    pub const GOAL: &str = include_str!("templates/goal.md");
     /// `can_write`: scope, style, correctness, editing, dependencies, tests,
     /// debugging, deleting.
     pub const WRITE: &str = include_str!("templates/write.md");
@@ -101,13 +106,13 @@ mod frag {
 ///    directory's own file.
 /// 5. **Project memory** ([`crate::system_prompt::project_memory_section`]) — changes when the
 ///    agent saves a note.
-/// 6. **Capability group** ([`capability_sections`]) — write/shell/delegate/
-///    sub-agent guidance. Differs by tool set, so it sits below everything that
-///    every agent in this project shares. Its main-only tail holds the
-///    `AGENTS.md` rule ([`SECTION_AGENTS_MD`]): the edit form when the agent has
-///    `edit` or `replace`, the one-sentence report form otherwise, after every
-///    shared write section so a sub-agent keeps the main agent's cached prefix
-///    up to that gate.
+/// 6. **Capability group** ([`capability_sections`]) — planning (task list and
+///    goal), jail, write/shell/delegate/sub-agent guidance. Differs by tool set,
+///    so it sits below everything that every agent in this project shares. Its
+///    main-only tail holds the `AGENTS.md` rule ([`SECTION_AGENTS_MD`]): the
+///    edit form when the agent has `edit` or `replace`, the one-sentence report
+///    form otherwise, after every shared write section so a sub-agent keeps the
+///    main agent's cached prefix up to that gate.
 /// 7. **Persona** ([`crate::system_prompt::persona_section`]) — differs per agent profile.
 /// 8. **Environment** ([`environment_section`]) — tool list, OS, date, and the
 ///    working directory. The start of the volatile tail.
@@ -144,6 +149,7 @@ mod frag {
 /// which differ only in the gated sections — share that whole preamble, diverging
 /// only when the first capability gate opens. Keep new shared guidance above the
 /// gates, and put anything a gate could suppress inside one.
+///
 /// The capability-gated sections for an explicit set of flags — the assembly
 /// half, with no policy in it. `can_edit` is the file-editing half of writing
 /// (`edit` or `replace` present — `write` refuses an existing file): a
@@ -159,21 +165,27 @@ pub fn capability_sections_for(
     can_delegate: bool,
     delegated: bool,
     shells: &[hrdr_tools::Shell],
-    has_jail_tools: bool,
-    has_messaging: bool,
+    flags: CapabilityFlags,
 ) -> Vec<(&'static str, &'static str)> {
     let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    // Planning sections come first so main and sub agents that hold the tools
+    // share the same planning prefix ahead of jail/write/mode differences.
+    if flags.has_todo_tools {
+        out.push((SECTION_TODO, frag::TODO));
+    }
+    if flags.has_goal_tools {
+        out.push((SECTION_GOAL, frag::GOAL));
+    }
     // The jail is the whole shape, not just the search tools: `cap_to_jail_set`
     // leaves an agent that holds them, holds no shell, and cannot write. Testing
     // all three matters because `ToolRegistry::with_defaults` also registers the
     // jail-only tools — `Agent::new` strips them for every other mode — so a prompt
     // built from a raw default registry would otherwise be told it is jailed
     // while holding a shell and every write tool.
-    let jailed = has_jail_tools && !can_write && shells.is_empty();
-    // First, because for a jailed agent it is the only capability section there
-    // is: `can_write` and `can_delegate` are both false, so every gate below is
-    // skipped and this would otherwise be an agent told nothing about the
-    // tools that exist solely for it.
+    let jailed = flags.has_jail_tools && !can_write && shells.is_empty();
+    // Ahead of write/delegate for a jailed agent: `can_write` and `can_delegate`
+    // are both false, so every gate below is skipped and this would otherwise be
+    // an agent told nothing about the tools that exist solely for it.
     if jailed {
         out.push((SECTION_JAIL, frag::JAIL));
     }
@@ -219,7 +231,7 @@ pub fn capability_sections_for(
     if can_delegate {
         out.push((SECTION_DELEGATE, frag::DELEGATE));
     }
-    if has_messaging {
+    if flags.has_messaging {
         out.push((SECTION_MESSAGING, frag::MESSAGING));
     }
     if delegated {
@@ -260,6 +272,10 @@ pub fn capability_sections(
     // The message seam's prompt guidance is for an agent holding both tools; a
     // jailed agent and any profile whose tool allow-list pruned them get none.
     let has_messaging = has("session_list") && has("session_message");
+    // Each planning gate covers every tool its template names in backticks, so
+    // a partial `tools:` allow-list never gets guidance naming a missing tool.
+    let has_todo_tools = has("todo_create") && has("todo_update") && has("todo_list");
+    let has_goal_tools = has("goal_set") && has("goal_clear");
     // The shell the `shell` tool runs, or `None` when the agent has no shell
     // (read-only, or no shell on PATH). Read from the tool set itself so the prompt
     // agrees with what was actually registered.
@@ -269,9 +285,31 @@ pub fn capability_sections(
         can_delegate,
         delegated,
         &tools.shells(),
-        has_jail_tools,
-        has_messaging,
+        CapabilityFlags {
+            has_jail_tools,
+            has_messaging,
+            has_todo_tools,
+            has_goal_tools,
+        },
     )
+}
+
+/// The tool-derived capability flags the gated sections read, derived in
+/// [`capability_sections`] and passed through to
+/// [`capability_sections_for`] as one argument rather than a flag list.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CapabilityFlags {
+    /// The jail-only search tools are registered (`grep`); the prompt only
+    /// treats the agent as jailed when this is set alongside no write tool and
+    /// no shell.
+    pub has_jail_tools: bool,
+    /// Both message-seam tools registered (`session_list`, `session_message`).
+    pub has_messaging: bool,
+    /// All three todo tools registered (`todo_create`, `todo_update`,
+    /// `todo_list`).
+    pub has_todo_tools: bool,
+    /// Both goal tools registered (`goal_set`, `goal_clear`).
+    pub has_goal_tools: bool,
 }
 
 /// The base body plus the capability sections, concatenated — the whole
@@ -319,6 +357,8 @@ pub const SECTION_PROJECT_MEMORY: &str = "project_memory";
 // The capability-gated group: everything that differs by tool set or by
 // main-vs-sub. Sits after the project content so a read-only `explorer` and a
 // write `coder` in the same project share every byte above it.
+pub const SECTION_TODO: &str = "todo";
+pub const SECTION_GOAL: &str = "goal";
 pub const SECTION_JAIL: &str = "jail";
 pub const SECTION_WRITE: &str = "write";
 pub const SECTION_SHELL: &str = "shell";

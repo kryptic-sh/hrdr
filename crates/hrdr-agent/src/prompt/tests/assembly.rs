@@ -283,14 +283,13 @@ fn read_only_tool_set_omits_edit_and_git_guidance() {
 /// Every tool the **unconditional** block names must be one a read-only agent
 /// actually has.
 ///
-/// That block goes to every agent hrdr runs — `explorer`, `reviewer`, `planner`, and
-/// any custom profile whose `tools:` allow-list pruned the registry. A tool
-/// named there but pruned away is an instruction to call something that is not
-/// in the request's `tools[]`: the model either invents the call and eats an
-/// error, or plans around a capability it was told it had. That is exactly what
-/// `todo` was — named in the workflow bullet since the beginning while
-/// `TodoTool::read_only` returned `false`, so `retain_only` dropped it for the
-/// three read-only profiles.
+/// That block goes to every agent hrdr runs — `explorer`, `reviewer`, `planner`,
+/// `prisoner`, and any custom profile whose `tools:` allow-list pruned the
+/// registry. A tool named there but pruned away is an instruction to call
+/// something that is not in the request's `tools[]`: the model either invents
+/// the call and eats an error, or plans around a capability it was told it had.
+/// TODO guidance now lives in the tool-gated `todo.md` capability section so a
+/// profile or jail without the todo tools is never told to call them.
 ///
 /// The scan is automatic, and rests on the convention the fragments already
 /// follow: **a tool is named in backticks** (`fetch`, `search`, `watch`,
@@ -353,15 +352,14 @@ fn the_unconditional_prompt_names_only_tools_a_read_only_agent_has() {
                  names no gated tool, or make the tool read-only"
         );
     }
-    // Not vacuous: these are the mentions the defect was about. If a rewording
-    // removes them, this fails and whoever reworded reads the paragraph above.
-    for expected in ["read", "todo_create", "todo_update", "todo_list"] {
-        assert!(
-            found.iter().any(|f| f.contains(expected)),
-            "expected the unconditional block to still name `{expected}`; \
-                 backticked tool mentions found: {found:?}"
-        );
-    }
+    // Not vacuous: `read` is an unconditional tool mention, so the scan has
+    // real spans to check.
+    let expected = "read";
+    assert!(
+        found.iter().any(|f| f.contains(expected)),
+        "expected the unconditional block to still name `{expected}`; \
+             backticked tool mentions found: {found:?}"
+    );
 }
 
 /// The prefix-cache invariant: every unconditional section precedes the first

@@ -116,8 +116,8 @@ impl Tool for TodoCreateTool {
     /// *does not mutate the working tree*. The todo tools change a
     /// `Vec<TodoItem>` behind a mutex in the agent's own [`ToolContext`] — no
     /// file, no process, nothing outside this agent's memory. Classifying them
-    /// as mutating would cost a read-only agent the tools while the
-    /// unconditional prompt keeps telling it to plan with them.
+    /// as mutating would cost a read-only agent the tools and, with them, the
+    /// tool-gated `todo.md` planning section that matches their presence.
     fn read_only(&self) -> bool {
         true
     }

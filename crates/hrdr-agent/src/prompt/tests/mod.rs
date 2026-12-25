@@ -10,6 +10,7 @@ mod environment;
 mod listings;
 mod messaging;
 mod operating;
+mod planning;
 mod project_docs;
 mod safety;
 mod verification;
@@ -43,8 +44,12 @@ fn render_flags(
         can_delegate,
         delegated,
         shell.as_slice(),
-        false,
-        has_messaging,
+        CapabilityFlags {
+            has_jail_tools: false,
+            has_messaging,
+            has_todo_tools: true,
+            has_goal_tools: true,
+        },
     ) {
         out.push_str(&section_text(body));
     }

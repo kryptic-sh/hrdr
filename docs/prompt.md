@@ -50,6 +50,29 @@ Decisions and observations about the system prompt hrdr assembles for the model.
   marked a full write agent as jailed. The jail is the whole shape: those tools,
   no write tool, and no shell.
 
+- **Planning guidance is capability-gated, never in `base.md`.** `base.md` is
+  unconditional for every agent, including jail and custom `tools:` allow-lists,
+  so naming planning tools there told jailed agents to call tools they do not
+  have. `todo.md` and `goal.md` are capability sections emitted before the
+  jail/write sections: the todo gate requires `todo_create`, `todo_update` and
+  `todo_list` (all three are named in the template), and the goal gate requires
+  `goal_set` and `goal_clear` (there is no `goal` tool; the goal guidance names
+  only those two and `reason`). Jail (`cap_to_jail_set`) and a partial
+  allow-list must never receive a section naming a tool that was pruned — the
+  goal section's task-list pairing is worded to hold without the todo tools
+  (`goal_set && goal_clear` can be enabled alone), and the base and shell
+  guidance carry no TODO reference that is not tool-agnostic or conditioned on
+  holding a task list.
+
+- **Shell batching is one command, not parallel `shell` calls.** `ShellTool`
+  does not override `read_only`/`concurrent`, so `shell` is not a concurrent
+  tool and consecutive calls run one at a time; each call also sets
+  `current_dir` to the agent's cwd, so a `cd` inside one call never carries to
+  the next and a leading `cd <cwd> &&` is pure noise. Batch independent shell
+  searches and inspections into one command, and use parallel tool calls for
+  concurrent read-only non-shell tools (`read` and friends). The shell-specific
+  rules live in `shell.md` so shell-less agents never see them.
+
 - **Duplication drifts; the reachable copy is the one that must be complete.**
   `write.md`'s Releasing section and the `:release` command were the same
   procedure twice, and only the command said to watch the tag's CI run — while

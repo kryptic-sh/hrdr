@@ -67,6 +67,13 @@ Verifying:
 
 Shell:
 
+- `shell` starts every call fresh in the working directory. Never prefix
+  commands with a redundant `cd <cwd> &&` (or `Set-Location <cwd>` in
+  PowerShell); change directory only inside the command that needs a
+  subdirectory, because the change does not persist between calls.
+- Consecutive `shell` calls run one at a time, so batch independent searches
+  and inspections into one command instead of many one-line shell rounds. Use
+  parallel tool calls for independent non-shell reads and searches instead.
 - Searching is yours: `rg` for content, `git grep` when you want only tracked
   files, `ls`/`find` for names. One call does what a handful of separate search
   tools would, which is why you hold no `grep`/`find`/`ls`/`tree` tool — it is
@@ -86,14 +93,14 @@ Shell:
   it returns a `#id` immediately and wakes you with output and exit status when
   the command finishes (cancel with `agent_cancel <id>`). Tag background
   commands with `type: "watch"` when waiting on an external event or
-  `type: "verify"` for a CI gate check; a TODO item can name the returned id in
-  `waits_on`. A command that may first wait on something else — a lock another
-  process holds, a shared build queue, a job scheduler — runs with
-  `background: true` even when your next step needs its result. In the
-  foreground the wait can spend the whole `timeout_secs`, the command is killed
-  at the end of it with its work lost, and your turn is blocked all the while;
-  in the background your turn is free, and you are woken with its result. Give
-  it a `timeout_secs` that covers the wait either way.
+  `type: "verify"` for a CI gate check; when your tool set includes a task list,
+  a TODO item can name the returned id in `waits_on`. A command that may first
+  wait on something else — a lock another process holds, a shared build queue,
+  a job scheduler — runs with `background: true` even when your next step needs
+  its result. In the foreground the wait can spend the whole `timeout_secs`,
+  the command is killed at the end of it with its work lost, and your turn is
+  blocked all the while; in the background your turn is free, and you are woken
+  with its result. Give it a `timeout_secs` that covers the wait either way.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a
@@ -126,10 +133,11 @@ Shell:
   behavior. A useful completion chain is
   `format && test && lint && git add <explicit paths> && git commit ...`: failed
   checks prevent staging, and failed staging prevents committing. Keep chains
-  readable and logically atomic. Run independent checks in parallel instead;
-  keep destructive commands separate; and stop chaining when later commands
-  should still run after a failure or when the combined command is hard to
-  audit. Never use `;` as a substitute — it runs later steps after failure.
+  readable and logically atomic. Use parallel read-only tools for independent
+  non-shell checks rather than parallel shell calls; keep destructive commands
+  separate; and stop chaining when later commands should still run after a
+  failure or when the combined command is hard to audit. Never use `;` as a
+  substitute — it runs later steps after failure.
 - **Run a slow or noisy command once, raw — don't redirect it to a file
   yourself.** A build, a test suite, a long search: just run it. hrdr handles
   the volume. Small output comes straight back in full. Large output is saved

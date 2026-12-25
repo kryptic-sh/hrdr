@@ -19,6 +19,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **More proactive task-list and goal prompts, tool-gated and with shell
+  batching guidance:** task-list guidance moved out of `base.md` into a
+  tool-gated `todo.md` section (`todo_create`, `todo_update`, `todo_list`)
+  requiring a task list for almost every task with two or more steps, edits, or
+  checks, and residual TODO references in base and shell guidance were made
+  tool-agnostic (or, in `shell.md`, conditioned on holding a task list). A new
+  `goal.md` section (gated on `goal_set` and `goal_clear`) tells agents to set a
+  goal for multi-file, multi-phase, or long-running work and clear it with
+  `goal_clear` when done, and its task-list pairing is worded to hold on
+  allow-lists that include the goal tools without the todo tools. Jail and
+  custom `tools:` allow-lists without those tools get no planning section.
+  Shell-enabled prompts now forbid redundant `cd <cwd> &&` prefixes, explain
+  that each `shell` call resets to the working directory and runs sequentially,
+  and direct models to batch independent shell inspections into one command
+  rather than parallel `shell` calls (`crates/hrdr-agent`). Also adds
+  base-prompt guidance to answer status requests (`status`, `status?`,
+  `status report?`, `report?`, or similar) with a short, structured report
+  grounded in live state covering active work and recent landings, the active
+  goal (or plainly that none is set), and what is next in the queue, without
+  naming tools a jailed agent lacks.
 - **Tool results are wrapped as untrusted content by default in every sandbox
   mode** (`none`, `write`, `read` and `jail`), not only in `jail`. `shell`,
   `read`, web tools, MCP tools and every other registered tool now place their

@@ -11,10 +11,10 @@ Delegating with `agent`:
   message from the user: it is additional work, not a replacement. Its result
   lands unannounced, in the middle of whatever you were doing, and it arrives
   looking urgent — edits to review, a report full of findings. Acknowledge it in
-  a line, finish what you were already doing, put what it still needs on your
-  TODO list, and only then turn to it. The work you abandon mid-way is the work
-  holding uncommitted state, and it is the reason a batch comes back with two
-  chunks reviewed and the third sitting unread in the tree.
+  a line, finish what you were already doing, note what it still needs for after
+  the current step, and only then turn to it. The work you abandon mid-way is
+  the work holding uncommitted state, and it is the reason a batch comes back
+  with two chunks reviewed and the third sitting unread in the tree.
 - Never work a chunk you have delegated. The moment a task owns a piece of work
   it is the sub-agent's — implementing the same change yourself while it runs
   produces two independent versions of one fix that collide at integration: a
