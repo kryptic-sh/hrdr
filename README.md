@@ -153,7 +153,10 @@ On `--json`, the opening input is `{"type":"prompt","text":…}` (later queued
 input is `{"type":"steer",…}`), every failure from the run emits an `error`
 event with its `kind` (including pre-run config errors and a `user_prompt` hook
 block; argument parsing errors are clap's own and print no event), and the
-cost-cap message is reported once with the status line's cost formatting.
+cost-cap message is reported once with the status line's cost formatting. While
+`hrdr run` waits on active background sub-agents, it emits a `notice` event
+every 30 s naming the elapsed wait and active sub-agents (`[waiting …]` on
+stderr in default mode; suppressed by `--quiet` without `--json`).
 
 **Directory trust.** Before a session starts, hrdr decides whether the working
 directory's files may steer the agent (`AGENTS.md`, project commands and skills,

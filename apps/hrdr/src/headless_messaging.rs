@@ -8,13 +8,18 @@
 //! background reports can still wake the main agent while a sub-agent is active,
 //! and it exits once that bounded work is delivered.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hrdr_agent::messaging::Messaging;
 use hrdr_agent::{
     AgentEvent, AgentRegistry, IdleNudgeSnapshot, IdleNudgeTracker, MAIN_KEY, Mailbox,
 };
+
+/// How often a headless run reports progress while waiting on background
+/// sub-agents.
+pub(crate) const HEADLESS_SUBAGENT_HEARTBEAT_SECS: u64 = 30;
 
 /// The session id for a headless run (`run-<pid>`), shared by IPC discovery and
 /// the sub-agent transcript directory.
@@ -122,6 +127,37 @@ fn has_active_subagent_work(registry: &AgentRegistry) -> bool {
         })
 }
 
+fn format_wait_elapsed(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {}s", secs / 60, secs % 60)
+    }
+}
+
+/// One progress line for a headless wait, naming the active sub-agents by their
+/// `bg_id` (`task#N`'s `N`) and a whitespace-collapsed label.
+fn format_heartbeat_line(elapsed: Duration, subagents: &[(u64, u64, String)]) -> String {
+    let mut line = format!("waiting {} — ", format_wait_elapsed(elapsed));
+    if subagents.is_empty() {
+        line.push_str("background sub-agent work");
+        return line;
+    }
+    for (i, (_, bg_id, label)) in subagents.iter().enumerate() {
+        if i > 0 {
+            line.push_str(", ");
+        }
+        let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+        if label.is_empty() {
+            let _ = write!(line, "sub-agent #{bg_id}");
+        } else {
+            let _ = write!(line, "sub-agent #{bg_id} {label}");
+        }
+    }
+    line
+}
+
 /// Wait until the main agent has deliverable work or no background sub-agent
 /// work remains. `main_wake` wakes it as soon as a sub-agent message is
 /// accepted; a short poll notices a sub-agent settling (which publishes an owed
@@ -134,6 +170,16 @@ fn has_active_subagent_work(registry: &AgentRegistry) -> bool {
 /// says so — the wait's first deliverable work. The tracker's state lives only
 /// inside this wait: the caller resets it after every turn, so each wait arms
 /// from scratch.
+///
+/// Every `heartbeat` interval while the wait stays open, `on_heartbeat` receives
+/// a progress line naming the elapsed wait and active sub-agents; a zero
+/// `heartbeat` disables it. `running_subagents()` releases the registry lock
+/// before calling `on_heartbeat`, so the callback runs with no registry lock
+/// held.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "headless wait loop takes the mailbox, registry, tasks, wake, idle-nudge inputs, and heartbeat hook directly"
+)]
 pub(crate) async fn wait_for_main_work(
     mailbox: &Mailbox,
     registry: &AgentRegistry,
@@ -142,8 +188,12 @@ pub(crate) async fn wait_for_main_work(
     snapshot: impl Fn() -> Option<IdleNudgeSnapshot>,
     idle: &mut IdleNudgeTracker,
     timeout_secs: Option<u64>,
+    heartbeat: Duration,
+    mut on_heartbeat: impl FnMut(&str),
 ) -> Option<String> {
     const POLL_INTERVAL: Duration = Duration::from_millis(25);
+    let wait_started = Instant::now();
+    let mut next_heartbeat = wait_started + heartbeat;
     loop {
         if main_has_deliverable_work(mailbox, background_tasks)
             || !has_active_subagent_work(registry)
@@ -160,7 +210,7 @@ pub(crate) async fn wait_for_main_work(
             idle.reset();
             return None;
         }
-        let poll = idle.poll(std::time::Instant::now(), timeout_secs, snapshot());
+        let poll = idle.poll(Instant::now(), timeout_secs, snapshot());
         if let Some(text) = poll.nudge {
             match registry.input_queue(MAIN_KEY).submit_note(text) {
                 Ok(_) => {
@@ -172,13 +222,27 @@ pub(crate) async fn wait_for_main_work(
                 }
             }
         }
+        let now = Instant::now();
+        if !heartbeat.is_zero() && now >= next_heartbeat {
+            let subs = registry.running_subagents();
+            on_heartbeat(&format_heartbeat_line(wait_started.elapsed(), &subs));
+            next_heartbeat = now + heartbeat;
+        }
+        let poll_left = poll.deadline.map_or(POLL_INTERVAL, |deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(POLL_INTERVAL)
+        });
+        let heartbeat_left = if heartbeat.is_zero() {
+            POLL_INTERVAL
+        } else {
+            next_heartbeat
+                .saturating_duration_since(Instant::now())
+                .min(POLL_INTERVAL)
+        };
         tokio::select! {
             _ = &mut notified => {}
-            _ = tokio::time::sleep(poll
-                .deadline
-                .map_or(POLL_INTERVAL, |deadline| deadline
-                    .saturating_duration_since(std::time::Instant::now())
-                    .min(POLL_INTERVAL))) => {}
+            _ = tokio::time::sleep(poll_left.min(heartbeat_left)) => {}
         }
     }
 }
@@ -223,7 +287,10 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{has_active_subagent_work, main_has_deliverable_work, wait_for_main_work};
+    use super::{
+        format_heartbeat_line, has_active_subagent_work, main_has_deliverable_work,
+        wait_for_main_work,
+    };
     use hrdr_agent::{AgentEntry, AgentRegistry, IdleNudgeTracker, MAIN_KEY, Mailbox, Origin};
     use hrdr_tools::SandboxMode;
 
@@ -322,6 +389,8 @@ mod tests {
                 snapshot,
                 &mut idle,
                 Some(1),
+                Duration::ZERO,
+                |_| {},
             ),
         )
         .await
@@ -369,6 +438,8 @@ mod tests {
             snapshot,
             &mut idle,
             Some(1),
+            Duration::ZERO,
+            |_| {},
         )
         .await;
         assert_eq!(wait, None);
@@ -381,5 +452,86 @@ mod tests {
             !main_has_deliverable_work(&mailbox, &background_tasks),
             "nothing was queued without running work"
         );
+    }
+
+    #[tokio::test]
+    async fn a_long_subagent_wait_emits_periodic_heartbeats() {
+        let registry = AgentRegistry::new();
+        let main = entry(MAIN_KEY, None, "main", false);
+        let mailbox = Arc::clone(&main.mailbox);
+        registry.register(main);
+        registry.register(entry(11, Some(7), "worker", true));
+
+        let background_tasks = std::sync::Mutex::new(Vec::<hrdr_tools::BackgroundTask>::new());
+        let mut idle = IdleNudgeTracker::default();
+        let mut beats = Vec::new();
+        let result = tokio::time::timeout(
+            Duration::from_millis(300),
+            wait_for_main_work(
+                &mailbox,
+                &registry,
+                &background_tasks,
+                &tokio::sync::Notify::new(),
+                || None,
+                &mut idle,
+                None,
+                Duration::from_millis(15),
+                |line| beats.push(line.to_string()),
+            ),
+        )
+        .await;
+        assert!(result.is_err(), "running sub-agent keeps the wait open");
+        assert!(
+            beats.len() >= 2,
+            "expected periodic beats, got {}: {beats:?}",
+            beats.len()
+        );
+        for beat in &beats {
+            assert!(beat.contains("waiting"), "beat names the wait: {beat}");
+            assert!(beat.contains("sub-agent #7"), "beat names bg_id: {beat}");
+            assert!(beat.contains("worker"), "beat names the label: {beat}");
+            let rest = beat.strip_prefix("waiting ").unwrap_or(beat);
+            let (elapsed, _) = rest.split_once(" — ").unwrap_or((rest, ""));
+            assert!(elapsed.ends_with('s'), "elapsed ends in seconds: {beat}");
+            let elapsed = elapsed.strip_suffix('s').unwrap_or("");
+            let is_digits =
+                |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            assert!(
+                is_digits(elapsed)
+                    || elapsed
+                        .split_once("m ")
+                        .is_some_and(|(mins, secs)| is_digits(mins) && is_digits(secs)),
+                "elapsed is a duration: {beat}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_heartbeat_line_formats_elapsed_and_agents() {
+        assert_eq!(
+            format_heartbeat_line(Duration::from_secs(45), &[(3, 7, " coder ".into())]),
+            "waiting 45s — sub-agent #7 coder"
+        );
+        assert_eq!(
+            format_heartbeat_line(
+                Duration::from_secs(90),
+                &[(3, 7, "coder".into()), (4, 8, "reviewer".into())]
+            ),
+            "waiting 1m 30s — sub-agent #7 coder, sub-agent #8 reviewer"
+        );
+        assert_eq!(
+            format_heartbeat_line(Duration::from_secs(90), &[]),
+            "waiting 1m 30s — background sub-agent work"
+        );
+        assert_eq!(
+            format_heartbeat_line(Duration::from_secs(5), &[(3, 7, "  \t ".into())]),
+            "waiting 5s — sub-agent #7"
+        );
+        let multiline = format_heartbeat_line(
+            Duration::from_secs(45),
+            &[(3, 7, "coder\nforged\tline".into())],
+        );
+        assert_eq!(multiline, "waiting 45s — sub-agent #7 coder forged line");
+        assert!(!multiline.contains(['\n', '\r', '\t']));
     }
 }

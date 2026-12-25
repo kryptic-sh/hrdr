@@ -331,7 +331,11 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   change in state, never fires without running background work, the TUI reads
   the setting live on each poll while headless `hrdr run` reads it once at
   startup, applies it only while waiting on active sub-agent work, and does not
-  idle-nudge delegated sub-agents directly.
+  idle-nudge delegated sub-agents directly. Independently of this timer,
+  headless `hrdr run` emits a progress heartbeat every 30 s while waiting on
+  active background sub-agents: `[waiting …]` on stderr by default, a `notice`
+  event under `--json` (which takes precedence over `--quiet`), and nothing
+  under `--quiet` without `--json`.
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 
