@@ -109,6 +109,7 @@
 - [OAuth refresh-save failure is silent; drop unused re-exports](oauth-refresh-save-warning-and-reexport-removal.md)
 - [Read OpenCode Go's usage route](opencode-go-usage-route.md)
 - [Provider-named replay fields in session JSON](provider-replay-fields.md)
+- [Provider TTFB and idle-stream timeout on stalled API calls](provider-ttfb-and-stream-idle-timeout.md)
 - [Full review of the provider seams](provider-seam-review.md)
 - [Key the `reasoning_content` replay on the field](reasoning-content-keyed-on-field.md)
 - [The usage ledger loses the next entry after a torn tail](usage-ledger-torn-tail.md)
