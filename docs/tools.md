@@ -425,7 +425,9 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **The idle nudge does not count it.** That nudge asks whether background work
   is stuck, and for a watch, running for hours says nothing about that. Beside
   other running work the note leaves the watch out, so it never suggests
-  cancelling one (`IdleNudgeSnapshot::from_state`).
+  cancelling one (`IdleNudgeSnapshot::from_state`). Known limit: every turn
+  restarts that timer, so a watch that reports more often than the interval
+  keeps the nudge from coming up for stuck work beside it.
 
 ## Cron
 
