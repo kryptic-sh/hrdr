@@ -584,13 +584,10 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         .unwrap();
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            hrdr_test_support::write_script(
                 &launcher,
-                format!("#!/bin/sh\necho ran > '{}'\nexit 0\n", marker.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\necho ran > '{}'\nexit 0\n", marker.display()),
+            );
         }
         let cwd = std::env::current_dir().unwrap();
         let Some(relative) = hrdr_test_support::relative_path(&cwd, dir.path()) else {
@@ -640,17 +637,10 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         #[cfg(not(windows))]
         {
             let launcher = dir.path().join("hrdr-mock-mcp");
-            std::fs::write(
+            hrdr_test_support::write_script(
                 &launcher,
-                format!("#!/bin/sh\nexec {py} -u '{}' stdio\n", script.display()),
-            )
-            .unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))
-                    .unwrap();
-            }
+                &format!("#!/bin/sh\nexec {py} -u '{}' stdio\n", script.display()),
+            );
         }
 
         let inherited = std::env::var_os("PATH").unwrap_or_default();

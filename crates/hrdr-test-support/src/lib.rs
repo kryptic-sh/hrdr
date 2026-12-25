@@ -40,6 +40,11 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+mod script;
+#[cfg(unix)]
+pub use script::write_script;
+
 /// Env var the ctor exports: the sandbox root for this process.
 const SANDBOX_ENV: &str = "HRDR_TEST_SANDBOX";
 /// Env var the ctor exports: `$HOME` as it was *before* the sandbox replaced it, so a

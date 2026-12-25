@@ -89,6 +89,19 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
 
 ## Test-binary traps
 
+- **A script a test writes and then starts goes through
+  `hrdr_test_support::write_script`, never `std::fs::write`.** A sibling test
+  thread that forks while the file is open for writing hands its child the
+  descriptor until that child's exec, and starting the script meanwhile fails
+  with `ETXTBSY` ("Text file busy"). It turned CI red on 2026-12-25 in
+  `a_relative_file_path_is_made_absolute_before_the_jailed_start_directory`. The
+  fork has to come from another thread of the same process, in practice a
+  sibling test under `cargo test`, which the leak guard runs. The main suite
+  runs under nextest, one process per test, so a green nextest run says nothing
+  about races between separate tests. The helper has a shell write the file, so
+  the test process never holds that descriptor. A fixture that is only looked up
+  on `PATH` may use a plain write.
+
 - **A `-p hrdr` build and a `--workspace` build write the same
   `target/debug/hrdr.exe`, and the pty tests launch whichever wrote it last.** A
   workspace build cargo thinks is fresh does not copy its binary back, so after

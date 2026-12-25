@@ -3115,13 +3115,8 @@ fn a_relative_path_entry_does_not_supply_an_acp_command() {
     std::fs::create_dir_all(&bin).expect("project bin");
     #[cfg(not(windows))]
     {
-        use std::os::unix::fs::PermissionsExt;
         let path = bin.join("hrdr-rel-acp");
-        std::fs::write(&path, format!("#!{py}\n{}", ACP_PROBE.trim_start()))
-            .expect("write acp launcher");
-        let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).expect("chmod acp launcher");
+        hrdr_test_support::write_script(&path, &format!("#!{py}\n{}", ACP_PROBE.trim_start()));
     }
     #[cfg(windows)]
     {
@@ -3225,16 +3220,11 @@ fn write_marker_program(
 ) -> std::path::PathBuf {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
-        std::fs::write(
+        hrdr_test_support::write_script(
             &path,
-            format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", marker.display()),
-        )
-        .expect("write marker program");
-        let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).expect("chmod marker program");
+            &format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", marker.display()),
+        );
         path
     }
     #[cfg(windows)]

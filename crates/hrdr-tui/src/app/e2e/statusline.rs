@@ -3,9 +3,6 @@
 
 use super::*;
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
 /// The last painted row that has text — where the status bar's content sits.
 fn status_row(rendered: &str) -> &str {
     rendered
@@ -19,12 +16,7 @@ fn status_row(rendered: &str) -> &str {
 #[cfg(unix)]
 fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     let path = dir.join("statusline.sh");
-    std::fs::write(&path, body).expect("the script is written");
-    let mut perms = std::fs::metadata(&path)
-        .expect("the script is stat-able")
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).expect("the script is executable");
+    hrdr_test_support::write_script(&path, body);
     path
 }
 
