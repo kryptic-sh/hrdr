@@ -1,9 +1,10 @@
 # 32 — Shared organisation rules for existing code
 
-Status: **in progress** — slice 1 (the docs layout conversion) is half done: the
-backlog conversion is done, and the `docs/plan/README.md` rename and the
-deletion of plans 04 and 05 remain. The rest starts after the jail work, in the
-order within it.
+Status: **in progress** — docs layout conversion (slice 1) completed 2026-12-25:
+the backlog conversion, `docs/plan/README.md` rename, deletion of shipped plans
+04 and 05, and retired/merged plans 20/22/23 are done; remaining plan/slice
+citations in Rust files are tracked in slice 8 below. The rest starts after the
+jail work, in the order within it.
 
 **Direction (owner, 2026-12-23):** hrdr takes the shared kryptic-sh rules in the
 marked block of [AGENTS.md](../../AGENTS.md). This plan is the refactor work
@@ -75,12 +76,6 @@ refactor of its own, apart from moves and behavioural changes.
   exists. Plus 5 `#[cfg_attr(..., allow(...))]`: 4 `allow(dead_code)` in
   `crates/hrdr-tools/src/sandbox/backend_macos.rs` (3) and `backend_windows.rs`
   (1), and 1 `allow(unused_variables)` in `crates/hrdr-tools/src/sandbox.rs`.
-- **Docs layout (new block):** `docs/plan/00-index.md` breaks the rule that a
-  docs directory's list is its `README.md`, and the backlog was the old
-  single-file layout. The block converts a repository in a change of its own:
-  per-item files under `docs/backlog/`, `docs/backlog/README.md` as the list,
-  `00-index.md` becomes `docs/plan/README.md`, facts worth keeping move to topic
-  docs and the rest is deleted.
 - **Typed errors:** `docs/architecture.md` names no crate meant for other
   projects: every crate is hrdr's own (`hrdr-agent` owns all agent logic,
   `hrdr-app` is agent/TUI glue, `hrdr-transcript` is the pure shared model for
@@ -89,15 +84,6 @@ refactor of its own, apart from moves and behavioural changes.
 
 ## Slices
 
-1. **Docs layout conversion (the block's own change, before the refactors; does
-   not wait for the jail work).** The old single-file backlog is converted to
-   `docs/backlog/<kebab-name>.md` with `docs/backlog/README.md` as the list;
-   facts worth keeping went to topic docs and the rest was deleted. Left: rename
-   `docs/plan/00-index.md` to `docs/plan/README.md`, and delete shipped plans 04
-   and 05, fixing the plan-05 citations in `crates/hrdr-app/src/statusline.rs`
-   and `crates/hrdr-tui/src/hudr_status.rs` and the link to
-   `04-background-panel.md` in `crates/hrdr-app/src/background.rs`, and finding
-   any citations in the topic docs it touches.
 2. **Workspace clippy lints (9 members, 0 tables today; `fuzz/` separately).**
    Add `[workspace.lints.clippy]` to the root `Cargo.toml`: deny `or_fun_call`
    and `unused_peekable`; warn `assigning_clones`, `format_push_string`,
@@ -141,12 +127,24 @@ refactor of its own, apart from moves and behavioural changes.
    is touched or in one cleanup commit; only the backlog and open plans keep
    slice citations, and shipped plans are deleted. Links from lasting docs to
    plans that are still open (`docs/messaging.md` to plan 26, `docs/tui.md` to
-   plan 30) go when that plan ships. Slice 1 already covers the plan-05
-   citations in `statusline.rs` and `hudr_status.rs`; earlier slices clean
-   citations in the files they touch. File paths with the cited text:
+   plan 30) go when that plan ships. The 2026-12-25 docs layout conversion fixed
+   the docs links and the `docs/plan/README.md` rename; the remaining Rust-file
+   citations, including the plan-05 citations in `statusline.rs` and
+   `hudr_status.rs` and the plan-04 link in `background.rs`, are listed below
+   and cleaned as their files are touched. File paths with the cited text:
 
    - `crates/hrdr-app/src/background.rs` — "Slice 3 of [the background panel
-     plan]"
+     plan]" (plan 04, deleted)
+   - `crates/hrdr-app/src/statusline.rs` — "See plan 05 and the backlog" (plan
+     05, deleted)
+   - `crates/hrdr-tui/src/hudr_status.rs` — "the native path in plan 05" (plan
+     05, deleted)
+   - `crates/hrdr-agent/src/templates/commands/plan.md` —
+     `docs/plan/00-index.md` (renamed to `docs/plan/README.md`)
+   - `crates/hrdr-agent/src/templates/committing_main.md` —
+     `docs/plan/00-index.md` (renamed to `docs/plan/README.md`)
+   - `crates/hrdr-agent/src/prompt/tests/bookkeeping.rs` — `"00-index"` (follows
+     the template wording)
    - `crates/hrdr-tui/src/ui/panels.rs` — "slice 1 lists what is"
    - `crates/hrdr-tui/src/app/e2e/persistence.rs` — "Regression against Slice 3"
    - `crates/hrdr-tui/src/app/e2e/background.rs` — "Background command panel

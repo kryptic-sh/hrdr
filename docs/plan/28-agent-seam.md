@@ -2,7 +2,10 @@
 
 Status: **planned** — in the [backlog's Next list](../backlog/README.md); the
 largest of the seam refactors, sized after the seam review. Direction recorded
-2026-12-20.
+2026-12-20. `AgentHandle` exists in `crates/hrdr-agent/src/agent_handle.rs` as
+the shared agent mutex plus pending-work/generation handover used by the TUI; it
+is not yet a command-in/event-out interface or transport. No transport seam is
+implemented.
 
 **Direction (owner, 2026-12-20):** everything a frontend does with an agent —
 commands in (prompts, slash commands, cancel, model switch, `ask` answers,
@@ -17,11 +20,13 @@ record/replay test transport — each one more adapter.
 
 ## Current-tree findings (verified 2026-12-20)
 
-- **The TUI drives the agent directly:** it holds the session agent as
-  `Arc<Mutex<Agent>>` (`App::agent`, `crates/hrdr-tui/src/app.rs`), receives
-  work results as `TurnMsg`, and runs commands through `CommandHost`
-  (`hrdr-app`; impls in `crates/hrdr-tui/src/app/commands/host.rs` and
-  `crates/hrdr-app/src/commands/host.rs`).
+- **The TUI drives the agent through `AgentHandle` and `TurnMsg`:** it holds the
+  session agent as `hrdr_agent::AgentHandle` (`App::agent`), receives work
+  results as `TurnMsg`, and runs commands through `CommandHost` (`hrdr-app`;
+  impls in `crates/hrdr-tui/src/app/commands/host.rs` and
+  `crates/hrdr-app/src/commands/host.rs`). `AgentHandle` currently owns the
+  mutex, pending resume/generation state and a few lock-free readers; it has no
+  command enum or event stream.
 - **The hub reaches the agent only through the TUI:**
   `App::forward_agent_event_to_hub` maps a subset of `AgentEvent` kinds and
   drops `Steered`, `PeerDelivered`, `PeerRelayed`, `TodoUpdated` and `TurnDone`;
@@ -98,7 +103,7 @@ operations (popup, input, theme, editor).
 ## Open decisions
 
 - Where a session host runs when no TUI is attached (inside the hub process, a
-  headless `hrdr` daemon, or only while a TUI runs) — ties to plan 20's headless
-  hub client decision.
+  headless `hrdr` daemon, or only while a TUI runs) — ties to the
+  [headless hub client decision](../backlog/headless-hub-client-decision.md).
 - Whether `ask`/approval prompts route to every attached client or the one that
   sent the command.

@@ -314,7 +314,7 @@ For repositories that have them.
 Where the block and the global file differ, the block wins.
 
 The docs index is [docs/README.md](docs/README.md); the plans are listed in
-[docs/plan/00-index.md](docs/plan/00-index.md), and open work is in
+[docs/plan/README.md](docs/plan/README.md), and open work is in
 [docs/backlog/README.md](docs/backlog/README.md). Coverage gaps nobody will
 close, and behaviour that surprised us but is not a bug, go in the doc that owns
 the topic.
@@ -352,6 +352,8 @@ Two independent reviews are required for every change.
   terminal handling.
 - [docs/agents.md](docs/agents.md): before changing sub-agent delegation or
   deliberate sub-agent behaviour.
+- [docs/speech.md](docs/speech.md): before adding or changing speech
+  (text-to-speech or speech-to-text) code, config or audio dependencies.
 - [docs/performance.md](docs/performance.md): before optimizing (measurements
   and declined optimizations are recorded there).
 - [docs/hub.md](docs/hub.md): before changing the hub or the PWA.

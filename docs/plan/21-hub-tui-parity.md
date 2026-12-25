@@ -1,14 +1,14 @@
 # 21 — Full hub ↔ TUI parity
 
-Status: **in progress** — framework, build-toolchain and Markdown
-parser/sanitizer decisions resolved 2026-12-20; Slice 1 (Svelte 5/Vite PWA
-migration, embedded build, service worker, Vitest and Playwright E2E, CI
-freshness gate) and Slice 2 (sanitized GFM Markdown rendering, per-entry cache,
-debounced streaming parses, windowed transcripts, bounded retention and
-benchmark harness) implemented 2026-12-20. Slice 6 is partially implemented
-2026-12-20 (6a-1 view-only child wire/server/client; 6a-2 TUI forwarding and
-6a-3 PWA UI pending; durable restored child history still required by Slice 6).
-Remaining slices planned.
+Status: **in progress** — Slice 1 (Svelte 5/Vite PWA migration, embedded build,
+service worker, Vitest and Playwright E2E, CI freshness gate) and Slice 2
+(sanitized GFM Markdown, per-entry cache, quiet streaming parses, windowed
+transcripts, bounded retention and benchmark) shipped 2026-12-20 and are
+recorded in [hub.md](../hub.md). Slice 6 is partially implemented (6a-1
+view-only child wire/server/client shipped; 6a-2 TUI forwarding and 6a-3 PWA UI
+remain, with durable restored child history needing Slices 7/8/9). Remaining
+slices and open decisions are below; open owner calls are in
+[hub-parity-open-decisions](../backlog/hub-parity-open-decisions.md).
 
 **Re-plan on the seams first (owner, 2026-12-20).** Once the session and
 transcript seams are refactored — the shared transcript core with
@@ -22,13 +22,13 @@ TUI forwarding, the event-kind gaps in Slices 3–5) starts before those plans;
 when they land, re-plan this file's remaining slices on top of them and drop
 what they made redundant.
 
-`docs/plan/20-hub-remote.md` made `hrdr hub` deployable: collision-free
-`hub_session_id` identities, fail-closed node allowlists, hardened HTTP auth, a
-streaming PWA, protocol v3, replay/gap handling and graceful shutdown. This plan
-closes the remaining gap between what the TUI shows/does and what the hub/PWA
-can show/do: durable transcript storage, backfill, complete entry rendering,
-Markdown, sub-agent transcripts, remote command execution and the live defects
-recorded in the backlog
+The shipped hub work (recorded in [hub.md](../hub.md)) made `hrdr hub`
+deployable: collision-free `hub_session_id` identities, fail-closed node
+allowlists, hardened HTTP auth, a streaming PWA, protocol v3, replay/gap
+handling and graceful shutdown. This plan closes the remaining gap between what
+the TUI shows/does and what the hub/PWA can show/do: durable transcript storage,
+backfill, complete entry rendering, Markdown, sub-agent transcripts, remote
+command execution and the live defects recorded in the backlog
 ([hub restart or `Reset` duplicates events](../backlog/hub-restart-reset-duplicate-events.md),
 [hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
@@ -87,277 +87,6 @@ The open decisions at the end are marked where a slice cannot be finalized
 without the owner’s call.
 
 ## Slice order
-
-### Slice 1 — Svelte 5 PWA migration, build/embed, service worker, CI freshness, Vitest and Playwright E2E
-
-**Status:** implemented 2026-12-20 (see decisions below; `pwa.html` and the old
-hand-written embedded shell/assets are removed).
-
-**Decision (2026-12-20):** migrate the hub PWA to **Svelte 5** first, before
-building parity on it. No CDN and no runtime filesystem dependency: the built
-static shell is embedded and served by the hub like `HUB_PWA_HTML`,
-`HUB_WEBMANIFEST_JSON`, `HUB_SW_JS` and the icons are today.
-
-- Move PWA source, tests and toolchain into `crates/hrdr-agent/web/hub/`: `src/`
-  Svelte 5 runes/keyed components, `public/` manifest and icons, `tests/`
-  Vitest/Playwright suites, and checked-in deterministic `dist/` build output.
-  `scripts/build.mjs` runs Vite and generates `dist/sw.js`; `build.rs` emits an
-  embedded asset table (`HUB_PWA_ASSETS`) and the server includes every built
-  file with `include_str!`/`include_bytes!`, so nothing is read from the build
-  directory at runtime. `manifest.webmanifest`, `icon-192.png`, `icon-512.png`,
-  `/`, `/index.html`, `/sw.js` and built `/assets/*` keep their served paths.
-- Use Svelte 5 (runes/keyed components) with pinned dependencies and lockfile:
-  `svelte` 5.62.0, `vite` 8.4.4, `@sveltejs/vite-plugin-svelte` 7.3.3, npm with
-  `package-lock.json`; test tooling is `vitest` 5.1.2, `@testing-library/svelte`
-  5.4.2, `@testing-library/jest-dom` 8.0.0, `jsdom` 28.0.0 and
-  `@playwright/test` 1.66.1. The crate owns the JS project; there is no
-  root-level JS project.
-- Update CSP so the compiled app runs from `'self'` assets: no inline
-  script/style and zero external origins (`script-src 'self'`,
-  `style-src 'self'`, etc.). Built hashed JS/CSS under `/assets/*` are served
-  with `Cache-Control: public, max-age=31536000, immutable`; HTML/`sw.js`
-  revalidate with `no-cache`; manifest/icons stay `no-cache`.
-- Port the full current PWA behaviour unchanged: auth mode detection and
-  bearer/Tailscale UX, session list/grouping, offline selection/cursor
-  preservation, SSE fetch parser and reconnect/gap/reset handling, transcript
-  clearing/reset, ask cards/replies, prompt/cancel, toasts, static-shell service
-  worker registration. Pure auth/offline/selection/SSE parser and event reducer
-  logic lives in importable ES modules (`src/lib/stream-core.js`,
-  `src/lib/presentation.js`); no feature regression is part of this slice.
-- Update `sw.js` to precache the versioned built shell (including hashed built
-  JS/CSS), bump the cache name to `hrdr-hub-shell-v2`, keep
-  API/SSE/auth/POST/cross-origin traffic and `/sw.js` unhandled, and clean old
-  `hrdr-hub-shell-*` caches.
-- Migrate the test harness from Node `vm`/fake-DOM scripts and Rust marker
-  checks: Vitest covers the pure stream core, generated service worker and
-  Svelte component runtime; Playwright drives the real built app in headless
-  Chromium; Rust tests cover HTTP routes, headers, CSP, embedded assets and the
-  service-worker precache list.
-- Add a CI gate that fails when built assets are stale or missing:
-  `scripts/check-build.mjs` builds deterministically into a temporary directory,
-  compares it with checked-in `dist/` (mutation/missing/extra rejection covered
-  in `tests/freshness.test.js` against temporary copies) and runs in the PWA
-  steps of the `linux` CI job after `npm ci`.
-
-**Done (2026-12-20):** the embedded PWA is a Svelte 5/Vite build with no CDN,
-the existing PWA features behave the same, built assets are embedded and checked
-in, the CI freshness + Vitest + Playwright E2E gate runs and can fail, Rust
-route/header/CSP/SW tests pass, and no `pwa.html` monolith script remains.
-
-**Decisions resolved:** Open decision 9 (Playwright headless Chromium for
-real-browser E2E) and Open decision 12 (Vite + Svelte 5 + npm lockfile) are
-recorded below; the framework direction itself was already decided.
-
-### Slice 2 — Markdown rendering parity and streaming performance baseline
-
-**Status:** implemented 2026-12-20 (Open decision 10 resolved; see
-implementation record below).
-
-**Requirement:** full Markdown rendering in hub messages (user, assistant,
-reasoning, tool/command content and other text entry kinds), matching the TUI’s
-`hjkl-markdown`/`hjkl-markdown-tui` rendering: headings, lists, emphasis, links,
-inline and fenced code, tables and blockquotes, with HTML sanitization.
-
-- Use an ecosystem Markdown parser plus sanitizer bundled into the PWA (for
-  example `markdown-it` or `marked` with `DOMPurify`); do **not** hand-roll a
-  parser. The owner requires an ecosystem parser + sanitizer, but the exact
-  package choice and versions remain an owner decision (Open decision 10). The
-  Svelte 5/Vite/npm toolchain was settled in Slice 1 (Open decision 12); the
-  Markdown parser/sanitizer package still needs approval per AGENTS.md before
-  landing. Enable the GFM tables/strikethrough subset the TUI renders, handle
-  links safely (scheme filtering through the sanitizer, no raw HTML/script
-  execution, safe external-link attributes), and keep fenced code blocks
-  readable. Record the exact parser/sanitizer choice and version in the slice
-  and in `package.json`.
-- Define a per-entry render matrix against the TUI: which `EntryKind` values use
-  Markdown, which stay preformatted (diffs), and how tool args/output/result and
-  command output are rendered. Rendering must be identical in spirit to the TUI,
-  not a reduced subset.
-- Streaming performance architecture, fixed in this slice and enforced by tests:
-  - keyed per-entry Svelte components, so an update to one entry never
-    re-renders the transcript;
-  - virtualized/windowed long transcripts (only a bounded viewport plus overscan
-    is mounted);
-  - incremental/debounced Markdown parsing while a message streams (parse on
-    animation frame/timer or at stream end, not synchronously on every delta)
-    and cache parsed output for closed entries; never reparse the whole
-    transcript per delta;
-  - bounded retention/DOM for very long sessions, with scroll anchoring.
-- Add a repeatable baseline/benchmark harness (Node/fake-DOM or browser
-  profiling) for a large transcript with rapid text/reasoning/tool-output
-  deltas, and record measured before/after figures from commands actually run.
-  Tests must assert observable mechanisms (only the active entry reparses,
-  windowing limits mounted entries, closed-entry parses are cached), not just
-  that rendering completes.
-
-**Done when** all supported Markdown constructs render safely in the PWA, TUI
-parity is covered by tests, streaming a delta does not re-render/reparse the
-transcript, long transcripts are windowed, and measured baseline numbers and
-regression checks exist.
-
-**Implemented (2026-12-20):**
-
-- **Packages:** `marked` 18.4.2 and `DOMPurify` 3.5.1 pinned exactly in
-  `crates/hrdr-agent/web/hub/package.json`/`package-lock.json`
-  (`npm install --save-exact marked@18.4.2 dompurify@3.5.1`).
-  `src/lib/markdown.js` configures `marked` for GFM (tables, strikethrough,
-  fenced code) and sanitizes every render with `DOMPurify` using a strict
-  allowlist (`MARKDOWN_ALLOWED_TAGS`, `MARKDOWN_ALLOWED_ATTR`: headings,
-  paragraphs, lists, strong/em/del, links, inline/fenced code, blockquotes,
-  tables/alignment, hr/br; scripts, styles, iframes, images, forms, svg/math and
-  event-handler/style attributes are forbidden). `class` is not in the general
-  allowlist: a `uponSanitizeAttribute` hook permits only `language-*` on
-  `code`/`pre` and strips arbitrary classes (including app CSS hook names). The
-  URI allowlist rejects `javascript:`/`data:`; every `http(s):` or
-  protocol-relative (`//`) link gets `target="_blank"` and
-  `rel="noopener noreferrer"` via an `afterSanitizeAttributes` hook.
-- **Render matrix:** Markdown via `src/lib/MarkdownText.svelte` (`{@html}`):
-  `assistant`, `user`, `reasoning`, `notice`, `error` (and future
-  system/command-output slivers mapped to notice/error). Plain/preformatted (not
-  Markdown): `tool` args/output/result in `<pre class="tool-pre">`, `usage`,
-  `turn-divider`, `transcript-notice` (keeps `data-kind` and
-  `white-space: pre-wrap`), `ask` question/options/controls; future `diff` stays
-  preformatted. Existing CSS class hooks are preserved and `src/app.css` adds
-  `.markdown-body` styles for headings, lists, inline/fenced code, tables,
-  blockquotes, links, del and hr.
-- **Streaming/cache policy:** closed entries render synchronously through the
-  bounded per-entry LRU cache (`renderMarkdownCached(key, text)`,
-  `MARKDOWN_CACHE_LIMIT = 200`; same key+text hits, changed text reparses and
-  moves to most-recent, oldest entries evicted). Streaming entries schedule one
-  timer on the first pending delta (`STREAM_MARKDOWN_INTERVAL_MS = 60`); later
-  deltas while the timer is pending coalesce and do not schedule another timer;
-  the timer parses the latest text with uncached `renderMarkdown` (partial
-  stream parses never enter the cache); when streaming ends/closes, the pending
-  timer is cancelled and final text parses immediately through the cache; timers
-  are cleared on destroy. `App.svelte` marks only
-  `activeAssistantId`/`activeReasoningId` as streaming and clears them on turn
-  start/end, tool, notice, ask and text/reasoning switches, with keyed per-item
-  components, so only the active entry reparses. Anonymous tool cards use a
-  monotonic fallback key counter rather than map size so trimming map entries
-  cannot collide with retained tool cards.
-- **Windowing/retention:** `src/lib/window.js` exports
-  `WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,
-  `WINDOW_FALLBACK_VIEWPORT = 800`, `MAX_RETAINED_ITEMS = 1000`,
-  `computeWindow`, `captureAnchor`, `scrollTopForAnchor`, `trimmedItemCount` and
-  `anchoredScrollTop`. Each mounted row (`src/lib/TranscriptRow.svelte`)
-  measures its height via `ResizeObserver` (`borderBoxSize`, then `contentRect`,
-  then rect/offset fallbacks) and falls back to a `MutationObserver`
-  re-measuring on DOM/content changes (including attribute changes such as
-  `<details open>`) when `ResizeObserver` is unavailable, disconnecting on
-  destroy. `App.svelte` keeps measured heights, builds a prefix-sum height index
-  inside `computeWindow`, locates the visible range with binary search (falling
-  back to the estimate for unmeasured or invalid heights), and mounts only
-  `visibleItems` plus overscan between top/bottom `.transcript-spacer` elements
-  whose heights are set via `element.style.height` (CSSOM; verified CSP-clean in
-  Chromium — no inline script/style is added and the server's strict `'self'`
-  CSP is unchanged). Transcript vertical spacing lives inside the measured rows
-  (`src/app.css`: `.transcript` has zero vertical gap/padding and each
-  `.transcript-item` owns its padding) so spacer offsets match real
-  `scrollHeight`. Transcript width is tracked (`scrollbar-gutter: stable`
-  prevents scrollbar appear/disappear width toggles) and cached measured heights
-  are cleared and re-measured (via a measure epoch) when the width changes; a
-  scrolled-up reader's anchor item/offset is captured, restored with
-  DOM-readback scroll writes through re-measuring rows, and kept until
-  measurements settle (debounced clear), the next user gesture, or reset.
-  `.transcript` disables browser scroll anchoring (`overflow-anchor: none`) so
-  explicit sticky/window logic owns scroll position. `role="log"` plus
-  programmatic keyboard focus/listeners (no template event handlers, avoiding
-  Svelte a11y warnings) give the transcript wheel, touch, keyboard scroll keys
-  and scrollbar pointer gestures. Gesture state persists across multi-step
-  gestures (wheel timeouts, touch start/move/end, key hold, pointer down/move/up
-  with active pointer-ID tracking normalized for bare events, window-level
-  `pointerup`/`pointercancel` ending only after all tracked pointers release,
-  and a separate pointer-safety timer refreshed by
-  pointerdown/pointermove/scroll whose expiry clears tracked pointer IDs and
-  gesture state; non-pointer wheel/touch/key timers never deactivate an active
-  pointer drag) with direction tracking. Real downward movement within a
-  still-active touch/pointer gesture updates direction to `down` so a genuine
-  reversal back to the bottom re-pins stickiness. Every programmatic `scrollTop`
-  write (`trimTranscript`, `applyPendingAnchor`, stick scrolling) reads back the
-  DOM value, updates `scrollTop` and `lastObservedScrollTop`, and marks the
-  programmatic target so the resulting scroll event is ignored for stick
-  decisions; `resetTranscript` clears `lastObservedScrollTop`. During a gesture,
-  `atBottom`/exact-clamp handling is preferred over `movedUp` so a
-  shrink/remeasure clamp while pinned does not unpin, while real upward
-  wheel/touch/key/scrollbar movement unpins immediately even inside the
-  near-bottom threshold. Once an active upward gesture has unpinned, layout
-  clamps cannot re-pin it and the `visibleWindow` effect does not snap back
-  unless real downward movement updates direction and reaches bottom;
-  non-gesture upward scroll events (e.g. a browser scrollbar interaction that
-  emits no pointer events) unpin only when not at bottom, while programmatic
-  writes and at-bottom layout clamps do not. `stickToBottom` schedules bottom
-  scrolling after events, row height changes (including debounced Markdown
-  growth and final close parses), window/spacer updates and viewport resizes
-  (`ResizeObserver`/window `resize`), while preserving scroll position when
-  scrolled up. Trimming oldest entries beyond `MAX_RETAINED_ITEMS` prunes stale
-  tool-card map and measured-height entries and anchors `scrollTop` by
-  subtracting the removed entries' measured height when available, or
-  `WINDOW_ESTIMATE_HEIGHT` for each unmeasured entry, when not stuck to the
-  bottom. `tool_output` and `tool_end` also clear active streaming ids (even
-  without a preceding `tool_start`) so streaming parses finalize.
-- **Tests/scripts:** `tests/markdown.test.js` (GFM constructs, XSS/disallowed
-  raw HTML stripping, arbitrary-class stripping vs `language-*`, link
-  schemes/target/rel, cache hit/reparse/LRU recency/eviction),
-  `tests/markdown-text.test.js` (closed cache/remount, fake-timer debounce,
-  final immediate cached parse, pending-timer cleanup/clearTimeout),
-  `tests/transcript-render.test.js` (render matrix incl. plain/preformatted
-  entries, `TranscriptRow` mutation fallback incl. `<details open>` attribute
-  changes and observer disconnect, `borderBoxSize`/`contentRect` chain),
-  `tests/window.test.js` (uniform/variable-height window offsets,
-  capture/restore anchor helpers, retention/anchoring helpers),
-  `tests/app-render-window.test.js` (app-level Markdown vs plain tool, rapid
-  deltas collapse to one parse, active-only reparse and DOM identity, 300-entry
-  windowing/scroll/cache remount, 1000-entry retention/scroll anchor, tall
-  visible item stays mounted with measured height, trim anchor uses measured
-  height when available, stick-to-bottom follows debounced growth but not
-  scrolled-up users, incremental small-step wheel/touch/keyboard/pointer-drag
-  gestures unpin immediately without snap-back and ignore growth, layout clamps
-  during active touch/pointer/wheel gestures do not unpin, active upward gesture
-  cannot be re-pinned by clamp/growth, genuine touch/pointer direction reversal
-  back to bottom re-pins so growth follows, extra pointer down/up does not reset
-  or end the first tracked pointer gesture (verified after the 150ms release
-  delay), pointermove refreshes the long-drag safety timeout (>1s under fake
-  timers), pointer-safety timeout expiry clears stale pointer keys so a later
-  pointer drag starts fresh with direction/reversal behavior, safety timeout
-  expiry while a pointer is still down recovers cleanly, and wheel/touch
-  timeouts do not deactivate an active pointer drag, non-gesture scrollbar
-  upward scrolls without pointer events unpin, pointer release via window
-  `pointerup`/ `pointercancel` ends gestures, trim/anchor programmatic writes
-  during an active gesture are not misclassified as user upward scroll, pending
-  anchor restoration survives delayed/debounced measurements within the 300ms
-  window and clears after the debounce, and a user gesture cancels a pending
-  anchor, transcript width changes invalidate/re-measure heights while
-  preserving the scroll anchor, `tool_output`/`tool_end` without `tool_start`
-  finalize streaming, anonymous tool-key collision after trim) and
-  `tests/e2e/markdown.spec.js` (Chromium Markdown/XSS/link/CSP-clean render,
-  300-entry windowing/spacer/scroll, and variable-height rows with incremental
-  wheel gestures and real `scrollHeight`/`getBoundingClientRect` spacer
-  consistency across scroll, sticky bottom and width resize). Added
-  `scripts/bench-transcript.mjs` and package script `bench:transcript`.
-- **Benchmark** (`cd crates/hrdr-agent/web/hub && npm run bench:transcript`, run
-  2026-12-20; parser/cache microbenchmark with no component/DOM mount; counters
-  deterministic, timings from that run):
-
-  ```text
-  hrdr hub PWA Markdown parser/cache microbenchmark (no DOM mount)
-  transcript entries: total=2000 mounted_top=20 mounted_max=28 viewport=800px estimate=72px overscan=8 retention_cap=1000
-  streaming deltas: total=1300 text=600 reasoning=400 tool_output=300 (plain append, no markdown parse) interval=4ms debounce=60ms
-  naive parse-per-delta: parses=1000 elapsed_ms=2792.34
-  optimized debounced+cached streaming: parses=67 cache_misses=2 cache_hits=0 timer_parses=65 elapsed_ms=201.08
-  closed-entry parser-cache lookups (entries=21 calls=11, no component mount): naive parses=231 elapsed_ms=259.25
-  closed-entry parser-cache lookups (entries=21 calls=11, no component mount): cached parses=21 cache_hits=210 elapsed_ms=22.39
-  ```
-
-- **Verification (2026-12-20):** `npm ci && npm run verify` passed:
-  `check:build` reported `hrdr hub PWA checked-in build is fresh`; Vitest
-  `Test Files 10 passed (10)` and `Tests 99 passed (99)`; Playwright `8 passed`.
-  `npm run build` reported
-  `Built hrdr hub PWA into .../dist (7 files, 2 assets)` and the checked-in
-  `dist/` was rebuilt. The full Rust workspace gate was not run in this scoped
-  JS/docs pass (the main session owns it).
-
-**Open decision:** parser/sanitizer choice and the exact streaming/debounce
-policy (see Open decisions) — resolved 2026-12-20 as Open decision 10 below.
 
 ### Slice 3 — Protocol v4: transcript entries, live state and caps
 
@@ -873,12 +602,13 @@ decisions).
   live state transitions from pushed events, multiline/keyboard handling,
   offline/unauthorized states, and composer not duplicating/retrying a command.
   Real-browser Playwright E2E coverage uses the headless Chromium gate chosen in
-  Open decision 9 (`tests/e2e/` and the PWA steps of the `linux` CI job).
+  the resolved browser E2E dependency (`tests/e2e/` and the PWA steps of the
+  `linux` CI job).
 
 **Done when** the PWA composer/actions match the remote TUI surface, reflect
 live state without polling lag, and have covering tests.
 
-**Resolved:** browser E2E dependency (Open decision 9, 2026-12-20) —
+**Resolved:** browser E2E dependency (resolved 2026-12-20; see `docs/hub.md`) —
 real-browser Playwright headless-Chromium coverage is required for this slice
 via the existing PWA steps of the `linux` CI job.
 
@@ -911,10 +641,11 @@ end-to-end path or the explicit text-only scope is implemented and tested.
 
 **Open decision:** attachments/images support and policy (Open decision 6).
 
-### Slice 16 — Headless `hrdr run` hub client decision (plan 20 item 8)
+### Slice 16 — Headless `hrdr run` hub client decision (former plan 20 item 8)
 
 Decide whether non-interactive `hrdr run` sessions connect to `hrdr hub` (the
-remaining open item in `docs/plan/20-hub-remote.md`).
+remaining open item in the
+[headless hub client decision](../backlog/headless-hub-client-decision.md)).
 
 - Evaluate options: keep TUI-only and document the scope; publish/read-only
   headless registration + live events/history; or full headless hub client with
@@ -922,15 +653,15 @@ remaining open item in `docs/plan/20-hub-remote.md`).
   semantics. Account for headless having no pane UI/composer, how prompts and
   confirmations work, auth/config/install-key handling, lifecycle/exit
   reporting, and whether headless sessions can be shared across machines.
-- Record the decision with rationale and trade-offs, close plan 20’s remaining
-  item, and if implementation is chosen split it into concrete slices with
-  tests; if TUI-only is chosen update the docs/changelog/backlog/plan index so
-  the scope is explicit.
+- Record the decision with rationale and trade-offs, close the headless hub
+  client decision in the backlog, and if implementation is chosen split it into
+  concrete slices with tests; if TUI-only is chosen update the
+  docs/changelog/backlog/plan index so the scope is explicit.
 
-**Done when** the headless decision is recorded and plan 20’s open item is
-closed either by shipped implementation or by documented, tested scope.
+**Done when** the headless decision is recorded and the former plan 20 open item
+is closed either by shipped implementation or by documented, tested scope.
 
-**Open decision:** headless `hrdr run` hub client scope (Open decision 11).
+**Open decision:** headless `hrdr run` hub client scope (Open decision 9).
 
 ### Slice 17 — Remaining polish, docs, coverage and closeout
 
@@ -938,10 +669,10 @@ closed either by shipped implementation or by documented, tested scope.
   documentation and versioning notes in README/docs, hub deployment docs for
   `--state-dir`/TUI/remote commands, error/usage messages, metrics, bounded
   memory/disk cleanup, and any skip/deferred findings).
-- Extend the approved Playwright headless-browser E2E gate (Open decision 9,
-  wired in Slice 1) to cover real DOM/service-worker/offline flows against a
-  running hub; keep the Node/fake-DOM + Rust integration coverage and state any
-  remaining gap honestly in the backlog.
+- Extend the approved Playwright headless-browser E2E gate (wired in Slice 1) to
+  cover real DOM/service-worker/offline flows against a running hub; keep the
+  Node/fake-DOM + Rust integration coverage and state any remaining gap honestly
+  in the backlog.
 - Verify the full gate on every slice, perform the final review, update the plan
   index (close this plan when done, delete shipped phase detail from
   `docs/plan/` per convention, keep only binding constraints/decisions in the
@@ -1052,47 +783,11 @@ trade-off so the owner can answer without re-deriving the research.
    chunking and persisted canonical entries described in Slices 3 and 7
    ([transcript-core.md](../transcript-core.md#decisions)). Still open: the
    session-list/state stream and the online/offline signalling above.
-9. **Browser E2E testing dependency (Slice 1/17) — resolved 2026-12-20.** Owner
-   approved Playwright: `@playwright/test` 1.66.1 headless Chromium is installed
-   in the PWA steps of the `linux` CI job and drives the real built Svelte app
-   in `crates/hrdr-agent/web/hub/tests/e2e/` (auth, stream rendering, offline
-   cursor/resume, service-worker precache and basic UI), alongside Vitest
-   5.1.2 + `@testing-library/svelte`/`jsdom` for unit/component tests. No Node
-   `vm`/fake-DOM-only coverage remains (service-worker tests use `node:vm`
-   inside Vitest), and CI pays one Chromium download per `linux` job run.
-10. **Markdown parser/sanitizer choice and streaming policy (Slice 2) — resolved
-    2026-12-20.** Owner chose **`marked`** (over `markdown-it`) +
-    **`DOMPurify`**: `marked` 18.4.2 and `DOMPurify` 3.5.1 are bundled
-    dependencies of `crates/hrdr-agent/web/hub/`. GFM
-    tables/strikethrough/fenced code render through marked; DOMPurify enforces
-    the strict Markdown tag/attr allowlist (only `language-*` classes survive on
-    code/pre) and safe URI schemes, with external `http(s):`/protocol-relative
-    links receiving `target="_blank" rel="noopener noreferrer"`. Streaming
-    policy: `STREAM_MARKDOWN_INTERVAL_MS = 60` timer coalescing (first pending
-    delta schedules one parse, later deltas while pending do not schedule more,
-    final parse immediately on close), `MARKDOWN_CACHE_LIMIT = 200` per-entry
-    LRU cache for closed entries; windowing/retention constants
-    `WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,
-    `WINDOW_FALLBACK_VIEWPORT = 800`, `MAX_RETAINED_ITEMS = 1000`, with per-row
-    measured heights via `ResizeObserver`/prefix sums and binary search.
-    Trade-off: parser choice was settled by the owner; measured parser and
-    streaming CPU cost is recorded in the benchmark above (the script does not
-    measure bundle sizes).
-11. **Headless hub client scope (Slice 16).** Options: TUI-only (document and
-    close); publish/read-only headless sessions (history/events for monitoring,
-    no remote control); or full headless hub client with non-interactive prompt/
-    cancel/ask/slash/`!` semantics. Trade-off: parity/visibility vs headless
-    UX/security and lifecycle complexity.
-12. **Svelte build toolchain and JS dependency set (Slice 1) — resolved
-    2026-12-20.** Owner approved **Vite + Svelte 5 + npm** with a committed
-    `package-lock.json`: `svelte` 5.62.0, `vite` 8.4.4,
-    `@sveltejs/vite-plugin-svelte` 7.3.3, `vitest` 5.1.2,
-    `@testing-library/svelte` 5.4.2, `@testing-library/jest-dom` 8.0.0, `jsdom`
-    28.0.0 and `@playwright/test` 1.66.1, owned by `crates/hrdr-agent/web/hub/`.
-    The build emits checked-in deterministic `dist/` assets embedded at compile
-    time; the PWA steps of the `linux` CI job run `npm ci`,
-    `npm run check:build`, Vitest and Playwright. Markdown parser/sanitizer
-    packages are resolved in Open decision 10.
+9. **Headless hub client scope (Slice 16).** Options: TUI-only (document and
+   close); publish/read-only headless sessions (history/events for monitoring,
+   no remote control); or full headless hub client with non-interactive prompt/
+   cancel/ask/slash/`!` semantics. Trade-off: parity/visibility vs headless
+   UX/security and lifecycle complexity.
 
 ## Considered and deferred
 

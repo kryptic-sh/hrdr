@@ -19,13 +19,14 @@ features. The backlog's Next list is the work queue.
   `[[peers]]` config / `pair_peer_in_config` / two-source discovery, and durable
   owner-only `Outbox` with 10 s delivery wait, retry loop, and 30-day TTL (SSH
   exec NAT fallback and chunked binary attachments deferred to the backlog)
-- [04 — Background shell panel](04-background-panel.md) — shipped 2026-12-18 —
-  session-wide status count and live panel (main + sub-agents), finished-command
-  retention (`retention_command_purge_after`), `F3` / keyboard-selectable
-  `/background` list, and live-refreshing `/background <id>` detail popup
-- [05 — Custom status line, usage and hudr](05-statusline-usage.md) — shipped
-  2026-12-12 — the custom command, and hudr's in-process bar as the default
-  status row with `native` as the opt-out
+- 04 — Background shell panel — shipped 2026-12-18 — session-wide status count
+  and live panel (main + sub-agents), finished-command retention
+  (`retention_command_purge_after`), `F3` / keyboard-selectable `/background`
+  list, and live-refreshing `/background <id>` detail popup; decisions in
+  [tui.md](../tui.md#background-command-panel)
+- 05 — Custom status line, usage and hudr — shipped 2026-12-12 — the custom
+  command, and hudr's in-process bar as the default status row with `native` as
+  the opt-out; decisions in [tui.md](../tui.md#status-line)
 - 06 — Sub-agent lifecycle — shipped 2026-12-14 — persisted
   `PersistedSubagentRun` pointers and view-only history fallback (Slice 1), live
   sub-agent retention window steering (`retention_subagent_purge_after`, Slice
@@ -105,10 +106,9 @@ features. The backlog's Next list is the work queue.
   `wrap_verified_peer`), role-aware `session_list`/`session_message` with
   sub-agent→main delivery and idle wake, the old steer tool removed, and
   capability-gated coordination guidance
-- [20 — Remote-control hub ready for real deployment](20-hub-remote.md) — in
-  progress — PWA completion/tests (auth metadata, bearer/Tailscale UX, icons,
-  static-shell service worker, offline selection/cursor) shipped 2026-12-20;
-  optional headless hub client decision remains
+- 20 — Remote-control hub ready for real deployment — retired 2026-12-25 —
+  shipped identity/auth/deployment work and decisions in [hub.md](../hub.md);
+  headless hub client decision in the backlog
 - [21 — Full hub ↔ TUI parity](21-hub-tui-parity.md) — in progress — Svelte 5
   PWA migration (Vite/npm, embedded built assets, strict CSP, service-worker v2,
   Vitest + Playwright E2E and build-freshness CI gate) shipped 2026-12-20;
@@ -116,23 +116,17 @@ features. The backlog's Next list is the work queue.
   entries/live state, sub-agent transcripts, durable hub store, history API and
   TUI backfill, PWA offline/rendering parity, remote slash/`!` commands,
   authorization policy and remaining open decisions
-- [22 — Text-to-speech](22-text-to-speech.md) — draft — parked for owner
-  discussion 2026-12-20; core speech subsystem shared seam, Kokoro-82M via
-  Apache-2.0 `sherpa-onnx` or MIT OR Apache-2.0 pre-release `ort` with G2P
-  packaging/GPL policy to verify, audio playback (`cpal`/`rodio`/`rubato`), TUI
-  and headless triggers/stop/markdown skipping, hub/PWA inheritance, and
-  engine/model/license/transport open decisions
-- [23 — Speech-to-text](23-speech-to-text.md) — draft — parked for owner
-  discussion 2026-12-20; shared core speech subsystem seam owned by plan 22,
-  `sherpa-onnx` streaming/non-streaming ASR vs `whisper-rs`/Vosk,
-  capture/VAD/endpointing, transcription pipeline, TUI push-to-talk/composer
-  integration, hub/PWA inheritance, and model/license/transport open decisions
+- 22 — Text-to-speech — parked for owner discussion 2026-12-20; design and
+  licensing research in [speech.md](../speech.md); owner decision in the backlog
+- 23 — Speech-to-text — parked for owner discussion 2026-12-20; shared speech
+  seam, capture/VAD, transcription pipeline and hub/PWA transport in
+  [speech.md](../speech.md); owner decision in the backlog
 - [24 — Shared transcript core (Rust native + WebAssembly)](24-transcript-core.md)
-  — in progress — seam audit and WASM architecture done 2026-12-21 (inventory,
-  measurements and decisions in `docs/transcript-core.md`, the six owner calls
-  answered 2026-12-21); next: extract the pure Rust core as a new published
-  crate for the TUI and, through `wasm-bindgen`, the hub PWA, the shared durable
-  TUI/hub session format, and unified thinking/tool-call activity sections
+  — in progress — design, measurements and decisions are in
+  [transcript-core.md](../transcript-core.md); Slice 1 and 2a-1 shipped
+  `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); next 2a-2
+  moves `Record` and its fold, then durable hub format, WASM/PWA consumption and
+  parity guard; owner calls in the backlog
 - 25 — One session id space and the todo tools — shipped 2026-12-21 — one
   persisted `SessionIds` counter for every id the model or user refers to,
   seeded on resume; one id parser (`parse_id` / `id_arg`); `todo_list` /
@@ -165,8 +159,8 @@ features. The backlog's Next list is the work queue.
   rides on it
 - 31 — Split large files into modules — shipped 2026-12-23 — the move-only
   slices along each large file's existing seams
-- [32 — Shared organisation rules for existing code](32-org-rules.md) — planned
-  — slice 1 (docs layout) can start now; the rest starts after the jail work;
-  the refactor slices the shared kryptic-sh rules ask of existing code (clippy
-  lint tables, one module file style, naming violations, `#[allow]` reasons,
-  stale plan/slice citations)
+- [32 — Shared organisation rules for existing code](32-org-rules.md) — in
+  progress — slice 1 docs layout conversion shipped 2026-12-25 (backlog per-item
+  files, plan/README.md rename, shipped/retired plan cleanup); slices 2–9
+  (clippy lint tables, one module file style, naming violations, `#[allow]`
+  reasons, stale plan/slice citations) remain after the jail work

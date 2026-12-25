@@ -14,6 +14,45 @@ streaming parses, measured-height windowed transcripts, sticky-bottom/trim
 scroll anchoring, bounded retention and the Markdown parser/cache microbenchmark
 harness.
 
+- **Build and shell.** The Svelte 5/Vite/npm project lives in
+  `crates/hrdr-agent/web/hub/` with a committed `package-lock.json` (`svelte`
+  5.62.0, `vite` 8.4.4, `@sveltejs/vite-plugin-svelte` 7.3.3; Vitest 5.1.2,
+  `@testing-library/svelte` 5.4.2, `@testing-library/jest-dom` 8.0.0, `jsdom`
+  28.0.0 and `@playwright/test` 1.66.1). `scripts/build.mjs` runs Vite and
+  generates `dist/sw.js`; `scripts/check-build.mjs` fails CI when the checked-in
+  deterministic `dist/` differs; `build.rs` emits the embedded asset table
+  (`HUB_PWA_ASSETS`) so the server serves `/`, `/index.html`, `/assets/*`,
+  `/sw.js`, the manifest and icons with no runtime filesystem dependency. CSP is
+  `'self'` only (no inline script/style, no CDN or external origin); hashed
+  `/assets/*` are immutable, while HTML/`sw.js` and manifest/icons revalidate.
+  Service-worker `SERVICE_WORKER_CACHE_NAME = "hrdr-hub-shell-v2"` precaches the
+  versioned built shell, leaves API/SSE/auth/POST/cross-origin traffic and
+  `/sw.js` unhandled, and clears old `hrdr-hub-shell-*` caches.
+- **Markdown and streaming.** `src/lib/markdown.js` runs `marked` (GFM tables,
+  strikethrough, fenced code) plus `DOMPurify` with a strict tag/attribute
+  allowlist (only `language-*` classes survive on `code`/`pre`; scripts, styles,
+  iframes, images, forms, SVG/MathML and event-handler/style attributes are
+  rejected); URI allowlisting rejects `javascript:`/`data:`, and external
+  `http(s):`/protocol-relative links get `target="_blank"` and
+  `rel="noopener noreferrer"`. Markdown renders for assistant/user/reasoning/
+  notice/error entries; tool args/output/result, usage, turn dividers, ask cards
+  and `transcript-notice` stay preformatted. Closed entries parse through a
+  per-entry LRU cache (`MARKDOWN_CACHE_LIMIT = 200`); a streaming entry
+  coalesces deltas onto one `STREAM_MARKDOWN_INTERVAL_MS = 60` timer (first
+  pending delta schedules, later deltas do not reschedule, final close parses
+  immediately through the cache) and only the active entry reparses.
+- **Windowing and benchmark.** `src/lib/window.js` mounts a bounded window with
+  per-row `ResizeObserver` heights, prefix sums/binary search and scroll
+  anchoring (`WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,
+  `WINDOW_FALLBACK_VIEWPORT = 800`, `MAX_RETAINED_ITEMS = 1000`;
+  `overflow-anchor: none` lets explicit stick/trim logic own scroll position,
+  and measured height caches clear on width changes). `npm run bench:transcript`
+  (`scripts/bench-transcript.mjs`, run 2026-12-20, no DOM mount) measured a
+  2000-entry transcript with 20–28 mounted rows; 1300 streaming deltas cost
+  2792.34 ms naive parse-per-delta versus 201.08 ms debounced+cached (67
+  parses), and closed-entry cache lookups over 21 entries/11 calls cost 259.25
+  ms naive versus 22.39 ms cached. The script does not measure bundle sizes.
+
 ## Stream replay
 
 Each session's SSE replay ring is bounded by `DEFAULT_HUB_REPLAY_CAPACITY`
@@ -37,6 +76,59 @@ evicted, a skip means they were folded into the next one. The node's own resend
 outbox (`HUB_REPLAY_CAPACITY`) does not fold; see the
 [backlog item](backlog/hub-client-outbox-evicts-tool-events.md).
 
+Protocol `HUB_PROTOCOL_VERSION = 5` carries `stream_epoch`/`seq` cursors so a
+reconnecting client detects a restarted log and sends `Last-Event-ID`; event
+uploads carry their own producer epoch/sequence and a `truncated` flag when a
+field was bounded (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`), and child
+sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
+`ChildSyncComplete`. The hub is still memory-only for transcripts: no
+`--state-dir`, no history endpoint, and no durable store (plan 21 Slices 7–10;
+see [hub-durable-history.md](backlog/hub-durable-history.md)).
+
+## Hub identity, auth and commands
+
+- **Collision-free session identity.** The node's authenticated Noise
+  fingerprint and its local session slug are hashed into the hub session id
+  (`derive_hub_session_id` in `crates/hrdr-agent/src/hub/server/config.rs`), so
+  two machines with the same project/session slug do not overwrite each other;
+  `machine` is display metadata only. Child sessions get derived `hc_<hex>` ids
+  owned by their parent connection.
+- **Node auth is fail-closed.** `HubServerConfig.allowed_node_fingerprints` is a
+  `HashSet`; an empty allowlist rejects every node, and `hrdr hub` refuses to
+  start with no allowed nodes. Add keys with `--allow-node <KEY|FINGERPRINT>`,
+  paired `[[peers]]` entries carrying both public keys, or
+  `hrdr hub --print-node` (prints the node's install/Noise public keys and Noise
+  fingerprint plus the example allow command).
+- **HTTP auth.** Bearer and Tailscale modes are explicit. Non-loopback cleartext
+  bearer HTTP is refused unless `--allow-insecure-http` is passed; Tailscale
+  mode requires a pinned `--tailscale-user` or the explicit
+  `--allow-any-tailscale-user` opt-in, and refuses non-loopback binds unless
+  reached through `tailscale serve`. Query-string `?token=` authentication is
+  rejected with a clear error; clients use `Authorization: Bearer` (the PWA
+  streams with header-authenticated `fetch`), so tokens stay out of URLs and
+  proxy logs. A generated bearer token is shown once at startup; prefer
+  `--token-file` or `HRDR_HUB_TOKEN` to keep it across restarts. `--token` warns
+  that it exposes the token in process listings and shell history, and
+  permissive token-file modes warn.
+- **Commands and capabilities.** `HubCommand` is `Prompt`, `Cancel` and
+  `AskReply`; per-session `HubCapabilities` are enforced server-side before
+  dispatch. Remote `Cancel` stops the active model turn, drains/discards queued
+  input (returning drafts to the local composer) and cancels a running `!`
+  user-shell command. There is no guardrail approval endpoint or PWA approval
+  bar; approvals flow through the `ask` path (`AskPrompt`/`AskReply`). The
+  server caps connected sessions and children, times out idle node connections
+  (`node_idle_timeout`), and bounds event fields/frames/queues.
+- **Deployment.** `hrdr hub` prints its node/HTTP addresses, auth summary,
+  allowed-node count and a concrete `[hub]` client config block. Pass
+  `--advertise-addr <HOST[:PORT]>` or `HRDR_HUB_ADVERTISE_ADDR` to replace the
+  placeholder with an address nodes can reach; an unspecified bind without an
+  advertise address warns, and a loopback advertise address notes local-only
+  reachability. Paired peers are loaded from the agent config; `[hub] addr` and
+  `HRDR_HUB_ADDR` are validated as `host:port` (IPv6 bracketed). SIGINT and
+  SIGTERM shut down gracefully, and the server logs connections and requests.
+  The bearer token is shell-equivalent local control, so treat the hub's HTTP
+  surface as admin access and use `tailscale serve`/TLS for remote access.
+
 ## API and stream behaviour offline
 
 Unknown session IDs return 404, and command endpoints for offline sessions
@@ -52,3 +144,13 @@ their own retry/cursor handling.
   cannot revoke or switch the hub-side identity (loopback header spoofing
   remains a deployment concern). Changing it waits on the hub's open remote-auth
   decision.
+- **No durable hub transcript store yet.** The hub keeps bounded in-memory
+  replay rings only; history pages, backfill, restart recovery and `--state-dir`
+  are open work in plan 21 Slices 7–10 and the
+  [durable history item](backlog/hub-durable-history.md).
+- **Headless sessions do not connect to the hub.** Only TUI sessions register;
+  the decision is tracked in
+  [headless-hub-client-decision.md](backlog/headless-hub-client-decision.md).
+- **Hub server CLI has no config-file loading** for its own listen/token options
+  (flags/env only; paired peers still load from the agent config); see
+  [hub-cli-config-loading.md](backlog/hub-cli-config-loading.md).

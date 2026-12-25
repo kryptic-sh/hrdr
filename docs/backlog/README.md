@@ -5,6 +5,7 @@
 - [Switching sessions leaves background sub-agents running](session-switch-leaves-subagents-running.md)
 - [Headless `hrdr run` hub client decision](headless-hub-client-decision.md)
 - [Speech: speech-to-text and text-to-speech](speech-stt-tts.md)
+- [Transcript core owner decisions](transcript-core-open-decisions.md)
 - [`/buddy` companion](buddy-companion.md)
 - [Image generation/editing scope undecided](image-generation-scope.md)
 - [Which peer-comparison features to build](peer-comparison-features.md)
@@ -66,12 +67,13 @@
 ## Docs and plans
 
 - [Comments, docs and private rustdoc on the wrong item; whether CI documents private items](comments-and-rustdoc-cleanup.md)
-- [Plan cleanups: delete shipped plans 04 and 05, and stale plan 20 claims](plan-cleanups.md)
 - [The README still lists `/add`](readme-lists-removed-add.md)
 
 ## Hub
 
+- [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
+- [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)

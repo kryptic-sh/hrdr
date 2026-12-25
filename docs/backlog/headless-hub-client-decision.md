@@ -1,6 +1,6 @@
 # Headless `hrdr run` hub client decision
 
-Raised 2026-12-20 (plan 20 open item, carried by plan 21 Slice 16).
+Raised 2026-12-20 (former plan 20 open item, carried by plan 21 Slice 16).
 
 **Open:** whether headless `hrdr run` sessions should register and connect to
 `hrdr hub`. Only interactive TUI sessions do today; `--remote-control` sets

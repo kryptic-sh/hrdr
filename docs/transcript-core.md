@@ -9,6 +9,52 @@ decisions behind its shape. The durable file contract it has to keep is in
 Everything here was read on the tree or measured on 2026-12-21. The measurements
 were taken on scratch copies of the code, not on a product build.
 
+## Direction and boundaries
+
+**Direction (owner, 2026-12-20):** one pure-Rust core owns transcript entry
+folding, canonical structure, grouping (pending activity sections of thinking
+blocks and tool calls, boundaries, completed/streaming state), summary
+computation (aggregate thinking time, tool/file counts), stable
+identities/ordering and serializable view data. The TUI consumes it natively and
+the hub PWA through WebAssembly; future desktop/mobile renderers consume the
+same seam. Every renderer keeps only bespoke presentation: layout, styling,
+Markdown sanitization/cache, diff colour, click/keyboard handling, scroll
+windowing and expanded/collapsed view state.
+
+**Durable storage boundary (owner, 2026-12-20):** the hub uses the same shared
+seam and session directory structure, JSON session state and JSONL transcript
+records as regular TUI sessions; the hub wire protocol is sync/network transport
+only, not a second durable format. Files written by either TUI or hub are
+interchangeable and readable by both.
+
+**Backend-agnostic.** The core knows no storage/transport backend (local JSON +
+JSONL today, a different store or the hub wire/SSE/WASM cache later) and no
+model backend: native providers and ACP agents feed one canonical event shape,
+with provider-specific replay data carried as opaque fields the core never
+interprets. The hub is only a network stack (auth, connection/session routing,
+sync, delivery, backpressure, reconnect); transcript semantics and durable
+storage go through the shared core/backend. A database backend is a planned
+possibility, so positions are opaque cursors defined by the backend, never byte
+offsets in the seam's types; reads are by range/tail, and session listing,
+metadata, sub-agent run records and retention go through the backend too.
+
+**Rendering boundary:** terminal layout/wrapping, Svelte components/CSS and
+future desktop/mobile shells, Markdown parsing/sanitization/cache, diff colour,
+scroll windowing/retention, input handlers and expansion state stay bespoke;
+everything determining entry structure, grouping, counts, timing summaries or
+folding lives in the Rust core and is tested there.
+
+**Considered and deferred:** a JavaScript/TypeScript transcript core shared only
+by the PWA does not unify the Rust TUI and leaves two implementations (rejected
+as a solution to drift; PWA-only rendering/scroll helpers remain acceptable); a
+server-only projection with no WASM was declined (owner, 2026-12-21) in favour
+of `wasm-bindgen`, because it gives the hub its own projection and leaves an
+offline PWA unable to fold its cache; a separate hub durable JSON/JSONL format
+or event store is rejected in favour of the shared session layout; and
+reimplementing grouping independently in both UIs with only a shared golden
+fixture would still leave the behaviour twice (the fixture is only an additional
+drift guard).
+
 ## Behaviour inventory
 
 "Core" means pure data and rules: no I/O, no clock, no terminal, no DOM.

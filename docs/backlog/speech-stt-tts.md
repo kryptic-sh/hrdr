@@ -9,20 +9,22 @@ vs optional remote providers; TTS backend and G2P packaging (including GPL
 download/cache/size/license policy (per-model weights terms); TUI
 playback/capture triggers and key bindings; hub/PWA audio transport;
 privacy/permissions/offline behavior; config/CLI naming; feature gating and
-crate boundary. The licensing research and suggested engine direction are in the
-plans.
+crate boundary. The licensing research, engine options and declined choices are
+in [speech.md](../speech.md).
 
 **What it takes:** owner discussion, then implementation through the shared core
 speech subsystem so the hub inherits it by design; TTS and STT share
-engine/model management and are separately implementable.
+engine/model management and are separately implementable (shared config keys,
+engine/model manager, capability reporting and model/license gate; TTS and STT
+are separate backends/pipelines).
 
 **Options:** decline or park speech; build STT only, TTS only, or both;
-local-only or optional remote providers.
+local-only or optional remote providers. Concrete backend options and their
+licensing trade-offs are in [speech.md](../speech.md#text-to-speech-research)
+and [speech.md](../speech.md#speech-to-text-research).
 
 **Recommendation (not an answer):** keep speech parked until the licensing and
-engine calls are settled — no speech code or dependency exists, and both plans
-are still drafts.
+engine calls are settled — no speech code or dependency exists.
 
-**Evidence:** [plan 22 — Text-to-speech](../plan/22-text-to-speech.md) and
-[plan 23 — Speech-to-text](../plan/23-speech-to-text.md) (both draft); no speech
-code or dependencies in the workspace.
+**Evidence:** [speech.md](../speech.md) (design and licensing research); no
+speech code or audio/speech dependencies in the workspace.

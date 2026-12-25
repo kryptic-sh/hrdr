@@ -197,10 +197,58 @@ on copied cells likely attaches a picture of them (unverified: no Office here).
 Not verified: delayed-render stall lengths, real PrintScreen/Snipping Tool
 output, aarch64.
 
-## Status line payload
+## Background command panel
 
-The status-line payload carries the shapes hudr reads (0.4.x and 0.5 alike) —
-`cost.total_usd` (only when a call was priced), `vim.mode` (only when set),
-`subagents[{status}]` (always carried, empty at zero) and `quota` (only when the
-provider reported one) — alongside the canonical flat `cost_usd` / `vim_mode` /
-`subagents_*`, so both paths show the real figures.
+- **Session-wide, live, and browseable.** The status bar counts running
+  `BackgroundKind::Command` entries across the main agent and sub-agents, and
+  the live panel lists them (id, label, and the last non-empty log line) from
+  cloned snapshots (`running_count_across` / `running_rows` in
+  `hrdr-app/src/background.rs`); the registry lock is never held while
+  rendering. `/background` or `F3` opens the keyboard/click-selectable command
+  list (finished commands included, `[owner]` marking a sub-agent's),
+  `/background <id>` or a row click opens a live-refreshing detail popup, and
+  the `… N more` row opens the full list. The popup/list kinds and key handling
+  live in `PopupKind::BackgroundList` / `BackgroundDetail` and `App::popup_key`.
+- **Retention is agent-side.** A finished `BackgroundKind::Command` row stays
+  for the configured `retention_command_purge_after` window (`retention_expired`
+  in `hrdr-agent/src/turn_state.rs`; the registry prune and `drain_background`
+  own its expiry) so `/background` can still show its output. The view never
+  ages a row out itself.
+- **Layout traps.** The status-bar hit rect is computed from the spans actually
+  laid out by `draw_statusbar` (truncation and wrap can drop or move the
+  section, and a dropped section publishes no rect). `F2` is reserved for
+  `/errors` (backlog), `Ctrl+B` is vim page-up (so `/background` uses `F3`), and
+  `panel_items` (`hrdr_app::subagents`) is a public helper currently called only
+  from tests and includes sub-agent rows, so the command panel does not build on
+  it.
+
+## Status line
+
+- **Renderer selection.** `statusbar_renderer` defaults to `hudr` (the bundled
+  in-process renderer) and accepts `native` as the opt-out to the built-in
+  section bar; `statusline_command` outranks both. `statusline_command` spawns
+  its command with the JSON payload on stdin (`sh -c` on Unix, `cmd /C` on
+  Windows), parses ANSI SGR output into spans, enforces a 2 s timeout that kills
+  the command's process tree, and refreshes on turn/usage/sub-agent/cwd/session
+  changes, resize, and `statusline_interval_secs` (default 1; `0` = events
+  only). A failing command keeps its last successful line with a dim
+  `status line failed` marker, or paints the reason when it never produced one.
+  While a custom command renders the line there are no hit rects (the clickable
+  `bg N` count belongs to the native bar); select-to-copy still works through
+  `status_rect`.
+- **hudr remains the status-row default.** hrdr depends on `hudr` with
+  `default-features = false`, builds a typed `HudInput` for the in-process path,
+  and keeps hrdr's own `[hudr]` table as raw TOML layered over hudr's config by
+  `hudr::config::Config::apply_value` (hrdr does not duplicate hudr's schema). A
+  hudr row is one row and publishes no click targets; hudr's `wrap` layout is
+  not used yet.
+- **Payload shapes.** The flat keys in the payload are canonical; the nested
+  `cost`, `vim`, `subagents` and `quota` shapes are hudr-compatibility keys
+  emitted only when their figure is known (`subagents` always, empty at zero).
+  Provider quota/rate-limit fields (`quota`, Anthropic rate-limit headers,
+  Codex/ChatGPT windows, ACP quota) come from what the provider reports; see
+  [usage.md](usage.md) for the per-provider sources and decisions.
+- **Traps.** Never spawn the custom command on the UI thread or render while
+  holding the registry locks; ANSI escapes must be parsed width-aware with
+  `unicode-width`; a command that prints nothing or exits non-zero must not
+  blank the bar, and Windows quoting/paths must never assume `sh`.
