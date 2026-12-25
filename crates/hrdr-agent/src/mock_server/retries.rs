@@ -232,7 +232,9 @@ async fn connect_and_drain_share_one_retry_budget() {
         .collect();
     assert_eq!(attempts.len(), 9, "ten attempts means nine retries");
     assert!(
-        attempts.iter().any(|n| n.starts_with("network error")),
+        attempts
+            .iter()
+            .any(|n| n.starts_with("server error (HTTP 503)")),
         "the connect failures are reported: {attempts:#?}"
     );
     assert!(
@@ -282,6 +284,11 @@ async fn the_retry_loop_honours_a_server_retry_after() {
         .filter(|n| n.contains("retrying in"))
         .collect();
     assert_eq!(attempts.len(), 1, "one failure, one retry: {notices:#?}");
+    assert!(
+        attempts[0].starts_with("rate limited (HTTP 429)"),
+        "429 should be labelled as rate limited: {}",
+        attempts[0]
+    );
     assert!(
         attempts[0].contains("retrying in 1s"),
         "the server's Retry-After is honoured, not the zeroed policy \

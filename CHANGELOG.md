@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Retry notices now name the HTTP cause (rate limit, timeout, server error, or
+  other status) instead of labelling every retryable failure as a network error.
+
 ## [0.34.0] - 2026-12-25
 
 ### Breaking

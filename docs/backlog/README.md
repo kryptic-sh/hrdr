@@ -108,7 +108,6 @@
 - [Provider-named replay fields in session JSON](provider-replay-fields.md)
 - [Full review of the provider seams](provider-seam-review.md)
 - [Key the `reasoning_content` replay on the field](reasoning-content-keyed-on-field.md)
-- [Retry notice labels every retryable failure a "network error"](retry-notice-hides-error-cause.md)
 - [The usage ledger loses the next entry after a torn tail](usage-ledger-torn-tail.md)
 - [`/usage` rows: hide cost when nothing is priced; label OpenRouter calendar periods correctly](usage-rows-and-labels.md)
 

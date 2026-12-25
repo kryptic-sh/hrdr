@@ -328,7 +328,8 @@ impl Agent {
                     if budget
                         .retry(&e, &mut |a: RetryAttempt| {
                             on_event(AgentEvent::Notice(format!(
-                                "network error — retrying in {} (attempt {}/{})",
+                                "{} — retrying in {} (attempt {}/{})",
+                                retry_cause_label(&e),
                                 retry_delay_label(a.delay),
                                 a.attempt,
                                 a.max_attempts
@@ -351,10 +352,55 @@ impl Agent {
     }
 }
 
+/// Short human label for a retry cause, used in retry notices.
+fn retry_cause_label(err: &anyhow::Error) -> std::borrow::Cow<'static, str> {
+    match err
+        .downcast_ref::<hrdr_llm::ChatError>()
+        .and_then(|ce| ce.status)
+    {
+        Some(429) => std::borrow::Cow::Borrowed("rate limited (HTTP 429)"),
+        Some(408) => std::borrow::Cow::Borrowed("request timeout (HTTP 408)"),
+        Some(code @ 500..=599) => std::borrow::Cow::Owned(format!("server error (HTTP {code})")),
+        Some(code) => std::borrow::Cow::Owned(format!("HTTP {code}")),
+        None => std::borrow::Cow::Borrowed("network error"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hrdr_llm::{ChatChunk, ChunkChoice, Delta};
+    use hrdr_llm::{ChatChunk, ChatError, ChatErrorKind, ChunkChoice, Delta};
+
+    fn chat_error(status: Option<u16>) -> anyhow::Error {
+        anyhow::Error::new(ChatError {
+            status,
+            retry_after: None,
+            kind: ChatErrorKind::Transient,
+            message: "boom".to_string(),
+        })
+    }
+
+    #[test]
+    fn retry_cause_label_describes_http_and_transport_errors() {
+        assert_eq!(
+            retry_cause_label(&chat_error(Some(429))),
+            "rate limited (HTTP 429)"
+        );
+        assert_eq!(
+            retry_cause_label(&chat_error(Some(408))),
+            "request timeout (HTTP 408)"
+        );
+        assert_eq!(
+            retry_cause_label(&chat_error(Some(503))),
+            "server error (HTTP 503)"
+        );
+        assert_eq!(retry_cause_label(&chat_error(Some(418))), "HTTP 418");
+        assert_eq!(retry_cause_label(&chat_error(None)), "network error");
+        assert_eq!(
+            retry_cause_label(&anyhow::anyhow!("connection reset by peer")),
+            "network error"
+        );
+    }
 
     /// A retry notice names a sub-second wait in milliseconds rather than
     /// rounding it to `0s`, and keeps whole seconds from one second up.
