@@ -157,7 +157,9 @@ impl IdleNudgeSnapshot {
     /// locked. Eligibility requires:
     /// - no undelivered report owed on any background row (that delivery is
     ///   already a wakeup);
-    /// - at least one running background row or running sub-agent;
+    /// - at least one running background row or running sub-agent. A repeating
+    ///   watch does not count: it waits for events for as long as the session is
+    ///   open, so running for hours says nothing about being stuck;
     /// - at least one unfinished (`!completed && !cancelled`) TODO or an active
     ///   (`Goal::is_active`, not paused) goal.
     pub fn from_state(
@@ -193,10 +195,9 @@ impl IdleNudgeSnapshot {
             if tasks.iter().any(report_is_owed) {
                 return None;
             }
-            for task in tasks
-                .iter()
-                .filter(|t| t.status() == BackgroundStatus::Running)
-            {
+            for task in tasks.iter().filter(|t| {
+                t.status() == BackgroundStatus::Running && t.repeating_command.is_none()
+            }) {
                 running.push(IdleWaitTask {
                     id: task.id,
                     kind: task.kind,
@@ -247,6 +248,7 @@ impl IdleNudgeSnapshot {
                 BackgroundKind::Task => "sub-agent",
                 BackgroundKind::Tool => "background tool call",
                 BackgroundKind::Cron => "background cron",
+                BackgroundKind::WatchRun { .. } => "background watch's run",
             };
             let label = task.label.trim();
             if label.is_empty() {
@@ -436,6 +438,42 @@ mod tests {
                 assert_eq!(poll.deadline, None);
             }
         }
+    }
+
+    /// A mailbox watch listens for hours by design: a nudge would ask the model
+    /// every interval whether to cancel what it was told to leave running.
+    #[test]
+    fn a_listening_repeating_watch_is_never_taken_for_stuck_work() {
+        let registry = AgentRegistry::default();
+        let watch = BackgroundTask {
+            repeating_command: Some("listen".to_string()),
+            ..command_task(40, "watch: listen")
+        };
+
+        let (todos, goal, tasks) = state(
+            &[todo(1, "pending")],
+            Some(Goal {
+                content: "answer the messages".to_string(),
+                status: GoalStatus::Pending,
+            }),
+            std::slice::from_ref(&watch),
+        );
+        assert_eq!(
+            IdleNudgeSnapshot::from_state(&todos, &goal, &tasks, &registry),
+            None,
+            "a watch alone arms nothing"
+        );
+
+        // Beside other work it stays out of the note, so nothing suggests ending it.
+        let (todos, goal, tasks) = state(
+            &[todo(1, "pending")],
+            None,
+            &[command_task(36, "shell: build"), watch],
+        );
+        let text = IdleNudgeSnapshot::from_state(&todos, &goal, &tasks, &registry)
+            .expect("the build still arms the nudge")
+            .nudge_text();
+        assert!(text.contains("#36") && !text.contains("#40"), "{text}");
     }
 
     #[test]
