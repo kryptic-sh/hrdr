@@ -256,7 +256,8 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   schedule, running cron delivery or detached tool call (the refusal names what
   the id is), and a link to an id the session never handed out. `todo_create`'s
   refusal of a second `in_progress` item says to add it as pending or move the
-  current one with `todo_update` first.
+  current one with `todo_update` first. A refusal for a new completion without
+  `evidence` also carries a corrected JSON call for the first offending item.
 - **`waits_on` takes any session id** (another todo, a running background
   command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
   field, and the removed `waits_on_todo` is refused with an error naming

@@ -359,7 +359,7 @@ fn settle(
     targets: &LinkTargets,
     call: Call,
 ) -> Result<String> {
-    if let Some(err) = unevidenced_completions(prior, next) {
+    if let Some(err) = unevidenced_completions(prior, next, call) {
         bail!(err);
     }
     let listed: HashSet<u64> = next.iter().map(|t| t.id).collect();
@@ -652,14 +652,29 @@ fn take_status(m: &mut Map<String, Value>) -> Result<Option<String>> {
 /// The `evidence` field (or `verified_by`/`verification`), trimmed; `None`
 /// when absent, `null` or blank, an error when it is not a string. A model
 /// that answers with `true` has said nothing checkable, and treating it as
-/// evidence would hand back the free tick the field exists to take away.
+/// evidence would hand back the free tick the field exists to take away;
+/// resending `CORRECTED_EVIDENCE_PLACEHOLDER` verbatim is the same free tick
+/// with the instruction still in it, so it is refused by name.
 fn take_evidence(m: &mut Map<String, Value>) -> Result<Option<String>> {
     match take_field(m, &["evidence", "verified_by", "verification"]) {
         None => Ok(None),
-        Some((_, Value::String(s))) => Ok(Some(s.trim().to_string()).filter(|s| !s.is_empty())),
+        Some((_, Value::String(s))) => {
+            let s = s.trim().to_string();
+            if s == CORRECTED_EVIDENCE_PLACEHOLDER {
+                bail!(
+                    "replace `{CORRECTED_EVIDENCE_PLACEHOLDER}` with the check you actually ran \
+                     and what it reported"
+                );
+            }
+            Ok(Some(s).filter(|s| !s.is_empty()))
+        }
         Some((key, other)) => Err(wrong_type(key, "a string", &other)),
     }
 }
+
+/// The placeholder the corrected call puts in `evidence`: what the model must
+/// replace with the check it actually ran and what that reported.
+const CORRECTED_EVIDENCE_PLACEHOLDER: &str = "<check you ran and what it reported>";
 
 /// The error owed when a call moves items to `completed` without saying how
 /// they were verified, or `None` when every new completion carries its
@@ -668,27 +683,62 @@ fn take_evidence(m: &mut Map<String, Value>) -> Result<Option<String>> {
 /// Scoped to items *newly* completed (by id): an item already `completed`
 /// before the call needs nothing new to stay so. `cancelled` is exempt —
 /// abandoning work is not a claim that it was done.
-fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem]) -> Option<String> {
+///
+/// Besides naming every offender, the message carries the corrected call for
+/// the first one — built with `json!`, so a `content` full of quotes still
+/// yields valid JSON — because a refusal that only names the rule gets the
+/// same call resent unchanged until the repeat guard trips.
+fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem], call: Call) -> Option<String> {
     let was_completed = |id: u64| prior.iter().any(|p| p.id == id && p.status == "completed");
-    let offenders: Vec<String> = next
+    let offenders: Vec<&TodoItem> = next
         .iter()
         .filter(|t| t.status == "completed" && t.evidence.is_none() && !was_completed(t.id))
+        .collect();
+    let first = *offenders.first()?;
+    let listed: Vec<String> = offenders
+        .iter()
         .map(|t| format!("#{} `{}`", t.id, t.content))
         .collect();
-    if offenders.is_empty() {
-        return None;
-    }
+    let corrected = match call {
+        Call::Update => json!({
+            "updates": [{
+                "id": first.id,
+                "status": "completed",
+                "evidence": CORRECTED_EVIDENCE_PLACEHOLDER,
+            }],
+        }),
+        Call::Create => json!({
+            "items": [{
+                "content": first.content,
+                "status": "completed",
+                "evidence": CORRECTED_EVIDENCE_PLACEHOLDER,
+            }],
+        }),
+    };
+    let tool = match call {
+        Call::Update => "todo_update",
+        Call::Create => "todo_create",
+    };
+    let corrected_line = if offenders.len() == 1 {
+        format!("Corrected `{tool}` call (keep any other fields from your call):")
+    } else {
+        format!(
+            "Corrected `{tool}` call for the first item (do the same for the rest, keeping any \
+             other fields from your call):"
+        )
+    };
     Some(format!(
-        "cannot mark {} completed without `evidence`: {}\n\
+        "cannot mark {kind} completed without `evidence`: {listed}\n\
          Give each newly completed item an `evidence` string naming the check you ran and what it \
          reported (e.g. \"cargo test -p hrdr-tools: 155 passed\"). If you have not run it yet, run \
-         it now and send the change again — leave the item `in_progress` until you have.",
-        if offenders.len() == 1 {
+         it now and send the change again — leave the item `in_progress` until you have.\n\
+         {corrected_line}\n{corrected}",
+        kind = if offenders.len() == 1 {
             "an item"
         } else {
             "items"
         },
-        offenders.join(", "),
+        listed = listed.join(", "),
     ))
 }
 
@@ -1181,6 +1231,134 @@ mod tests {
         update(&ctx, json!([{"id": 1, "status": "cancelled"}]))
             .await
             .unwrap();
+    }
+
+    /// The corrected-call JSON line the missing-`evidence` refusal embeds,
+    /// parsed: a refusal whose example is not valid JSON teaches nothing.
+    fn corrected_call(err: &str) -> Value {
+        let line = err
+            .lines()
+            .find(|l| l.starts_with('{'))
+            .unwrap_or_else(|| panic!("no corrected JSON call in: {err}"));
+        line.parse()
+            .unwrap_or_else(|e| panic!("the corrected call is not valid JSON ({e}): {line}"))
+    }
+
+    /// A refusal that only restates the rule gets the same call resent until
+    /// the repeat guard trips, so the error carries a corrected `todo_update`
+    /// call naming the first offending item.
+    #[tokio::test]
+    async fn a_completion_without_evidence_shows_the_corrected_update_call() {
+        let ctx = ctx_with(vec![
+            item(3, "first task", "pending"),
+            item(4, "second task", "pending"),
+        ]);
+        let err = format!(
+            "{:#}",
+            update(
+                &ctx,
+                json!([
+                    {"id": 3, "status": "completed"},
+                    {"id": 4, "status": "completed"},
+                ]),
+            )
+            .await
+            .unwrap_err()
+        );
+        assert!(err.contains("#3 `first task`, #4 `second task`"), "{err}");
+        assert!(
+            err.contains(
+                "Corrected `todo_update` call for the first item (do the same for the rest, \
+                 keeping any other fields from your call):"
+            ),
+            "{err}"
+        );
+        let corrected = corrected_call(&err);
+        assert_eq!(corrected["updates"][0]["id"], json!(3), "{err}");
+        assert_eq!(
+            corrected["updates"][0]["status"],
+            json!("completed"),
+            "{err}"
+        );
+        let evidence = corrected["updates"][0]["evidence"]
+            .as_str()
+            .unwrap_or_else(|| panic!("evidence is a string: {err}"));
+        assert_eq!(evidence, CORRECTED_EVIDENCE_PLACEHOLDER, "{err}");
+        assert_eq!(stored(&ctx).len(), 2, "the refused call changed nothing");
+        assert!(stored(&ctx).iter().all(|t| t.status == "pending"), "{err}");
+    }
+
+    /// The same corrected call for `todo_create`, keyed on `content` — built
+    /// with `json!` so quotes in the content stay valid JSON.
+    #[tokio::test]
+    async fn a_create_completion_without_evidence_shows_the_corrected_create_call() {
+        let ctx = ctx_with(vec![]);
+        let content = "ship \"the fix\" and say so";
+        let err = format!(
+            "{:#}",
+            create(
+                &ctx,
+                json!([
+                    {"content": content, "status": "completed"},
+                    {"content": "left pending", "status": "pending"},
+                ]),
+            )
+            .await
+            .unwrap_err()
+        );
+        assert!(err.contains(&format!("#1 `{content}`")), "{err}");
+        assert!(
+            err.contains("Corrected `todo_create` call (keep any other fields from your call):"),
+            "{err}"
+        );
+        assert!(!err.contains("do the same for the rest"), "{err}");
+        let corrected = corrected_call(&err);
+        assert_eq!(corrected["items"][0]["content"], json!(content), "{err}");
+        assert_eq!(corrected["items"][0]["status"], json!("completed"), "{err}");
+        let evidence = corrected["items"][0]["evidence"]
+            .as_str()
+            .unwrap_or_else(|| panic!("evidence is a string: {err}"));
+        assert_eq!(evidence, CORRECTED_EVIDENCE_PLACEHOLDER, "{err}");
+        assert!(stored(&ctx).is_empty(), "the refused call changed nothing");
+    }
+
+    /// The corrected call's placeholder is the instruction to replace it, not
+    /// evidence: a model that resends the example verbatim is refused, and
+    /// the stored list is left exactly as it was.
+    #[tokio::test]
+    async fn resending_the_corrected_placeholder_as_evidence_is_refused() {
+        let wants = "replace `<check you ran and what it reported>` with the check you actually \
+                     ran and what it reported";
+        let ctx = ctx_with(vec![item(5, "fix it", "in_progress")]);
+        let err = format!(
+            "{:#}",
+            update(
+                &ctx,
+                json!([
+                    {"id": 5, "status": "completed", "evidence": CORRECTED_EVIDENCE_PLACEHOLDER},
+                ]),
+            )
+            .await
+            .unwrap_err()
+        );
+        assert!(err.contains(wants), "{err}");
+        assert_eq!(stored(&ctx)[0].status, "in_progress", "{err}");
+
+        let ctx = ctx_with(vec![]);
+        let err = format!(
+            "{:#}",
+            create(
+                &ctx,
+                json!([
+                    {"content": "ship it", "status": "completed",
+                     "evidence": format!("  {CORRECTED_EVIDENCE_PLACEHOLDER}  ")},
+                ]),
+            )
+            .await
+            .unwrap_err()
+        );
+        assert!(err.contains(wants), "{err}");
+        assert!(stored(&ctx).is_empty(), "the refused call changed nothing");
     }
 
     /// Smaller models echo the schema into the value, rename the wrapper, send

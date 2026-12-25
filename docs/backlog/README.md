@@ -168,5 +168,4 @@
 - [LSP `auto` recovery and a `/lsp restart` command](lsp-restart-command.md)
 - [Profile tool checks at load: alias other harnesses' names, refuse no-search-tool profiles](profile-tool-checks.md)
 - [Main-agent tool to switch the model on a sub-agent](subagent-model-switch-tool.md)
-- [`todo_update` without `evidence` is repeated instead of corrected](todo-update-missing-evidence-repeated.md)
 - [Tool renames and splitting messaging tools by destination](tool-renames-and-messaging-split.md)
