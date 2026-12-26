@@ -15,6 +15,7 @@ extern crate hrdr_test_support;
 
 mod event;
 mod transcript;
+pub mod wrapper;
 
 pub use event::TranscriptEvent;
 pub use transcript::*;

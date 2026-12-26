@@ -1580,6 +1580,7 @@ dependencies = [
  "glob",
  "hjkl-xdg",
  "hrdr-llm",
+ "hrdr-transcript",
  "ignore",
  "landlock",
  "libc",

@@ -1761,6 +1761,7 @@ dependencies = [
  "hjkl-xdg",
  "hrdr-llm",
  "hrdr-test-support",
+ "hrdr-transcript",
  "ignore",
  "landlock",
  "libc",

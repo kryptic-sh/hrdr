@@ -122,14 +122,14 @@ pub(super) fn render_carried_lists(todos: &[TodoItem], goal: Option<&Goal>) -> O
     if open.is_empty() && goal.is_none() {
         return None;
     }
-    let mut out = format!(
-        "<session_lists>\nThe session's live todo list and goal, read from the session \
+    let mut body = format!(
+        "The session's live todo list and goal, read from the session \
          itself at this compaction — not from the summary. They are authoritative: where the \
          summary says something else about tasks, this list wins. Keep working from it; never \
          rebuild the list from the summary. {CARRIED_TODO_UPDATE_RULE}\n"
     );
     if !open.is_empty() || finished > 0 {
-        out.push_str("\nTodos (open):\n");
+        body.push_str("\nTodos (open):\n");
         let rows = open.iter().map(|t| {
             let mut row = format!("- #{} [{}] {}", t.id, t.status, carried_content(&t.content));
             if let Some(target) = t.waits_on {
@@ -138,37 +138,36 @@ pub(super) fn render_carried_lists(todos: &[TodoItem], goal: Option<&Goal>) -> O
             row.push('\n');
             row
         });
-        let shown = push_bounded_rows(&mut out, rows);
+        let shown = push_bounded_rows(&mut body, rows);
         if open.is_empty() {
-            out.push_str("(none)\n");
+            body.push_str("(none)\n");
         }
         let hidden = open.len() - shown;
         if hidden > 0 {
-            out.push_str(&format!("{} not shown.\n", counted(hidden, "open todo")));
+            body.push_str(&format!("{} not shown.\n", counted(hidden, "open todo")));
         }
         if finished > 0 {
-            out.push_str(&format!(
+            body.push_str(&format!(
                 "{} not shown.\n",
                 counted(finished, "completed or cancelled todo")
             ));
         }
     }
     if let Some(goal) = goal {
-        out.push_str("\nGoal:\n");
+        body.push_str("\nGoal:\n");
         if goal.is_paused() {
-            out.push_str("A `paused` goal is on hold until it is resumed.\n");
+            body.push_str("A `paused` goal is on hold until it is resumed.\n");
         }
         let row = format!(
             "- [{}] {}\n",
             goal.status.as_str(),
             carried_content(&goal.content)
         );
-        if push_bounded_rows(&mut out, std::iter::once(row)) == 0 {
-            out.push_str("The goal is set but too long to show; read it with `goal_show`.\n");
+        if push_bounded_rows(&mut body, std::iter::once(row)) == 0 {
+            body.push_str("The goal is set but too long to show; read it with `goal_show`.\n");
         }
     }
-    out.push_str("</session_lists>");
-    Some(out)
+    Some(hrdr_transcript::wrapper::session_lists_block(&body))
 }
 
 /// `n` and `noun`, with the noun's plural `s` when `n` is not one, and the verb

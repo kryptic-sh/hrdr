@@ -707,8 +707,13 @@ fn the_carried_lists_show_open_todos_and_the_goal_and_count_the_finished() {
 
     // A pending goal alone is carried, with no clause about pausing.
     let text = render_carried_lists(&[], Some(&goal(Pending, "cut 0.9"))).unwrap();
-    assert!(text.contains("\nGoal:\n- [pending] cut 0.9\n"), "{text}");
-    assert!(!text.contains("paused"), "{text}");
+    let expected = "<session_lists>
+The session's live todo list and goal, read from the session itself at this compaction — not from the summary. They are authoritative: where the summary says something else about tasks, this list wins. Keep working from it; never rebuild the list from the summary. Change a todo with `todo_update`, naming it by its id: it changes only the items it names and leaves every other todo as it is, including those counted below but not shown. Add new work with `todo_create`, and read the whole list, finished items included, with `todo_list`.
+
+Goal:
+- [pending] cut 0.9
+</session_lists>";
+    assert_eq!(text, expected);
 }
 
 /// One of a thing reads as one: the count lines agree in number.
