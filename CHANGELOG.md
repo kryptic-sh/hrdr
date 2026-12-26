@@ -93,6 +93,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A message sent in the moment a turn ends starts a turn that keeps running.**
   The end of the first turn could mark the new one idle, so that `Esc` no longer
   stopped it (`crates/hrdr-tui`).
+- **OpenAI models over the ChatGPT login can leave optional tool parameters
+  out.** They could fill every one with an empty value (`""`, `0`) and have the
+  call refused, then repeat it until the step limit, because OpenAI's Responses
+  API treats a function tool without `strict` as strict first. Every function
+  tool is now sent with `"strict": false` (`crates/hrdr-llm`).
+- **A todo can be completed by a call that carries `waits_on: 0`.** It was
+  refused with "only pending or in_progress items can wait", and `todo_create`
+  answered a `waits_on` of `0` with a note about a dropped `#0` link. Ids start
+  at 1, so `0` now means no link in `todo_create` and clears the link in
+  `todo_update`, as `null` does (`crates/hrdr-tools`).
 - **A foreground `shell` command killed at its deadline suggests the
   background** when it may have been waiting on a lock or a queue:
   `background: true` with a `timeout_secs` that covers the wait; in a sub-agent
