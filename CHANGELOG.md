@@ -36,14 +36,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **API:** `end_all_process_groups`, `process_groups_ended`,
   `end_groups_on_shutdown`, `Shutdown`, `ShutdownSignals`,
-  `BackgroundGate::advance` and `BackgroundGate::current` are new, and
-  `spawn_group_best_effort` is public (`crates/hrdr-tools`).
+  `AgentHandle::prune_stale_restored_runs`, `BackgroundGate::advance` and
+  `BackgroundGate::current` are new, and `spawn_group_best_effort` is public
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
 
 ### Fixed
 
 - **An ACP agent ends with everything it started.** When hrdr closes it, what
   its command started, such as the agent behind an `npx` or script launcher, is
   stopped too (`crates/hrdr-agent`).
+- **A sub-agent's background commands stop when it is taken away:** on
+  `agent_cancel`, on `agent_release`, and when a resume drops a restored
+  sub-agent, which it does while the main agent is busy too. A sub-agent that
+  ends on its own keeps them running (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **A tool call of a turn that `/clear` or `/new` stopped starts nothing in the
   new conversation:** no background command, sub-agent or detached call, and the
   new session records no sub-agent run of the old one (`crates/hrdr-agent`,

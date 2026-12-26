@@ -159,8 +159,9 @@ impl AgentRegistry {
 
     /// Drop every **live rebuilt** restored entry (`restored.is_some() &&
     /// agent.is_some()`) whose durable `(transcript_dir, transcript_stem)` is
-    /// not in `keep`, returning their `bg_id`s so the caller can abort their
-    /// worker handles and remove their `BackgroundTask` rows.
+    /// not in `keep`, stopping their own background work and returning their
+    /// `bg_id`s so the caller can abort their worker handles and remove their
+    /// `BackgroundTask` rows.
     ///
     /// Preserves entries that belong to `keep` (idempotent adopt of the same
     /// session) and never touches freshly spawned runs (`restored.is_none()`).
@@ -192,6 +193,10 @@ impl AgentRegistry {
                 linger.notify_one();
             }
             turns.remove(&entry.key);
+            // Its commands are in its own list, which goes unlisted with it.
+            if let Some(agent) = &entry.agent {
+                agent.retire_background_work();
+            }
             drop(entry);
         }
         bg_ids

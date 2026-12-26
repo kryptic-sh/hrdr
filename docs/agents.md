@@ -61,6 +61,13 @@ answers already reach the parent exactly when it asks about a sub-agent, and a
 tool would put another schema entry in front of the model every turn for a
 question it rarely needs to ask.
 
+## A sub-agent's background commands
+
+A sub-agent that ends on its own, or whose retention window passes, leaves the
+background commands it started running; `/clear`, `/new` and a clean exit still
+reach them. Taking the sub-agent away stops them at once: `agent_cancel`,
+`agent_release`, and a resume that drops a restored sub-agent.
+
 ## Steer-then-cancel in one tool batch
 
 - **Steer-then-cancel in one tool batch can lose a prompt it reported

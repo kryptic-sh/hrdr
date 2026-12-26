@@ -299,8 +299,36 @@ impl BackgroundStop {
         });
     }
 
-    /// Stop everything for an agent that is being replaced: nothing can list or
-    /// stop what its own list would be given afterwards, so that closes too.
+    /// [`Agent::prune_stale_restored_runs`].
+    pub(crate) fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
+        let removed_bg_ids = self.registry.retain_live_restored(incoming);
+        if removed_bg_ids.is_empty() {
+            return;
+        }
+        // Keep the `bg_handles` -> `background_tasks` lock order used everywhere else.
+        {
+            let mut handles = self
+                .handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut i = 0;
+            while i < handles.len() {
+                if removed_bg_ids.contains(&handles[i].0) {
+                    let (_, handle) = handles.remove(i);
+                    handle.abort();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.retain(|t| !removed_bg_ids.contains(&t.id));
+        }
+    }
+
+    /// Stop everything for an agent that is replaced or taken away: nothing can
+    /// list or stop what its own list would be given afterwards, so that closes
+    /// too.
     pub(crate) fn retire(&self) {
         self.stop_refusing(hrdr_tools::BackgroundGate::close);
     }

@@ -183,6 +183,12 @@ impl AgentHandle {
         self.inner.background.retire();
     }
 
+    /// [`Agent::prune_stale_restored_runs`], without waiting for the agent's
+    /// lock.
+    pub fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
+        self.inner.background.prune_stale_restored_runs(incoming);
+    }
+
     /// The agent's confinement policy, readable without taking the agent lock.
     pub fn sandbox_policy(&self) -> Arc<hrdr_tools::SandboxPolicy> {
         Arc::clone(

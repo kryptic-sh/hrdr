@@ -189,9 +189,8 @@ impl super::App {
         // The view-only rows and any live rebuilt restored runs from the
         // session just left are not this one's.
         self.registry.clear_restored();
-        if let Some(parent) = self.agent.try_lock() {
-            parent.prune_stale_restored_runs(&runs);
-        }
+        // Needs no agent lock, so a busy agent does not keep them.
+        self.agent.prune_stale_restored_runs(&runs);
         if runs.is_empty() {
             return;
         }

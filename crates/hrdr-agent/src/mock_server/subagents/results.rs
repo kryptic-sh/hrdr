@@ -646,3 +646,48 @@ async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool(
     .expect("warden under --yolo is not jailed so cwd is optional");
     let _ = await_background(&tool, &ctx).await;
 }
+
+/// A sub-agent that ends its run on its own keeps its background commands:
+/// their reports still reach the session.
+#[tokio::test]
+async fn a_sub_agent_that_ends_on_its_own_keeps_its_commands() {
+    use hrdr_tools::Tool;
+    let live = super::AgentRegistry::new();
+    let held = live.clone();
+    // A command row in the sub-agent's own list, put there while its run is on.
+    let server = MockServer::start_with_hook(
+        vec![MockResp::Sse(vec![
+            text_chunk("c1", "done"),
+            stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ])],
+        move |_| {
+            for (tasks, _) in held.delegated_background() {
+                tasks.lock().unwrap().push(hrdr_tools::BackgroundTask {
+                    id: 900,
+                    kind: hrdr_tools::BackgroundKind::Command,
+                    ..Default::default()
+                });
+            }
+        },
+    )
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut cfg = test_cfg(server.base_url(), cwd.path());
+    cfg.read_only = true;
+    let tool = subagent_tool_with_live(cfg, live.clone(), None);
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+
+    tool.execute(json!({"prompt": "p", "description": "d"}), &ctx)
+        .await
+        .unwrap();
+    let result = await_background(&tool, &ctx).await;
+
+    assert_eq!(result, "done");
+    let (tasks, gate) = live
+        .delegated_background()
+        .pop()
+        .expect("the sub-agent is retained");
+    assert!(tasks.lock().unwrap().iter().any(|t| t.id == 900));
+    assert!(!gate.is_closed());
+}
