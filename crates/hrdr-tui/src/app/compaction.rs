@@ -115,6 +115,8 @@ impl App {
             || self.compacting()
             || self.turn_handle.is_some()
             || self.queued_commands() > 0
+            // It would send the whole history to a provider that just failed.
+            || self.waits_for_provider()
         {
             return;
         }

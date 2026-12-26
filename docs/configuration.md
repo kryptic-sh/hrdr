@@ -118,7 +118,9 @@ retries — with nominal waits of 5s, 10s, 20s, 40s, then 60s (capped at 60s, pl
 jitter), honoring a server's `Retry-After` when it sends one (also capped at
 60s). That whole allowance covers one assistant round, connection and stream
 together. `$HRDR_RETRY_ATTEMPTS=<n>` changes the total attempt count (`1`
-disables retrying); the schedule itself is fixed.
+disables retrying); the schedule itself is fixed. After a turn that failed
+because of the provider, whether or not these retries applied, the TUI starts it
+again later: see [providers.md](providers.md#starting-a-failed-turn-again).
 
 ## Goal reminders
 
@@ -147,11 +149,11 @@ asks it to check that work in case it is stuck. The nudge names the running
 or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
 It repeats after another full interval while the same work runs, and does not
 fire when nothing is running in the background. A repeating watch does not
-count, since listening for hours is its job. The TUI reads the setting live on
-each idle poll, so config reloads apply (unlike mid-turn goal reminders, which
-are fixed at agent construction). Headless `hrdr run` applies it only while
-waiting on active sub-agent work; delegated sub-agents are not idle-nudged
-directly.
+count, since listening for hours is its job, and none is sent while the last
+turn failed because of the provider. The TUI reads the setting live on each idle
+poll, so config reloads apply (unlike mid-turn goal reminders, which are fixed
+at agent construction). Headless `hrdr run` applies it only while waiting on
+active sub-agent work; delegated sub-agents are not idle-nudged directly.
 
 ```toml
 idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)

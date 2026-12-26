@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  FAILED_TURN_NOTE_PREFIX,
   STREAM_RETRY_INITIAL_MS,
   STREAM_RETRY_MAX_MS,
   applyAskReplyResult,
@@ -21,6 +22,7 @@ import {
   planSelection,
   sentBearerAuth,
   streamHttpAction,
+  failedTurnNote,
 } from "../src/lib/stream-core.js";
 
 const E1 = "0123456789abcdef0123456789abcdef";
@@ -637,4 +639,23 @@ describe("session refresh controller", () => {
   });
 });
 
+describe("failedTurnNote", () => {
+  it("knows the note by the words the session begins it with", () => {
+    // The session's copy is checked against the same words in src/hub/protocol.rs.
+    expect(FAILED_TURN_NOTE_PREFIX).toBe("failed turn:");
+    const detail = "failed turn: next try 14:32 (UTC+08:00)";
+    expect(failedTurnNote({ kind: "status_update", run_state: "idle", detail })).toBe(detail);
+  });
 
+  it("takes no other status and no other event for it", () => {
+    for (const ev of [
+      { kind: "status_update", run_state: "idle" },
+      { kind: "status_update", run_state: "idle", detail: "a failed turn: x" },
+      { kind: "status_update", run_state: "idle", detail: 5 },
+      { kind: "notice", detail: "failed turn: next try 14:32" },
+      null,
+    ]) {
+      expect(failedTurnNote(ev)).toBe("");
+    }
+  });
+});

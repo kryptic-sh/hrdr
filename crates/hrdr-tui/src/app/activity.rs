@@ -30,11 +30,30 @@ impl App {
         self.registry.is_running(hrdr_agent::MAIN_KEY)
     }
 
+    /// Whether a turn of the session's agent runs, or has ended and that end is not
+    /// handled yet: the agent is idle a moment earlier, and a command in between
+    /// would act on what the end is about. A compaction's handle does not count, as
+    /// it can be a sub-agent's.
+    pub(super) fn turn_unsettled(&self) -> bool {
+        self.running() || (self.turn_handle.is_some() && !self.turn_handle_is_compaction)
+    }
+
     /// Whether anything the user can interrupt is in flight: a running turn, or
     /// a user `!command` (a detached command can run alongside a turn, so this
     /// can mean either or both).
     pub(crate) fn in_flight(&self) -> bool {
         self.running() || self.user_command_running()
+    }
+
+    /// Whether Esc has something to stop: what is in flight, or a failed turn that
+    /// waits.
+    pub(crate) fn interruptible(&self) -> bool {
+        self.in_flight() || self.waits_for_provider()
+    }
+
+    /// Whether a model switch, a session's own included, has not settled yet.
+    pub(super) fn switch_in_flight(&self) -> bool {
+        self.adoption_switch.is_some() || self.switches_in_flight.load(Ordering::Relaxed) > 0
     }
 
     /// Whether this instance is actively running a turn, compaction, `!command`,

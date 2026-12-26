@@ -436,6 +436,12 @@ mod roundtrip_audit {
                 ..Default::default()
             },
             turn_in_progress: true,
+            failed_turn: Some(crate::FailedTurn {
+                error: "no connection".into(),
+                failed_at_ms: 7,
+                attempts: 2,
+                next_try_at_ms: Some(9),
+            }),
             active_background_tasks: vec![PersistedBackgroundTask {
                 id: 3,
                 kind: "command".into(),

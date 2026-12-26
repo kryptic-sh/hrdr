@@ -283,7 +283,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         true // the TUI implements the full registry
     }
     fn is_busy(&self) -> bool {
-        self.app.running() || self.app.compacting()
+        self.app.turn_unsettled() || self.app.compacting()
     }
     fn send_prompt(&mut self, prompt: String, show_as_user: bool) {
         if show_as_user {

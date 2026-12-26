@@ -227,8 +227,10 @@ impl TestHub {
     }
 }
 
-pub(super) async fn connect_to_test_hub(h: &mut Harness, hub: &mut TestHub) {
-    use hrdr_agent::hub::HubConnectionStatus;
+/// Connect the session to the hub and read the status it says on every connect,
+/// so that the next event is what the test does. Returns that status's note.
+pub(super) async fn connect_to_test_hub(h: &mut Harness, hub: &mut TestHub) -> Option<String> {
+    use hrdr_agent::hub::{HubConnectionStatus, HubEvent};
 
     hub.configure(&mut h.app);
     h.submit("/remote-control on").await;
@@ -248,6 +250,14 @@ pub(super) async fn connect_to_test_hub(h: &mut Harness, hub: &mut TestHub) {
     .await
     .expect("hub client connected");
     hub.wait_registered().await;
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), hub.event_rx.recv())
+        .await
+        .expect("a status on connect")
+        .expect("hub event channel open");
+    match first.event {
+        HubEvent::StatusUpdate { detail, .. } => detail,
+        other => panic!("the first event is a status, not {other:?}"),
+    }
 }
 
 /// Pump the TUI event loop until the hub receives the acknowledgement for

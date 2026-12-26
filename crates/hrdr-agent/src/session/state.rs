@@ -364,6 +364,10 @@ pub struct SessionState {
     /// `false` when idle or after clean shutdown/cancellation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_in_progress: bool,
+    /// The last turn, while it stands as failed ([`FailedTurn`]). For a reader of
+    /// the file; nothing is restored from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_turn: Option<FailedTurn>,
     /// Snapshot of background tasks (`!done && !cancelled`) that were running
     /// in the previous process at save time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -443,6 +447,7 @@ impl Default for SessionState {
             transcript: Vec::new(),
             usage: SessionUsage::default(),
             turn_in_progress: false,
+            failed_turn: None,
             active_background_tasks: Vec::new(),
             clean_shutdown: false,
             subagent_runs: Vec::new(),
@@ -452,6 +457,23 @@ impl Default for SessionState {
             attachment_losses: Vec::new(),
         }
     }
+}
+
+/// A turn that failed and has not been followed by one that succeeded, as the
+/// session file tells it to a watcher outside.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedTurn {
+    /// What went wrong, as the user was told.
+    pub error: String,
+    /// When it failed, in unix milliseconds.
+    pub failed_at_ms: u64,
+    /// How many turns in a row have failed, this one included.
+    pub attempts: u32,
+    /// When the turn is started again by itself, in unix milliseconds; absent when
+    /// nothing will start it. A time that has passed means that the process died,
+    /// that it went on to another session, or that the machine slept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_try_at_ms: Option<u64>,
 }
 
 /// `skip_serializing_if` for [`SessionState::last_id`]: a session that minted
@@ -508,6 +530,8 @@ impl<'de> Deserialize<'de> for SessionState {
             usage: SessionUsage,
             #[serde(default)]
             turn_in_progress: bool,
+            #[serde(default)]
+            failed_turn: Option<FailedTurn>,
             #[serde(default)]
             active_background_tasks: Vec<PersistedBackgroundTask>,
             #[serde(default)]
@@ -585,6 +609,7 @@ impl<'de> Deserialize<'de> for SessionState {
             transcript: raw.transcript,
             usage: raw.usage,
             turn_in_progress: raw.turn_in_progress,
+            failed_turn: raw.failed_turn,
             active_background_tasks: raw.active_background_tasks,
             clean_shutdown: raw.clean_shutdown,
             subagent_runs: raw.subagent_runs,
@@ -741,6 +766,8 @@ impl SessionState {
     /// after a clean exit too, since the history says that it still listens.
     pub fn restored(mut self) -> Self {
         let was_in_progress = std::mem::take(&mut self.turn_in_progress);
+        // The process that would have tried the turn again is gone.
+        self.failed_turn = None;
         // Taking the marker also clears it for this process: a resumed session
         // is live again, so its next save must not claim a clean shutdown.
         let clean_shutdown = std::mem::take(&mut self.clean_shutdown);

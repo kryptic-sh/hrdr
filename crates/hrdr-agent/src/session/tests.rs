@@ -643,6 +643,43 @@ fn resolve_session_current_cwd_preferred_over_other_cwd() {
     });
 }
 
+fn failed_turn() -> FailedTurn {
+    FailedTurn {
+        error: "chat endpoint returned 402: add credits".to_string(),
+        failed_at_ms: 1_000,
+        attempts: 3,
+        next_try_at_ms: Some(601_000),
+    }
+}
+
+/// A watcher reads it from the file under these names, and a resume, which has
+/// nothing armed, drops it.
+#[test]
+fn a_failed_turn_is_in_the_file_and_gone_after_a_resume() {
+    let mut saved = state("failed", "/repo");
+    assert!(
+        serde_json::to_value(&saved)
+            .unwrap()
+            .get("failed_turn")
+            .is_none(),
+        "absent while nothing failed"
+    );
+    saved.failed_turn = Some(failed_turn());
+    let json = serde_json::to_value(&saved).unwrap();
+    assert_eq!(
+        json["failed_turn"],
+        serde_json::json!({
+            "error": "chat endpoint returned 402: add credits",
+            "failed_at_ms": 1_000,
+            "attempts": 3,
+            "next_try_at_ms": 601_000,
+        })
+    );
+    let read: SessionState = serde_json::from_value(json).unwrap();
+    assert_eq!(read.failed_turn, saved.failed_turn);
+    assert_eq!(read.restored().failed_turn, None);
+}
+
 // ── fork ──────────────────────────────────────────────────────────────────
 
 #[test]
@@ -655,6 +692,7 @@ fn forking_a_busy_session_clears_restart_markers() {
         let mut busy = state("busy-parent", &cwd);
         busy.messages = vec![Message::user("working on a build")];
         busy.turn_in_progress = true;
+        busy.failed_turn = Some(failed_turn());
         busy.active_background_tasks = vec![PersistedBackgroundTask {
             id: 9,
             kind: "watch".to_string(),
@@ -683,6 +721,7 @@ fn forking_a_busy_session_clears_restart_markers() {
             !forked.state.turn_in_progress,
             "fork must not inherit turn_in_progress"
         );
+        assert_eq!(forked.state.failed_turn, None, "nothing retries in a fork");
         assert!(
             forked.state.active_background_tasks.is_empty(),
             "fork must not inherit active_background_tasks"

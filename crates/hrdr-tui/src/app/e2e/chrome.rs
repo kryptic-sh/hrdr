@@ -355,7 +355,7 @@ async fn the_loader_stops_while_the_models_tools_run() {
     assert!(turn(&h).infer_elapsed() > frozen, "the clock restarted");
 
     // The turn ends: the model stops, whatever was in flight.
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
     assert!(!turn(&h).inferring(), "the turn is over");
 }
 

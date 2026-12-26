@@ -49,6 +49,10 @@ impl App {
                     if completion.usage_emitted || completion.history_changed {
                         self.autosave();
                     }
+                    // A refused switch leaves the agent, and the timer, as they were.
+                    if completion.succeeded {
+                        self.retry_turn_after_switch();
+                    }
                     self.sync_hub_registration();
                 }
                 // A launch message held behind the startup model picker was waiting
@@ -115,7 +119,17 @@ impl App {
                     self.disconnect_hub();
                 }
             }
-            TurnMsg::Done(err) => {
+            TurnMsg::Done(outcome) => {
+                // The turn cleared `running` before this was handled, and a
+                // message submitted in between started the next one: ending that
+                // turn here would mark it idle while it runs. This turn's error is
+                // in the transcript as a notice, and the next one saves its
+                // history. Its stats line, the bell and the hub's `TurnEnd` are
+                // dropped: the hub would show the running session as idle.
+                if outcome.generation != self.registry.turn_generation(hrdr_agent::MAIN_KEY) {
+                    return;
+                }
+                let (err, failure) = (outcome.error, outcome.failure);
                 // A cancelled turn took the handle with it *and* marked the agent
                 // idle; a `Done` arriving after that is stale. Both signals are
                 // needed — see the `Event` arm above.
@@ -141,6 +155,9 @@ impl App {
                 // (an interrupted turn may not have delivered their ToolEnd).
                 if let Some(e) = &err {
                     self.push_entry(Entry::system(format!("[error] {e}")));
+                    self.note_turn_failed(e, failure);
+                } else {
+                    self.note_turn_succeeded();
                 }
                 // Flush any remaining debounced watched-file changes before
                 // closing the turn and appending its stats footer.

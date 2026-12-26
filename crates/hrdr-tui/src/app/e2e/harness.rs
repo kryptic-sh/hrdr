@@ -282,6 +282,15 @@ impl Harness {
         .expect("the tool started within 10s");
     }
 
+    /// Handle the end of the main agent's turn, for a test that began one without
+    /// running it.
+    pub(super) fn finish_turn(&mut self) {
+        self.app.on_turn_msg(TurnMsg::Done(hrdr_agent::TurnOutcome {
+            generation: self.app.registry.turn_generation(hrdr_agent::MAIN_KEY),
+            ..Default::default()
+        }));
+    }
+
     /// Let a `/model` switch LAND: drain until switch preparation completes after
     /// releasing the agent lock.
     ///

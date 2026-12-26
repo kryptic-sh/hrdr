@@ -259,6 +259,7 @@ impl App {
         let sent = steer.sent.clone();
         let admitted = self.queue_main_ex(steer, take_pending_attachments);
         if admitted.is_ok() {
+            self.forget_failed_turns();
             for notice in notices {
                 self.system(notice);
             }
@@ -294,6 +295,7 @@ impl App {
             .input_queue(hrdr_agent::MAIN_KEY)
             .submit_note(hrdr_app::goal_set_note(text))
             .map_err(input_refusal)?;
+        self.forget_failed_turns();
         let start = admitted == hrdr_agent::Admitted::StartTurn;
         if start {
             // As `send_main_ex`: reserve the id before launching — seeded from

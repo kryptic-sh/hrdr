@@ -532,3 +532,151 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     );
   });
 });
+
+describe("a failed turn that waits", () => {
+  const NOTE = "failed turn: next try 14:32 (UTC+08:00)";
+  const cancelButton = () => document.querySelector("#cancel-btn");
+  const note = () => document.querySelector("#failed-turn");
+
+  // Session a, whose stream is fed by the test, and an idle session b.
+  function renderWaiting(frames) {
+    const pollTimer = capturePollTimer();
+    const cancels = [];
+    const encoder = new TextEncoder();
+    let controller;
+    let seq = 0;
+    let session = {};
+    let fetches = 0;
+    const push = (kind, fields) =>
+      controller.enqueue(encoder.encode(sseFrame(++seq, kind, fields)));
+    const control = (payload) => controller.enqueue(encoder.encode(controlFrame(payload)));
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        fetches += 1;
+        return jsonResponse([
+          makeSession(session),
+          makeSession({ hub_session_id: "hs_b", session_id: "sess-b", session_name: "session b" }),
+        ]);
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        const body = new ReadableStream({
+          start(c) {
+            controller = c;
+            for (const [kind, fields] of frames) push(kind, fields);
+          },
+        });
+        return { ok: true, status: 200, headers: {}, body };
+      }
+      if (path === "/api/sessions/hs_b/stream") return hangingStreamResponse();
+      if (path === "/api/sessions/hs_a/cancel") {
+        cancels.push(init.method);
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+    render(App);
+    return {
+      cancels,
+      control,
+      poll: () => pollTimer.pollFn(),
+      push,
+      fetches: () => fetches,
+      // What the list says of session a from now on.
+      setSession: (overrides) => {
+        session = overrides;
+      },
+    };
+  }
+
+  // As a session sends them: the status goes ahead of the end of the turn.
+  const failed = [
+    ["turn_start"],
+    ["status_update", { run_state: "idle", detail: NOTE }],
+    ["turn_end", { error: "402" }],
+  ];
+
+  it("says when the next try is and stops the retries", async () => {
+    const page = renderWaiting(failed);
+    await waitFor(() => expect(screen.getByText("Turn error: 402")).toBeInTheDocument());
+    expect(note()).toHaveTextContent(NOTE);
+    expect(note()).not.toHaveAttribute("hidden");
+    expect(cancelButton()).not.toHaveAttribute("hidden");
+    expect(cancelButton()).toHaveTextContent("Don't retry");
+    expect(screen.queryByText(/Status \(idle\)/)).toBeNull();
+
+    // The list is fetched anew every few seconds and knows nothing of it.
+    const before = page.fetches();
+    page.poll();
+    await waitFor(() => expect(page.fetches()).toBeGreaterThan(before));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelButton()).not.toHaveAttribute("hidden");
+
+    await fireEvent.click(cancelButton());
+    await waitFor(() => expect(page.cancels).toEqual(["POST"]));
+    page.push("status_update", { run_state: "idle" });
+    await waitFor(() => expect(cancelButton()).toHaveAttribute("hidden"));
+    expect(note()).toHaveAttribute("hidden");
+  });
+
+  it("has the plain Cancel again once the retry runs, and nothing after it", async () => {
+    const page = renderWaiting(failed);
+    await waitFor(() => expect(cancelButton()).toHaveTextContent("Don't retry"));
+    page.setSession({ run_state: "running" });
+    page.push("turn_start");
+    await waitFor(() => expect(cancelButton()).toHaveTextContent("Cancel"));
+    expect(cancelButton()).not.toHaveAttribute("hidden");
+    expect(note()).toHaveAttribute("hidden");
+    page.setSession({});
+    page.push("turn_end", {});
+    await waitFor(() => expect(cancelButton()).toHaveAttribute("hidden"));
+  });
+
+  it("goes by the list when that says the session is offline or runs", async () => {
+    const page = renderWaiting(failed);
+    await waitFor(() => expect(cancelButton()).toHaveTextContent("Don't retry"));
+
+    // The list can be ahead of the stream's turn_start.
+    page.setSession({ run_state: "running" });
+    page.poll();
+    await waitFor(() => expect(note()).toHaveAttribute("hidden"));
+    expect(cancelButton()).toHaveTextContent("Cancel");
+    expect(cancelButton()).not.toHaveAttribute("hidden");
+
+    page.setSession({});
+    page.poll();
+    await waitFor(() => expect(note()).not.toHaveAttribute("hidden"));
+
+    page.setSession({ connected: false });
+    page.poll();
+    await waitFor(() => expect(note()).toHaveAttribute("hidden"));
+    expect(cancelButton()).toHaveAttribute("hidden");
+  });
+
+  it("offers nothing for another idle status with a detail", async () => {
+    renderWaiting([["status_update", { run_state: "idle", detail: "resting" }]]);
+    await waitFor(() =>
+      expect(screen.getByText("Status (idle): resting")).toBeInTheDocument(),
+    );
+    expect(cancelButton()).toHaveAttribute("hidden");
+    expect(note()).toHaveAttribute("hidden");
+  });
+
+  it("does not carry it to another session", async () => {
+    renderWaiting(failed);
+    await waitFor(() => expect(cancelButton()).not.toHaveAttribute("hidden"));
+    await fireEvent.click(screen.getByText("session b"));
+    await waitFor(() =>
+      expect(document.querySelector("#active-title")).toHaveTextContent("session b"),
+    );
+    expect(cancelButton()).toHaveAttribute("hidden");
+    expect(note()).toHaveAttribute("hidden");
+  });
+
+  it("forgets it when the hub starts the stream anew", async () => {
+    const page = renderWaiting(failed);
+    await waitFor(() => expect(cancelButton()).not.toHaveAttribute("hidden"));
+    page.control({ type: "reset", stream_epoch: E2 });
+    await waitFor(() => expect(cancelButton()).toHaveAttribute("hidden"));
+  });
+});

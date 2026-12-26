@@ -46,6 +46,7 @@ mod transcript;
 mod turn;
 mod turn_events;
 mod turn_msg;
+mod turn_retry;
 pub(crate) mod types;
 mod user_shell;
 mod util;
@@ -594,6 +595,8 @@ pub(crate) struct App {
     /// `self.cfg.idle_nudge_timeout_secs` live so config reloads apply.
     idle_nudge: hrdr_agent::IdleNudgeTracker,
     idle_nudge_deadline: Option<Instant>,
+    /// The failed turns in a row and when the next try is due.
+    turn_retry: turn_retry::TurnRetry,
     /// Clickable screen rects for the live panels that close the transcript (the
     /// agent switcher's rows, the TODO list's "finished" row) → what a click on
     /// each one does. They scroll with the transcript, so the frame recomputes
@@ -660,8 +663,8 @@ pub(crate) struct App {
     hub_generation: u64,
     /// One-shot deferred disconnect for the hub-originated `/remote-control off`.
     pending_hub_disconnect: Option<HubDisconnectState>,
-    /// Last registration snapshot pushed to the hub client, for dedupe.
-    hub_synced_registration: Option<hrdr_agent::hub::HubSessionRegistration>,
+    /// What the hub client was last told about this session, for dedupe.
+    hub_synced: Option<hub::HubSnapshot>,
     /// True when a hub connect was deferred until startup auto-resume settles.
     deferred_hub_connect: bool,
     /// Notices from the startup MCP connect held while startup auto-resume is

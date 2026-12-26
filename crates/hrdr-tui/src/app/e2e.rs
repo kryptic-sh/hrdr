@@ -62,6 +62,7 @@ mod title;
 mod todo_panel;
 mod tool_groups;
 mod transcript;
+mod turn_retry;
 mod turns;
 mod usage;
 mod user_shell;

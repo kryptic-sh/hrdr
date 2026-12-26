@@ -123,6 +123,52 @@ vendor-doc facts.
   hides a truncation, folding to `length` calls a refusal truncated. Revisit
   only if a real reason turns up that wants a fourth answer.
 
+## Starting a failed turn again
+
+Every wake-up (a background report, a watch event, a peer message, the user's
+prompt) puts its message into the history before the request. When the request
+failed, the message stayed there and nobody answered it until the next wake-up.
+On 2026-12-26 a provider answered 402 for an hour, and a session with unread
+reports looked healthy all the time. So the TUI starts such a turn again
+(`crates/hrdr-tui/src/app/turn_retry.rs`), with no new message, so nothing is
+said twice and no tool of the failed turn runs again.
+
+- **What failed decides** (`TurnFailure::of`): a transient error, a spent quota,
+  a 402 or a status from 500 up is the provider's and goes on the timer. A 401
+  needs another key and waits for `/login` or a switch. Everything else (400,
+  403, a hook's block, `max_cost`) is only recorded. hrdr's own refusals and a
+  request that is too long are sorted out before the text is read for signs of a
+  lost connection, since a hook can say "timed out" too. An ACP agent keeps the
+  conversation itself, and sending the last message again could say it twice, so
+  its failures are left out. A switch to one does not try the turn either when a
+  tool round came last: such a turn would send nothing. Known limit: an error
+  that the Anthropic or Codex stream reports inside a 200 has no status, so a
+  refused key there is only recorded, and so is an empty balance unless the
+  stream calls it a rate limit or a server error.
+- **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
+  first failure. They start when the turn has ended, after the client's own
+  retries. A provider that answers 503 costs ten requests with the whole history
+  per try, hence the end.
+- **An event still starts its turn at once.** If that fails too, the count goes
+  on. A message from the user, a stop, a switch of the main agent or a success
+  starts it anew. A switch tries once at once; a refused one changes nothing.
+- **A stop is for this turn.** `Esc` twice, `Ctrl+C` on an empty input and the
+  hub's cancel request let go of the failed turn, also when it only waits for a
+  key, so a later switch does not start it. An event still starts a turn, and if
+  that fails because of the provider the retries begin again.
+- **Meanwhile hrdr asks the model nothing on its own**: no idle nudge, which
+  would add a note to the history every time, and no compaction before the
+  prompt cache expires. That holds after a 401 and after the 24 hours as well.
+- **A retry gets a fresh `max_steps`**, like any turn. `max_cost` is checked
+  before each request and ends the retries.
+- **Not for `hrdr run`**, which ends with exit code 5 at the first failed turn,
+  nor for sub-agents, whose failure is reported to their parent.
+- **Not chosen:** marking a report as undelivered again. The idle wake would
+  start a turn on every pass of the run loop, and the report would be in the
+  history twice. Nor a count of the missed wake-ups on recovery: their messages
+  are all in the history, and `failed_turn` and the event log have the number of
+  failed turns.
+
 ## Reasoning replay diagnosis
 
 **Worth knowing before diagnosing the next report, because two plausible

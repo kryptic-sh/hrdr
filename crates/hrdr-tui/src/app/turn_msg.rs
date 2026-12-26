@@ -13,8 +13,10 @@ pub(crate) enum TurnMsg {
     /// Carries the token the switch was given when it started (see
     /// [`App::switch_tokens`]), so a completion names the switch it ends.
     SwitchComplete(hrdr_app::PaneId, u64, hrdr_app::SwitchCompletion),
-    /// Turn finished; `Some` carries an error string.
-    Done(Option<String>),
+    /// A turn finished, with its error if it failed. It names the turn, because
+    /// the agent is idle a moment before this is handled and another turn can
+    /// have started by then.
+    Done(hrdr_agent::TurnOutcome),
     /// An `ask` tool call pushed a request into [`App::pending_asks`]; this
     /// unit wake tells the UI loop to install the question modal.
     Ask,

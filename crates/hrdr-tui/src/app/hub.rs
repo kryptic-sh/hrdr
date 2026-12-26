@@ -21,6 +21,14 @@ impl Drop for HubForwarderGuard {
     }
 }
 
+/// What the hub knows about this session: its registration, and the note about a
+/// failed turn that waits.
+#[derive(PartialEq)]
+pub(super) struct HubSnapshot {
+    registration: HubSessionRegistration,
+    failed_turn_note: Option<String>,
+}
+
 fn local_machine_name() -> String {
     std::env::var("HOSTNAME")
         .ok()
@@ -84,24 +92,40 @@ impl App {
     /// The client sends the updated `Register` frame before any event queued
     /// after this call, so a session-id change is announced before the
     /// `StatusUpdate` naming the new run_state; identical snapshots are skipped.
+    /// The `StatusUpdate` also says when a failed turn waits.
     pub(super) fn sync_hub_registration(&mut self) {
         let Some(hub) = &self.hub_client else {
-            self.hub_synced_registration = None;
+            self.hub_synced = None;
             return;
         };
-        let reg = self.build_hub_registration();
-        if self.hub_synced_registration.as_ref() == Some(&reg) {
+        let snapshot = HubSnapshot {
+            registration: self.build_hub_registration(),
+            failed_turn_note: self.failed_turn_note(),
+        };
+        if self.hub_synced.as_ref() == Some(&snapshot) {
             return;
         }
-        if validate_hub_registration(&reg).is_err() {
+        let reg = &snapshot.registration;
+        if validate_hub_registration(reg).is_err() {
             return;
         }
         hub.update_registration(reg.clone());
         hub.send_event(HubEvent::StatusUpdate {
             run_state: reg.run_state,
-            detail: None,
+            detail: snapshot.failed_turn_note.clone(),
         });
-        self.hub_synced_registration = Some(reg);
+        self.hub_synced = Some(snapshot);
+    }
+
+    /// Take the note about a failed turn back, if the hub has one.
+    pub(super) fn withdraw_failed_turn_note(&mut self) {
+        if self
+            .hub_synced
+            .as_ref()
+            .is_some_and(|synced| synced.failed_turn_note.is_some())
+        {
+            self.sync_hub_registration();
+        }
     }
 
     /// Emit `TurnStart` and refresh `run_state` on the hub when a turn launches.
@@ -237,7 +261,7 @@ impl App {
             "remote-control: connecting to {} ({})",
             client_cfg.addr, client_cfg.hub_fingerprint
         );
-        let mut handle = HubClient::start(install_key, client_cfg, registration.clone());
+        let mut handle = HubClient::start(install_key, client_cfg, registration);
         if let Some(mut cmd_rx) = handle.take_commands() {
             let tx = self.tx.clone();
             self.hub_forwarder = Some(HubForwarderGuard(tokio::spawn(async move {
@@ -250,7 +274,10 @@ impl App {
         }
         self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_client = Some(handle);
-        self.hub_synced_registration = Some(registration);
+        // The registration is known, but not a failed turn that waits. Said also
+        // when none does: the hub may still have the note of a process that died.
+        self.hub_synced = None;
+        self.sync_hub_registration();
         Ok(summary)
     }
 
@@ -283,7 +310,7 @@ impl App {
         self.hub_generation = self.hub_generation.wrapping_add(1);
         self.hub_forwarder = None;
         self.hub_client = None;
-        self.hub_synced_registration = None;
+        self.hub_synced = None;
     }
 
     /// `/remote-control [on|off|status]` slash command handler.
@@ -437,11 +464,12 @@ impl App {
 
     /// Remote Cancel: stop an active model turn (discarding queued prompts
     /// without restoring them into the composer), discard queued pending
-    /// envelopes when no turn is active, cancel a running `!command`, and drain
-    /// pending asks. Emits a transcript summary and a `Notice` when anything
-    /// was stopped or discarded; it is a no-op only when nothing is active,
-    /// queued, or awaiting delivery (a finished `!command` output still owed to
-    /// the model is discarded and reported).
+    /// envelopes when no turn is active, let go of a failed turn that waits,
+    /// cancel a running `!command`, and drain pending asks. Emits a transcript
+    /// summary and a `Notice` when anything was stopped or discarded; it is a
+    /// no-op only when nothing is active, queued, or awaiting delivery and no
+    /// failed turn waits (a finished `!command` output still owed to the model
+    /// is discarded and reported).
     fn cancel_from_hub(&mut self) -> String {
         let mut parts: Vec<String> = Vec::new();
         let model_active = self.running() || self.turn_handle.is_some();
@@ -509,6 +537,9 @@ impl App {
             }
         }
 
+        if self.stop_turn_retry() {
+            parts.push("the failed turn is not tried again".to_string());
+        }
         match self.cancel_user_shell() {
             UserShellCancelOutcome::Stopped => {
                 parts.push("cancelled running !command".to_string());
