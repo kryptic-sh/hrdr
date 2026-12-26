@@ -18,10 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The completion popup works in vim mode.** It opened only after a space, as
   in `/theme `, and a row accepted there was put on a line of its own. It is
-  open in Insert mode now, for commands, arguments and `@` mentions, and typing
-  goes on after the accepted text, and `u` undoes it. A history recall, a stash
-  pop and the return from `$EDITOR` leave the cursor at the end as well, and end
-  Visual mode or a half-typed chord (`crates/hrdr-editor`, `crates/hrdr-tui`).
+  open in Insert mode now, for commands, arguments and `@` mentions. Typing goes
+  on after an accepted row, and `u` brings back what was typed before it. A
+  history recall, a stash pop and the return from `$EDITOR` leave the cursor at
+  the end as well, and end Visual mode or a half-typed chord
+  (`crates/hrdr-editor`, `crates/hrdr-tui`).
 - **`Enter` in an upper line no longer completes the last word.** The completion
   popup is open only with the cursor in the word or argument that it completes,
   in the plain editor too (`crates/hrdr-editor`, `crates/hrdr-tui`).
