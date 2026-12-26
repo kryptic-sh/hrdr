@@ -9,7 +9,6 @@
 - [`/buddy` companion](buddy-companion.md)
 - [Image generation/editing scope undecided](image-generation-scope.md)
 - [Which peer-comparison features to build](peer-comparison-features.md)
-- [Open Dependabot PRs on the workflows](dependabot-prs.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
 - [Jail scope: skill and git log](jail-scope.md)
 - [Write-mode boundaries: temp dir, reads outside workspace, pre-flight](write-mode-boundaries.md)
