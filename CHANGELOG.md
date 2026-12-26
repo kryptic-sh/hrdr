@@ -42,9 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **The crates declare the Rust version they need, 1.99.** Building with an
-  older compiler stops at once and names that version, where it used to fail
-  part-way with an unstable-feature error (all crates).
+- **Every workspace crate declares the Rust version it needs, 1.99.** Building
+  with an older compiler stops at once and names that version, where it used to
+  fail part-way with an unstable-feature error. When the lockfile is updated,
+  cargo now prefers dependency versions that support 1.99.
 - **A finished one-shot watch says that it has ended** and is no longer
   listening, and that `repeat: true` keeps one listening (`crates/hrdr-tools`).
 - **The start message and the `background` description of a `shell` command say
