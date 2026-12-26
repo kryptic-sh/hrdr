@@ -17,6 +17,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Every line of a session's or sub-agent's `.jsonl` event log carries
+  `at_ms`,** the unix-millisecond time it was logged, so idle time, tool and
+  lock waits, and late wakes can be read from the file. A line that joins
+  several streamed deltas has the time of the first. Logs without it still load
+  and read as before (`crates/hrdr-agent`).
 - **`shell` has a `repeat` argument that keeps a background watch listening.**
   With `background: true` and `type: "watch"`, `repeat: true` starts the command
   again after every run that exits 0, at most once every 10 seconds and only

@@ -40,10 +40,11 @@ refactors already weighed and declined.
 
 - **Thinking time is moving from display-only to persisted** (owner, 2026-12-21;
   not built). Today `Reasoning.took_ms` is measured by the frontend and never
-  persisted, so a restored thought settles at zero. Decided: every transcript
-  record carries a per-agent sequence and a unix-millisecond time, and thinking
-  time is computed from event times, live and restored alike; a file written
-  before the change shows no thinking time
+  persisted, so a restored thought settles at zero; log lines carry a time
+  (`at_ms`), but nothing computes thinking time from it. Decided: every
+  transcript record carries a per-agent sequence and a unix-millisecond time,
+  and thinking time is computed from event times, live and restored alike; a
+  file written before the change shows no thinking time
   ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
 
 - **`AgentEvent::Notice` never reaches the model.** The channel that reaches the

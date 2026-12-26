@@ -561,9 +561,9 @@ async fn autosave_writes_the_state_and_it_loads_back_identically() {
     // "session saved as …" notices — is display-only and never written, so it does
     // NOT come back.
     //
-    // Per-entry timestamps are NOT preserved: `AgentEvent`s (and so the jsonl
-    // records) carry no wall-clock time, and streaming deltas coalesce, so a
-    // rebuilt entry is stamped at fold time. Content is what the fold preserves.
+    // Per-entry timestamps are NOT preserved: a jsonl line has a time (`at_ms`),
+    // but the fold does not read it, so a rebuilt entry is stamped at fold time.
+    // Content is what the fold preserves.
     let saved = &loaded.state.transcript;
     let kinds: Vec<&EntryKind> = saved.iter().map(|e| &e.kind).collect();
     assert!(

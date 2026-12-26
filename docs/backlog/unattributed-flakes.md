@@ -2,7 +2,7 @@
 
 Raised 2026-10-09.
 
-**Open:** six unattributed or unreproduced flakes:
+**Open:** six unattributed or unreproduced flakes, and one theoretical:
 
 - `a_real_tool_round_keeps_the_scrolled_up_viewport` failed once with
   `Elapsed(())` and leaked tempdirs into `/tmp`; never attributed.
@@ -34,6 +34,14 @@ Raised 2026-10-09.
   `--no-fail-fast` into a log file and list hrdr-app lib tests that write config
   without `with_test_env`'s lock; detail in
   `docs/testing.md#config-mutation-flake`.
+- Theoretical, never seen to fail (found by reading, 2026-12-26):
+  `only_an_unheld_sandbox_is_abandoned` (hrdr-test-support) drops a file lock
+  and expects it to be free at once. The lock belongs to the open file, and a
+  sibling test in the same process (`cargo test`; nextest gives each its own)
+  starts a child (`the_workspace_root_follows_the_run_time_manifest_dir`): a
+  child forked while the file is open keeps the lock until its exec, so the
+  check could find it still held. If it fails there, move the test to a binary
+  of its own.
 
 **What it takes:** attribution or a recurrence with a log for each; PowerShell
 needs startup time or a repro; root-cause the Windows native-pipe failures.

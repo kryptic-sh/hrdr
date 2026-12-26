@@ -860,37 +860,41 @@ async fn a_jailed_subagent_queues_the_hooks_notice_in_its_own_pending_notices() 
 #[test]
 fn a_jailed_session_reads_no_project_agent_files_even_when_trusted() {
     use super::resolve_agent_profiles;
-    let dir = tempfile::tempdir().unwrap();
-    let agents = dir.path().join(".claude").join("agents");
-    std::fs::create_dir_all(&agents).unwrap();
-    std::fs::write(
-        agents.join("helper.md"),
-        "---\nname: helper\n---\nHelp out.\n",
-    )
-    .unwrap();
-    let open = AgentConfig {
-        cwd: dir.path().to_path_buf(),
-        project_trusted: true,
-        ..Default::default()
-    };
-    let has_helper = |cfg| {
-        resolve_agent_profiles(cfg)
-            .unwrap()
-            .iter()
-            .any(|p| p.name == "helper")
-    };
-    assert!(
-        has_helper(&open),
-        "control: a trusted session reads project agents"
-    );
-    let jailed = AgentConfig {
-        sandbox: hrdr_tools::SandboxMode::Jail,
-        ..open.clone()
-    };
-    assert!(
-        !has_helper(&jailed),
-        "a jailed session reads no project agent files even when trusted"
-    );
+    // A sibling's user-level agent files can hide the project's `helper` or supply
+    // one of their own.
+    hrdr_test_support::with_test_env(|_| {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join(".claude").join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("helper.md"),
+            "---\nname: helper\n---\nHelp out.\n",
+        )
+        .unwrap();
+        let open = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            project_trusted: true,
+            ..Default::default()
+        };
+        let has_helper = |cfg| {
+            resolve_agent_profiles(cfg)
+                .unwrap()
+                .iter()
+                .any(|p| p.name == "helper")
+        };
+        assert!(
+            has_helper(&open),
+            "control: a trusted session reads project agents"
+        );
+        let jailed = AgentConfig {
+            sandbox: hrdr_tools::SandboxMode::Jail,
+            ..open.clone()
+        };
+        assert!(
+            !has_helper(&jailed),
+            "a jailed session reads no project agent files even when trusted"
+        );
+    });
 }
 
 /// A jailed session whose profile declares a writer persona still says the jail

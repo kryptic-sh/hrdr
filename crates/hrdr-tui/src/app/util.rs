@@ -211,21 +211,16 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_editor_process_starts_in_the_draft_directory_in_jail() {
-        use std::os::unix::fs::PermissionsExt;
         let draft_dir = tempfile::tempdir().unwrap();
         let draft = draft_dir.path().join("draft.md");
         std::fs::write(&draft, "").unwrap();
         let script_dir = tempfile::tempdir().unwrap();
         let marker = script_dir.path().join("pwd.txt");
         let script = script_dir.path().join("editor.sh");
-        std::fs::write(
+        hrdr_test_support::write_script(
             &script,
-            format!("#!/bin/sh\npwd -P > '{}'\n", marker.display()),
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+            &format!("#!/bin/sh\npwd -P > '{}'\n", marker.display()),
+        );
         let editor = script.display().to_string();
 
         run_editor_with(&draft, &editor, true).expect("the jailed editor runs");
@@ -252,7 +247,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_relative_file_path_is_made_absolute_before_the_jailed_start_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let draft_dir = tempfile::tempdir().unwrap();
         let draft = draft_dir.path().join("draft.md");
         std::fs::write(&draft, "").unwrap();
@@ -268,18 +262,14 @@ mod tests {
         let arg_marker = script_dir.path().join("arg.txt");
         let pwd_marker = script_dir.path().join("pwd.txt");
         let script = script_dir.path().join("editor.sh");
-        std::fs::write(
+        hrdr_test_support::write_script(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\npwd -P > '{}'\nprintf '%s' \"$1\" > '{}'\n",
                 pwd_marker.display(),
                 arg_marker.display()
             ),
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        );
 
         run_editor_with(&relative, &script.display().to_string(), true)
             .expect("the jailed editor runs");
@@ -307,7 +297,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_relative_editor_program_is_made_absolute_before_the_jailed_start_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let draft_dir = tempfile::tempdir().unwrap();
         let script_dir = tempfile::tempdir().unwrap();
         let cwd = std::env::current_dir().unwrap();
@@ -333,14 +322,10 @@ mod tests {
         std::fs::write(&draft, "").unwrap();
         let marker = script_dir.path().join("ran.txt");
         let script = script_dir.path().join("editor.sh");
-        std::fs::write(
+        hrdr_test_support::write_script(
             &script,
-            format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+            &format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+        );
         let relative = relative_dir.join("editor.sh");
 
         run_editor_with(&draft, &relative.to_string_lossy(), true)
@@ -361,17 +346,13 @@ mod tests {
     #[test]
     fn a_relative_editor_program_survives_a_non_utf8_working_directory() {
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let dir = root
             .path()
             .join(std::ffi::OsStr::from_bytes(b"non-utf8-\xff"));
         std::fs::create_dir(&dir).unwrap();
         let script = dir.join("editor.sh");
-        std::fs::write(&script, "#!/bin/sh\n: > ran\n").unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        hrdr_test_support::write_script(&script, "#!/bin/sh\n: > ran\n");
 
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -416,7 +397,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_absolute_draft_and_non_relative_editor_survive_a_deleted_working_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let gone = root.path().join("gone");
         std::fs::create_dir(&gone).unwrap();
@@ -424,14 +404,10 @@ mod tests {
         std::fs::write(&draft, "").unwrap();
         let marker = root.path().join("arg.txt");
         let script = root.path().join("editor.sh");
-        std::fs::write(
+        hrdr_test_support::write_script(
             &script,
-            format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker.display()),
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+            &format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", marker.display()),
+        );
 
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([

@@ -89,6 +89,19 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
 
 ## Test-binary traps
 
+- **A script a test writes and then starts goes through
+  `hrdr_test_support::write_script`, never `std::fs::write`.** A sibling test
+  thread that forks while the file is open for writing hands its child the
+  descriptor until that child's exec, and starting the script meanwhile fails
+  with `ETXTBSY` ("Text file busy"). It turned CI red on 2026-12-25 in
+  `a_relative_file_path_is_made_absolute_before_the_jailed_start_directory`. The
+  fork has to come from another thread of the same process, in practice a
+  sibling test under `cargo test`, which the leak guard runs. The main suite
+  runs under nextest, one process per test, so a green nextest run says nothing
+  about races between separate tests. The helper has a shell write the file, so
+  the test process never holds that descriptor. A fixture that is only looked up
+  on `PATH` may use a plain write.
+
 - **A `-p hrdr` build and a `--workspace` build write the same
   `target/debug/hrdr.exe`, and the pty tests launch whichever wrote it last.** A
   workspace build cargo thinks is fresh does not copy its binary back, so after
@@ -148,8 +161,30 @@ between resolving the path and writing it:
 - The hrdr-agent last-model test beside `session::tests` left 3 dirs in 20 runs
   and failed `assert_sandboxed`. With the root deferred: no leftovers, but the
   test's `path.exists()` check failed in 17 of 20 runs, because it resolves the
-  store twice and a swap can fall between the two
-  ([backlog](backlog/test-env-locks.md)).
+  store twice and a swap can fall between the two. It now holds `hold_test_env`:
+  the same lock, without a swap, for a test about the ctor's own roots.
+
+**Reading a swapped root needs the lock too.** A test that resolves a data or
+config path more than once does it under the lock that the swapping tests of its
+binary take: inside `with_test_env` in hrdr-agent, hrdr-app and apps/hrdr, under
+the e2e data-home guard in hrdr-tui (`isolated_data_home`, or its shared side
+`shared_data_home` for a test that only reads). Otherwise a sibling's swap can
+land between two of the reads. What `with_test_env` leaves behind can only be
+read after its lock is free, so that test (`tests/with_test_env_restores.rs`)
+has a binary to itself. Like the other races between tests, this shows only
+under `cargo test`: the leak guard hit it on 2026-12-25.
+
+**So does calling code that reads one.** A single read through production code
+is enough when a sibling's files can change the answer. `resolve_agent_profiles`
+reads the user-level agent files, and one that cannot be read whole, or is
+broken and mentions `sandbox`, keeps every project profile out, so on 2026-12-26
+a test on Windows lost its project's `helper` to the `broken.md` in a sibling's
+root. No search for the variables or the path helpers finds such a test. What
+does: patch the ctor for the experiment so that it copies the files a swapping
+test leaves behind into the roots it has just made (it deletes whatever was
+there before), and run the binary's whole suite. A test that fails only then
+reads them without the lock. One whose result those files do not change still
+passes.
 
 ## CI know-how
 

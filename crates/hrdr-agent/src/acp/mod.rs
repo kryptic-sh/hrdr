@@ -1085,13 +1085,10 @@ mod tests {
         std::fs::write(&launcher, format!("@echo ran>\"{}\"\r\n", marker.display())).unwrap();
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            hrdr_test_support::write_script(
                 &launcher,
-                format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
-            )
-            .unwrap();
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+                &format!("#!/bin/sh\necho ran > '{}'\n", marker.display()),
+            );
         }
 
         let spec = AcpServerSpec {

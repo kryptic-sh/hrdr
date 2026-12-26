@@ -40,6 +40,11 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+mod script;
+#[cfg(unix)]
+pub use script::write_script;
+
 /// Env var the ctor exports: the sandbox root for this process.
 const SANDBOX_ENV: &str = "HRDR_TEST_SANDBOX";
 /// Env var the ctor exports: `$HOME` as it was *before* the sandbox replaced it, so a
@@ -342,6 +347,23 @@ impl Drop for RestoreEnv {
     }
 }
 
+/// [`with_test_env`]'s lock.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Keep every [`with_test_env`] swap out while the guard lives, without swapping
+/// anything: the roots stay the ones the ctor installed.
+///
+/// For a test about those roots themselves, or one that changes some other
+/// variable under the same lock. A test that reads user state wants
+/// [`with_test_env`], whose private root is also empty. The lock is not
+/// reentrant: calling [`with_test_env`] while holding this deadlocks.
+#[must_use = "the roots can be swapped again as soon as the guard drops"]
+pub fn hold_test_env() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Run `f` with private `XDG_DATA_HOME` (`<tmp>/data`) and `XDG_CONFIG_HOME`
 /// (`<tmp>/config`) — separate roots under a `tempfile` tempdir inside the
 /// sandbox, matching the ctor's layout — restored afterwards, including when
@@ -371,10 +393,7 @@ impl Drop for RestoreEnv {
 /// `<tmp>/data/hrdr/…` after the drop, or land mid-`remove_dir_all` and stop it,
 /// and the leak guard found the orphaned `data/` left in the temp dir.
 pub fn with_test_env<R>(f: impl FnOnce(&tempfile::TempDir) -> R) -> R {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = hold_test_env();
     let data_before = std::env::var_os("XDG_DATA_HOME");
     let config_before = std::env::var_os("XDG_CONFIG_HOME");
     // Declared before the restore guards so the variables are restored before the
@@ -728,72 +747,6 @@ pub fn mkfifo(path: &Path) {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-
-    /// The sandbox's data and config roots survive a private swap: after
-    /// `with_test_env` each variable is the ctor's value again, not unset — unset
-    /// sends the next test's sessions or credentials to the fallback under the real
-    /// profile on Windows.
-    #[test]
-    fn with_test_env_hands_the_sandbox_roots_back() {
-        let (sandboxed_data, sandboxed_config, _) = super::user_state_dirs();
-        assert_eq!(
-            std::env::var_os("XDG_DATA_HOME").as_deref(),
-            Some(sandboxed_data.as_os_str())
-        );
-        assert_eq!(
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            Some(sandboxed_config.as_os_str())
-        );
-        super::with_test_env(|tmp| {
-            let data = tmp.path().join("data");
-            let config = tmp.path().join("config");
-            assert_eq!(
-                std::env::var_os("XDG_DATA_HOME").as_deref(),
-                Some(data.as_os_str())
-            );
-            assert_eq!(
-                std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-                Some(config.as_os_str())
-            );
-            assert!(data.is_dir(), "the private data root exists");
-            assert!(config.is_dir(), "the private config root exists");
-        });
-        assert_eq!(
-            std::env::var_os("XDG_DATA_HOME").as_deref(),
-            Some(sandboxed_data.as_os_str())
-        );
-        assert_eq!(
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            Some(sandboxed_config.as_os_str())
-        );
-
-        // A panicking closure must not leave either variable pointing into a
-        // finished test's private root for every later test in the binary.
-        let panicked = std::panic::catch_unwind(|| {
-            super::with_test_env(|tmp| {
-                let data = tmp.path().join("data");
-                let config = tmp.path().join("config");
-                assert_eq!(
-                    std::env::var_os("XDG_DATA_HOME").as_deref(),
-                    Some(data.as_os_str())
-                );
-                assert_eq!(
-                    std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-                    Some(config.as_os_str())
-                );
-                panic!("injected panic inside with_test_env");
-            });
-        });
-        assert!(panicked.is_err());
-        assert_eq!(
-            std::env::var_os("XDG_DATA_HOME").as_deref(),
-            Some(sandboxed_data.as_os_str())
-        );
-        assert_eq!(
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            Some(sandboxed_config.as_os_str())
-        );
-    }
 
     /// The private root outlives the call, inside the sandbox: a sibling test
     /// that resolved a path through the swapped variables while `f` ran may
