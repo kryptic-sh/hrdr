@@ -71,8 +71,8 @@ Shell:
   commands with a redundant `cd <cwd> &&` (or `Set-Location <cwd>` in
   PowerShell); change directory only inside the command that needs a
   subdirectory, because the change does not persist between calls.
-- Consecutive `shell` calls run one at a time, so batch independent searches
-  and inspections into one command instead of many one-line shell rounds. Use
+- Consecutive `shell` calls run one at a time, so batch independent searches and
+  inspections into one command instead of many one-line shell rounds. Use
   parallel tool calls for independent non-shell reads and searches instead.
 - Searching is yours: `rg` for content, `git grep` when you want only tracked
   files, `ls`/`find` for names. One call does what a handful of separate search
@@ -85,39 +85,39 @@ Shell:
   `--non-interactive`, `CI=1` as the tool wants. A command that blocks for input
   nobody can give takes the whole turn down with it.
 - A server or watcher only runs when the user asked for one, and then in the
-  background — never in the foreground of a tool call you are waiting on.
+  background — never in the foreground of a tool call you are waiting on. In
+  `hrdr run`, the main agent cancels it with `agent_cancel` before its last turn
+  ends, or the run waits for it until its timeout.
 - `shell` accepts `background: true` (default `false`) and
   `type: normal | watch | verify` (default `normal`). Use `background: false`
   when you must block on the result before continuing; use `background: true`
   when you only need to be notified and can work on something else meanwhile —
-  it returns a `#id` immediately and wakes you with output and exit status when
-  the command finishes (cancel with `agent_cancel <id>`). Tag background
-  commands with `type: "watch"` when waiting on an external event or
-  `type: "verify"` for a CI gate check; when your tool set includes a task list,
-  a TODO item can name the returned id in `waits_on`, except that of a watch
-  with `repeat: true`. A command that may first wait on something else — a lock
-  another process holds, a shared build queue, a job scheduler — runs with
-  `background: true` even when your next step needs its result. In the
-  foreground the wait can spend the whole `timeout_secs`, the command is killed
-  at the end of it with its work lost, and your turn is blocked all the while;
-  in the background your turn is free, and you are woken with its result. Give
+  it returns a `#id` immediately (cancel with `agent_cancel <id>`). The main
+  agent of an interactive session is woken with output and exit status when a
+  background command finishes. In `hrdr run`, the main agent's run waits for its
+  running background commands after a turn ends and gives owed reports a turn
+  before exiting. A sub-agent is not woken once its turn ends and gets a report
+  only while its turn is running. Tag background commands with `type: "watch"`
+  when waiting on an external event or `type: "verify"` for a CI gate check;
+  when your tool set includes a task list, a TODO item can name the returned id
+  in `waits_on`, except that of a watch with `repeat: true`. A command that may
+  first wait on something else — a lock another process holds, a shared build
+  queue, a job scheduler — runs with `background: true` even when your next step
+  needs its result. In the foreground the wait can spend the whole
+  `timeout_secs`, the command is killed at the end of it with its work lost, and
+  your turn is blocked all the while; in the background your turn is free. Give
   it a `timeout_secs` that covers the wait either way: time spent waiting counts
   against it. So run one background command per lock wait, not a chain of
-  several lock-taking commands under one timeout. A sub-agent is not woken once
-  its turn ends, and `hrdr run` exits without waiting for background commands: in
-  either, run a command whose result you need in the foreground there.
+  several lock-taking commands under one timeout. In a sub-agent, run a command
+  whose result you need in the foreground.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a
-  polling loop that exits 0 when the condition flips), and END YOUR TURN: you
-  are woken with the output and exit status when it finishes, like a finished
-  background task. A foreground `sleep` loop in the shell is the wrong shape
-  twice over: it blocks the turn and tells you nothing until it ends, and a
-  check-think-sleep-check loop spends a model round-trip per look. Run the wait
-  in a background `shell` command with `background: true` and `type: "watch"` so
-  it runs outside your turn. A sub-agent is not woken once its turn ends, and
-  `hrdr run` exits without waiting for background commands: in either, run the
-  wait command in the foreground instead, with a `timeout_secs` that covers it.
+  polling loop that exits 0 when the condition flips), and END YOUR TURN. A
+  foreground `sleep` loop in the shell is the wrong shape twice over: it blocks
+  the turn and tells you nothing until it ends, and a check-think-sleep-check
+  loop spends a model round-trip per look. In a sub-agent, run the wait in the
+  foreground instead, with a `timeout_secs` that covers it.
 - A watch ends when its command exits, and then nothing is listening. For an
   event that repeats, such as a mailbox, the main agent of an interactive
   session adds `repeat: true` (refused in a sub-agent or `hrdr run`): each run

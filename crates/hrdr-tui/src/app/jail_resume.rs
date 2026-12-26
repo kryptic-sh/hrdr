@@ -31,7 +31,7 @@ impl App {
         // The registry goes with the agent it belongs to, so stop what nothing
         // could reach afterwards, and what would run on outside the jail.
         hrdr_tools::stop_repeating_watches(&self.background_tasks);
-        agent.set_wakes_when_idle(true);
+        agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::Woken);
         let registry = agent.registry();
         registry.set_cross_session_messaging(self.messaging.cross_session_context());
         let todos = agent.todos();

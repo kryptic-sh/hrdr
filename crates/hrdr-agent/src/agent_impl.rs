@@ -200,16 +200,17 @@ impl Agent {
         self.ctx.ask = queue;
     }
 
-    /// Say whether a background report that arrives while this agent is idle
-    /// starts a turn for it ([`hrdr_tools::ToolContext::wakes_when_idle`]).
-    /// Only a frontend that does so for its main agent sets it.
-    pub fn set_wakes_when_idle(&mut self, wakes: bool) {
-        self.ctx.wakes_when_idle = wakes;
+    /// Set what happens after this agent's turn ends for a background report
+    /// ([`hrdr_tools::ToolContext::after_turn_end`]). Only a frontend that wakes
+    /// or waits for its main agent sets [`hrdr_tools::AfterTurnEnd::Woken`] or
+    /// [`hrdr_tools::AfterTurnEnd::WaitedFor`].
+    pub fn set_after_turn_end(&mut self, after_turn_end: hrdr_tools::AfterTurnEnd) {
+        self.ctx.after_turn_end = after_turn_end;
     }
 
-    /// See [`Self::set_wakes_when_idle`].
-    pub fn wakes_when_idle(&self) -> bool {
-        self.ctx.wakes_when_idle
+    /// See [`Self::set_after_turn_end`].
+    pub fn after_turn_end(&self) -> hrdr_tools::AfterTurnEnd {
+        self.ctx.after_turn_end
     }
 
     /// Set how long a completed TODO lingers before ageing out (a frontend may

@@ -235,10 +235,23 @@ and a `user_prompt` hook block, emits an `error` event with its `kind` —
 argument parsing errors are clap's own (code 2) and print no event — and a
 step-limited turn still emits `done` with `reason: "max_steps"`. The cost-cap
 message is emitted once, formatted with the status line's cost formatter
-(`fmt_cost`). While `hrdr run` waits on active background sub-agents, it emits a
-`notice` event every 30 s naming the elapsed wait and active sub-agents
-(`[waiting …]` on stderr in default mode; suppressed by `--quiet` without
-`--json`).
+(`fmt_cost`). After a turn ends, `hrdr run` waits while active sub-agent work or
+any background row still `Running` that reports by itself — of any kind, `Task`
+rows included (a sub-agent waiting for a slot has no running registry entry),
+except one with `repeating_command` — remains, and gives owed reports another
+turn (`drain_background` folds every owed report into that one turn) before
+exiting; detached tool-call (`Tool`) rows are included in that row check
+defensively even though only a TUI interrupt creates them. `--max-steps` counts
+per turn, so after a step-limited turn `hrdr run` still waits for running work
+and gives owed reports their turn, then exits `3`. The cost cap is checked
+before each model call (`budget_preflight`) as before, so a run that crosses
+`max_cost` also waits and gives owed reports their turn, and the next model call
+is then refused with exit `4`. There is no limit on follow-up turns: a model
+that starts new commands in a report turn is working, as with sub-agents, and
+`--max-cost` bounds it (`repeat` stays refused because it reports for ever
+without the model doing anything). While that wait is open it emits a `notice`
+event every 30 s naming the elapsed wait and the active work (`[waiting …]` on
+stderr in default mode; suppressed by `--quiet` without `--json`).
 
 ## Session ids
 

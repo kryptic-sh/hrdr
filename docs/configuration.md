@@ -150,8 +150,8 @@ fire when nothing is running in the background. A repeating watch does not
 count, since listening for hours is its job. The TUI reads the setting live on
 each idle poll, so config reloads apply (unlike mid-turn goal reminders, which
 are fixed at agent construction). Headless `hrdr run` applies it only while
-waiting on active sub-agent work; delegated sub-agents are not idle-nudged
-directly.
+waiting on active background work (sub-agents, running background commands,
+detached tool calls); delegated sub-agents are not idle-nudged directly.
 
 ```toml
 idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)

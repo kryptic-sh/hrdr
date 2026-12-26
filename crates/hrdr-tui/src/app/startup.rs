@@ -107,7 +107,7 @@ impl App {
         );
         let (ask_queue, mut ask_rx) = hrdr_tools::AskQueue::channel();
         agent.set_ask_queue(Some(ask_queue));
-        agent.set_wakes_when_idle(true);
+        agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::Woken);
         let pending_asks = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let ask_arrived = Arc::new(tokio::sync::Notify::new());
         let todos = agent.todos();
