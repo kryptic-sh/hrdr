@@ -391,11 +391,13 @@ impl App {
                 answered,
                 result: res,
             } => {
-                if !self.settle_compaction(pane, generation) {
+                let Some(latest) = self.settle_compaction(pane, generation) else {
                     return;
-                }
+                };
                 self.note_idle_nudge_activity();
-                self.registry.end_turn(pane.key());
+                if latest {
+                    self.registry.end_turn(pane.key());
+                }
                 // The gauge's reading described the pre-compaction history.
                 // When the pass actually shrank it, swap in the report's
                 // post-compaction estimate so the bar shows how much room the
@@ -405,7 +407,8 @@ impl App {
                 // so it lands on the compacted agent's registry entry — which
                 // is what every pane, main included, is rebuilt from each
                 // frame; a write to the pane alone was undone at the next draw.
-                if let Ok(report) = &res
+                if latest
+                    && let Ok(report) = &res
                     && report.shrank()
                 {
                     self.update_chrome(pane, |s| s.usage.set_last(Some((report.context_after, 0))));
@@ -413,26 +416,30 @@ impl App {
                 if answered && pane == hrdr_app::PaneId::MAIN {
                     self.note_model_answered();
                 }
-                self.push_entry(Entry::system(hrdr_app::compaction_message(&res)));
-                if res.is_ok() {
-                    self.autosave();
+                // Without an agent, the pass was of the session that was left.
+                if self.agent_for(pane).is_some() {
+                    self.push_entry(Entry::system(hrdr_app::compaction_message(&res)));
+                    if res.is_ok() {
+                        self.autosave();
+                    }
+                    self.scroll_offset = 0;
                 }
-                self.scroll_offset = 0;
                 // Resume any queued work now that the context is compact: the
                 // messages that waited for it, or another `/compact` typed while
                 // this one ran. Not beside a turn that took the slot meanwhile,
                 // which does it when it ends.
-                if self.turn_handle.is_none() {
-                    self.run_due_input();
-                }
+                self.run_due_input();
                 self.sync_hub_registration();
             }
             TurnMsg::CacheExpiryCompacted { generation, report } => {
-                if !self.settle_compaction(hrdr_app::PaneId::MAIN, generation) {
+                let Some(latest) = self.settle_compaction(hrdr_app::PaneId::MAIN, generation)
+                else {
                     return;
-                }
+                };
                 self.note_idle_nudge_activity();
-                self.registry.end_turn(hrdr_agent::MAIN_KEY);
+                if latest {
+                    self.registry.end_turn(hrdr_agent::MAIN_KEY);
+                }
                 if let Some(report) = report {
                     if report.shrank() {
                         self.update_chrome(hrdr_app::PaneId::MAIN, |s| {
@@ -453,17 +460,17 @@ impl App {
     }
 
     /// The compaction that ran as turn `generation` of `pane`'s agent is over: free
-    /// the slot if it still holds it. `false` when that agent has started another
-    /// turn since, which this end says nothing about.
-    fn settle_compaction(&mut self, pane: hrdr_app::PaneId, generation: u64) -> bool {
-        if generation != self.registry.turn_generation(pane.key()) {
-            return false;
-        }
-        if self.compaction_turn == Some((pane, generation)) {
+    /// the slot if it still holds it. `Some` of whether it is that agent's latest
+    /// turn: a steer can have woken a sub-agent meanwhile, and a `/resume` can have
+    /// removed it. `None` when it is neither, so that the end says nothing.
+    fn settle_compaction(&mut self, pane: hrdr_app::PaneId, generation: u64) -> Option<bool> {
+        let held = self.compaction_turn == Some((pane, generation));
+        if held {
             self.compaction_turn = None;
             self.turn_handle = None;
         }
-        true
+        let latest = generation == self.registry.turn_generation(pane.key());
+        (held || latest).then_some(latest)
     }
 
     /// Handle one of the **main agent's** events.

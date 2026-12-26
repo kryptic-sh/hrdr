@@ -865,7 +865,9 @@ async fn a_late_end_of_a_cancelled_compaction_does_not_end_the_turn_that_followe
         }
         let second = h.app.registry.turn_generation(hrdr_agent::MAIN_KEY);
 
+        let said = h.app.transcript().len();
         h.app.on_turn_msg(end);
+        assert_eq!(h.app.transcript().len(), said, "it says nothing");
         assert!(h.app.running(), "the turn still runs");
         assert_eq!(
             h.app.registry.turn_generation(hrdr_agent::MAIN_KEY),
@@ -899,6 +901,112 @@ async fn the_end_of_a_sub_agents_compaction_leaves_the_sessions_turn_alone() {
     assert!(!h.app.registry.is_running(SUB.key()), "its own clock stops");
     assert!(h.app.turn_handle.is_some(), "the turn keeps its handle");
     settle(&mut h).await;
+}
+
+/// A sub-agent whose compaction has ended, with that end not handled yet. A message
+/// for the session's agent waits behind it.
+async fn sub_agents_compaction_with_its_end_unhandled(
+    sub: hrdr_app::PaneId,
+    restored: bool,
+) -> (Harness, TurnMsg) {
+    let mut h = Harness::new(vec![MockReply::Text("read it".to_string())]).await;
+    let mut entry = subagent_entry(sub.key(), "explorer".to_string(), false);
+    if restored {
+        entry.restored = Some(Arc::new(hrdr_agent::RestoredRun {
+            record: hrdr_agent::PersistedSubagentRun {
+                spawn_bg_id: 11,
+                label: "explorer".to_string(),
+                transcript_dir: h._tmp.path().join("left"),
+                transcript_stem: "000-explore".to_string(),
+                snapshot: None,
+                model: h.app.state().model.clone(),
+                base_url: h.app.state().base_url.clone(),
+                cwd: h._tmp.path().to_path_buf(),
+                read_only: true,
+                allowed_tools: None,
+                sandbox: hrdr_tools::SandboxMode::Read,
+                builtin_prisoner: Some(false),
+                unix_style_paths: true,
+                finished_at: None,
+            },
+            history: Vec::new(),
+            rebuild_error: None,
+        }));
+    }
+    h.app.registry.register(entry);
+    h.app.sync_panes();
+    assert!(h.app.spawn_compaction_for(sub, None));
+    let end = next_compaction_end(&mut h).await;
+    (h, end)
+}
+
+/// Handle `end`: the slot is free, and the report that waited for it starts a turn.
+async fn assert_the_slot_is_freed(h: &mut Harness, end: TurnMsg) {
+    land_report(h, 41, "the build is green");
+    h.app.maybe_deliver_background();
+    assert!(!h.app.running(), "the compaction holds the slot");
+    h.app.on_turn_msg(end);
+    assert!(h.app.turn_handle.is_none() && !h.app.turn_handle_is_compaction());
+    h.app.maybe_deliver_background();
+    assert!(h.app.running(), "the report starts its turn");
+    settle(h).await;
+    let bodies = h._mock.bodies();
+    assert_eq!(count(bodies.last().unwrap(), "the build is green"), 1);
+}
+
+/// A retained sub-agent takes a steer as a turn of its own, begun while the
+/// compaction still has its agent.
+#[tokio::test]
+async fn a_compaction_whose_sub_agent_was_woken_meanwhile_frees_the_slot() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+    h.app.registry.begin_turn(SUB.key());
+    assert_the_slot_is_freed(&mut h, end).await;
+    assert!(h.app.registry.is_running(SUB.key()), "its new turn runs on");
+}
+
+/// A message that waits behind the compaction starts with its end.
+#[tokio::test]
+async fn a_queued_message_starts_when_a_woken_sub_agents_compaction_ends() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+    h.app.registry.begin_turn(SUB.key());
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain(
+            "look at the lathe",
+        )));
+    h.app.on_turn_msg(end);
+    assert!(h.app.running(), "no other event has to come first");
+    settle(&mut h).await;
+    assert_eq!(
+        count(h._mock.bodies().last().unwrap(), "look at the lathe"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_whose_sub_agent_a_resume_removed_frees_the_slot() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, true).await;
+    let other = hrdr_app::SessionState {
+        messages: vec![hrdr_agent::Message::user("another question")],
+        model: h.app.state().model.clone(),
+        base_url: h.app.state().base_url.clone(),
+        ..Default::default()
+    };
+    h.app
+        .apply_session("other".to_string(), hrdr_app::Session::new(other));
+    assert_eq!(h.app.state().id.as_deref(), Some("other"), "not refused");
+    assert_eq!(h.app.registry.turn_generation(SUB.key()), 0, "it is gone");
+    assert_the_slot_is_freed(&mut h, end).await;
+    assert!(
+        !says(&h, "compact"),
+        "the session that was resumed was not compacted"
+    );
 }
 
 /// A harness whose first turn failed and whose `/compact` runs.
