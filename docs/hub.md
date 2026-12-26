@@ -112,9 +112,10 @@ see [hub-durable-history.md](backlog/hub-durable-history.md)).
   permissive token-file modes warn.
 - **Commands and capabilities.** `HubCommand` is `Prompt`, `Cancel` and
   `AskReply`; per-session `HubCapabilities` are enforced server-side before
-  dispatch. Remote `Cancel` stops the active model turn, drains/discards queued
-  input (returning drafts to the local composer), cancels a running `!`
-  user-shell command and stops a failed turn from being tried again. The notice
+  dispatch. Remote `Cancel` stops the active model turn, discards queued input
+  without restoring it to the local composer, cancels a running `!` user-shell
+  command and stops a failed turn from being tried again (by the API only: the
+  page [shows no Cancel then](backlog/hub-cancel-waiting-turn.md)). The notice
   it answers with names each. There is no guardrail approval endpoint or PWA
   approval bar; approvals flow through the `ask` path (`AskPrompt`/`AskReply`).
   The server caps connected sessions and children, times out idle node

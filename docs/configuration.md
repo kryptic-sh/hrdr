@@ -118,7 +118,9 @@ retries — with nominal waits of 5s, 10s, 20s, 40s, then 60s (capped at 60s, pl
 jitter), honoring a server's `Retry-After` when it sends one (also capped at
 60s). That whole allowance covers one assistant round, connection and stream
 together. `$HRDR_RETRY_ATTEMPTS=<n>` changes the total attempt count (`1`
-disables retrying); the schedule itself is fixed.
+disables retrying); the schedule itself is fixed. After a turn that failed
+because of the provider, whether or not these retries applied, the TUI starts it
+again later: see [providers.md](providers.md#starting-a-failed-turn-again).
 
 ## Goal reminders
 

@@ -437,11 +437,12 @@ impl App {
 
     /// Remote Cancel: stop an active model turn (discarding queued prompts
     /// without restoring them into the composer), discard queued pending
-    /// envelopes when no turn is active, cancel a running `!command`, and drain
-    /// pending asks. Emits a transcript summary and a `Notice` when anything
-    /// was stopped or discarded; it is a no-op only when nothing is active,
-    /// queued, or awaiting delivery (a finished `!command` output still owed to
-    /// the model is discarded and reported).
+    /// envelopes when no turn is active, let go of a failed turn that waits,
+    /// cancel a running `!command`, and drain pending asks. Emits a transcript
+    /// summary and a `Notice` when anything was stopped or discarded; it is a
+    /// no-op only when nothing is active, queued, or awaiting delivery and no
+    /// failed turn waits (a finished `!command` output still owed to the model
+    /// is discarded and reported).
     fn cancel_from_hub(&mut self) -> String {
         let mut parts: Vec<String> = Vec::new();
         let model_active = self.running() || self.turn_handle.is_some();

@@ -334,9 +334,10 @@ Remote command semantics:
   means the session accepted and handled the command.
 - **`POST .../cancel`** stops the active model turn and any running user
   `!command`, discards queued prompts without restoring them into the local
-  composer, and emits a transcript summary plus a hub `Notice`. An idle cancel
-  is an `ok` no-op only when nothing is active, queued, or awaiting delivery; a
-  finished `!command` whose output was still undelivered is discarded and
+  composer, lets go of a failed turn that waits to be tried again, and emits a
+  transcript summary plus a hub `Notice`. An idle cancel is an `ok` no-op only
+  when nothing is active, queued, or awaiting delivery and no failed turn waits;
+  a finished `!command` whose output was still undelivered is discarded and
   reported.
 - **`POST .../ask/:request_id`** answers an open `ask` prompt. Send
   `{"option": <0-based index>}`, `{"chat_about_it": true}`, or neither to
