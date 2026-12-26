@@ -88,7 +88,9 @@
 
 ## Prompt and memory
 
+- [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
+- [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
 - [Saving facts: stated facts land half the time, and machine facts are forgotten between runs](saving-stated-and-machine-facts.md)
 
 ## Providers and usage

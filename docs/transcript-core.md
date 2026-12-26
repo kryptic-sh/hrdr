@@ -343,7 +343,10 @@ Owner, 2026-12-21:
   entries. Large tool payloads are split into continuation records, not
   truncated per field. This is the "semantic deltas plus a reducer" option of
   the hub's SSE wire-shape decision, with the core as the only reducer. Accepted
-  cost: every client runs the core and folds history before showing it.
+  cost: every client runs the core and folds history before showing it. It
+  arrives in **one breaking protocol version** (owner, 2026-12-26), which
+  replaces the `HubEvent` projection with the records, each with its event's
+  sequence and time; those two fields are not added to the projection first.
 - **The hub's `--state-dir` is partitioned by node**, with hub-only state kept
   apart ([hub state directory](#hub-state-directory)), and **sub-agent run
   locations are stored relative to the session directory**:
