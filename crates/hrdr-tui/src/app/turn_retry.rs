@@ -310,9 +310,16 @@ impl App {
         }
         let failure = self.turn_retry.waits_for()?;
         if self.turn_retry_armed() {
-            return Some(format!(
-                "Turn failed · next try {} · Esc twice stops it",
-                self.next_try_at()?.strftime("%H:%M")
+            return Some(self.next_try_at().map_or_else(
+                // A switch made it due at once, and something still holds it. Esc
+                // may belong to that.
+                || "Turn failed · about to be tried again".to_string(),
+                |at| {
+                    format!(
+                        "Turn failed · next try {} · Esc twice stops it",
+                        at.strftime("%H:%M")
+                    )
+                },
             ));
         }
         Some(

@@ -1028,6 +1028,11 @@ async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
         next_idle_note(&mut hub).await.as_deref(),
         Some("failed turn: about to be tried again")
     );
+    let screen = h.render();
+    assert!(
+        screen.contains("Turn failed · about to be tried again"),
+        "{screen}"
+    );
 }
 
 #[tokio::test]
