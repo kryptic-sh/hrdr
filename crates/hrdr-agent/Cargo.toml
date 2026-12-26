@@ -3,6 +3,7 @@ name = "hrdr-agent"
 description = "hrdr agent loop — drives an OpenAI-compatible model through tool calls until a coding task is done."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

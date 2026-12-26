@@ -1,11 +1,11 @@
 # Vim mode — proper support
 
 Raised 2026-10-18 (owner); five changes decided 2026-12-18. Each lands with an
-`app::e2e::keys::vim_*` test, and README's Keybindings vim section is updated in
-the same change.
+`app::e2e::keys::vim_*` test, and the vim section of
+`docs/tui-guide.md#keybindings` is updated in the same change.
 
-**Open:** each item below changes behaviour README already describes (`[read]` =
-from the code):
+**Open:** each item below changes behaviour `docs/tui-guide.md` already
+describes (`[read]` = from the code):
 
 1. [read] Mode indicator and showcmd: draw the mode indicator and pending
    keys/`"recording @a"`/Replace mode in the status bar; `mode_label()` is never

@@ -19,4 +19,4 @@ without leaking machine-local state.
   `hrdr.local.toml`.
 - Add unit tests for explicit includes, missing optional `hrdr.local.toml`,
   precedence/deep-merging of tables, and include-cycle rejection, and document
-  the behavior in `docs/` and `README.md`.
+  the behavior in `docs/configuration.md`.

@@ -3,6 +3,7 @@ name = "hrdr-transcript"
 description = "hrdr's transcript model: entries, the event reducer and their serialized form. Pure data, no I/O; builds natively and for wasm32."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

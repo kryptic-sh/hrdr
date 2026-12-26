@@ -3,6 +3,7 @@ name = "hrdr-tools"
 description = "Agentic tool set for hrdr — read, write, edit, bash, grep, find, ls, todo, fetch, search, and MCP. Native OpenAI tool calls."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

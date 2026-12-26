@@ -3,6 +3,7 @@ name = "hrdr-test-support"
 description = "Test-only: sandboxes $HOME and the XDG roots before any hrdr test runs. Never published, never linked into a release build."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

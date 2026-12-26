@@ -1,27 +1,14 @@
-# Transcript core owner decisions
+# Open a session stored by the hub in the TUI
 
-Raised 2026-12-21 (plan 24); owner answers still open. Design, measurements and
-decided calls are in [transcript-core.md](../transcript-core.md).
+Raised 2026-12-21 (plan 24). Design, measurements and decided calls, the hub's
+backfill and its status for a lost node among them, are in
+[transcript-core.md](../transcript-core.md).
 
-**Open:** three calls for the shared transcript core and durable hub storage:
+**Open:** nothing downloads a stored session yet.
 
-1. **How the hub finds and reads TUI-written sessions:** import a node's
-   existing session files (a bulk upload on connect), backfill on demand, or
-   only what streams after the connection; and whether a TUI can open a session
-   the hub stored (download, or a shared root on one machine).
-2. **Writers and crash recovery:** the hub as the only writer under its state
-   directory using the same lock helpers, and who settles a session whose node
-   vanished mid-turn (the hub writing the restart settle the TUI writes today,
-   or leaving it open until the node returns).
-3. **Wire version:** which hub protocol version carries the canonical transcript
-   records; cross-node session identity stays with the separate
-   [hub parity open decision](hub-parity-open-decisions.md) item 3.
+**Decided (owner, 2026-12-26):** a TUI opens a session that the hub stored by
+downloading it, which works across machines.
 
-**What it takes:** owner answers, then align the plan 24 slices with plan 21's
-durable store and wire work.
-
-**Options:** for (1), bulk import gives complete history but costs
-upload/storage and needs conflict rules, on-demand backfill stays lazy but needs
-node reachability, stream-only is simplest and loses pre-connect history; for
-(2), hub-side settle makes records consistent without the node but needs crash
-semantics, leaving sessions open is safer but leaves turns running forever.
+**What it takes:** the hub's durable store first. A download is a second copy,
+so it needs the rule for which side is authoritative
+([hub parity decision](hub-parity-open-decisions.md) 3).

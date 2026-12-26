@@ -16,19 +16,13 @@ Background commands run on too (repeating watches are stopped). Since the idle
 nudge, the adopted session can also be asked whether a command of the session
 left is stuck, when it has an unfinished TODO or an active goal.
 
-**What it takes:** a decision, then the matching lifecycle change (session
-switch, background task ownership, transcript/counting).
+**Decided (owner, 2026-12-26):** running sub-agents stay with their own session:
+cost, report and pane.
+
+**What it takes:** the host that owns a session also owns its sub-agents and its
+counter ([plan 28](../plan/28-agent-seam.md)); build it there, then re-check
+background commands and a model switch superseded by a resume.
 
 **Evidence:** `App::apply_session`, `App::adopt_state_inner`,
 `AgentRegistry::seed_session_spend` (`crates/hrdr-agent/src/registry/spend.rs`),
 `set_subagent_runs`.
-
-**Options:**
-
-- abort background sub-agents on a session switch;
-- refuse the switch while any run is active;
-- carry them with their own session (own counter and transcript).
-
-**Recommendation (not an answer):** carry them with their own session — a run's
-report and pane already outlive the switch, and the shared counter is what mixes
-its spend into the adopted session.

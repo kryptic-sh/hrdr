@@ -1,0 +1,164 @@
+# TUI guide
+
+TUI input, keybindings, slash commands, themes, and terminals.
+
+In the TUI, type a message and press `Enter` to send. `@` completes sub-agent
+names (routing the message to that agent) and file paths (attaching the file —
+an image or PDF is sent as the file itself, decided by its leading bytes rather
+than its extension, and `Ctrl+]` attaches one straight off the clipboard),
+typing `/` opens a slash-command menu, `:` invokes a custom command, and `!`
+runs a shell command in the background (`!git status` — it returns at once,
+streams into the background panel and the status-bar count, and its output
+reaches the model as a background result when it finishes, so the next turn
+knows what you ran and saw; your `!` commands skip hrdr's shell guardrails). All
+share one popup: at most five rows (scroll for more), anchored above the token
+being completed. After a command name + space the popup completes the
+**argument** too — enum values (`/thinking on`, `/verbose on`), theme names,
+session ids for `/resume`, and a command's declared `args:` values.
+
+## Keybindings
+
+| Key                       | Action                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Enter`                   | Send; **while a reply runs, queues it** (delivered with the next tool result, else sent as its own turn)                                                                                                                                                                                                                              |
+| `Ctrl+Enter`              | **Send now**: submit what is typed, then deliver the whole queue at once by interrupting the reply in flight. A long `shell`/MCP call keeps running in the background; a fast tool call is waited out first. No-op with nothing queued, or while compacting. Without modifier reporting from the terminal it arrives as plain `Enter` |
+| `Alt+Enter` / `\`+`Enter` | Insert a newline (`Shift+Enter` too, where supported)                                                                                                                                                                                                                                                                                 |
+| `Up` / `Down`             | Recall previous inputs (single-line); drive the `/` menu                                                                                                                                                                                                                                                                              |
+| `@name` / `@path`         | Mention a sub-agent (routes to it), attach a file (an image or PDF goes as the file, not its bytes), or attach a directory's listing                                                                                                                                                                                                  |
+| `Ctrl+G`                  | Edit the input in `$EDITOR` / `$VISUAL`                                                                                                                                                                                                                                                                                               |
+| `PageUp/Down`, mouse      | Scroll the transcript; `End` follows the newest output                                                                                                                                                                                                                                                                                |
+| Drag in the transcript    | Select text; releasing copies it to the clipboard (a toast confirms)                                                                                                                                                                                                                                                                  |
+| `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached                                                                                                                                                                                            |
+| `Ctrl+L`                  | Clear + repaint the screen                                                                                                                                                                                                                                                                                                            |
+| `Ctrl+S`                  | Stash the input (a stack); on an empty input, pop the newest stash back                                                                                                                                                                                                                                                               |
+| `Ctrl+C`                  | Clear a non-empty input; on an empty one, interrupt the running turn or `!command`                                                                                                                                                                                                                                                    |
+| `Esc` twice               | Interrupt the running turn or `!command`                                                                                                                                                                                                                                                                                              |
+| `Ctrl+C` twice            | Quit when idle with an empty input; `Ctrl+Q` quits at once                                                                                                                                                                                                                                                                            |
+
+Pass `--vim` (or set `vim = true` in the config file) for an
+[hjkl](https://github.com/kryptic-sh/hjkl) vim editor in the input pane instead
+of the default plain input. It starts in Normal mode, and:
+
+- `Enter` in Normal mode sends; in Insert mode it is a newline. While a command
+  is half-typed — a `/` or `?` search, an operator such as `d`, a count —
+  `Enter` and `Esc` go to vim, and `Esc` interrupts a running turn only from
+  idle Normal mode.
+- `/` and `?` search the draft, with the prompt on the box's bottom row and its
+  matches lit while it is open.
+- Long lines wrap; the box grows to fit.
+- `u` undoes a history recall or a stash pop, bringing the draft back.
+- Every yank and delete goes to the OS clipboard; a failed write raises a toast.
+- hrdr keeps some keys in every mode: `Up`/`Down` (history), `Ctrl+C`, `Ctrl+S`,
+  `Ctrl+Enter` (send now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and
+  `Ctrl+]` as in the table above. `Ctrl+U`/`Ctrl+D` scroll the transcript from
+  idle Normal mode.
+- There is no `:` command line. hrdr's `/name` and `:name` commands are typed as
+  text, in Insert mode.
+
+## Slash commands
+
+Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
+
+- **Session** — `/new [name]` (aliases `/clear`, `/reset`), `/resume` (aliases
+  `/continue`, `/sessions`; a fuzzy-searchable picker of saved sessions, newest
+  first — or `/resume <id|name>` directly), `/rename`, `/compact` (alias
+  `/summarize`), `/status` (alias `/info`), `/remote-control [on|off|status]`,
+  `/find <text>` (`/search` also works, `/find clear` drops the search), `/next`
+  and `/prev`
+- **Model** — `/model` (picker: switches model _and_ provider, includes the
+  keyless `local` endpoint), `/mode` (list or switch ACP session mode),
+  `/acp <command>` (forward a slash command to the active ACP provider),
+  `/login` (modal: pick a provider from a fuzzy list, then enter the API key in
+  a masked field — OAuth and keyless providers finish straight from the list),
+  `/temp`, `/effort` (picker: the reasoning levels the current model actually
+  accepts — per the models.dev catalog — highest first, "Default" on top to
+  clear the override; sent as `reasoning_effort` to OpenAI-style reasoning
+  models, or a `thinking` budget on the native Anthropic backend)
+- **Files & context** — `/init` (write `AGENTS.md`), `/grill-me [topic]`
+  (interview on a plan or design), `/goal` (bare shows the goal; `/goal <text>`
+  sets it to the text and tells the agent; `pause`, `resume` or `clear`),
+  `/cwd [path]` (alias `/cd`; show or change working directory), `/tools`,
+  `/verbose` (on|off; bare toggles), `/thinking` (show or fold model reasoning
+  blocks; on|off; bare toggles), `/paste` (paste clipboard; file path attaches),
+  `/background` (list background commands — running ones, plus finished ones for
+  the retention window (`retention_command_purge_after`, seven days by default)
+  — and open one's output)
+- **Reply** — `/export [--json] [file]`, `/usage` (alias `/cost`; session &
+  provider usage, quotas and balances; the agent reads the same provider cards,
+  as the page last collected them, through the read-only `agent_usage` tool)
+- **Appearance** — `/theme` (picker with live preview; 5 built-in palettes +
+  `~/.config/hrdr/themes/*.toml`), `/statusbar [none|truncate|wrap]`,
+  `/todo-ttl [turns]` (config `todo_ttl`, `$HRDR_TODO_TTL`; the TODO panel's
+  active-row cap is `todo_panel_max_items`, `$HRDR_TODO_PANEL_MAX_ITEMS`,
+  `--todo-panel-max-items`, default 5)
+- **Other** — `/commands` (picker of custom `:commands` and skills), `/prompt`
+  (show the rendered system prompt), `/guardrails` (list active shell
+  guardrails), `/reload`, `/errors` (recent warnings and errors; alias `/log`),
+  `/help` (alias `/?`), `/doctor` (check endpoint, dependencies and config;
+  alias `/health`), `/exit` (quit; also `/quit`, `/bye`, or bare `exit`/`quit`)
+
+The process's diagnostics — warnings and errors from hrdr and the libraries it
+uses — are never printed over the TUI. `/errors` keeps every `WARN` and `ERROR`
+in a bounded in-memory ring and lists it in a page, including the ones the
+default `RUST_LOG` filter (`warn,notify=error`) keeps off the screen, so a
+diagnostic that scrolled past is still findable. The same records go to
+`$XDG_STATE_HOME/hrdr/hrdr.log` (default `~/.local/state/hrdr/hrdr.log`; the
+previous run is kept as `hrdr.log.1`) as far as `RUST_LOG` lets them through,
+and a headless command (`hrdr run`, `hrdr models`) keeps printing them to
+stderr. The file is rotated when the TUI starts, so run one instance per user.
+
+Sessions auto-save per working directory and auto-resume on reopen. Project
+instructions are read from `AGENTS.md` (the open [agents.md](https://agents.md)
+standard) in the working directory only — never an ancestor's. A file whose
+injected part — everything above `<!-- hrdr:ignore-below -->`, when it carries
+that marker — is over 128 KiB is skipped. A file that overflows the 1 MiB scan
+window and its two-byte lookahead without a line that is the marker is skipped —
+the lookahead is enough to tell where its last line ends — so a marker below the
+window cannot rescue it. A skip is **said so**: a notice names the path and why,
+because instructions dropped in silence are worse than instructions that were
+never there.
+
+## Theme
+
+The TUI colors come from an [hjkl](https://github.com/kryptic-sh/hjkl) theme.
+Five popular palettes ship baked into the binary — `tokyonight` (the default),
+`catppuccin-mocha`, `dracula`, `gruvbox-dark`, and `nord` — and `/theme` opens a
+picker over them plus any TOMLs in `~/.config/hrdr/themes/`, live-previewing the
+highlighted theme (Enter applies + persists, Esc restores).
+`--theme <name-or-path>` (or `theme = "..."` in config / `$HRDR_THEME`) sets one
+directly: a built-in name or the path of an hjkl theme TOML (palette + `[ui]`
+styles). hrdr maps the theme's palette onto its chat roles (user, assistant, dim
+chrome, tool/loader accent, success/error), so any hjkl theme works.
+
+Configuration (CLI flags override env):
+
+| Env            | Default                            | Meaning                                                                                                           |
+| -------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `HRDR_MODEL`   | `local://default`                  | The model, as `provider://model` (switches provider + model) or a bare id (that model, on the provider in force). |
+| `HRDR_API_KEY` | _(falls back to `OPENAI_API_KEY`)_ | Bearer token, if required.                                                                                        |
+
+(There is no `HRDR_BASE_URL`: the endpoint is a property of the provider — a
+built-in preset or a `[providers.<name>]` table — and nothing outside a provider
+definition can move it.)
+
+## Terminal capability
+
+Two keys decide what the TUI can draw on a terminal that is not a modern UTF-8
+truecolour one — a Linux console on a non-UTF-8 locale, `TERM=dumb`, a serial
+console:
+
+| key          | env               | flag           | values                                 | default |
+| ------------ | ----------------- | -------------- | -------------------------------------- | ------- |
+| `glyph_mode` | `HRDR_GLYPH_MODE` | `--glyph-mode` | `auto`, `unicode`, `ascii`             | `auto`  |
+| `color`      | `HRDR_COLOR`      | `--color`      | `auto`, `always`, `256`, `16`, `never` | `auto`  |
+
+`auto` detects: glyphs from `TERM` and the locale's codeset, colour from
+`NO_COLOR`, `COLORTERM`, `WT_SESSION` and `TERM`. `ascii` maps every rune the
+TUI's frame draws to a one-cell ASCII substitute (the braille spinner to
+`| / - \`, `✓` to `+`, `↳` to `>`, `🔑` to `*`, …) without moving a column, and
+forces `icons = "ascii"`; an unmapped non-ASCII rune falls back to `?`.
+`unicode` and `always` force the rich forms, `256`/`16` force that palette, and
+`never` keeps only the modifiers (bold, reverse, underline). An explicit flag or
+config value overrides `NO_COLOR`. The trust prompt that runs before the TUI
+starts applies the same two decisions, so its question is drawn in the same
+glyph set and colour depth as the session it opens.

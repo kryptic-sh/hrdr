@@ -1,15 +1,45 @@
 # hrdr docs
 
-The index of everything under `docs/`. Install steps, configuration and usage
-are in the root [`README.md`](../README.md); these pages are the deeper
-reference and the project's own bookkeeping.
+The index of everything under `docs/`. The root [`README.md`](../README.md) is
+the landing page (quickstart, highlights, provider summary and links); the user
+guides below hold installation, CLI, TUI, configuration and feature guides, and
+the reference pages hold design notes and project bookkeeping.
 
 ## How these docs are organized
 
 The shared rules are in [AGENTS.md](../AGENTS.md). hrdr's own pointers: this
-file is the index, the reference pages are listed below, the plans are in
-[plan/README.md](plan/README.md), and open work is in
-[backlog/README.md](backlog/README.md).
+file is the index, the user guides and reference pages are listed below, and the
+plans and open work are linked at the end of this index.
+
+## User guides
+
+- [install.md](install.md): How to install hrdr, companion tools, and supported
+  platforms.
+- [status-line.md](status-line.md): Status bar modes, hudr overrides, and custom
+  status-line commands.
+- [lsp.md](lsp.md): Post-edit language-server diagnostics, modes, and
+  configuration.
+- [hooks.md](hooks.md): Post-edit file hooks and agent lifecycle hooks.
+- [guardrails.md](guardrails.md): Built-in and user-defined command and file
+  guardrails.
+- [sandbox-guide.md](sandbox-guide.md): Sandbox modes, filesystem confinement,
+  and dependency caches.
+- [configuration.md](configuration.md): Context, caching, sampling, cost, goal,
+  idle, and ask settings.
+- [remote-control.md](remote-control.md): Using and deploying hrdr hub for
+  browser remote control.
+- [memory.md](memory.md): Durable agent memory scopes, storage, tools, and
+  settings.
+- [subagent-guide.md](subagent-guide.md): Sub-agent profiles, agent files, and
+  running as an agent.
+- [mcp.md](mcp.md): Connecting Model Context Protocol servers and their tools.
+- [provider-setup.md](provider-setup.md): Model endpoints, provider presets,
+  credentials, and ACP agents.
+- [tui-guide.md](tui-guide.md): TUI input, keybindings, slash commands, themes,
+  and terminals.
+- [commands-guide.md](commands-guide.md): Custom commands and Agent Skills:
+  discovery and usage.
+- [cli.md](cli.md): Command-line examples, directory trust, and request logging.
 
 ## Reference
 

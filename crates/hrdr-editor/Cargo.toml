@@ -3,6 +3,7 @@ name = "hrdr-editor"
 description = "FSM-agnostic text-editor seam for hrdr, embedding the hjkl engine behind an EditorEngine trait."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

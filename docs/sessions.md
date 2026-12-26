@@ -212,7 +212,8 @@ other harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
 `session/prompt`), not to a `--resume` flag on `hrdr run`.
 
 Each run ends with one class, as an exit status and on the `--json` stream
-(`run_exit` in `apps/hrdr/src/run_exit.rs`):
+(`run_exit` in `apps/hrdr/src/run_exit.rs`), also shown by `hrdr run --help`
+(`run_exit_help` in `apps/hrdr/src/run_exit.rs`):
 
 | Code | Meaning                                                                                                                                                  | `--json`                   |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
@@ -389,3 +390,22 @@ that was still working, which a resume treats as settled at the resume.
   session does not inherit `named_by_user`, so `rename_session` can rename it.
   Not built yet: `Session::fork` names the copy `<name> (fork)` but still copies
   the pin ([backlog item](backlog/fork-starts-auto-named.md)).
+
+### Session naming
+
+A session you have not named with `/rename` (or `/new <name>`) is auto-named by
+`session_naming`:
+
+```toml
+session_naming = "cwd" # default; or "msg"
+```
+
+`cwd` names it after the working directory's basename (`~/Projects/my-app` →
+`my-app`), so every session in a project reads as the project in the `/resume`
+picker. `msg` names it from the first user turn instead, falling back to the
+directory name when that turn has no usable text. `$HRDR_SESSION_NAMING` sets it
+too; an unknown value is refused (in a config file it is a startup error, as an
+environment variable it is a warning that keeps the current setting).
+
+A headless `hrdr run` peer is the exception: it stays named after its prompt for
+the run's life, whatever `session_naming` says.
