@@ -7,10 +7,10 @@
 //! `system` hoisted to a top-level `instructions` string, history carried as a
 //! flat `input[]` array of typed items (`input_text` / `output_text` /
 //! `function_call` / `function_call_output`), tools as flat
-//! `{type:"function", name, description, parameters}`, and a streamed event
-//! protocol (`response.output_text.delta`, `response.output_item.added`/`.done`,
-//! `response.completed`, `response.reasoning*`) rather than
-//! `chat.completion.chunk`s.
+//! `{type:"function", name, description, parameters, strict:false}`, and a
+//! streamed event protocol (`response.output_text.delta`,
+//! `response.output_item.added`/`.done`, `response.completed`,
+//! `response.reasoning*`) rather than `chat.completion.chunk`s.
 //!
 //! This module translates hrdr's history into the Responses request body and
 //! normalizes the Responses event stream back into the OpenAI-shaped
@@ -52,7 +52,8 @@ use crate::types::{
 ///   text}] }`, then each tool call → `{ type:"function_call", call_id, name,
 ///   arguments }`.
 /// - `Role::Tool` → `{ type:"function_call_output", call_id, output }`.
-/// - Tool defs → flat `{ type:"function", name, description, parameters }`.
+/// - Tool defs → flat `{ type:"function", name, description, parameters,
+///   strict:false }` (see [`function_tool`]).
 ///
 /// `stream:true` and `store:false` are always set. `reasoning.effort` is sent
 /// only for a recognized effort level; `max_output_tokens`/`temperature`/`top_p`
@@ -137,17 +138,7 @@ fn build_body_with_mode(
 
     if responses_lite {
         strip_responses_lite_image_detail(&mut input);
-        let functions = tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "type": "function",
-                    "name": tool.function.name,
-                    "description": tool.function.description,
-                    "parameters": tool.function.parameters,
-                })
-            })
-            .collect::<Vec<_>>();
+        let functions = tools.iter().map(function_tool).collect::<Vec<_>>();
         // Responses Lite returns ordinary function calls with the default
         // `functions` namespace. hrdr's tool-call abstraction is intentionally
         // flat, so restore that protocol-only namespace when replaying history.
@@ -224,21 +215,26 @@ fn build_body_with_mode(
     if responses_lite {
         body["parallel_tool_calls"] = json!(false);
     } else if !tools.is_empty() {
-        let defs: Vec<Value> = tools
-            .iter()
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "name": t.function.name,
-                    "description": t.function.description,
-                    "parameters": t.function.parameters,
-                })
-            })
-            .collect();
-        body["tools"] = Value::Array(defs);
+        body["tools"] = Value::Array(tools.iter().map(function_tool).collect());
     }
 
     body
+}
+
+/// One flat Responses `function` tool, shared by both request forms (the
+/// ordinary `tools` array and Responses Lite's `functions` namespace).
+///
+/// `strict` is always sent as `false`: when the field is missing, OpenAI tries
+/// strict mode first, which makes every property of the schema required, so the
+/// model fills in the optional ones.
+fn function_tool(def: &ToolDef) -> Value {
+    json!({
+        "type": "function",
+        "name": def.function.name,
+        "description": def.function.description,
+        "parameters": def.function.parameters,
+        "strict": false,
+    })
 }
 
 /// Responses Lite rejects the normal Responses `detail` sibling on every
@@ -957,6 +953,54 @@ mod tests {
     }
     fn user(t: &str) -> ChatMessage {
         ChatMessage::user(t)
+    }
+
+    /// Every function tool in the ordinary `tools` array carries
+    /// `"strict": false` (why: [`function_tool`]).
+    #[test]
+    fn ordinary_responses_tools_send_strict_false() {
+        let tools = [ToolDef::function(
+            "read",
+            "read a file",
+            json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        )];
+        let body = build_body(
+            "gpt-5.5",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[user("hi")],
+            &tools,
+        );
+        assert_eq!(body["tools"][0]["strict"], false, "{body}");
+    }
+
+    /// The same on Responses Lite, where the functions stand in the
+    /// `functions` namespace inside `input[0]`.
+    #[test]
+    fn responses_lite_tools_send_strict_false() {
+        let tools = [ToolDef::function(
+            "read",
+            "read a file",
+            json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        )];
+        let body = build_body_with_mode(
+            "gpt-6-astra",
+            None,
+            None,
+            None,
+            None,
+            None,
+            &[user("hi")],
+            &tools,
+            true,
+        );
+        assert_eq!(
+            body["input"][0]["tools"][0]["tools"][0]["strict"], false,
+            "{body}"
+        );
     }
 
     #[test]
