@@ -14,8 +14,9 @@ Raised 2026-12-20 (live defect).
   (`<state-dir>/nodes/<node-fingerprint>/sessions/…`), a history endpoint,
   `SessionHandle::history`, idempotent/deduped on-demand fetch and offline
   reads; [hub-tui-parity](../plan/hub-tui-parity.md) Slices 7–10 and
-  [agent-seam](../plan/agent-seam.md) slices 5.1, 5.2 and 5.3. `docs/hub.md`
-  records the replay behaviour.
+  [agent-seam](../plan/agent-seam.md) slices 5.1 and 5.2 and
+  [hub-tui-parity](../plan/hub-tui-parity.md) Slice 10. `docs/hub.md` records
+  the replay behaviour.
 - The PWA's initial transcript load/render is not bounded by size: load and
   render only the newest transcript entries within a transcript size budget
   (define the exact payload/render byte budget in

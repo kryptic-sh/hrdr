@@ -12,5 +12,6 @@ provider reasoning tokens plus measured duration.
 
 **What it takes:** [transcript-core](../plan/transcript-core.md)'s stamped
 `Event` and display Slice B, then [hub-tui-parity](../plan/hub-tui-parity.md)
-Slice 11 and PWA on the WASM core view ([agent-seam](../plan/agent-seam.md)
-slice 5.3), with Open decision 5's duration semantics.
+Slice 11 and PWA on the WASM core view
+([transcript-core](../plan/transcript-core.md) Slice 6), with decision 4's
+duration semantics.

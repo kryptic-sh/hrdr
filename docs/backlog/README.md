@@ -168,7 +168,7 @@
 ## Parked
 
 - [Speech: speech-to-text and text-to-speech](speech-stt-tts.md)
-- [Image generation/editing scope undecided](image-generation-scope.md)
+- [Image generation: parked](image-generation-scope.md)
 - [`/buddy` companion](buddy-companion.md)
 - [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
 - [Which peer-comparison features to build](peer-comparison-features.md)

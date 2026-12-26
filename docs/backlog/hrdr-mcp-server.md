@@ -16,11 +16,12 @@ coder sent back with review findings.
   one. Order: the seam, then `hrdr mcp`, then `hrdr acp`.
 - Callers may choose any model configured in hrdr and can only narrow policy;
   `hrdr mcp` sessions are saved (`Persistence::Save`); `ask` fails closed.
-- Classic MCP initialize handshake now (`2025-06-18` fallback); `2026-07-28`
-  stateless mode is later.
 - A run keeps going after its MCP client closes, until it is told to stop; a
   second write-capable session in one folder is refused; an optional total cost
   cap over all sessions exists beside the one per session.
+
+The plan starts with the classic MCP initialize handshake (`2025-06-18`
+fallback); `2026-07-28` stateless mode is later.
 
 The owner calls that concern `hrdr mcp` are decided (2026-12-26); see
 [agent-seam](../plan/agent-seam.md)'s decided list.

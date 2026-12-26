@@ -1,21 +1,12 @@
-# Image generation/editing scope undecided
+# Image generation: parked
 
 Raised 2026-12-18.
 
-**Open:** "image creating" was raised beside image input support. If it means a
-feature that generates or edits images (not pasting or reading existing files),
-the tool/command surface, provider API, output storage and TUI display are
-undecided; if not, decline it.
+**Parked (owner, 2026-12-26):** to be discussed later; if a model supports image
+generation, hrdr should support it later.
 
-**What it takes:** an owner decision on scope (separate feature, or not wanted),
-then a plan if wanted.
-
-**Options:** decline image generation/editing, or scope it as a separate
-feature.
-
-**Recommendation (not an answer):** decline unless a concrete generation/editing
-need appears — [images](../plan/images.md) covers input only and no
-image-generation code or plan exists.
+**Open:** the tool/command surface, provider API, output storage and TUI display
+are undecided.
 
 **Evidence:** no image-generation code or plan; [images](../plan/images.md)
 covers input/read only.

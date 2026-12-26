@@ -14,18 +14,22 @@ seam (Slice 2 below).
 
 ## Slice order
 
-### Slice 2a-2 — Move `Record` and its fold (move only)
+### Slice 2a-2 — Move `Record` and its fold (refactor, then move)
 
-- Move `Record`, `EndStatus`, `TranscriptCost` (except `apply_to`),
-  `Record::from_event`/`as_event`/`timestamp`, `Line`, `merge`, `delta_len`,
-  `fold_lines` and the read/fold helpers into `hrdr-transcript` (`event.rs`,
-  `transcript.rs`, a moved record/fold module); add `serde_json` to
-  `hrdr-transcript`. Re-export from `hrdr-agent` so callers do not churn. Keep
-  `TranscriptLog` and byte I/O in `hrdr-agent`.
+- A refactor commit first: `Record::as_transcript() -> Option<TranscriptEvent>`
+  replaces `as_event` and `fold_lines` uses it; `from_event` and
+  `TranscriptCost::apply_to`, which name `hrdr-agent` types, become free
+  functions that stay there, as do `PeerIdentity::header`/`presentation`.
+- Move `Record`, `EndStatus`, `TranscriptCost`, `PeerIdentity`, `Harness` and
+  `DeliveryShape` (from `hrdr-tools`), `Record::as_transcript`/`timestamp`,
+  `Line`, `merge`, `delta_len`, `fold_lines` and the read/fold helpers into
+  `hrdr-transcript` (`event.rs`, `transcript.rs`, a moved record/fold module);
+  add `serde_json` to `hrdr-transcript`. Re-export the moved types from their
+  old crates. Keep `TranscriptLog` and byte I/O in `hrdr-agent`.
 - **Done:** no field, format or behaviour changes: existing golden/fold tests
   and fixtures pass unchanged; native and wasm32 builds pass.
-- **Needed by:** [agent-seam](agent-seam.md) slice 1, stamped slices below,
-  display Slice A.
+- **Needed by:** [agent-seam](agent-seam.md) slice 1 and the stamped slices
+  below.
 
 ### Slice 2b — Stamped core `Event`
 
@@ -33,8 +37,12 @@ seam (Slice 2 below).
   canonical event [agent-seam](agent-seam.md) carries unchanged; live events
   always carry `seq` and `at_ms`, while legacy unstamped lines parse without a
   stamp (no placeholder) — plus `AgentRef { Main, Sub(SubagentId) }` and
-  `EntryKey { agent, seq }`. Add `seq` and `first_at_ms` to `Entry` and set
-  `Entry.time` from the stamp when present.
+  `EntryKey { agent, seq }`. `SubagentId(String)` is the run's transcript stem
+  (`NNN-<slug>`, `child_transcript_id`), minted at spawn from the session's
+  counter even with no transcript directory, so unique within a session.
+  `AgentEntry::transcript_stem` maps a registry key to it; a restore keeps it
+  under its new `task#N`; a fork carries no runs, so no ids. Add `seq` and
+  `first_at_ms` to `Entry` and set `Entry.time` from the stamp when present.
 - Remove `Timestamp::now()` from the event reducer and
   `finish_open_reasoning_at`; compute thinking time from the next canonical
   event's `at_ms`: `took_ms = (next.at_ms - thought.first_at_ms).max(0)`. Legacy
@@ -48,14 +56,15 @@ seam (Slice 2 below).
 
 ### Slice 2c — Per-agent `StampSource` and producers
 
-- New `crates/hrdr-agent/src/stamp.rs` with `StampSource` and `StampedEvent`;
-  `Agent::run` wraps its callback once for main and sub-agents alike (`seq`
-  advances only for canonical transcript events). `AgentEntry` holds the same
-  `Arc<StampSource>` so out-of-band records (`record_live_notice`,
-  `record_parked_tool_end`, `open_tool_ends`/`end_open_tools`,
-  `Router::deliver`'s `PeerRelayed`, switch/idle/compaction direct records)
-  share the counter. Keep `recorded_at: Instant` for file watching separate from
-  the wall-clock stamp.
+- New `crates/hrdr-agent/src/stamp.rs` with `StampSource` and `StampedEvent` (an
+  `AgentEvent` with an optional stamp: none for usage, history, quota, todo and
+  turn-done events), which `Agent::run`'s callback takes; `Agent::run` wraps its
+  callback once for main and sub-agents alike (`seq` advances only for canonical
+  transcript events). `AgentEntry` holds the same `Arc<StampSource>` so
+  out-of-band records (`record_live_notice`, `record_parked_tool_end`,
+  `open_tool_ends`/`end_open_tools`, `Router::deliver`'s `PeerRelayed`,
+  switch/idle/compaction direct records) share the counter. Keep
+  `recorded_at: Instant` for file watching separate from the wall-clock stamp.
 - **Done:** main, delegated worker and headless turns produce increasing
   sequences; out-of-band events share the agent's counter; coalescing retains
   the first stamp; held asides keep their production time; no canonical event
@@ -111,7 +120,9 @@ seam (Slice 2 below).
   `event_json` keeps its own documented schema (the one remaining separate event
   shape), and slice 1 of [agent-seam](agent-seam.md) makes the module a
   rendering layer over `SessionEvent`/`Record` rather than an independent
-  `AgentEvent` match. **Needed by:** [agent-seam](agent-seam.md) slice 1.
+  `AgentEvent` match. **Done:** every canonical line has an increasing `seq` and
+  an `at_ms`; usage, history, todo and done lines have none. **Needed by:**
+  [agent-seam](agent-seam.md) slice 1.
 
 ### Display Slices B/C
 
@@ -120,15 +131,17 @@ seam (Slice 2 below).
   `DynamicBody::Reasoning`, `find_hits` and `transcript_to_text` use the
   projection. Stored `.json`, `.jsonl` and model messages remain raw; Slice E
   seals raw text behind the core after [transcript-core](transcript-core.md)'s
-  view model lands. **Needed by:** [transcript-core](transcript-core.md) Slices
-  3 and 6 and [hrdr-acp](hrdr-acp.md) slice 2; not [agent-seam](agent-seam.md)
-  slice 1.
+  view model lands. **Done:** each listed consumer shows no wrapper framing and
+  stored files are byte-identical. **Needed by:**
+  [transcript-core](transcript-core.md) Slices 3 and 6 and
+  [hrdr-acp](hrdr-acp.md) slice 2; not [agent-seam](agent-seam.md) slice 1.
 - **Display Slice C:** `/export` (`conversation_to_markdown`/
   `conversation_to_json`) and person-facing `hrdr run` strings clean through
   `strip_for_display` before truncation; `hrdr run --json` stays raw for machine
-  consumers, documented explicitly. **Needed by:** [agent-seam](agent-seam.md)
-  slice 4.4 (`/export`) and `hrdr run`'s person-facing output; not
-  [agent-seam](agent-seam.md) slice 1.
+  consumers, documented explicitly. **Done:** tests show `/export` and
+  `hrdr run` text cleaned and `--json` raw. **Needed by:**
+  [agent-seam](agent-seam.md) slice 4.4 (`/export`) and `hrdr run`'s
+  person-facing output; not [agent-seam](agent-seam.md) slice 1.
 
 ### Slice 2 — Durable format and storage seam
 

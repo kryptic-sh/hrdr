@@ -8,7 +8,7 @@ Raised 2026-12-26 (from the live-provider smoke run, hrdr 0.35.0).
    only `chat endpoint returned 401 Unauthorized: {"detail":"Unauthorized"}`.**
    It should say that the login expired and name `hrdr /login`, and say when a
    renewal failed. Check first what the refresh path reports
-   (`crates/hrdr-agent/src/oauth.rs`, `apps/hrdr/src/chatgpt_login.rs`) so the
+   (`crates/hrdr-agent/src/oauth.rs`, `crates/hrdr-app/src/login.rs`) so the
    message distinguishes "refresh attempted and failed" from "no refresh
    possible".
 2. **`MediaError::Unsupported` in `crates/hrdr-llm/src/media.rs` says

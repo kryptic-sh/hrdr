@@ -108,7 +108,7 @@ onto the hub protocol, and the hub store writes the node's shared session tree
 **Replaced:** `SessionHost` emits coalesced `SessionSnapshot` (`State`) frames
 on change; the node client derives registration and capabilities from them.
 Hub-side authorization and capability enforcement stay hub-side
-([agent-seam](agent-seam.md) slice 5.1, with the list push stream in slice 5.4).
+([agent-seam](agent-seam.md) slice 5.1, with the list push stream in slice 5.3).
 
 ### Slice 6 — Sub-agent transcripts and identity
 
@@ -165,7 +165,7 @@ main transcript.
 
 The hub must retain transcripts when the PWA was closed and across hub restarts.
 
-**Scope (owner, 2026-12-26):** the node-partitioned format is owned by
+**Scope:** the node-partitioned format is owned by
 [transcript-core](transcript-core.md) Slice 5, and the store is built, with its
 behaviour and Done, in [agent-seam](agent-seam.md) slice 5.2. This slice keeps
 only what is its own:
@@ -196,23 +196,16 @@ documented and tested.
   durable log, a hub restart no longer replays already-delivered entries as new
   ones, gap/reset controls are explicit, and clients can resume from history.
   Document/implement offline and unknown-session semantics for non-PWA clients
-  (unknown session 404; offline command 409; open streams receive an explicit
-  online/offline transition or documented close/retry signal) instead of relying
-  only on the PWA’s local handling.
-- Add session-list/state push (a hub-wide SSE stream or equivalent) so
-  additions/metadata/online-offline changes no longer depend on the 4-second
-  poll; keep polling as a fallback/degraded path.
+  (unknown session 404; offline command 409) instead of relying only on the
+  PWA’s local handling. The session-list push stream and the offline transition
+  are [agent-seam](agent-seam.md) slice 5.3.
 - Tests: pagination/cursor boundaries, auth failures, unknown/offline sessions,
   restart catch-up with no duplicates, concurrent subscribe-during-write,
-  session-list push transitions, response caps and truncation markers.
+  response caps and truncation markers.
 
 **Done when** history/state/list APIs are durable and documented, SSE resumes
-without duplicates across restarts, offline/non-PWA semantics are explicit and
-tested, and the PWA can read history and receive list updates without polling as
-its primary mechanism.
-
-**Decided (owner, 2026-12-26):** one hub-wide SSE stream for the session list
-and an explicit online/offline frame for open streams (decision 7).
+without duplicates across restarts, and offline/non-PWA semantics are explicit
+and tested.
 
 ### Slice 9 — Host history and hub fetch on demand
 
@@ -322,9 +315,9 @@ identity changes (decision 6).
   reasoning tokens plus measured duration; show the result alongside reasoning
   text when present and for models that report reasoning without text (for
   example Claude).
-- Consume the session-list push stream from Slice 8 (polling remains a fallback)
-  so session additions, metadata changes and online/offline transitions update
-  promptly.
+- Consume the session-list push stream from [agent-seam](agent-seam.md) slice
+  5.3 (polling remains a fallback) so session additions, metadata changes and
+  online/offline transitions update promptly.
 - Tests: per-entry rendering tests for every kind; no-text reasoning stats with
   provider usage and missing-usage cases; list push updates without waiting for
   the poll interval; snapshot/marker tests updated for the Svelte build.
@@ -341,11 +334,11 @@ duration (decision 4); this slice's no-text cases are written against it.
 **Re-scoped (owner, 2026-12-26):** hub prompts and commands are
 `SessionCommand`s sent to the host through the node client; the TUI's
 `route_hub_prompt`, `handle_hub_command` and local slash/`!` forwarding go
-([agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.4). Host classification and
-execution come from [input-queue](input-queue.md) slice 1. Non-interactive
-command forms, captured `!` output/result and server-side authorization and
-confirmation are [agent-seam](agent-seam.md) slice 5.4 with Slice 13's
-classification policy.
+([agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.3). Host classification comes
+from [input-queue](input-queue.md) slice 1 and execution from
+[agent-seam](agent-seam.md) slice 4.4. Non-interactive command forms, captured
+`!` output/result and server-side authorization and confirmation are
+[agent-seam](agent-seam.md) slice 5.3 with Slice 13's classification policy.
 
 ### Slice 13 — Command classification, authorization policy and confirmation
 
@@ -473,8 +466,8 @@ Each decision names the slice that carries it.
    the attachment store; no reading of files on the hub's machine.
 6. **PWA offline cache (Slice 10):** IndexedDB with a size cap, cleared when the
    identity changes.
-7. **Session-list stream and offline signalling (Slice 8):** one hub-wide SSE
-   stream with an explicit online/offline frame.
+7. **Session-list stream and offline signalling ([agent-seam](agent-seam.md)
+   slice 5.3):** one hub-wide SSE stream with an explicit online/offline frame.
 
 Sub-agent control (Slice 6) was resolved 2026-12-20 as view-only; the headless
 `hrdr run` hub client (Slice 16) is resolved as ephemeral and unregistered.

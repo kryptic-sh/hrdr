@@ -22,4 +22,5 @@ was closed.
 
 A new `HubRunState` value changes the wire, so it lands in the
 [agent-seam](../plan/agent-seam.md) slice 5.1 protocol bump (`Disconnected`),
-with the UI in slice 5.4. A detached host never invents a turn end.
+with the UI in [hub-tui-parity](../plan/hub-tui-parity.md) Slice 14. A detached
+host never invents a turn end.

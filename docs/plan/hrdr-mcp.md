@@ -54,8 +54,8 @@ schemas are documented in `docs/mcp-server.md`.
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `session_start`  | `cwd` (absolute), `name?`, `model?` (any model configured in hrdr), `read_only?` (narrow-only), `agent?` (narrow-only profile, trusted cwd only) | `{ session_id, cwd, model: "provider://model", status: "idle", policy, trusted: true, max_cost_usd }`                                                                                                                                                                                       |
 | `session_send`   | `session_id`, `text`                                                                                                                             | `{ accepted: true, turn: "started"\|"queued", queued }`                                                                                                                                                                                                                                     |
-| `session_wait`   | `session_id`, `after_cursor?` (default current head), `timeout_ms?` (default 20000, cap 30000)                                                   | `{ events: [{ cursor, agent, record }], next_cursor, has_more, timed_out, turn_ended, snapshot }`; pages capped at ~16 KiB of text; returns as soon as one event exists, the turn ends, or the timeout fires                                                                                |
-| `session_status` | `session_id`                                                                                                                                     | `SessionSnapshot` JSON as of hrdr-mcp slice 2: status, queued, last_turn_end, usage, `cost_usd`, `cost_partial`, `max_cost_usd`, `model`, `cwd`, `policy`, `last_error`; later fields arrive in their slices (`subagents` with [agent-seam](agent-seam.md) slice 4.3)                       |
+| `session_wait`   | `session_id`, `after_cursor?` (default current head), `timeout_ms?` (default 20000, cap 30000)                                                   | `{ events: [{ cursor, agent, record }] (records only), next_cursor, has_more, timed_out, turn_ended, snapshot }`; pages capped at ~16 KiB of text; returns as soon as one event exists, the turn ends, or the timeout fires                                                                 |
+| `session_status` | `session_id`                                                                                                                                     | `SessionSnapshot` JSON as of hrdr-mcp slice 2: status, queued, last_turn, usage, `cost_usd`, `cost_partial`, `max_cost_usd`, `model`, `cwd`, `policy`; later fields arrive in their slices (`subagents` with [agent-seam](agent-seam.md) slice 4.3)                                         |
 | `session_report` | `session_id`, `from_cursor?`                                                                                                                     | `SessionReport`: `{ final_text, from_cursor, turn_end, usage, cost_usd, cost_partial, error? }` — carries a failed tool or guardrail message so the client's model can ask its own user and send the answer with `session_send`                                                             |
 | `session_cancel` | `session_id`                                                                                                                                     | `{ cancelled: bool, restored: [text…], status }`; idempotent; settles open tools and returns the queued texts it removed                                                                                                                                                                    |
 | `session_list`   | `cwd?`, `include_saved?` (default true)                                                                                                          | `{ sessions: [{ session_id, cwd, name, live, status, updated_at_ms, model }] }`                                                                                                                                                                                                             |
@@ -76,8 +76,8 @@ interactive clients does not apply here (`FailClosed`).
 stdio transport: newline-delimited JSON-RPC 2.0 on stdin/stdout; stdout is
 protocol only and tracing stays on stderr (`apps/hrdr/src/logging.rs`). Methods:
 `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`,
-`notifications/cancelled`, and server→client `notifications/progress`. One
-bounded line reader (10 MiB shared `MAX_MCP_MESSAGE_BYTES`, UTF-8 validated,
+`notifications/cancelled`, and server→client `notifications/progress`. The
+shared bounded line reader (limit `MAX_MCP_MESSAGE_BYTES`, UTF-8 validated,
 `-32700`/`-32600`/`-32601`/`-32602`), and server-side argument validation via
 `hrdr_tools::{check_arg_keys, tool_args}`; parameters only narrow policy; none
 sets trust, sandbox, cost or keys.
@@ -130,7 +130,8 @@ concurrent sessions require it; the tool contract and IPC frames do not change.
 
 - Extract one shared `crates/hrdr-tools/src/mcp/protocol.rs` (public) with
   `SUPPORTED_PROTOCOL_VERSIONS`, `negotiate_protocol_version`,
-  `MAX_MCP_MESSAGE_BYTES`, the bounded line reader, JSON-RPC envelopes/errors,
+  `MAX_MCP_MESSAGE_BYTES`, the bounded line reader (the caller passes the limit
+  and handles "too long"), JSON-RPC envelopes/errors,
   `InitializeParams`/`Result`, `ToolDescriptor`, `CallToolParams`/`Result`,
   `Content`, `ProgressParams` and method names. Thin transport loops stay in
   `acp/mcp_bridge.rs` (loopback HTTP, `2024-11-05`, bearer auth,
@@ -155,28 +156,35 @@ build them as decided, not as recommendations.
 1. **Shared MCP protocol module.** New `crates/hrdr-tools/src/mcp/protocol.rs`;
    `mcp/{mod,client,transport}.rs`, `hrdr-tools/src/lib.rs`,
    `acp/mcp_bridge.rs`, `messaging/adapter.rs` (including `hrdr __peer mcp`).
-   The module exports `MAX_MCP_MESSAGE_BYTES` and the bounded line reader (moved
-   out of `mcp/mod.rs`, so one copy stays). **Done:**
-   `negotiate_protocol_version` echoes a supported client version and otherwise
-   returns `2025-06-18` (the configured fallback version); both existing servers
-   keep their fixed `2024-11-05` version, read the shared constant and their
-   wire tests stay green. Can start beside [agent-seam](agent-seam.md) slices
-   1–2.
+   The module exports `MAX_MCP_MESSAGE_BYTES` (moved from `mcp/mod.rs`) and owns
+   the one bounded line reader, replacing `read_stdio_line_capped`
+   (`mcp/client.rs`) and `read_bounded_line` (`messaging/adapter.rs`,
+   `acp/mod.rs`). It takes `max_bytes` and returns a line, end of input or "too
+   long"; on "too long" the client skips the rest of the line, and the adapter
+   and ACP abort. **Done:** `negotiate_protocol_version` echoes a supported
+   client version and otherwise returns `2025-06-18` (the configured fallback
+   version); both existing servers keep their fixed `2024-11-05` version and
+   their wire tests stay green; each existing reader caller keeps its own limit
+   and its behaviour on an oversized line. Can start beside
+   [agent-seam](agent-seam.md) slices 1–2.
 2. **`hrdr mcp` stdio server and the nine tools (in-process owner).**
    `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`,
-   `crates/hrdr-agent/src/session/state.rs`, new
-   `apps/hrdr/tests/mcp_server.rs`, `docs/mcp-server.md`. **Done:** `initialize`
-   negotiates, `tools/list` lists nine tools, stdout is JSON-RPC only; untrusted
-   cwd refused; `session_send` → `session_wait` pages with `next_cursor` and
-   returns within the bound while the mock model stalls; `status`, `report`,
-   `cancel` and `resume` work across a clean close and reopen in-process (until
-   slice 3, killing `hrdr mcp` ends the running turn — the resumed session loads
-   from disk with no replayed live turn); oversized events paginate; tool errors
-   are `isError: true`; `--max-cost` caps a session; progress notification
-   arrives with a token; a session started `read_only` cannot write after
-   `session_resume`, with the parameter left out or `false`, and
-   `read_only: true` on resume confines one that was not. Real process tests use
-   the mock provider and `with_test_env` (never the real profile).
+   `crates/hrdr-agent/src/session/state.rs`,
+   `crates/hrdr-agent/src/session_host/mod.rs`, the tool gate (`ToolContext` in
+   `crates/hrdr-tools/src/lib.rs`), new `apps/hrdr/tests/mcp_server.rs`,
+   `docs/mcp-server.md`. **Done:** `initialize` negotiates, `tools/list` lists
+   nine tools, stdout is JSON-RPC only; untrusted cwd refused; `session_send` →
+   `session_wait` pages with `next_cursor` and returns within the bound while
+   the mock model stalls; `status`, `report`, `cancel` and `resume` work across
+   a clean close and reopen in-process (until slice 3, killing `hrdr mcp` ends
+   the running turn — the resumed session loads from disk with no replayed live
+   turn); oversized events paginate; tool errors are `isError: true`;
+   `--max-cost` caps a session; progress notification arrives with a token; an
+   MCP session has no cross-session messaging (`no_messaging`); a session
+   started `read_only` cannot write after `session_resume`, with the parameter
+   left out or `false`, and `read_only: true` on resume confines one that was
+   not. Real process tests use the mock provider and `with_test_env` (never the
+   real profile).
 3. **Detached session owner and reattach.** `apps/hrdr/src/session_cli.rs`
    (`__session serve`), `cli.rs`/`main.rs`,
    `session_host/{owner,ipc,detach}.rs`, `mcp_cli.rs`. **Done:** kill `hrdr mcp`
@@ -188,8 +196,8 @@ build them as decided, not as recommendations.
    (`mcp_max_cost_total`, `mcp_max_sessions`, `mcp_linger_secs`), `mcp_cli.rs`,
    `cli.rs`, `session_host/owner.rs`, docs. **Done:** second writer in the same
    cwd refused, read-only allowed, same-id resume allowed; `HRDR_MCP_SESSION`
-   refuses launch; an `[[mcp]]` entry invoking `hrdr mcp` is refused; total cap
-   stops a new turn; `mcp_max_sessions` refuses a start past the cap; config
+   refuses launch; an `[[mcp]]` entry invoking `hrdr mcp` is filtered out; total
+   cap stops a new turn; `mcp_max_sessions` refuses a start past the cap; config
    validation and credential-redaction tests pass.
 5. **First-use proof across restart.** The first use (owner, 2026-12-26): a
    coder and a reviewer driven from Claude Code, resumed across a restart of

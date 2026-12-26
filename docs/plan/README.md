@@ -148,15 +148,16 @@ features. The backlog's Next list is the work queue.
 - [One typed input queue for messages and commands](input-queue.md) — in
   progress (in the backlog's Next list) — one `hrdr-agent` queue for messages
   and model/transcript slash commands in submission order; messages go through
-  `InputQueue`, commands are left; slice 1 moves classification and execution
-  into `hrdr-agent` with `AgentRef` (after [transcript-core](transcript-core.md)
-  slice 2b), turn reservation lands in [agent-seam](agent-seam.md) slice 1
+  `InputQueue`, commands are left; slice 1 adds classification, `QueuedCommand`
+  variants with `AgentRef` and line splitting (after
+  [transcript-core](transcript-core.md) slice 2b), turn reservation lands in
+  [agent-seam](agent-seam.md) slice 1
 - [One session seam](agent-seam.md) — planned (in the backlog's Next list) — one
   `SessionService`/`SessionHost`/`SessionHandle` seam for `hrdr run`,
   `hrdr mcp`, `hrdr acp`, the TUI and the hub; `hrdr run` is ephemeral,
   `hrdr mcp` and `hrdr acp` save; host owns startup, save, all-agent canonical
   records and interactive `ask`; slices 1–2 (seam + run, saving),
-  [hrdr-mcp](hrdr-mcp.md), TUI 4.1–4.4, hub 5.1–5.4 and [hrdr-acp](hrdr-acp.md)
+  [hrdr-mcp](hrdr-mcp.md), TUI 4.1–4.4, hub 5.1–5.3 and [hrdr-acp](hrdr-acp.md)
   beside the TUI and hub. Slice 1 uses one submit function over `InputQueue`
   inside the host and does not depend on [messaging-router](messaging-router.md)
   slice 1 or the display clean-up.
@@ -198,19 +199,21 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    `Event` (2b), `StampSource`/producers (2c) and `hrdr run --json` stamps (2e)
    for [agent-seam](agent-seam.md) slice 1; durable record fields (2d) for slice
    2; the storage seam (Slice 2) for the hub slices. Display Slice A is not a
-   prerequisite for [agent-seam](agent-seam.md) slice 1.
+   prerequisite for [agent-seam](agent-seam.md) slice 1; display Slice B is one
+   for [hrdr-acp](hrdr-acp.md) slice 2.
 2. [agent-seam](agent-seam.md) slices 1–2: seam V1 with `hrdr run` (one submit
    function over `InputQueue` inside the host), then save, lock, list, resume,
    fork, close. [messaging-router](messaging-router.md) slice 1 (`MessageRouter`
    with `Steer` and admission) and [input-queue](input-queue.md) slice 1
-   (command audit in `hrdr-agent`, after [transcript-core](transcript-core.md)
-   slice 2b for `AgentRef`) can land before or after [agent-seam](agent-seam.md)
-   slice 1 where disjoint; [agent-seam](agent-seam.md) slice 1's submit function
-   calls `MessageRouter::send` once [messaging-router](messaging-router.md)
-   slice 1 has landed.
+   (command audit and queued variants, after
+   [transcript-core](transcript-core.md) slice 2b for `AgentRef`) can land
+   before or after [agent-seam](agent-seam.md) slice 1 where disjoint;
+   [agent-seam](agent-seam.md) slice 1's submit function calls
+   `MessageRouter::send` once [messaging-router](messaging-router.md) slice 1
+   has landed.
 3. [hrdr-mcp](hrdr-mcp.md): `hrdr mcp`, starting with the shared MCP protocol
    module before slice 2.
-4. [agent-seam](agent-seam.md) slices 4.1–4.4 (TUI), then slices 5.1–5.4 (hub)
+4. [agent-seam](agent-seam.md) slices 4.1–4.4 (TUI), then slices 5.1–5.3 (hub)
    with [hub-tui-parity](hub-tui-parity.md) on that seam. Slice 4.4 also
    requires [input-queue](input-queue.md) slice 1; slice 5.2 requires
    [transcript-core](transcript-core.md)'s storage seam and implements the hub
@@ -218,5 +221,6 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    [hub-tui-parity](hub-tui-parity.md) Slice 7 keeps hub-only state, retention
    numbers and permissions).
 5. [hrdr-acp](hrdr-acp.md): `hrdr acp` waits for [agent-seam](agent-seam.md)
-   slice 2 only and can run beside its slices 4 and 5; its cross-load test waits
-   for hrdr-mcp slice 2.
+   slice 2, [hrdr-mcp](hrdr-mcp.md) slice 1 and
+   [transcript-core](transcript-core.md)'s display Slice B, and can run beside
+   its slices 4 and 5; its cross-load test waits for hrdr-mcp slice 2.

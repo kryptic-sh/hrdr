@@ -65,23 +65,23 @@ already reaches the model at the earliest point it can.
 
 ## Slice order
 
-1. **The command audit and the rest of the queued commands in `hrdr-agent`.**
-   This slice owns the move: command execution and queued commands (`/model`
-   switches, `/new`, `/clear`, `/resume`, `/init`, `/goal`, `/rename`, startup
-   held input) move from `hrdr-app`/TUI into `hrdr-agent`, and classification —
-   instant or queued, recorded beside every `SLASH_COMMANDS`/`HELP_GROUPS` entry
-   and checked by a registry-walking test — moves with it; `CommandHost` shrinks
-   to UI-only here; `QueuedCommand` takes `AgentRef`; cancellation returns
+1. **The command audit, the queued variants and line splitting.** The
+   classification type — instant or queued — goes into `hrdr-agent`; each
+   `SLASH_COMMANDS`/`HELP_GROUPS` entry's value and a registry-walking test stay
+   beside those tables in `crates/hrdr-app/src/lib.rs`; the queued commands
+   (`/model` switches, `/new`, `/clear`, `/resume`, `/init`, `/goal`, `/rename`,
+   startup held input) become ordered `QueuedCommand` variants with `AgentRef`,
+   which the frontend still executes from `take_due`; cancellation returns
    restored items; ad-hoc busy refusals go. Drafts split by line (`/`, `!`, `:!`
    items) in `Mailbox`/`InputQueue` and the TUI, with tests pinning the owner's
    four-item example and the round-trip, and the provisional notes in
    [messaging.md](../messaging.md#send-paths-and-their-checks) are updated.
    **Done:** classification is recorded beside every command and enforced by the
-   walking test; execution and queued commands run in `hrdr-agent`;
-   `CommandHost` is UI-only; `QueuedCommand::Compact` carries an `AgentRef`.
-   **Depends:** [transcript-core](transcript-core.md) slice 2b (`AgentRef`).
-   Prerequisite for [agent-seam](agent-seam.md) slice 4.4, which only wires the
-   commands through `SessionCommand`.
+   walking test; busy commands run from the queue in order; every
+   `QueuedCommand` names an `AgentRef`. **Depends:**
+   [transcript-core](transcript-core.md) slice 2b (`AgentRef`). Prerequisite for
+   [agent-seam](agent-seam.md) slice 4.4, which moves command execution into
+   `hrdr-agent` and makes `CommandHost` UI-only.
 2. **Turn reservation folded into the seam.** `submit` reserves and launches the
    turn atomically under the host's registry lock so two idle submits cannot
    both start one; no caller invokes `begin_turn`. This replaces this slice's
