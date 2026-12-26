@@ -914,9 +914,11 @@ mod tests {
     /// `record_last_model` rewrites `last_model.json`, the file this suite used to
     /// silently overwrite on the owner's machine. It still writes it. It just cannot
     /// write it anywhere but the sandbox `hrdr-test-support`'s ctor installed before
-    /// `main` — no line in this test asks for that.
+    /// `main` — no line in this test asks for that. The guard only keeps a sibling's
+    /// `with_test_env` from swapping the root between the write and the reads below.
     #[test]
     fn a_test_that_asks_for_nothing_still_cannot_write_the_real_last_model_store() {
+        let _roots = hrdr_test_support::hold_test_env();
         record_last_model(&r("zen://a-model-nobody-uses"));
 
         let path = last_model_path().expect("the store resolves to a path");

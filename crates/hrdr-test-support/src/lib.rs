@@ -347,6 +347,23 @@ impl Drop for RestoreEnv {
     }
 }
 
+/// [`with_test_env`]'s lock.
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Keep every [`with_test_env`] swap out while the guard lives, without swapping
+/// anything: the roots stay the ones the ctor installed.
+///
+/// For a test about those roots themselves, or one that changes some other
+/// variable under the same lock. A test that reads user state wants
+/// [`with_test_env`], whose private root is also empty. The lock is not
+/// reentrant: calling [`with_test_env`] while holding this deadlocks.
+#[must_use = "the roots can be swapped again as soon as the guard drops"]
+pub fn hold_test_env() -> std::sync::MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Run `f` with private `XDG_DATA_HOME` (`<tmp>/data`) and `XDG_CONFIG_HOME`
 /// (`<tmp>/config`) — separate roots under a `tempfile` tempdir inside the
 /// sandbox, matching the ctor's layout — restored afterwards, including when
@@ -376,10 +393,7 @@ impl Drop for RestoreEnv {
 /// `<tmp>/data/hrdr/…` after the drop, or land mid-`remove_dir_all` and stop it,
 /// and the leak guard found the orphaned `data/` left in the temp dir.
 pub fn with_test_env<R>(f: impl FnOnce(&tempfile::TempDir) -> R) -> R {
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = ENV_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _lock = hold_test_env();
     let data_before = std::env::var_os("XDG_DATA_HOME");
     let config_before = std::env::var_os("XDG_CONFIG_HOME");
     // Declared before the restore guards so the variables are restored before the

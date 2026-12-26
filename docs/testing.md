@@ -161,8 +161,8 @@ between resolving the path and writing it:
 - The hrdr-agent last-model test beside `session::tests` left 3 dirs in 20 runs
   and failed `assert_sandboxed`. With the root deferred: no leftovers, but the
   test's `path.exists()` check failed in 17 of 20 runs, because it resolves the
-  store twice and a swap can fall between the two
-  ([backlog](backlog/test-env-locks.md)).
+  store twice and a swap can fall between the two. It now holds `hold_test_env`:
+  the same lock, without a swap, for a test about the ctor's own roots.
 
 **Reading a swapped root needs the lock too.** A test that resolves a data or
 config path more than once does it under the lock that the swapping tests of its
@@ -173,6 +173,18 @@ land between two of the reads. What `with_test_env` leaves behind can only be
 read after its lock is free, so that test (`tests/with_test_env_restores.rs`)
 has a binary to itself. Like the other races between tests, this shows only
 under `cargo test`: the leak guard hit it on 2026-12-25.
+
+**So does calling code that reads one.** A single read through production code
+is enough when a sibling's files can change the answer. `resolve_agent_profiles`
+reads the user-level agent files, and one that cannot be read whole, or is
+broken and mentions `sandbox`, keeps every project profile out, so on 2026-12-26
+a test on Windows lost its project's `helper` to the `broken.md` in a sibling's
+root. No search for the variables or the path helpers finds such a test. What
+does: patch the ctor for the experiment so that it copies the files a swapping
+test leaves behind into the roots it has just made (it deletes whatever was
+there before), and run the binary's whole suite. A test that fails only then
+reads them without the lock. One whose result those files do not change still
+passes.
 
 ## CI know-how
 
