@@ -1408,6 +1408,10 @@ mod tests {
         child.wait().await.unwrap();
     }
 
+    /// The limit for a runner test about anything but the limit: a loaded machine
+    /// can take longer than the shipped one just to start the program.
+    const SLOW_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
     #[tokio::test]
     async fn git_runner_uses_a_direct_program_path_and_bounds_output() {
         let dir = tempfile::tempdir().unwrap();
@@ -1429,7 +1433,7 @@ mod tests {
             );
         }
 
-        let result = super::CommandRunner::new(&program)
+        let result = super::CommandRunner::with_timeout(&program, SLOW_START_TIMEOUT)
             .run(dir.path(), &[])
             .await;
         assert_eq!(result.kind, super::CommandRunKind::Completed);
@@ -1534,7 +1538,7 @@ mod tests {
         let old = std::env::var_os("GH_TOKEN");
         // SAFETY: the test serializes and restores this process-wide variable.
         unsafe { std::env::set_var("GH_TOKEN", "hrdr-test-token") };
-        let result = super::CommandRunner::new(&program)
+        let result = super::CommandRunner::with_timeout(&program, SLOW_START_TIMEOUT)
             .run(dir.path(), &[])
             .await;
         // SAFETY: restores the process environment changed above.
