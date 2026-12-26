@@ -1,35 +1,23 @@
 //! Executable script fixtures that a test can start as soon as they are written.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Write `body` to `path` as an executable script, ready to be started.
 ///
-/// A test that writes a script with `std::fs::write` and then starts it fails
-/// now and then with `ETXTBSY` ("Text file busy"). While the file is open for
-/// writing, a sibling test thread may fork; the child inherits the descriptor
-/// and holds it until its own exec (close-on-exec does not act before that),
-/// and Linux refuses to exec a file that anyone has open for writing. The fork
-/// has to come from another thread of the same process: in practice a sibling
-/// test under `cargo test`. nextest runs each test in a process of its own, so a
-/// green nextest run says nothing about races between separate tests.
-///
-/// So this process never opens the script for writing: a shell does, and it has
-/// exited before this returns. No sibling can inherit a descriptor that was
-/// never in this process.
-///
-/// A fixture that is only looked up, never started, does not need this.
+/// A script written with [`std::fs::write`] and then started can fail with
+/// `ETXTBSY` ("Text file busy"). Here a `/bin/sh` child writes the file, so this
+/// process never has it open for writing. `docs/testing.md`, "Test-binary
+/// traps", explains the race and which fixtures need this.
 ///
 /// # Panics
 ///
 /// If `/bin/sh` cannot be started (also when `path` or `body` holds a NUL byte,
-/// or `body` is too long for one argument), or if the write or the chmod fails.
+/// or `body` is too long for one argument), if the write fails, or if setting
+/// the mode fails.
 pub fn write_script(path: &Path, body: &str) {
     let output = std::process::Command::new("/bin/sh")
-        .args([
-            "-c",
-            r#"printf '%s' "$2" > "$1" && /bin/chmod 755 "$1""#,
-            "write_script",
-        ])
+        .args(["-c", r#"printf '%s' "$2" > "$1""#, "write_script"])
         .arg(path)
         .arg(body)
         .output()
@@ -40,4 +28,6 @@ pub fn write_script(path: &Path, body: &str) {
         path.display(),
         String::from_utf8_lossy(&output.stderr)
     );
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|err| panic!("setting the mode of the script {}: {err}", path.display()));
 }
