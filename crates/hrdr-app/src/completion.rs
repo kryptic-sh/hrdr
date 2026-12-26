@@ -276,7 +276,14 @@ pub fn arg_completions(
                 ("on", "show model reasoning blocks in full"),
                 ("off", "fold reasoning behind summaries"),
             ]),
-            "find" => set(&[("clear", "drop the search")]),
+            // The argument is any text, so `clear` is offered only to somebody who
+            // begins to type it: a search for "ar" must stay one.
+            "find" => {
+                if partial.is_empty() || !"clear".starts_with(&partial.to_ascii_lowercase()) {
+                    return None;
+                }
+                set(&[("clear", "drop the search")])
+            }
             "theme" => {
                 let mut rows: Vec<(String, String)> = crate::theme_choices(unix_style_paths)
                     .into_iter()
@@ -385,6 +392,8 @@ mod tests {
         assert_eq!(names("/clear").first(), Some(&"/new"));
         assert_eq!(names("/cost").first(), Some(&"/usage"));
         assert_eq!(names("/health").first(), Some(&"/doctor"));
+        // …also when another command has the alias in its name.
+        assert_eq!(names("/load").first(), Some(&"/resume"));
         // …and alias rows themselves never appear anywhere in the list.
         for i in ["/", "/c", "/new", "/us", "/h"] {
             assert!(
@@ -435,6 +444,14 @@ mod tests {
         // Dispatch-level alt names and registry aliases both resolve.
         assert_eq!(vals("/verbose o").len(), 2); // on, off
         assert_eq!(vals("/thinking o").len(), 2); // on, off
+        // A search is free text: only the beginning of `clear` offers it, not a
+        // text that occurs in it or in its description.
+        for name in ["/find", "/search"] {
+            assert_eq!(vals(&format!("{name} cl")), vec!["clear"]);
+            for text in ["", "ar", "the", "clearly"] {
+                assert!(vals(&format!("{name} {text}")).is_empty(), "{name} {text}");
+            }
+        }
         // Theme names come from the registry (built-ins are always there).
         assert!(vals("/theme dra").contains(&"dracula".to_string()));
         assert!(vals("/theme re").contains(&"reset".to_string()));

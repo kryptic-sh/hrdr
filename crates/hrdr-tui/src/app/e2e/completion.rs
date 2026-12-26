@@ -215,6 +215,44 @@ async fn enter_submits_a_fully_typed_command_in_one_press_despite_an_alias_sugge
     );
 }
 
+/// Every name in the registry runs as typed, aliases included. `/load` used to
+/// become `/reload`, which has it in its name.
+#[tokio::test]
+async fn enter_never_rewrites_a_fully_typed_name() {
+    let _data_home = isolated_data_home();
+    // By name too, as the registry says nothing of a name it has lost.
+    let once_unknown = [
+        "/load",
+        "/search",
+        "/previous",
+        "/system",
+        "/rails",
+        "/temperature",
+        "/todos",
+        "/todottl",
+    ];
+    let registry = hrdr_app::SLASH_COMMANDS.iter().map(|(name, _)| *name);
+    for name in registry.chain(once_unknown) {
+        let mut h = Harness::new(vec![]).await;
+        h.type_str(name);
+        h.press(KeyCode::Enter);
+        // `/exit` leaves the box as it is.
+        let left = h.app.editor.content();
+        assert!(left.is_empty() || h.app.should_quit, "{name}: {left:?}");
+    }
+}
+
+/// What is searched for is any text, so Enter searches for it.
+#[tokio::test]
+async fn enter_does_not_replace_a_search_text_by_clear() {
+    for typed in ["/search the", "/search ar", "/find ar", "/search "] {
+        let mut h = Harness::new(vec![]).await;
+        h.type_str(typed);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), "", "{typed:?} is sent as typed");
+    }
+}
+
 /// The quit words open the popup by the descriptions they occur in: `/quit` offers
 /// `/exit`, and `/q` offers `/usage` for its "quotas". Behind a `:` it is the names
 /// and descriptions of the commands, the user's own among them.

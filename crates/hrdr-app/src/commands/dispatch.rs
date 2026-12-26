@@ -35,6 +35,12 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
     // their own case.
     let cmd = crate::resolve_alias(parts.next().unwrap_or(""));
     let arg = parts.next().unwrap_or("").trim().to_string();
+    // An arm runs only under a name the registry has, so that what runs and what
+    // completion takes for a finished command cannot drift apart. Another name for
+    // a command goes into `resolve_alias`.
+    if !crate::is_known_command(&cmd) {
+        return false;
+    }
     match cmd.as_str() {
         "help" => {
             let mut s = crate::help_body_for(|name| host.supports_command(name));
@@ -75,7 +81,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 msg
             }));
         }
-        "prompt" | "system" => {
+        "prompt" => {
             let Some(agent) = screen_agent(host) else {
                 return true;
             };
@@ -86,7 +92,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 }
             }));
         }
-        "guardrails" | "rails" => {
+        "guardrails" => {
             let Some(agent) = screen_agent(host) else {
                 return true;
             };
@@ -215,7 +221,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.autosave();
             host.info(format!("session renamed → {arg}"));
         }
-        "temp" | "temperature" => {
+        "temp" => {
             if arg.is_empty() {
                 let Some(agent) = screen_agent(host) else {
                     return true;
@@ -517,7 +523,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             };
             host.info(reply.to_string());
         }
-        "todo-ttl" | "todottl" | "todos" => {
+        "todo-ttl" => {
             if arg.is_empty() {
                 let ttl = host.todo_ttl();
                 host.info(format!(
@@ -616,7 +622,7 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             }
             host.begin_login();
         }
-        "resume" | "load" => {
+        "resume" => {
             if arg.is_empty() {
                 // No argument: open the interactive session picker (a frontend
                 // that supports it; the default lists sessions as text).
@@ -1970,6 +1976,8 @@ mod tests {
                 "/find",
                 "/next",
                 "/prev",
+                "/search",
+                "/previous",
                 "/background",
                 "/errors",
                 "/log",
