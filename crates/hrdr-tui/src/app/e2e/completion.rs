@@ -517,7 +517,10 @@ async fn enter_sends_an_acp_agents_own_command_in_one_press() {
                             "sessionId": "s1",
                             "update": {
                                 "sessionUpdate": "available_commands_update",
-                                "availableCommands": [{ "name": "plan", "description": "" }],
+                                "availableCommands": [
+                                    { "name": "plan", "description": "" },
+                                    { "name": "re", "description": "" },
+                                ],
                             },
                         },
                     });
@@ -539,6 +542,17 @@ async fn enter_sends_an_acp_agents_own_command_in_one_press() {
     });
     h.submit("hello").await;
     assert!(h.app.is_acp_available_command("/plan"), "announced");
+    assert!(h.app.is_acp_available_command("/re"), "announced");
+
+    // A picked row goes before the agent's command, as before hrdr's own.
+    h.type_str("/re");
+    let picked = h.app.active_completions().expect("a popup").items[1]
+        .insertion
+        .clone();
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), format!("{picked} "));
+    h.app.editor.set_content("");
 
     h.type_str("/plan");
     assert!(h.app.active_completions().is_some(), "offers another");
