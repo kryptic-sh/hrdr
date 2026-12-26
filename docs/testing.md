@@ -190,6 +190,14 @@ passes. Not everything user-level is under those two roots: `user_agent_dirs`
 `HOME`, which stays the sandbox home the whole test binary shares, so
 `with_test_env` does not isolate it — a test must not write there.
 
+## Debug builds
+
+Dev builds use `debug = "line-tables-only"` for workspace crates and
+`debug = false` for dependencies, so workspace backtrace frames name file and
+line while dependency frames show only the function name. Set
+`CARGO_PROFILE_DEV_DEBUG=full` to bring local variables back for workspace
+crates in both builds and tests. Dependencies stay without debug info.
+
 ## CI know-how
 
 - CI runs only on pushes to `main`, `v*` tags and `workflow_dispatch`; see
