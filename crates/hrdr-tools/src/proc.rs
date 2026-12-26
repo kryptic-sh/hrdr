@@ -1320,13 +1320,9 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("still-alive");
+        let grandchild = test_env::Grandchild::new(dir.path());
 
-        let started = Instant::now();
-        let mut cmd = shell.command(&format!(
-            "{} wait",
-            test_env::backgrounded_grandchild(shell, &marker)
-        ));
+        let mut cmd = shell.command(&grandchild.under_a_busy_leader(shell));
         cmd.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
@@ -1336,15 +1332,13 @@ mod tests {
         let pid = child.id();
         let group = super::ProcessGroup::attach(&child).unwrap();
 
-        // Give the backgrounded `sleep` a moment to actually start before we
-        // kill the group out from under it.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        grandchild.wait_running().await;
         group.kill(pid);
         let _ = child.kill().await; // reap the leader, as every real call site does
 
         assert!(
-            !test_env::grandchild_finished(&marker, started).await,
-            "the grandchild's sleep completed — the group kill never reached it"
+            !grandchild.is_alive().await,
+            "the grandchild is still running — the group kill never reached it"
         );
     }
 
@@ -1357,13 +1351,9 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("still-alive");
+        let grandchild = test_env::Grandchild::new(dir.path());
 
-        let started = Instant::now();
-        let mut cmd = shell.command(&format!(
-            "{} wait",
-            test_env::backgrounded_grandchild(shell, &marker)
-        ));
+        let mut cmd = shell.command(&grandchild.under_a_busy_leader(shell));
         cmd.stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
@@ -1371,7 +1361,7 @@ mod tests {
 
         let child = cmd.spawn().unwrap();
         let group = super::ProcessGroup::attach(&child).unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        grandchild.wait_running().await;
 
         // Simulate the cancelled future's teardown: drop the guard (group-kill
         // via `Drop`) and the child (`kill_on_drop` reaps the leader). No
@@ -1380,8 +1370,8 @@ mod tests {
         drop(child);
 
         assert!(
-            !test_env::grandchild_finished(&marker, started).await,
-            "the grandchild's sleep completed — dropping the guard did not reach it"
+            !grandchild.is_alive().await,
+            "the grandchild is still running — dropping the guard did not reach it"
         );
     }
 

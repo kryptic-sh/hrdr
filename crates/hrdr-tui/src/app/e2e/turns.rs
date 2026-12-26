@@ -463,53 +463,66 @@ async fn an_owed_report_wakes_the_model_while_the_run_is_in_flight() {
 
 /// Esc-Esc cancels a turn whose *model-driven* tool is mid-flight: the batch
 /// guard aborts the spawned tool task (a dropped `JoinHandle` alone would just
-/// detach it), the shell tool's future drops, and `kill_on_drop` kills the
-/// child — so the `touch` behind a `sleep 3` never fires. Without the abort
-/// the spawned task would keep running to its own five-minute timeout and the
-/// marker would appear ~3s after the tool started; the assert below waits past
-/// that deadline, so a detached task fails it.
+/// detach it), the shell tool's future drops, and the command is killed — so it
+/// does not answer when it is asked afterwards. Without the abort the spawned
+/// task would keep running to its own five-minute timeout, and it would.
 #[tokio::test]
 async fn esc_esc_cancels_a_turn_mid_tool_call_and_aborts_the_tool_task() {
     if no_user_shell() {
         return;
     }
+    // It says when it runs, then looks for the question 3000 times, a tenth of a
+    // second apart, so it ends by itself after five minutes or more.
+    let command = "touch batch-running; n=0; \
+                   while [ ! -e batch-asked ] && [ $n -lt 3000 ]; \
+                   do sleep 0.1; n=$((n + 1)); done; touch batch-alive";
     let mut h = Harness::new(vec![
         MockReply::ToolCall {
             name: "shell".to_string(),
-            args: r#"{"command":"sleep 3; touch batch-cancel-marker"}"#.to_string(),
+            args: serde_json::json!({ "command": command }).to_string(),
         },
         // Consumed only if the turn survived the cancel: the follow-up round's
         // request for another completion.
         MockReply::Text("the cancel should have prevented this".to_string()),
     ])
     .await;
-    let marker = h._tmp.path().join("batch-cancel-marker");
+    let marker = |name: &str| h._tmp.path().join(name);
+    let (running, asked, alive) = (
+        marker("batch-running"),
+        marker("batch-asked"),
+        marker("batch-alive"),
+    );
 
-    // Start the turn, but do NOT pump to idle — the tool runs for 3s.
-    h.type_str("run the sleep");
+    // Start the turn, but do NOT pump to idle — the tool runs until it is asked.
+    h.type_str("run the command");
     h.press(KeyCode::Enter);
 
     // Wait until the shell tool is actually in flight: its `ToolStart` has
     // landed and been applied to the app's transcript (open, not done).
     h.await_tool_start("shell").await;
-    // Let the child actually spawn before cancelling.
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // Cancelling before the command runs would prove nothing.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !running.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the command runs");
 
     h.press(KeyCode::Esc);
     h.press(KeyCode::Esc);
     assert!(!h.app.running(), "the turn was cancelled");
     // Await the aborted turn task so its future — and with it the batch guard
-    // — is dropped before we check the marker.
+    // — is dropped before we ask.
     h.app.reap_cancelled_turn().await;
 
-    // Well past the `sleep 3` deadline: if the tool task had been detached
-    // instead of aborted, its `touch` would have landed by now.
+    // A command that is still alive looks for the question every tenth of a
+    // second, so four seconds leaves room for its answer.
+    std::fs::write(&asked, "").unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
     assert!(
-        !marker.exists(),
-        "the tool task was aborted, not detached — the child must not survive \
-         the cancel: {} exists",
-        marker.display()
+        !alive.exists(),
+        "the tool task was aborted, not detached — the command must not survive the cancel"
     );
 
     // The open tool block settles as a failed call (the same repair a resumed

@@ -5,7 +5,7 @@
 //! [`hrdr_test_support::skip_for_want_of`]), so a runner missing a prerequisite
 //! cannot report a test that exercised nothing as passed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::Shell;
@@ -49,52 +49,147 @@ pub(crate) fn python() -> Option<&'static str> {
 /// loaded Windows CI runner has outlasted 5s.
 pub(crate) const PRINT_THEN_SLEEP_TIMEOUT_SECS: u64 = 10;
 
-/// How long a test grandchild sleeps before it proves it is still alive.
-const GRANDCHILD_SECS: u64 = 2;
+/// How long the kill tests wait for a grandchild to start. Only a machine that
+/// never starts it waits this long.
+const GRANDCHILD_START_LIMIT: Duration = Duration::from_secs(60);
 
-/// Headroom past [`GRANDCHILD_SECS`] for a slow runner to start the grandchild:
-/// process creation under Git Bash on Windows can take seconds when the whole
-/// suite is compiling and running in parallel.
-const GRANDCHILD_STARTUP_SLACK: Duration = Duration::from_secs(10);
+/// How long a grandchild that is still alive gets to answer. It looks for the
+/// question ten times a second, so this is headroom for a loaded machine.
+const GRANDCHILD_ANSWER_LIMIT: Duration = Duration::from_secs(10);
 
-/// A shell fragment that backgrounds a grandchild which, if nothing kills it,
-/// creates `marker` after [`GRANDCHILD_SECS`].
+/// How many times a grandchild looks for the question, a tenth of a second apart,
+/// before it ends by itself: at least five minutes, longer than the two limits
+/// above together. A test process that is killed asks nothing and removes
+/// nothing.
+const GRANDCHILD_LOOKS: u32 = 3000;
+
+/// A backgrounded process that says when it runs and, asked later, whether it is
+/// still alive.
 ///
-/// The marker is the liveness probe, and it is the portable one: a pid from
-/// `$!` is an MSYS pid under Git Bash, which no Windows API can look up. A test
-/// asserting a grandchild was *killed* passes just as well if this fragment never
-/// ran at all, so `backgrounded_child_survives_a_successful_run` asserts the
-/// marker *does* appear when nothing kills it — the control that keeps the
-/// others honest on every platform.
-pub(crate) fn backgrounded_grandchild(shell: Shell, marker: &Path) -> String {
-    match shell {
-        Shell::Bash | Shell::Posix => format!(
-            "(sleep {GRANDCHILD_SECS} && touch {m}) </dev/null >/dev/null 2>&1 &",
-            m = shell.quote(&marker.to_string_lossy()),
-        ),
-        Shell::PowerShell => format!(
-            "Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-Command',{script})",
-            script = Shell::PowerShell.quote(&format!(
-                "Start-Sleep -Seconds {GRANDCHILD_SECS}; New-Item -ItemType File -Path {} -Force | Out-Null",
-                Shell::PowerShell.quote(&marker.to_string_lossy())
-            )),
-        ),
+/// It talks through marker files, the portable probe: a pid from `$!` is an MSYS
+/// pid under Git Bash, which no Windows API can look up. A test that a grandchild
+/// was *killed* passes just as well if it never ran, so such a test waits for
+/// [`wait_running`](Self::wait_running) or
+/// [`block_until_running`](Self::block_until_running) before the kill.
+/// `backgrounded_child_survives_a_successful_run` is the control that a living one
+/// answers.
+pub(crate) struct Grandchild {
+    dir: PathBuf,
+}
+
+impl Grandchild {
+    /// A grandchild that keeps its markers in `dir`. It ends when it has answered,
+    /// when `dir` is gone, or after [`GRANDCHILD_LOOKS`].
+    pub(crate) fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    fn running(&self) -> PathBuf {
+        self.dir.join("grandchild-running")
+    }
+
+    fn asked(&self) -> PathBuf {
+        self.dir.join("grandchild-asked")
+    }
+
+    fn alive(&self) -> PathBuf {
+        self.dir.join("grandchild-alive")
+    }
+
+    /// The shell fragment that starts it in the background.
+    pub(crate) fn fragment(&self, shell: Shell) -> String {
+        let quote = |path: PathBuf| shell.quote(&path.to_string_lossy());
+        let (running, asked, alive) = (
+            quote(self.running()),
+            quote(self.asked()),
+            quote(self.alive()),
+        );
+        let dir = quote(self.dir.clone());
+        match shell {
+            Shell::Bash | Shell::Posix => format!(
+                "(touch {running}; n=0; \
+                 while [ -d {dir} ] && [ ! -e {asked} ] && [ $n -lt {GRANDCHILD_LOOKS} ]; \
+                 do sleep 0.1; n=$((n + 1)); done; \
+                 [ -e {asked} ] && touch {alive}) </dev/null >/dev/null 2>&1 &"
+            ),
+            // No `-Force` on `New-Item`: it would bring a removed directory back.
+            Shell::PowerShell => format!(
+                "Start-Process -WindowStyle Hidden -FilePath powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-Command',{script})",
+                script = Shell::PowerShell.quote(&format!(
+                    "New-Item -ItemType File -Path {running} | Out-Null; $n = 0; \
+                     while ((Test-Path {dir}) -and -not (Test-Path {asked}) -and ($n -lt {GRANDCHILD_LOOKS})) \
+                     {{ Start-Sleep -Milliseconds 100; $n++ }}; \
+                     if (Test-Path {asked}) {{ New-Item -ItemType File -Path {alive} | Out-Null }}"
+                )),
+            ),
+        }
+    }
+
+    /// A command that starts it and is then busy itself until it is killed.
+    pub(crate) fn under_a_busy_leader(&self, shell: Shell) -> String {
+        let fragment = self.fragment(shell);
+        match shell {
+            Shell::Bash | Shell::Posix => format!("{fragment} sleep 300"),
+            Shell::PowerShell => format!("{fragment}; Start-Sleep -Seconds 300"),
+        }
+    }
+
+    /// A command that starts it, waits until it runs and exits.
+    pub(crate) fn left_by_its_leader(&self, shell: Shell) -> String {
+        let fragment = self.fragment(shell);
+        let running = shell.quote(&self.running().to_string_lossy());
+        match shell {
+            Shell::Bash | Shell::Posix => {
+                format!("{fragment} while [ ! -e {running} ]; do sleep 0.1; done")
+            }
+            Shell::PowerShell => format!(
+                "{fragment}; while (-not (Test-Path {running})) {{ Start-Sleep -Milliseconds 100 }}"
+            ),
+        }
+    }
+
+    /// Wait until it runs.
+    pub(crate) async fn wait_running(&self) {
+        assert!(
+            appears(&self.running(), GRANDCHILD_START_LIMIT).await,
+            "the grandchild never started, so killing it would prove nothing"
+        );
+    }
+
+    /// Wait until it runs, blocking the thread. Joined after a run with a
+    /// deadline on a current-thread runtime, this keeps the deadline from firing
+    /// too early: no timer is polled meanwhile, however long the start takes.
+    /// The run has to spawn its command before it first yields.
+    pub(crate) async fn block_until_running(&self) {
+        let started = Instant::now();
+        while !self.running().exists() {
+            assert!(
+                started.elapsed() < GRANDCHILD_START_LIMIT,
+                "the grandchild never started, so killing it would prove nothing. The run \
+                 may have failed to start it, and this panic loses its result: await the run \
+                 alone to see it"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Ask it, and report whether it answers.
+    pub(crate) async fn is_alive(&self) -> bool {
+        std::fs::write(self.asked(), "").expect("ask the grandchild");
+        appears(&self.alive(), GRANDCHILD_ANSWER_LIMIT).await
     }
 }
 
-/// Wait until a grandchild started at `started` would have created `marker`,
-/// then report whether it did.
-///
-/// Waiting past the deadline is what makes the answer mean something: checking
-/// sooner reads "not yet" as "never", and passes whether or not anything was
-/// killed.
-pub(crate) async fn grandchild_finished(marker: &Path, started: Instant) -> bool {
-    let deadline = started + Duration::from_secs(GRANDCHILD_SECS) + GRANDCHILD_STARTUP_SLACK;
-    while Instant::now() < deadline {
-        if marker.exists() {
+/// Whether `path` exists within `limit`.
+async fn appears(path: &Path, limit: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if path.exists() {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    marker.exists()
+    path.exists()
 }
