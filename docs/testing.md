@@ -87,6 +87,12 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   TMPDIR=$HOME/.cache/hrdr-longtmp/link cargo nextest run --workspace --all-features --locked
   ```
 
+- **A test that sends `SIGINT` starts its child through
+  `hrdr_test_support::with_default_sigint`.** A shell script starts a command
+  behind `&` with `SIGINT` ignored, and that is inherited: by cargo, the test
+  and hrdr. So `kill -INT` does nothing in a test run that a script puts in the
+  background, though the same test passes when it is started directly.
+
 ## Test-binary traps
 
 - **A script a test writes and then starts goes through

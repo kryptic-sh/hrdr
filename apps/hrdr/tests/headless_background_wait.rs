@@ -27,6 +27,8 @@ fn spawn_hrdr_child(
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    hrdr_test_support::with_default_sigint(&mut cmd);
     let child = cmd.spawn().expect("spawn hrdr");
     (child, home)
 }
@@ -233,6 +235,7 @@ impl Drop for SigintCleanup {
 
 /// Ctrl+C (SIGINT) while `hrdr run` is waiting on a background command still
 /// ends the process by signal: the wait does not swallow or defer the signal.
+/// `spawn_hrdr_child` starts it with the signal at its default.
 #[cfg(unix)]
 #[test]
 fn sigint_during_background_command_wait_ends_the_run() {
