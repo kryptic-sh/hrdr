@@ -19,7 +19,8 @@ is tracked in [speech-stt-tts.md](backlog/speech-stt-tts.md).
   `crates/hrdr-agent/web/hub/`.
 - The hub wire protocol is `HUB_PROTOCOL_VERSION = 5` with serde
   `deny_unknown_fields`; adding speech capabilities/commands/audio frames is a
-  protocol change (see [hub.md](hub.md) and plan 21).
+  protocol change (see [hub.md](hub.md) and
+  [hub-tui-parity](plan/hub-tui-parity.md)).
 - No audio crate (`cpal`, `rodio`, `rubato`, `hound`, `sherpa-onnx`, `ort`,
   `whisper-rs`, `vosk`) is a workspace dependency. Adding one is a
   new-dependency decision for the owner.

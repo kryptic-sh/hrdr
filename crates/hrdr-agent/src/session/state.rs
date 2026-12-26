@@ -24,6 +24,28 @@ pub const LAST_LOG_MAX_CHARS: usize = 200;
 /// does not bury the tasks it was waiting on.
 const TODO_CONTENT_MAX_CHARS: usize = 80;
 
+/// How many characters of a repeating watch's command a session file keeps,
+/// before the cut marker.
+const REPEATING_COMMAND_MAX_CHARS: usize = 2000;
+
+/// Appended to a saved `repeating_command` longer than
+/// [`REPEATING_COMMAND_MAX_CHARS`]: both a visible mark in the text and what
+/// the resume notice checks to warn against starting the cut text.
+const REPEATING_COMMAND_CUT_MARKER: &str = "… [command shortened]";
+
+/// Cap `command` for the session file without collapsing its line breaks
+/// (`hrdr_tools::truncate_inline` would flatten them), marking a cut with
+/// [`REPEATING_COMMAND_CUT_MARKER`].
+fn cap_repeating_command(command: &str) -> String {
+    let mut chars = command.chars();
+    let head: String = chars.by_ref().take(REPEATING_COMMAND_MAX_CHARS).collect();
+    if chars.next().is_none() {
+        head
+    } else {
+        format!("{head}{REPEATING_COMMAND_CUT_MARKER}")
+    }
+}
+
 /// Snapshot of an in-flight background task (background command, sub-agent task,
 /// or cron) captured when a session is saved, so a resume after a harness
 /// restart can tell both the user and the model which background work died with
@@ -44,9 +66,11 @@ pub struct PersistedBackgroundTask {
     /// logged nothing yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_log: Option<String>,
-    /// The whole command of a repeating watch, `None` for everything else. Such
-    /// an entry is kept through a clean exit and always reported on resume: the
-    /// conversation says that the watch is still listening.
+    /// The command of a repeating watch, capped at `REPEATING_COMMAND_MAX_CHARS`
+    /// characters plus `REPEATING_COMMAND_CUT_MARKER` when longer, `None` for
+    /// everything else. Such an entry is kept through a clean exit and always
+    /// reported on resume: the conversation says that the watch is still
+    /// listening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeating_command: Option<String>,
 }
@@ -74,7 +98,7 @@ impl PersistedBackgroundTask {
                 .rev()
                 .find(|line| !line.trim().is_empty())
                 .map(|line| hrdr_tools::truncate_inline(line.trim(), LAST_LOG_MAX_CHARS)),
-            repeating_command: task.repeating_command.clone(),
+            repeating_command: task.repeating_command.as_deref().map(cap_repeating_command),
         }
     }
 }
@@ -853,7 +877,18 @@ fn stopped_watches_notice(watches: &[PersistedBackgroundTask]) -> Option<String>
         .iter()
         .filter_map(|t| {
             let command = t.repeating_command.as_deref()?;
-            Some(format!("#{} `{command}`", t.id))
+            if command.ends_with(REPEATING_COMMAND_CUT_MARKER)
+                && command.chars().count() > REPEATING_COMMAND_MAX_CHARS
+            {
+                Some(format!(
+                    "#{} `{command}` (command shortened at save — do not start this cut text; \
+                     take the full command from the earlier tool call if it is still in the \
+                     history, otherwise ask the user)",
+                    t.id
+                ))
+            } else {
+                Some(format!("#{} `{command}`", t.id))
+            }
         })
         .collect();
     (!items.is_empty()).then(|| {

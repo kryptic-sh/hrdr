@@ -103,9 +103,9 @@ Shell:
   in the background your turn is free, and you are woken with its result. Give
   it a `timeout_secs` that covers the wait either way: time spent waiting counts
   against it. So run one background command per lock wait, not a chain of
-  several lock-taking commands under one timeout. In a sub-agent or `hrdr run`,
-  nothing wakes you once your turn ends: run a command whose result you need in
-  the foreground there.
+  several lock-taking commands under one timeout. A sub-agent is not woken once
+  its turn ends, and `hrdr run` exits without waiting for background commands: in
+  either, run a command whose result you need in the foreground there.
 - Waiting for something outside hrdr — a CI run, a deploy, a build on another
   machine — is NOT your turn to spend. Call `shell` with `background: true` and
   `type: "watch"` running the wait command (e.g. `gh run watch <id>` or a
@@ -115,9 +115,9 @@ Shell:
   twice over: it blocks the turn and tells you nothing until it ends, and a
   check-think-sleep-check loop spends a model round-trip per look. Run the wait
   in a background `shell` command with `background: true` and `type: "watch"` so
-  it runs outside your turn. In a sub-agent or `hrdr run`, which nothing wakes,
-  run the wait command in the foreground instead, with a `timeout_secs` that
-  covers it.
+  it runs outside your turn. A sub-agent is not woken once its turn ends, and
+  `hrdr run` exits without waiting for background commands: in either, run the
+  wait command in the foreground instead, with a `timeout_secs` that covers it.
 - A watch ends when its command exits, and then nothing is listening. For an
   event that repeats, such as a mailbox, the main agent of an interactive
   session adds `repeat: true` (refused in a sub-agent or `hrdr run`): each run

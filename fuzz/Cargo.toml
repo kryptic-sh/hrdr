@@ -17,6 +17,9 @@ serde_json = "1.0.157"
 
 [workspace]
 
+[profile.dev]
+debug = "line-tables-only"
+
 [[bin]]
 name = "sse_decoder"
 path = "fuzz_targets/sse_decoder.rs"

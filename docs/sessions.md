@@ -335,9 +335,7 @@ transcripts carry no `cost` line; a run's figures are in its own snapshot.
 the adopted `.jsonl` attaches, so no `cost` line in the adopted transcript can
 carry the left session's total or floor mark. A background sub-agent still
 running from the session left does charge the adopted one, through the shared
-counter: that is open work, the
-[backlog item](backlog/session-switch-leaves-subagents-running.md) "Switching
-sessions leaves background sub-agents running".
+counter: [agent-seam](plan/agent-seam.md) slice 4.3 fixes that.
 
 **A resume hands its state to the agent even when the agent lock is busy.**
 `App::adopt_state_inner` and `apply_session` do not skip on a busy lock: they

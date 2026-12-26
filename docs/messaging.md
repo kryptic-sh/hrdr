@@ -675,9 +675,9 @@ nothing cross-session: a sub-agent has no cross-session route at all.
 
 ## Decided: one message router
 
-Owner, 2026-12-21; not built yet ([plan 26](plan/26-messaging-router.md)). The
-two routers above, `Router` and `SessionRouter`, become one `MessageRouter`, and
-the never-used `Transport` / `InProcess` / `Address` layer (with
+Owner, 2026-12-21; not built yet ([messaging-router](plan/messaging-router.md)).
+The two routers above, `Router` and `SessionRouter`, become one `MessageRouter`,
+and the never-used `Transport` / `InProcess` / `Address` layer (with
 `impl Transport for Messaging`, `impl Transport for NetworkTransport` and
 `NetworkTransport::register_route` / `unregister_route`) is deleted with its
 tests.

@@ -13,8 +13,8 @@ per-pane, which leaves two defects:
   idle: an idle submit (`InputQueue::submit` answers `StartTurn`, `send_main_ex`
   calls `launch_turn`) launches a main turn, or a `/compact` of main starts, and
   either overwrites `turn_handle`, losing the compaction's handle. The overwrite
-  predates plan 27; plan 27 adds the held messages released into that window.
-  Not reproduced in a test.
+  predates [input-queue](../plan/input-queue.md), which adds the held messages
+  released into that window. Not reproduced in a test.
 - Per-pane compaction (decided 2026-12-23): `Esc` cancels the viewed pane's
   compaction (not main's clock), and the compaction result lines land in the
   pane that was compacted rather than main's transcript. Today `in_flight`,
@@ -22,10 +22,12 @@ per-pane, which leaves two defects:
   `interrupt.rs`), so with the clock on the sub key they see nothing in flight,
   and `push_entry` is main-scoped.
 
-**What it takes:** per-pane cancellation state and pane-scoped system lines (TUI
-system lines are main-scoped generally; changing that is a wider call); give a
-sub-agent compaction its own handle, or count `turn_handle` as busy when a
-message is submitted; tests for each.
+**What it takes:** per-agent cancellation state and pane-scoped system lines
+(TUI system lines are main-scoped generally; changing that is a wider call);
+give a sub-agent compaction its own handle, or count `turn_handle` as busy when
+a message is submitted; tests for each. Fixed when host-owned per-agent
+turns/cancel and atomic turn reservation land in
+[agent-seam](../plan/agent-seam.md) slices 1 and 4.3.
 
 **Evidence:** `crates/hrdr-tui/src/app/activity.rs`, `interrupt.rs`,
 `crates/hrdr-agent/src/input_queue.rs`, `App::queue_compaction`,

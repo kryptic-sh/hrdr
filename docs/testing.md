@@ -98,9 +98,10 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   fork has to come from another thread of the same process, in practice a
   sibling test under `cargo test`, which the leak guard runs. The main suite
   runs under nextest, one process per test, so a green nextest run says nothing
-  about races between separate tests. The helper has a shell write the file, so
-  the test process never holds that descriptor. A fixture that is only looked up
-  on `PATH` may use a plain write.
+  about races between separate tests. The helper exists on Unix only. It has a
+  shell write the file, so the test process never holds that descriptor, and
+  then sets the mode by path, without opening the file for writing. A fixture
+  that is only looked up on `PATH` may use a plain write.
 
 - **A `-p hrdr` build and a `--workspace` build write the same
   `target/debug/hrdr.exe`, and the pty tests launch whichever wrote it last.** A
@@ -184,7 +185,18 @@ does: patch the ctor for the experiment so that it copies the files a swapping
 test leaves behind into the roots it has just made (it deletes whatever was
 there before), and run the binary's whole suite. A test that fails only then
 reads them without the lock. One whose result those files do not change still
-passes.
+passes. Not everything user-level is under those two roots: `user_agent_dirs`
+(`crates/hrdr-agent/src/agents_dir.rs`) also reads `~/.claude/agents` under
+`HOME` (else `USERPROFILE`), which stays the sandbox home the whole test binary
+shares, so `with_test_env` does not isolate it — a test must not write there.
+
+## Debug builds
+
+Dev builds use `debug = "line-tables-only"` for workspace crates and
+`debug = false` for dependencies, so workspace backtrace frames name file and
+line while dependency frames show only the function name. Set
+`CARGO_PROFILE_DEV_DEBUG=full` to bring local variables back for workspace
+crates in both builds and tests. Dependencies stay without debug info.
 
 ## CI know-how
 

@@ -29,8 +29,8 @@
 //! instead of stopping at it (a torn file from an older build must still resume).
 //!
 //! Streamed deltas are **coalesced** before they reach the disk: one `write(2)`
-//! per token is pure waste — a few bytes of payload behind ~45 bytes of JSON
-//! framing — when consecutive deltas of one stream fold to exactly the same
+//! per token is pure waste — a few bytes of payload behind the JSON framing —
+//! when consecutive deltas of one stream fold to exactly the same
 //! transcript as a single record holding their concatenation. See
 //! [`TranscriptLog::write`] for the buffer and the boundaries that end it.
 
@@ -318,7 +318,7 @@ impl Record {
 }
 
 /// How much coalesced delta payload buys a line of its own. A streamed delta is
-/// a few bytes behind ~45 bytes of JSON framing plus a `write(2)`, so writing one
+/// a few bytes behind the JSON framing plus a `write(2)`, so writing one
 /// per token spends most of the file and nearly all of the syscalls on framing.
 /// At this size the framing is noise, and a crash can lose at most this much
 /// streamed prose.
@@ -333,7 +333,7 @@ const COALESCE_BYTES: usize = 512;
 /// Not a timer: the age is checked when the next record arrives, so the last
 /// deltas before a silence stay buffered until then, or until a
 /// [`TranscriptLog::flush`].
-pub(crate) const COALESCE_AGE: Duration = Duration::from_millis(500);
+const COALESCE_AGE: Duration = Duration::from_millis(500);
 
 /// An open append-only transcript file for one sub-agent run.
 pub struct TranscriptLog {

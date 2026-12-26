@@ -8,6 +8,9 @@ MCP connect or a model switch answers `None` and the row is registered with
 `main agent is busy during restore`, though its saved scope could rebuild once
 the lock frees. Read from the code, not observed.
 
-**What it takes:** queue the rebuild on the `AgentHandle` (conversation-scoped,
-so a newer resume drops it) or retry after the lock frees and replace the reason
-row; add a test.
+**What it takes:** host-owned session/subagent lifecycle
+(`SessionService::resume`/`attach`, host-installed `AskQueue`, sole save writer)
+in [agent-seam](../plan/agent-seam.md) slices 1–2 and 4.1–4.3; re-check whether
+the busy-lock restore gap survives and close this item if it does not. If it
+does, retry `restore_subagent_rows` once the agent lock frees (or queue the
+rebuild on `AgentHandle`).
