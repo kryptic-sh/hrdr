@@ -1,4 +1,4 @@
-# Shared transcript core across TUI, hub PWA and future renderers (plan 24)
+# Shared transcript core across TUI, hub PWA and future renderers
 
 Raised 2026-12-20.
 
@@ -14,6 +14,6 @@ data; add a WASM embed/CSP/service-worker path, a cross-UI parity fixture gate,
 and hub durable transcripts in the same session format/JSONL records (hub
 protocol stays transport, not a second durable format).
 
-**What it takes:** finish plan 24 slices; see
-[plan 24](../plan/24-transcript-core.md) and `docs/transcript-core.md` for the
-inventory, measurements, decisions and durable file contract.
+**What it takes:** finish [transcript-core](../plan/transcript-core.md) slices;
+see [transcript-core](../plan/transcript-core.md) and `docs/transcript-core.md`
+for the inventory, measurements, decisions and durable file contract.

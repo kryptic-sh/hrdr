@@ -1221,7 +1221,6 @@ fn a_session_without_attachments_writes_the_same_file() {
             vec![
                 "base_url",
                 "created",
-                "crons",
                 "cwd",
                 "goal",
                 "messages",

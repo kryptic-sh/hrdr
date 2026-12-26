@@ -11,4 +11,5 @@ Read from the code, not observed.
 
 **What it takes:** post the line from inside the queued mutation (as `/cwd` now
 does with `AgentHandle::mutate_cwd`), or report only after the change has run;
-add a regression test.
+add a regression test. Fixed when host `SessionCommand::SetEffort`/`SetTemp` ack
+lands in [agent-seam](../plan/agent-seam.md) slice 4.4.

@@ -281,8 +281,8 @@ async fn task_release_refuses_non_subagent_background_kinds() {
         });
         tasks.push(hrdr_tools::BackgroundTask {
             id: 11,
-            kind: hrdr_tools::BackgroundKind::Cron,
-            label: "cron".to_string(),
+            kind: hrdr_tools::BackgroundKind::Tool,
+            label: "detached call".to_string(),
             done: true,
             delivered: true,
             ..Default::default()

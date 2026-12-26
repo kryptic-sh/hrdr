@@ -69,7 +69,7 @@ pub use hooks::{
 /// The attachment model, re-exported so a frontend that only depends on this
 /// crate can hold what [`read_attach_media`] returns.
 pub use hrdr_llm::media::{Attachment, MediaType};
-pub use items::{CronItem, SESSION_ID_SEED_MAX, SessionIds, TodoItem, normalize_cron_goal_content};
+pub use items::{SESSION_ID_SEED_MAX, SessionIds, TodoItem, normalize_goal_content};
 pub use lsp::{
     DEFAULT_LSP_WAIT_SECS, LspRegistry, LspServerConfig, LspServerReport, LspServerStatus,
     default_lsp_servers, uri_to_path,
@@ -100,8 +100,7 @@ pub use proc::{
 };
 pub(crate) use registry::json_type;
 pub use registry::{
-    JAIL_ONLY_TOOLS, JAIL_TOOLS, ToolRegistry, check_arg_keys, de_optional_id, id_arg, parse_id,
-    tool_args,
+    JAIL_ONLY_TOOLS, JAIL_TOOLS, ToolRegistry, check_arg_keys, id_arg, parse_id, tool_args,
 };
 pub use sandbox::is_read_form_refusal;
 pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy, program_start_dir};
@@ -109,7 +108,6 @@ pub use sandbox::{isolated_scratch_dir, session_scratch_dir};
 pub use secrets::secret_file_reason;
 pub(crate) use secrets::{SecretLineMemo, guard_secret_dir_reason, guard_secret_reason};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
-pub use tools::cron::{CronCancelTool, CronCreateTool, CronListTool, arm_crons};
 pub use tools::goal::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
 pub use tools::{
     AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
@@ -200,16 +198,6 @@ pub struct ToolContext {
     /// turn that would end with the goal pending, or keeps running past the
     /// nudge timeout, gets reminded of it, mirroring the TODO nudge).
     pub goal: Arc<Mutex<Option<Goal>>>,
-    /// Shared recurring-reminder list, mutated by `cron_create` and
-    /// `cron_cancel`; the per-cron scheduler task reads it each cycle (to know
-    /// the schedule and whether the cron still exists) and delivers each fire
-    /// as a `BackgroundTask`.
-    pub crons: Arc<Mutex<Vec<CronItem>>>,
-    /// Ids of crons whose scheduler task is currently armed — set by
-    /// [`arm_crons`], cleared when a cron's task exits (cancel/teardown). Makes
-    /// re-arming (create, resume) idempotent: a cron already being scheduled is
-    /// not double-spawned. `pub` so the agent's test-only accessor can read it.
-    pub cron_armed: Arc<Mutex<std::collections::HashSet<u64>>>,
     /// Per-call output byte cap.
     pub max_output: usize,
     /// Per-call output line cap, applied alongside [`max_output`](Self::max_output)
@@ -346,8 +334,6 @@ impl ToolContext {
             unix_style_paths: true,
             todos: Arc::new(Mutex::new(Vec::new())),
             goal: Arc::new(Mutex::new(None)),
-            crons: Arc::new(Mutex::new(Vec::new())),
-            cron_armed: Arc::new(Mutex::new(std::collections::HashSet::new())),
             max_output: DEFAULT_MAX_OUTPUT,
             max_output_lines: DEFAULT_MAX_OUTPUT_LINES,
             stream: None,

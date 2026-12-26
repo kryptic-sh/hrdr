@@ -1,28 +1,15 @@
-# Live-provider smoke tests: DeepSeek, images/PDF, head-only summarization
+# Live-provider smoke tests: image/PDF and head-only summarization left
 
-Raised 2026-08-04; needs the owner's keys and live endpoints.
+Raised 2026-08-04; the owner allows a few small paid requests with the saved
+keys, after being told the expected cost. DeepSeek's tool-call and image checks
+(`deepseek-v4-flash`, about $0.01 in all) and, after a new login, the OpenAI
+ChatGPT login's (`gpt-5.6-luna`) passed on 2026-12-26 and are recorded in
+[providers.md](../providers.md#live-smoke-test-2026-12-26). Still open:
 
-**Open:** three live checks never runnable in the automated suite:
+- one image and one PDF on Anthropic,
+- one PDF through OpenAI chat-completions to settle whether its `file_data`
+  takes the `data:` URL hrdr sends
+  ([providers.md](../providers.md#attachments-vendor-doc-audit)),
+- the head-only summary measurement on Anthropic.
 
-- DeepSeek built-in provider: run the provider plan's slice 7 (single-turn +
-  agentic tool-call turn) against the real API with `DEEPSEEK_API_KEY`; every
-  other slice shipped.
-- Image/PDF attachments: run a manual smoke with your keys — one image to
-  OpenAI, Anthropic and Codex, plus one PDF through OpenAI chat-completions to
-  settle whether its `file_data` takes the `data:` URL hrdr sends
-  (`docs/providers.md#attachments-vendor-doc-audit`); or accept the docs-pinned
-  shapes.
-- Head-only summarization request: spend a live-key measurement against
-  Anthropic comparing cached tokens for whole-history vs head-only
-  summarization, and switch to head-only if it still hits the cache
-  (`docs/compaction.md#whole-history-summarization-request`).
-
-**What it takes:** owner runs them with real keys, or accepts the docs-pinned
-coverage and records that choice.
-
-**Options:** run each check with real keys (DeepSeek, image/PDF attachments,
-head-only summarization), or accept the docs-pinned coverage for it.
-
-**Recommendation (not an answer):** run the DeepSeek and image/PDF checks and
-the head-only measurement — each needs live keys and cannot run in the automated
-suite, so they are the only evidence the docs cannot supply.
+**Evidence:** `docs/providers.md#live-smoke-test-2026-12-26`.

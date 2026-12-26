@@ -10,7 +10,7 @@ time across every thought in the group and reports tool/file activity (e.g.
 `Thought for {thinking_time}, read {reads} files, edited {writes} files, called {tool_calls}`);
 expanded view renders all thoughts and tool calls. Apply to both TUI and hub PWA
 through the shared Rust transcript core in
-[plan 24](../plan/24-transcript-core.md), not separate TUI/PWA logic.
+[transcript-core](../plan/transcript-core.md), not separate TUI/PWA logic.
 
 Current state: TUI `group_absorbs` treats non-empty reasoning as a boundary, so
 thought blocks and tool-only groups alternate; `edit`/`replace` are always-full

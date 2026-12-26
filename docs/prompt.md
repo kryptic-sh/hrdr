@@ -169,6 +169,9 @@ test in 5 of 56 runs. The wording was tuned on these scenarios, so real use may
 differ. Not measured: interactive sessions, sub-agents, other models, mixed
 facts, reuse in a second session, the file-limiting task without the note.
 
+Recall does not filter facts by machine (decided 2026-12-26): the entry's
+machine name is enough, and a filter would drop useful facts on a new machine.
+
 ## Observations
 
 - **`write.md` is the largest always-on prompt** after the git/release split,

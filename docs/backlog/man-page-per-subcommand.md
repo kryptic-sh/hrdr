@@ -17,7 +17,7 @@ and brew-tap install every page once `kryptic-sh/actions` release v0.9.0
 in the same commit or before) teaches them to. The v0.9.0 claim was reported,
 not checked here, and v0.8.x refuses the key. Assert no two subcommands share a
 page name, and act on the flag before config or logging starts. Expect 4 pages
-(`hrdr`, `hrdr-run`, `hrdr-models`, `hrdr-hub`); hidden internal commands are
-[their own owner item](man-pages-for-internal-commands.md).
+(`hrdr`, `hrdr-run`, `hrdr-models`, `hrdr-hub`); hidden internal commands stay
+hidden and pageless (owner, 2026-12-26).
 
 **What it takes:** CLI flag, CI/packaging updates and tests.

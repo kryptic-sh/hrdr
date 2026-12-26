@@ -1,4 +1,4 @@
-# 17 — `/buddy` companion
+# `/buddy` companion
 
 Status: **planned** (not started; no slices implemented).
 

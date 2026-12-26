@@ -18,7 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
-jiff.workspace = true
 glob.workspace = true
 ignore.workspace = true
 regex = "1"

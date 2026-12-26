@@ -1,4 +1,4 @@
-# 18 — Image and document input
+# Image and document input
 
 Status: **planned** (not started; no slices implemented).
 

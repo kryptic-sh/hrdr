@@ -114,11 +114,6 @@ weighed then.
   (`registry/retention.rs`) — a pane nobody renders does not retain deltas.
   Per-tick sync cost is O(agents + events-since-tick).
 
-- cron scheduler: one long-sleeping tokio task per cron, wait computed once per
-  fire; per-fire work is two small `crons.iter().find` scans + one
-  `background_tasks` push. `arm_crons` on resume is O(crons), once. Scheduler
-  never holds a lock across `sleep`/`await`.
-
 - goal tool, paste cap (`take(MAX_PASTE_CHARS)` once per paste, 256 KiB bound,
   `MAX_PASTE_CHARS` and `App::on_paste` in `app/input.rs`), `x-opencode-session`
   (one header String per request), gate/sandbox/whitespace dedup

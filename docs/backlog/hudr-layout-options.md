@@ -1,17 +1,30 @@
-# Update `hudr` integration for new layout options
+# Move to hudr 0.8.0 and its new layouts
 
 2026-12-26.
 
-**Open:** `hudr` is landing new layout options in its upcoming release. Once
-that `hudr` release ships, update `hrdr`'s `[hudr]` config pass-through,
-status-line rendering, and docs so the new `hudr` layout options work cleanly
-end-to-end.
+**Open:** hrdr pins hudr 0.5. hudr 0.7.0 is out with a split layout (left and
+right sides), `preset`, multi-line `[[layout.lines]]` and a sibling
+`layout.toml`. hudr 0.8.0 comes later and holds every breaking library change in
+one release: `HudState::branch` becomes `git`, `ctx_used` and `ctx_window` get a
+`_tokens` suffix, the three `subagents_*` fields become
+`subagents: Option<SubagentCounts>`, `style_cfg` becomes `common`,
+`ColorSpec::Hex` becomes `Text`, and the config keys `padding`, `fallback_width`
+and `max_width` become `*_cols`.
 
-**What it takes:** audit the released `hudr` layout options against
-`crates/hrdr-app/src/statusline.rs`, `crates/hrdr-agent/src/config/tables.rs`
-(`[hudr]` pass-through), and `crates/hrdr-tui/src/ui/` status-row rendering, add
-any needed support/tests, and update `docs/status-line.md`.
+**Decided (owner, 2026-12-26):** straight to 0.8.0 once it is out. Multi-line
+layouts need hrdr's status row to grow ([hudr-status-row](hudr-status-row.md)).
 
-**Evidence:** `crates/hrdr-app/src/statusline.rs`,
-`crates/hrdr-agent/src/config/tables.rs`, `docs/backlog/hudr-status-row.md`.
-Waits on `hudr`'s upcoming release.
+**What it takes:** update the dependency, the input mapping and rendering in
+`crates/hrdr-tui/src/hudr_status.rs`, the `[hudr]` pass-through in
+`crates/hrdr-agent/src/config/tables.rs`, the payload in
+`crates/hrdr-app/src/statusline.rs`, their tests, and the status-line user docs.
+hudr 0.8.0 will also bring what hrdr asked for on 2026-12-26: styled lines
+returned as data (their number gives the row height), every config path read or
+looked for, sub-agent counts on the input, and host limits for icons and colour.
+Use them to remove hrdr's workarounds. Flat payload keys were declined, so the
+nested `cost`, `vim` and `subagents` shapes stay.
+
+**Possible today, on hudr 0.5:** `HudInput` already takes `ttft` (seconds) and
+`branch`, used when hudr finds no git branch itself. hrdr's payload has both and
+`input` in `hudr_status.rs` does not pass them on; its doc comment then changes
+too.

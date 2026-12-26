@@ -1,6 +1,6 @@
 # Hub server CLI config-file loading
 
-Raised 2026-12-25 (remaining note from the retired plan 20).
+Raised 2026-12-25 (remaining note from the retired plan).
 
 **Open:** `hrdr hub` takes its listen/token/auth/advertise options from flags
 and environment variables only; paired peers come from the agent config

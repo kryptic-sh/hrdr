@@ -126,8 +126,7 @@ async fn drain_background_delivers_finished_and_prunes() {
 
 /// A sub-agent's (`BackgroundKind::Task`) delivered report carries the
 /// retention reminder naming `session_message`/`agent_release`, while a
-/// command's (`BackgroundKind::Command`) and cron's (`BackgroundKind::Cron`)
-/// reports do not.
+/// command's (`BackgroundKind::Command`) report does not.
 #[tokio::test]
 async fn drain_background_appends_retention_note_only_for_subagent_reports() {
     let mut agent = Agent::new(AgentConfig::default()).unwrap();
@@ -152,15 +151,6 @@ async fn drain_background_appends_retention_note_only_for_subagent_reports() {
             delivered: false,
             ..Default::default()
         });
-        v.push(hrdr_tools::BackgroundTask {
-            id: 3,
-            kind: hrdr_tools::BackgroundKind::Cron,
-            label: "hourly".to_string(),
-            done: true,
-            result: Some("cron tick".to_string()),
-            delivered: false,
-            ..Default::default()
-        });
     }
     let before = agent.message_count();
     agent.drain_background(&mut |_| {}).await;
@@ -168,7 +158,7 @@ async fn drain_background_appends_retention_note_only_for_subagent_reports() {
         .iter()
         .filter_map(|m| m.content.as_deref())
         .collect();
-    assert_eq!(bodies.len(), 3, "all three background reports delivered");
+    assert_eq!(bodies.len(), 2, "both background reports delivered");
     let task_msg = bodies
         .iter()
         .find(|b| b.contains("subagent answer"))
@@ -177,10 +167,6 @@ async fn drain_background_appends_retention_note_only_for_subagent_reports() {
         .iter()
         .find(|b| b.contains("command output"))
         .expect("command report was delivered");
-    let cron_msg = bodies
-        .iter()
-        .find(|b| b.contains("cron tick"))
-        .expect("cron report was delivered");
 
     assert!(
         task_msg.contains("agent_release")
@@ -191,10 +177,6 @@ async fn drain_background_appends_retention_note_only_for_subagent_reports() {
     assert!(
         !cmd_msg.contains("agent_release") && !cmd_msg.contains("Keep this sub-agent"),
         "command report must not carry the sub-agent retention note: {cmd_msg}"
-    );
-    assert!(
-        !cron_msg.contains("agent_release") && !cron_msg.contains("Keep this sub-agent"),
-        "cron report must not carry the sub-agent retention note: {cron_msg}"
     );
 }
 

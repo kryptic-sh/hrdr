@@ -156,6 +156,14 @@ which endpoint produced it.
 
 ## Tool schemas
 
+- **Responses requests send `"strict": false` on every function tool** (both
+  request forms — the ordinary `tools` array and Responses Lite's `functions`
+  namespace, one `function_tool` helper in `codex.rs`). The Responses API treats
+  an **omitted `strict` as strict-first**, which makes every schema property
+  required: a model that fills an optional parameter with its neutral value
+  (`""`, `0`) got the call refused. Chat Completions defaults to not strict, and
+  Anthropic requests are unchanged.
+
 - **Per-provider tool-JSON-schema rewriting — file, don't build.** Opencode
   rewrites every tool schema per model before the wire, with three quirks and a
   reason each: OpenAI/Azure sanitisation; Moonshot/Kimi strip every sibling key
@@ -256,6 +264,25 @@ Bedrock/Google-Cloud number, and hrdr never speaks the Messages API to either).
   request carries more than 20 images; `image_dimensions` already reads width
   and height for the token estimate, but hrdr reports the provider's error
   rather than inventing a refusal nobody has hit.
+
+## Live smoke test (2026-12-26)
+
+Run with the owner's keys, hrdr 0.35.0, as a few small paid requests after the
+expected cost was stated (about $0.01 in all):
+
+- **DeepSeek passed.** A tool-call run that fixed and re-ran a small program,
+  and an image read correctly, both on `deepseek-v4-flash`. The DeepSeek slice
+  of the smoke-test item is done; the item keeps the rest.
+- **OpenAI through the ChatGPT login failed: 401**
+  (`chat endpoint returned 401 Unauthorized: {"detail":"Unauthorized"}`); the
+  saved login was no longer accepted. The two finds this surfaced are in
+  [provider-error-hints](backlog/provider-error-hints.md).
+- **OpenAI through the ChatGPT login passed after a new login**, later the same
+  day: `openai://gpt-5.6-luna` read an image correctly, and fixed and re-ran a
+  small program with tools.
+- **Anthropic (image, PDF, head-only summarization) and the PDF over
+  chat-completions** need keys that are not on this machine; still open in
+  [live-provider-smoke-tests](backlog/live-provider-smoke-tests.md).
 
 ## Grok (xAI) support
 
