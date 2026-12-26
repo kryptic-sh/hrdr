@@ -252,7 +252,18 @@ impl Client {
                             // A spent quota/billing cap is terminal, whatever the
                             // embedded code says — `insufficient_quota` or a quota
                             // message must not ride the `code == 429` transient path.
-                            let kind = if crate::retry::is_usage_limit_text(&format!("{type_str} {msg}")) {
+                            // A bad request can quote what it refuses, a tool named
+                            // `billing` for one, so there the error itself has to say so.
+                            let bad_request = code.map_or_else(
+                                || type_str.contains("invalid_request"),
+                                |code| code == 400,
+                            );
+                            let spent = if bad_request {
+                                crate::retry::is_spent_account_error(err_obj)
+                            } else {
+                                crate::retry::is_usage_limit_text(&format!("{type_str} {msg}"))
+                            };
+                            let kind = if spent {
                                 ChatErrorKind::UsageLimit
                             } else if transient {
                                 ChatErrorKind::Transient

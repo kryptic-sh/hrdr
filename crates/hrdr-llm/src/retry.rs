@@ -219,15 +219,11 @@ const SPENT_ACCOUNT_OPENINGS: &[&str] = &[
     "billing hard limit has been reached",
 ];
 
-/// Whether the body of a 400 says that the account's balance or spend limit is used
+/// Whether the error object of a 400 says that the account's balance or spend limit is used
 /// up. A 400 mostly refuses what the request holds and can quote it, a tool named
 /// `billing` for one, so [`is_usage_limit_text`] would be too wide: only the code or
 /// the start of the message counts.
-pub(crate) fn is_spent_account_refusal(body: &str) -> bool {
-    let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else {
-        return false;
-    };
-    let error = body.get("error").unwrap_or(&body);
+pub(crate) fn is_spent_account_error(error: &serde_json::Value) -> bool {
     let field = |key: &str| error.get(key).and_then(serde_json::Value::as_str);
     let named = ["code", "type"]
         .into_iter()
@@ -238,6 +234,12 @@ pub(crate) fn is_spent_account_refusal(body: &str) -> bool {
         || SPENT_ACCOUNT_OPENINGS
             .iter()
             .any(|opening| message.starts_with(opening))
+}
+
+/// [`is_spent_account_error`] for the body of a refused request.
+pub(crate) fn is_spent_account_refusal(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|body| is_spent_account_error(body.get("error").unwrap_or(&body)))
 }
 
 /// Whether an error is a usage/quota limit — the [`ChatErrorKind::UsageLimit`]

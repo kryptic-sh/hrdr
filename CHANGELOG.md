@@ -32,7 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stopped it (`crates/hrdr-tui`).
 - **`/new` no longer loses the last save of the session it leaves** when an
   earlier save is still being written (`crates/hrdr-tui`).
-- **An error that a provider reports inside a stream counts by its HTTP code.**
+- **An error object inside a Chat Completions stream counts by its HTTP code.**
   A 400 there that names an optional parameter as unsupported now drops the
   parameter and sends the request again, as a refused request always did
   (`crates/hrdr-llm`).
