@@ -1351,6 +1351,28 @@ async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
 }
 
 #[tokio::test]
+async fn the_hub_hears_that_a_stopped_command_put_the_retry_off() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    push_background_command(&mut h, 41, "!make", "");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 41,
+        command: "make".to_string(),
+    });
+    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+    while next_idle_note(&mut hub).await.as_deref() != Some("failed turn: about to be tried again")
+    {
+    }
+    let agent = h.app.agent.clone();
+    let held = agent.try_lock().expect("idle");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    drop(held);
+    let note = next_idle_note(&mut hub).await.expect("a turn waits");
+    assert!(note.starts_with("failed turn: next try "), "{note}");
+}
+
+#[tokio::test]
 async fn a_hub_that_is_connected_later_hears_of_the_waiting_turn() {
     let _data_home = isolated_data_home();
     let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
