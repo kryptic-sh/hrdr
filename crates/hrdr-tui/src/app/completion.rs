@@ -18,11 +18,24 @@ impl super::App {
     /// keystroke. The cached value is cloned (it is small) and recomputed only
     /// when the content or a completion input (`commands`, `skills`, sub-agent
     /// names, `file_index`) changed.
+    ///
+    /// Only where text is typed: in vim's other modes the keys that the popup takes
+    /// are vim's and the history's, and Enter sends. And only with the cursor in
+    /// what gets completed, behind its first character, or at the end of the text:
+    /// Enter before it, as in an upper line, is not about it.
     pub(crate) fn active_completions(&mut self) -> Option<Completions> {
-        if self.suppress_completions {
+        if self.suppress_completions || !self.editor.is_insert() {
             return None;
         }
         let content = self.editor.content();
+        let after = self.editor.chars_after_cursor();
+        let comp = self.completions_of(content.clone())?;
+        let token = content.get(comp.token_start()..).unwrap_or("");
+        (after == 0 || after < token.chars().count()).then_some(comp)
+    }
+
+    /// The completions of this input, from the memo when nothing changed.
+    fn completions_of(&mut self, content: String) -> Option<Completions> {
         if let Some((cached_content, cached_gen, cached)) = &self.completion_cache
             && *cached_content == content
             && *cached_gen == self.completion_generation
@@ -126,18 +139,18 @@ impl super::App {
         match comp.kind {
             CompletionKind::Slash | CompletionKind::Command => {
                 if trailing_space {
-                    self.editor.set_content(&format!("{chosen} "));
+                    self.editor.replace_content(&format!("{chosen} "));
                 } else {
-                    self.editor.set_content(chosen);
+                    self.editor.replace_content(chosen);
                 }
             }
             CompletionKind::Arg { token_start } => {
                 let content = self.editor.content();
                 let prefix = content.get(..token_start).unwrap_or("");
                 if trailing_space {
-                    self.editor.set_content(&format!("{prefix}{chosen} "));
+                    self.editor.replace_content(&format!("{prefix}{chosen} "));
                 } else {
-                    self.editor.set_content(&format!("{prefix}{chosen}"));
+                    self.editor.replace_content(&format!("{prefix}{chosen}"));
                 }
             }
             CompletionKind::Mention { token_start } => {
@@ -149,7 +162,8 @@ impl super::App {
                 // attaches the listing), but the common next move is to keep typing
                 // to descend into it, and a space would end the token instead.
                 let sep = if chosen.ends_with('/') { "" } else { " " };
-                self.editor.set_content(&format!("{prefix}@{chosen}{sep}"));
+                self.editor
+                    .replace_content(&format!("{prefix}@{chosen}{sep}"));
             }
         }
     }
@@ -208,7 +222,7 @@ impl super::App {
                     one.is_some_and(|one| {
                         other.is_none()
                             && hrdr_app::resolve_session(
-                                &self.dir_cwd.display().to_string(),
+                                &self.current_cwd(),
                                 typed,
                                 self.unix_style_paths(),
                             )
@@ -385,6 +399,18 @@ pub(crate) struct Completions {
     /// starts — the popup is anchored above this column of the input.
     pub(crate) anchor_col: usize,
     pub(crate) items: Vec<CompletionItem>,
+}
+
+impl Completions {
+    /// The byte offset in the input where the completed token starts.
+    fn token_start(&self) -> usize {
+        match self.kind {
+            CompletionKind::Slash | CompletionKind::Command => 0,
+            CompletionKind::Arg { token_start } | CompletionKind::Mention { token_start } => {
+                token_start
+            }
+        }
+    }
 }
 
 /// Raw completion identity, kept separate from its render-time label.

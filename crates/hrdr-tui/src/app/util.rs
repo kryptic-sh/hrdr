@@ -171,6 +171,12 @@ fn editor_start_dir(path: &std::path::Path, jailed: bool) -> Option<std::path::P
     )
 }
 
+/// The draft as a file for an editor, ended by a newline as editors do. It is the
+/// one [`draft_from_editor`] drops, so a newline typed at the end survives.
+pub(crate) fn draft_for_editor(text: &str) -> String {
+    format!("{text}\n")
+}
+
 /// The draft an editor saved, as the input box should hold it: CRLF line endings
 /// (Notepad's, or any editor configured for them) folded to `\n`, and the one
 /// trailing newline editors append dropped so the draft doesn't submit blank.
@@ -186,7 +192,7 @@ pub(crate) fn draft_from_editor(text: &str) -> String {
 mod tests {
     #[cfg(unix)]
     use super::run_editor_with;
-    use super::{draft_from_editor, editor_start_dir, split_words};
+    use super::{draft_for_editor, draft_from_editor, editor_start_dir, split_words};
 
     /// The editor starts in the draft file's directory in jail; outside jail it
     /// inherits hrdr's working directory (`None`).
@@ -503,6 +509,14 @@ mod tests {
         );
         assert_eq!(draft_from_editor("kept\n\n"), "kept\n");
         assert_eq!(draft_from_editor("no newline"), "no newline");
+    }
+
+    /// An editor that is left without a change leaves the draft as it was.
+    #[test]
+    fn a_draft_comes_back_from_the_editor_as_it_was() {
+        for draft in ["", "one", "two\nlines", "ends in a newline\n", "\n\n"] {
+            assert_eq!(draft_from_editor(&draft_for_editor(draft)), draft);
+        }
     }
 
     #[test]

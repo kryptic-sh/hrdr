@@ -43,15 +43,20 @@ of the default plain input. It starts in Normal mode, and:
   is half-typed — a `/` or `?` search, an operator such as `d`, a count —
   `Enter` and `Esc` go to vim, and `Esc` interrupts a running turn only from
   idle Normal mode.
+- The completion popup is open in Insert mode only, with the cursor in the word
+  or argument that it completes. `Tab` accepts a row, and so does `Enter` until
+  the name or value is complete; then it is a newline again, and `Esc`, `Enter`
+  sends. An `@` mention takes one `Enter` also when it is complete.
 - `/` and `?` search the draft, with the prompt on the box's bottom row and its
   matches lit while it is open.
 - Long lines wrap; the box grows to fit.
-- `u` undoes a history recall or a stash pop, bringing the draft back.
+- `u` undoes a history recall, a stash pop or an accepted completion row,
+  bringing back what was typed.
 - Every yank and delete goes to the OS clipboard; a failed write raises a toast.
-- hrdr keeps some keys in every mode: `Up`/`Down` (history), `Ctrl+C`, `Ctrl+S`,
-  `Ctrl+Enter` (send now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and
-  `Ctrl+]` as in the table above. `Ctrl+U`/`Ctrl+D` scroll the transcript from
-  idle Normal mode.
+- hrdr keeps some keys in every mode: `Up`/`Down` (history, or the selection
+  while the completion popup is open), `Ctrl+C`, `Ctrl+S`, `Ctrl+Enter` (send
+  now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and `Ctrl+]` as in the table
+  above. `Ctrl+U`/`Ctrl+D` scroll the transcript from idle Normal mode.
 - There is no `:` command line. hrdr's `/name` and `:name` commands are typed as
   text, in Insert mode.
 

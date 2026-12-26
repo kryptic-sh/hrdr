@@ -123,6 +123,7 @@
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
+- [`/resume <name>` takes the text as an id first](resume-takes-an-id-before-a-name.md)
 - [Session search is missing](session-search-missing.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
 - [The turn retry has no place in the session seam](turn-retry-in-agent-seam.md)
@@ -141,6 +142,8 @@
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
 - [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
+- [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
+- [Vim mode: no cursor when a line exactly fills the box](vim-cursor-hidden-at-full-width.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 
 ## Testing and flakes
@@ -153,6 +156,7 @@
 - [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
+- [Vim halves of completion tests do not press Enter in the popup](vim-tests-of-enter-in-the-popup.md)
 
 ## Tools and capabilities
 

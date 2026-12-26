@@ -9,6 +9,25 @@ The hjkl engine itself is capable — `dw`, counts, `ciw`/`ci"`, `.`, undo/redo,
 visual delete, named registers, `/` search, macros, marks and `R` all worked in
 the probe; `:` is a no-op by design (ex commands are the host's).
 
+- **The box holds the text and nothing else.** hjkl's own `content()` ends with
+  a newline that is in no row, as a file does. `VimEngine::content` takes it
+  off, so that text taken out and put back is the same in both editors: the
+  stash, a pane's draft, a restored message, and history, which compares the box
+  with its entry to tell an edited one. A newline the user typed at the end
+  stays.
+- **Text that is put in leaves the cursor at its end**, as in the plain editor;
+  hjkl would leave it at the old column. It also ends Visual mode and a
+  half-typed chord, which would act on the new text.
+- **The completion popup belongs to Insert mode.** It takes `Tab`, `Enter`, `Up`
+  and `Down`, which in the other modes are vim's, the history's or "send". In
+  Insert mode `Enter` accepts a row while something is left to complete, and is
+  a newline otherwise, also after a finished command such as `:q`. An `@`
+  mention takes one `Enter` also when it is complete, as in the plain editor.
+- **It is open only with the cursor in what it completes**, in both editors: the
+  last word, or the whole argument with the spaces in it, from behind its first
+  character on. So a typo can be mended there and the word completed, while
+  `Enter` before it, as in an upper line, is about that place.
+
 ## Transcript and frontend chrome
 
 - **The transcript belongs to the conversation; frontend chrome is toast or
