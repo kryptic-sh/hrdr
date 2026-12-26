@@ -169,7 +169,8 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
                 "description": "Run the command detached in the background and return a task id \
                                 immediately. The main agent of an interactive session is woken \
                                 with its output and exit status when it finishes; a sub-agent \
-                                or `hrdr run` gets them only while its turn is running. Use \
+                                gets them only while its turn is running, and `hrdr run` exits \
+                                without waiting for background commands. Use \
                                 false when you need the result before continuing, true when \
                                 you can work on something else while waiting."
             },
@@ -183,15 +184,23 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
             "repeat": {
                 "type": "boolean",
                 "default": false,
-                "description": "Keep a watch listening for an event that repeats, such as a new \
-                                message; the command itself must wait for the event and exit 0 \
-                                only when there is something to report. Only for the main agent \
-                                of an interactive session: a sub-agent or `hrdr run` is \
-                                refused. Needs background: true and type: \"watch\". Each run \
-                                that exits 0 wakes you with its output and the command starts \
-                                again; a non-zero exit or a timeout ends the watch and says so. \
-                                timeout_secs applies to each run, so cover the longest quiet \
-                                wait."
+                "description": format!(
+                    "Keep a watch listening for an event that repeats, such as a new \
+                     message; the command itself must wait for the event and exit 0 \
+                     only when there is something to report. Only for the main agent \
+                     of an interactive session: a sub-agent is not woken once its \
+                     turn ends, so the watch would run unread, and `hrdr run` takes \
+                     another turn for each report, so a repeating watch could keep it \
+                     from ending, so both are refused. \
+                     Needs background: true and \
+                     type: \"watch\". Each run that exits 0 wakes you with its output \
+                     and the command starts again; a non-zero exit or a timeout ends \
+                     the watch and says so. timeout_secs applies to each run: \
+                     without it each run gets the default {}s, which ends the watch \
+                     on a longer quiet spell. Two starts are at least {}s apart.",
+                    DEFAULT_TOOL_TIMEOUT_SECS,
+                    WATCH_REPEAT_MIN_INTERVAL.as_secs()
+                )
             }
         },
         "required": ["command", "description"]
@@ -409,9 +418,11 @@ impl Tool for ShellTool {
         if a.repeat && !ctx.wakes_when_idle {
             bail!(
                 "`repeat: true` works only for the main agent of an interactive session, which a \
-                 report wakes when it is idle; a sub-agent or `hrdr run` is not woken, so the \
-                 watch would run unread. Wait for one event at a time instead: run the command in \
-                 the foreground with a `timeout_secs` that covers the wait"
+                 report wakes when it is idle; a sub-agent is not woken once its turn ends, so \
+                 the watch would run unread, and `hrdr run` takes another turn for each report, \
+                 so a repeating watch could keep it from ending. Wait for one event at a time \
+                 instead: run the command in the foreground with a `timeout_secs` that covers \
+                 the wait"
             );
         }
         // Guardrails apply only while the session is confined: they are a seatbelt
@@ -479,16 +490,16 @@ impl Tool for ShellTool {
             let wakes = if a.repeat {
                 format!(
                     "you'll be woken with the output of each run that exits 0, and it starts again \
-                     by itself (at most every {}s). A non-zero exit, or a run longer than \
+                     by itself (no more often than every {}s). A non-zero exit, or a run longer than \
                      {timeout_secs}s, ends it, and you'll be told.",
                     WATCH_REPEAT_MIN_INTERVAL.as_secs()
                 )
             } else if ctx.wakes_when_idle {
                 "you'll be woken with its output and exit status when it finishes.".to_string()
             } else {
-                "its output and exit status reach you while your turn is running; nothing wakes \
-                 you once it ends, and `hrdr run` does not wait for the command. Run it in the \
-                 foreground if you need the result."
+                "its output and exit status reach you while your turn is running; a sub-agent is \
+                 not woken once its turn ends, and `hrdr run` exits without waiting for \
+                 background commands. Run it in the foreground if you need the result."
                     .to_string()
             };
             let mut ack = format!(

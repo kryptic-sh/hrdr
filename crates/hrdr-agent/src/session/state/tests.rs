@@ -1483,6 +1483,114 @@ mod migration_tests {
         assert_eq!(snapped_tool.command_type, None);
     }
 
+    fn resume_notice_for(command: &str) -> (Option<String>, String) {
+        let task = hrdr_tools::BackgroundTask {
+            id: 5,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            label: "watch: mail listen".to_string(),
+            repeating_command: Some(command.to_string()),
+            ..Default::default()
+        };
+        let snapped = PersistedBackgroundTask::from_task(&task);
+        let saved = snapped.repeating_command.clone();
+        let state = SessionState {
+            messages: vec![Message::user("listen for mail")],
+            active_background_tasks: vec![snapped],
+            ..Default::default()
+        };
+        let restored = state.restored();
+        let told = restored
+            .messages
+            .iter()
+            .filter(|m| m.origin == crate::MessageOrigin::Nudge)
+            .filter_map(|m| m.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (saved, told)
+    }
+
+    #[test]
+    fn a_long_repeating_command_is_capped_and_the_resume_notice_says_so() {
+        let command = format!("first line\n{}", "é\n".repeat(REPEATING_COMMAND_MAX_CHARS));
+        let (saved, told) = resume_notice_for(&command);
+        let saved = saved.expect("a watch command is saved");
+        let expected_head: String = command.chars().take(REPEATING_COMMAND_MAX_CHARS).collect();
+        assert_eq!(
+            saved,
+            format!("{expected_head}{REPEATING_COMMAND_CUT_MARKER}"),
+            "exactly the cap is kept, then the marker"
+        );
+        assert!(
+            told.contains("do not start this cut text")
+                && told.contains("take the full command from the earlier tool call")
+                && told.contains("otherwise ask the user"),
+            "the resume notice warns against starting the cut command: {told}"
+        );
+    }
+
+    #[test]
+    fn a_repeating_command_at_the_cap_is_kept_whole_and_one_character_over_is_cut() {
+        let at_cap: String = "é".repeat(REPEATING_COMMAND_MAX_CHARS);
+        let (saved, told) = resume_notice_for(&at_cap);
+        assert_eq!(
+            saved.as_deref(),
+            Some(at_cap.as_str()),
+            "a command of exactly the limit is unchanged"
+        );
+        assert!(
+            !told.contains("do not start this cut text"),
+            "an uncut command needs no warning: {told}"
+        );
+
+        let over_cap = format!("{at_cap}x");
+        let (saved, told) = resume_notice_for(&over_cap);
+        let saved = saved.expect("a watch command is saved");
+        assert_eq!(
+            saved,
+            format!("{at_cap}{REPEATING_COMMAND_CUT_MARKER}"),
+            "one character over the limit is cut at the limit"
+        );
+        assert!(
+            told.contains("do not start this cut text"),
+            "the cut command's notice warns: {told}"
+        );
+    }
+
+    #[test]
+    fn a_short_repeating_command_is_unchanged_and_its_notice_does_not_say_shortened() {
+        let command = "mail listen \\\n  --box main";
+        let (saved, told) = resume_notice_for(command);
+        assert_eq!(
+            saved.as_deref(),
+            Some(command),
+            "a short command is unchanged"
+        );
+        assert!(
+            told.contains("#5 `mail listen \\\n  --box main`") && !told.contains("shortened"),
+            "a whole command needs no shortening note: {told}"
+        );
+    }
+
+    #[test]
+    fn a_short_command_ending_with_the_cut_marker_gets_no_warning() {
+        let command = format!("echo hi {REPEATING_COMMAND_CUT_MARKER}");
+        let (saved, told) = resume_notice_for(&command);
+        assert_eq!(
+            saved.as_deref(),
+            Some(command.as_str()),
+            "the command is saved as given"
+        );
+        assert!(
+            told.contains(&format!("#5 `{command}`")),
+            "the command is named verbatim: {told}"
+        );
+        assert!(
+            !told.contains("do not start this cut text"),
+            "a short command that happens to end with the marker is not a cut: {told}"
+        );
+    }
+
     #[test]
     fn restored_with_turn_in_progress_mid_stream_surfaces_restart_notice() {
         let state = SessionState {

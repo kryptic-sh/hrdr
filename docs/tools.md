@@ -369,9 +369,8 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   elsewhere. Nothing touches a sub-agent's own rows when it is released,
   cancelled, expires or its parent clears, and a settled sub-agent is not woken
   by them, so its watch would run unread until hrdr exits. `hrdr run` takes
-  another turn for any report it is owed, so a watch that fires during each turn
-  would never let it end. The signal is not derived from `ask`, which a user can
-  turn off.
+  another turn for each report, so a repeating watch could keep it from ending.
+  The signal is not derived from `ask`, which a user can turn off.
 - **One row for the watch, one per report.** The watch's `Command` row stays
   running, so its id, the panel and `agent_cancel` hold for its whole life. Each
   successful run is pushed as a finished row of its own
@@ -390,11 +389,15 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   the resume into jail that replaces the agent stop repeating watches first
   (`stop_repeating_watches`), so one session's events never wake another and no
   watch runs on under an older sandbox. The saved session keeps the watch
-  through a clean exit too (`PersistedBackgroundTask::repeating_command`), and
-  its next resume tells the model that it stopped and what its command was,
-  because the history still says that it listens. A report not delivered by then
-  is lost and its event was already taken, so the model is also told to check
-  the source for what it missed.
+  through a clean exit too (`PersistedBackgroundTask::repeating_command`). The
+  watch's next resume tells the model that it stopped and what its command was,
+  because the history still says that it listens. A command longer than
+  `REPEATING_COMMAND_MAX_CHARS` is saved shortened, and the notice then says not
+  to start the cut text. A report not delivered by then is lost and its event
+  was already taken, so the model is also told to check the source for what it
+  missed. Known limit: a queued save of the session left is dropped on a session
+  switch, so its watch is missing from that resume's notice
+  ([backlog item](backlog/queued-save-dropped-on-session-switch.md)).
 - **A fork is told too.** `Session::fork` keeps its source's repeating watches
   in the saved list, so the copy hears that they do not listen in it, though the
   source may still run them.
@@ -403,7 +406,8 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   days, so a listening watch alone ticks every `LISTENING_TICK`. Anything else
   that needs a tick, an unread report included, keeps the spinner's rate.
 - **It keeps its last `WATCH_KEPT_OUTPUTS` saved outputs** and deletes its own
-  older ones, never another command's. A report with a saved output says so.
+  older ones, never another command's. A report with a saved output says so. The
+  last ones stay when the watch ends, like any command's saved output.
 - **A cancel takes the unread report too.** `cancel_background_task` marks it
   under the lock that a finishing run checks the watch and pushes its report
   under, so no report arrives after the cancel.
@@ -418,9 +422,10 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **It keeps its first directory and sandbox.** Every run is built from what the
   call had, so a later directory change does not move it.
 - **The retention sweep does not wait for it.** It would wait for as long as the
-  watch listens. The sweep touches only the sessions directory and skips a
-  session whose open-lock is held, so it reaches neither the watch's directory
-  nor its saved output.
+  watch listens. The sweep walks the sessions directory only and skips a session
+  whose open-lock is held; a watch's saved outputs live in the process's
+  tool-output directory, so the sweep reaches neither them nor the watch's
+  working directory.
 - **One guardrail approval covers every run**: the question says so, and the
   option is "Allow every run" instead of "Allow once".
 - **A running watch counts as background work**, so the turn-end goal nudge
