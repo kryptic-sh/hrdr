@@ -677,8 +677,10 @@ async fn a_picked_row_is_forgotten_when_the_text_changes() {
 #[tokio::test]
 async fn an_accepted_row_is_undone_in_vim() {
     for accept in [KeyCode::Tab, KeyCode::Enter] {
-        for typed in ["/statusba", "/theme dra"] {
+        for typed in ["/statusba", "/theme dra", "see @nest"] {
             let mut h = Harness::new(vec![]).await;
+            h.app.file_index = vec![("nested/".to_string(), "nested/".to_string())];
+            h.app.file_index_cwd = Some(std::path::PathBuf::from(h.app.current_cwd()));
             h.vim_insert();
             h.type_str(typed);
             h.press(accept);

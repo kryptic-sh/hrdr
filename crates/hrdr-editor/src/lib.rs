@@ -525,7 +525,10 @@ impl EditorEngine for VimEngine {
 
     fn replace_content(&mut self, text: &str) {
         self.leave_half_entered();
-        self.editor.set_content_undoable(text);
+        // The same text would be an undo step that does nothing.
+        if self.content() != text {
+            self.editor.set_content_undoable(text);
+        }
         self.cursor_to_end();
     }
 
@@ -1239,6 +1242,12 @@ mod vim_tests {
         e.replace_content("recalled");
         type_keys(&mut e, "u");
         assert_eq!(e.content().trim_end_matches('\n'), "draft");
+
+        e.replace_content("draft");
+        e.replace_content("again");
+        e.replace_content("again");
+        type_keys(&mut e, "u");
+        assert_eq!(e.content(), "draft", "the same text adds no step");
 
         e.set_content("fresh");
         type_keys(&mut e, "u");
