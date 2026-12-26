@@ -14,6 +14,7 @@ impl App {
         if self.running() {
             self.cancel_turn();
         } else if self.user_command_running() {
+            self.postpone_overdue_retry();
             self.cancel_user_shell();
         } else {
             return self.stop_turn_retry();
@@ -40,7 +41,9 @@ impl App {
         // The turn can be the retry of a failed one, and it never reaches `Done`.
         // Before the abort, which tells the hub that the session is idle: nothing
         // waits then. A compaction is no turn: the failed one goes on waiting.
-        if !self.turn_handle_is_compaction() {
+        if self.turn_handle_is_compaction() {
+            self.postpone_overdue_retry();
+        } else {
             self.forget_failed_turns();
         }
         self.abort_in_flight_turn();

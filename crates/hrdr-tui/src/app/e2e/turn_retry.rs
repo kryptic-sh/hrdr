@@ -910,6 +910,50 @@ async fn cancelling_a_compaction_leaves_the_retry_waiting() {
     assert!(!h.app.turn_retry_armed(), "the next stop is for the retry");
 }
 
+/// Assert that a try whose time has passed was put off, here and in the file, and
+/// that nothing starts.
+async fn assert_put_off(h: &mut Harness) {
+    h.app.start_due_turns(Instant::now());
+    assert!(!h.app.running(), "a stop starts nothing");
+    due_after(h, 5 * MINUTE);
+    let next = failed_turn(h).unwrap().next_try_at_ms.unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    assert!(
+        next > now + 4 * 60_000 && next <= now + 5 * 60_000,
+        "{next} is not 5 minutes after {now}"
+    );
+    h.save_drain().await;
+    assert_eq!(saved(h)["failed_turn"]["next_try_at_ms"], next);
+}
+
+#[tokio::test]
+async fn stopping_what_held_an_overdue_retry_does_not_start_it() {
+    let _data_home = isolated_data_home();
+    let mut h = compacting_after_a_failed_turn().await;
+    h.app.pass_the_next_try_for_test();
+    // The stopped pass lets go of the agent a moment later, so the save that a stop
+    // makes of the conversation is skipped.
+    let agent = h.app.agent.clone();
+    let held = agent.try_lock().expect("the pass has not begun");
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    drop(held);
+    assert_put_off(&mut h).await;
+
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    push_background_command(&mut h, 41, "!make", "");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 41,
+        command: "make".to_string(),
+    });
+    // Due at once and without a time, as nothing failed on the new model yet.
+    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.user_command_running());
+    assert_put_off(&mut h).await;
+}
+
 /// One request from the hub stops all there is, and says so.
 #[tokio::test]
 async fn the_hubs_cancel_during_a_compaction_stops_the_retry_too() {

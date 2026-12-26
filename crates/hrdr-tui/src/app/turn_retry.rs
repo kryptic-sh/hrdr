@@ -48,6 +48,16 @@ struct Outage {
     failures: usize,
 }
 
+impl Outage {
+    /// The pause after its last failure.
+    fn pause(&self) -> Duration {
+        FIRST_PAUSES
+            .get(self.failures.saturating_sub(1))
+            .copied()
+            .unwrap_or(LONGEST_PAUSE)
+    }
+}
+
 impl TurnRetry {
     /// A turn failed at `now`. Returns the pause until it is tried again, `None`
     /// when time alone does not start it.
@@ -69,11 +79,8 @@ impl TurnRetry {
             since: now,
             failures: 0,
         });
-        let pause = FIRST_PAUSES
-            .get(outage.failures)
-            .copied()
-            .unwrap_or(LONGEST_PAUSE);
         outage.failures += 1;
+        let pause = outage.pause();
         let in_time = now + pause <= outage.since + RETRY_FOR;
         let pause = in_time.then_some(pause);
         failures.due = pause.map(|pause| now + pause);
@@ -112,6 +119,19 @@ impl TurnRetry {
                 due: Some(now),
                 ..failures
             });
+    }
+
+    /// Put off a try that is due by `now`. Returns its new pause, `None` when there is
+    /// no such try.
+    fn postpone_overdue(&mut self, now: Instant) -> Option<Duration> {
+        let failures = self.0.as_mut()?;
+        failures.due.filter(|due| *due <= now)?;
+        let pause = failures
+            .outage
+            .as_ref()
+            .map_or(FIRST_PAUSES[0], Outage::pause);
+        failures.due = Some(now + pause);
+        Some(pause)
     }
 
     fn due(&self) -> Option<Instant> {
@@ -193,6 +213,32 @@ impl App {
     /// to be replaced.
     pub(super) fn drop_turn_retry(&mut self) {
         self.turn_retry.clear();
+    }
+
+    /// The user stops what holds the failed turn back. A stop starts nothing, so a try
+    /// whose time has passed meanwhile gets a new pause.
+    pub(super) fn postpone_overdue_retry(&mut self) {
+        let Some(pause) = self.turn_retry.postpone_overdue(Instant::now()) else {
+            return;
+        };
+        if let Some(failed) = &mut self.state_mut().failed_turn {
+            failed.next_try_at_ms = Some(unix_ms() + pause.as_millis() as u64);
+        }
+        if self.state().id.is_some() {
+            self.enqueue_save();
+        }
+    }
+
+    /// Let the time of the next try have passed.
+    #[cfg(test)]
+    pub(super) fn pass_the_next_try_for_test(&mut self) {
+        let failures = self.turn_retry.0.as_mut().expect("a failed turn waits");
+        failures.due = Some(Instant::now());
+        self.state_mut()
+            .failed_turn
+            .as_mut()
+            .unwrap()
+            .next_try_at_ms = Some(1);
     }
 
     /// Whether the saved record named a next try, which it no longer does.
@@ -411,6 +457,25 @@ mod tests {
             );
             assert_eq!(retry.attempts(), 3);
         }
+    }
+
+    #[test]
+    fn only_a_try_whose_time_has_passed_is_put_off_by_the_same_pause() {
+        let now = Instant::now();
+        let mut retry = TurnRetry::default();
+        assert_eq!(retry.postpone_overdue(now), None);
+        retry.failed(now, TurnFailure::Provider);
+        retry.failed(now, TurnFailure::Provider);
+        assert_eq!(retry.postpone_overdue(now), None, "not due yet");
+        assert_eq!(retry.due(), Some(now + 10 * MINUTE));
+        let late = now + 15 * MINUTE;
+        assert_eq!(retry.postpone_overdue(late), Some(10 * MINUTE));
+        assert_eq!(retry.due(), Some(late + 10 * MINUTE));
+        assert_eq!(
+            retry.failed(late, TurnFailure::Provider),
+            Some(20 * MINUTE),
+            "and is no failure"
+        );
     }
 
     #[test]
