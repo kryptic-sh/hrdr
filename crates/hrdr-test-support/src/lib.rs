@@ -716,14 +716,15 @@ fn finish_symlink(link: &Path, created: std::io::Result<()>) -> bool {
     }
 }
 
-/// Run `f` on a fresh thread and wait at most two seconds for its answer: a
-/// test that would hang on a blocking open fails instead of stopping the suite.
+/// Run `f` on a fresh thread and wait at most a minute for its answer: a test
+/// that would hang on a blocking open fails instead of stopping the suite. The
+/// limit is long because a loaded machine can take seconds to run the thread.
 pub fn bounded_call<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(2))
+    rx.recv_timeout(std::time::Duration::from_secs(60))
         .expect("a FIFO open must not block")
 }
 

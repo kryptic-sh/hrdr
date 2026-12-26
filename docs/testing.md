@@ -64,6 +64,11 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   indistinguishable from one that passed. Any test gated on a prerequisite must
   assert where that prerequisite is guaranteed.
 
+- **A test that a process was killed first waits until it ran.** With a kill
+  after a fixed time, a slow start means that nothing was there to kill, and the
+  test passes with the kill removed. `Grandchild` in `hrdr-tools`' `test_env.rs`
+  says when it runs and answers if it is still alive.
+
 - **The hrdr-agent `mock_server` tests stay in-crate**
   (`src/mock_server/mod.rs`, extracted from the lib.rs monolith 2026-08-30).
   They call private modules (`transcript`, `turn_loop`, `compaction`, `oauth`)
