@@ -59,6 +59,11 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   deliberately keeps a shell, so it had never covered the agent it was named
   for. Prefer building a live `Agent` over hand-assembling a registry.
 
+- **A test that is not about a time limit does not run under a short production
+  one.** On a loaded machine a shell can need longer than the limit just to
+  start. Raise the limit in the test, and let a failed run fail the test with
+  the run's own reason.
+
 - **A skip that cannot fail is not a skip.** The Seatbelt end-to-end test opened
   with two silent `return`s, so a run that exercised nothing was
   indistinguishable from one that passed. Any test gated on a prerequisite must
