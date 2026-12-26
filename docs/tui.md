@@ -14,8 +14,7 @@ the probe; `:` is a no-op by design (ex commands are the host's).
 - **The transcript belongs to the conversation; frontend chrome is toast or
   popup, never an entry.** A slash command's status line toasts and its data
   output opens a dismissible popup, so nothing a command prints can split a
-  streaming thinking block. (`/diff` keeps its colored transcript block as a
-  deliberate exception.)
+  streaming thinking block.
 - **The session-opening banner is always shown, not verbose-gated** (owner,
   2026-12-21). The `App::new` welcome and `/reload`'s header repush
   (`reload_cmd` in `app/commands.rs`) render whatever `/verbose` says; they are
