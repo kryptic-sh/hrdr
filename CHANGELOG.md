@@ -35,17 +35,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **API:** `end_all_process_groups`, `process_groups_ended`,
-  `end_groups_on_shutdown`, `Shutdown` and `ShutdownSignals` are new
-  (`crates/hrdr-tools`).
+  `end_groups_on_shutdown`, `Shutdown` and `ShutdownSignals` are new, and
+  `spawn_group_best_effort` is public (`crates/hrdr-tools`).
 
 ### Fixed
 
-- **The commands, hooks, MCP and language servers of `hrdr run` and the TUI end
-  with them.** On SIGINT, SIGTERM or SIGHUP, and on Ctrl+C or a console close on
-  Windows, `hrdr run` stops them and then ends by that signal; the TUI does the
-  same on SIGTERM and SIGHUP, and restores the terminal. A signal hrdr was
-  started with ignored stays ignored (`apps/hrdr`, `crates/hrdr-tui`,
-  `crates/hrdr-tools`).
+- **An ACP agent ends with everything it started.** When hrdr closes it, what
+  its command started, such as the agent behind an `npx` or script launcher, is
+  stopped too (`crates/hrdr-agent`).
+- **The commands, hooks, MCP and language servers and ACP agent of `hrdr run`
+  and the TUI end with them.** On SIGINT, SIGTERM or SIGHUP, and on Ctrl+C or a
+  console close on Windows, `hrdr run` stops them and then ends by that signal;
+  the TUI does the same on SIGTERM and SIGHUP, and restores the terminal. A
+  signal hrdr was started with ignored stays ignored (`apps/hrdr`,
+  `crates/hrdr-tui`, `crates/hrdr-tools`).
 - **The completion popup works in vim mode.** It opened only after a space, as
   in `/theme `, and a row accepted there was put on a line of its own. It is
   open in Insert mode now, for commands, arguments and `@` mentions. Typing goes

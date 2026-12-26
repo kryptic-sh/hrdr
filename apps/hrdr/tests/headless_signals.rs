@@ -165,3 +165,40 @@ fn an_ignored_interrupt_stays_ignored() {
     }
     run.assert_ended_by(SIGTERM);
 }
+
+/// An ACP agent that reads nothing more once it has the prompt.
+const STUBBORN_AGENT: &str = r#"
+import json, os, sys, time
+results = {"initialize": {"protocolVersion": 1, "capabilities": {}},
+           "session/new": {"sessionId": "s"}}
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" in msg and msg.get("method") in results:
+        reply = {"jsonrpc": "2.0", "id": msg["id"], "result": results[msg["method"]]}
+        print(json.dumps(reply), flush=True)
+    if msg.get("method") == "session/prompt":
+        with open("started.pid", "w") as f:
+            f.write("%d\n" % os.getpid())
+        time.sleep(120)
+"#;
+
+#[test]
+fn a_terminated_run_takes_its_acp_agent_with_it() {
+    let Some(python) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let project = tempfile::tempdir().expect("temp project");
+    std::fs::write(project.path().join("agent.py"), STUBBORN_AGENT).expect("write agent");
+    let config = format!(
+        "[providers.held]\nkind = \"acp\"\ncommand = \"{python}\"\nargs = [\"agent.py\"]\n"
+    );
+    let server = MockServer::start(vec![]);
+    Run::start(
+        &server,
+        &config,
+        &["--model", "held://default", "hello"],
+        project.path(),
+        hrdr_test_support::with_default_sigint,
+    )
+    .assert_ended_by(SIGTERM);
+}

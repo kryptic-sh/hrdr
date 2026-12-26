@@ -368,13 +368,14 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 
 ## Commands end with hrdr
 
-- **A command, hook, MCP server or language server hrdr starts has a group of
-  its own** (a job on Windows, which a hook has only when attaching one works),
-  so a signal sent to hrdr's group does not reach it. The groups still running
-  are listed (`end_all_process_groups` in `crates/hrdr-tools`), and `hrdr run`
-  on SIGINT, SIGTERM, SIGHUP, Ctrl+C or a console close, and the TUI on SIGTERM
-  and SIGHUP, kill them all before ending as the signal would have ended them. A
-  signal hrdr was started with ignored stays ignored.
+- **A command, hook, MCP server, language server or ACP agent hrdr starts has a
+  group of its own** (a job on Windows, which a hook or an ACP agent has only
+  when attaching one works), so a signal sent to hrdr's group does not reach it.
+  The groups still running are listed (`end_all_process_groups` in
+  `crates/hrdr-tools`), and `hrdr run` on SIGINT, SIGTERM, SIGHUP, Ctrl+C or a
+  console close, and the TUI on SIGTERM and SIGHUP, kill them all before ending
+  as the signal would have ended them. A signal hrdr was started with ignored
+  stays ignored.
 - **The exceptions get no group of their own.** The system opener
   (`open_system_handler` in `crates/hrdr-app`) starts a browser or file manager,
   to outlive hrdr. `$EDITOR` shares hrdr's own group, because it needs the

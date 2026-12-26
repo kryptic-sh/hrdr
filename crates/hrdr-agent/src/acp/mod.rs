@@ -107,6 +107,13 @@ impl Drop for EventSinkGuard {
     }
 }
 
+/// The spawned agent with everything it started. Dropping it ends them all.
+struct AgentProcess {
+    child: Child,
+    /// Declared after `child`, so it drops after it.
+    group: hrdr_tools::GroupKill,
+}
+
 /// Asynchronous ACP v1 JSON-RPC 2.0 client over stdio (or any `AsyncBufRead` /
 /// `AsyncWrite` transport).
 ///
@@ -120,7 +127,7 @@ pub struct AcpClient {
     event_sink: SharedEventSink,
     prompt_lock: AsyncMutex<()>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
-    child: Mutex<Option<Child>>,
+    process: Mutex<Option<AgentProcess>>,
     /// Whether `initialize` advertised the `quota` capability.
     quota_advertised: AtomicBool,
     /// The connection's quota snapshot (one per connection, per the RFD).
@@ -144,8 +151,9 @@ impl AcpClient {
     /// tools outside hrdr's in-process jail, so `jail` has no ACP route.
     ///
     /// `stderr` is redirected to null so a verbose child never blocks on a full
-    /// pipe buffer, and `kill_on_drop(true)` ensures the subprocess is cleaned
-    /// up if the client is dropped.
+    /// pipe buffer. The subprocess gets a process group (a job on Windows) of
+    /// its own, ended with everything it started when the client is shut down or
+    /// dropped.
     pub fn spawn(
         spec: &AcpServerSpec,
         cwd: &Path,
@@ -173,7 +181,9 @@ impl AcpClient {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn()?;
+        // Best-effort as for an MCP server: an agent whose group cannot be made
+        // (a Windows job) still runs.
+        let (mut child, group) = hrdr_tools::spawn_group_best_effort(&mut cmd)?;
         let stdin = child
             .stdin
             .take()
@@ -185,11 +195,11 @@ impl AcpClient {
         Ok(Self::from_io_inner(
             BufReader::new(stdout),
             stdin,
-            Some(child),
+            Some(AgentProcess { child, group }),
         ))
     }
 
-    fn from_io_inner<R, W>(reader: R, writer: W, child: Option<Child>) -> Self
+    fn from_io_inner<R, W>(reader: R, writer: W, process: Option<AgentProcess>) -> Self
     where
         R: AsyncBufRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -214,7 +224,7 @@ impl AcpClient {
             event_sink,
             prompt_lock: AsyncMutex::new(()),
             reader_task: Mutex::new(Some(reader_handle)),
-            child: Mutex::new(child),
+            process: Mutex::new(process),
             quota_advertised: AtomicBool::new(false),
             quota,
         }
@@ -506,9 +516,7 @@ impl AcpClient {
         write_json_line_shared(&self.writer, &frame).await
     }
 
-    /// Shut down the client, closing the transport and terminating any spawned
-    /// child process cleanly.
-    pub async fn shutdown(self) {
+    fn abort_reader(&self) {
         if let Some(handle) = self
             .reader_task
             .lock()
@@ -517,17 +525,34 @@ impl AcpClient {
         {
             handle.abort();
         }
+    }
+
+    /// Kill the spawned agent's whole group and hand back the leader, for a
+    /// caller that waits for it.
+    fn end_process(&self) -> Option<Child> {
+        let process = self
+            .process
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        process.map(|AgentProcess { mut child, group }| {
+            // Dropping the guard kills the group, once.
+            drop(group);
+            let _ = child.start_kill();
+            child
+        })
+    }
+
+    /// Shut down the client, closing the transport and terminating any spawned
+    /// child process, with what it started, cleanly.
+    pub async fn shutdown(self) {
+        self.abort_reader();
         {
             let mut writer = self.writer.lock().await;
             let _ = writer.shutdown().await;
         }
-        let child = self
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(mut child) = child {
-            let _ = child.kill().await;
+        if let Some(mut child) = self.end_process() {
+            let _ = child.wait().await;
         }
     }
 
@@ -597,22 +622,8 @@ impl AcpClient {
 
 impl Drop for AcpClient {
     fn drop(&mut self) {
-        if let Some(handle) = self
-            .reader_task
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
-            handle.abort();
-        }
-        if let Some(mut child) = self
-            .child
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
-            let _ = child.start_kill();
-        }
+        self.abort_reader();
+        drop(self.end_process());
     }
 }
 

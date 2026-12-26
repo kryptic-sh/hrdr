@@ -929,7 +929,7 @@ pub fn spawn_group(
 /// is useful whether or not its forks can be reached later — where refusing to
 /// run it would be the bigger regression. (Attach only ever fails on Windows,
 /// where it creates a Job Object.)
-pub(crate) fn spawn_group_best_effort(
+pub fn spawn_group_best_effort(
     cmd: &mut tokio::process::Command,
 ) -> io::Result<(tokio::process::Child, GroupKill)> {
     let (child, group) = spawn_attached(cmd)?;
