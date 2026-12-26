@@ -2783,7 +2783,7 @@ fn jails_read_confinement_is_the_in_process_guard() {
 /// itself between fork and exec — so the existing group-kill reaches every
 /// descendant exactly as it does unsandboxed. Kept as a marker-file test rather
 /// than a pid probe because it also covers Seatbelt, which does interpose a
-/// wrapper process: the marker only appears if the grandchild outlived the kill.
+/// wrapper process: the grandchild answers only if it outlived the kill.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn timeout_kill_reaches_through_the_sandbox() {
@@ -2793,25 +2793,23 @@ async fn timeout_kill_reaches_through_the_sandbox() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = confined_ctx(dir.path(), SandboxMode::Write);
     ctx.enforce_timeout_floor = false;
-    let marker = dir.path().join("grandchild-finished");
+    let grandchild = crate::test_env::Grandchild::new(dir.path());
 
-    let command = format!("(sleep 5 && touch {m}) & sleep 5", m = marker.display());
+    let command = grandchild.under_a_busy_leader(shell);
     use crate::Tool as _;
-    let out = crate::ShellTool::new(shell)
-        .execute(
-            serde_json::json!({"command": command, "timeout_secs": 1}),
-            &ctx,
-        )
-        .await
+    let tool = crate::ShellTool::new(shell);
+    let run = tool.execute(
+        serde_json::json!({"command": command, "timeout_secs": 1}),
+        &ctx,
+    );
+    let (result, ()) = tokio::join!(biased; run, grandchild.block_until_running());
+    let out = result
         .expect_err("a killed command is not a successful one")
         .to_string();
     assert!(out.contains("timed out"), "{out}");
 
-    // Well past the grandchild's own sleep: if it were alive it would
-    // have touched the marker by now.
-    tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
     assert!(
-        !marker.exists(),
+        !grandchild.is_alive().await,
         "the backgrounded grandchild survived the group kill"
     );
 }

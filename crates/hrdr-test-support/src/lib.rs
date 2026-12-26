@@ -716,14 +716,15 @@ fn finish_symlink(link: &Path, created: std::io::Result<()>) -> bool {
     }
 }
 
-/// Run `f` on a fresh thread and wait at most two seconds for its answer: a
-/// test that would hang on a blocking open fails instead of stopping the suite.
+/// Run `f` on a fresh thread and wait at most a minute for its answer: a test
+/// that would hang on a blocking open fails instead of stopping the suite. The
+/// limit is long because a loaded machine can take seconds to run the thread.
 pub fn bounded_call<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(2))
+    rx.recv_timeout(std::time::Duration::from_secs(60))
         .expect("a FIFO open must not block")
 }
 
@@ -742,6 +743,27 @@ pub fn mkfifo(path: &Path) {
         path.display(),
         std::io::Error::last_os_error()
     );
+}
+
+/// Start `cmd` with `SIGINT` at its default, for a test that sends it one.
+///
+/// A program is started with the signals ignored that its parent ignores. A shell
+/// script does that to a command it puts behind `&`, so a test run started that
+/// way passes it on through cargo and the test, and `kill -INT` does nothing.
+#[cfg(unix)]
+pub fn with_default_sigint(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt as _;
+
+    // SAFETY: the closure runs between fork and exec. It only calls `signal` and
+    // reads `errno`, both async-signal-safe, and touches no memory of the parent.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]

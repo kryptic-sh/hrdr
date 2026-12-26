@@ -21,8 +21,10 @@
 ## CI and dependencies
 
 - [CI does not check the minimum Rust version](ci-minimum-rust-version.md)
+- [Dependency updates that wait for their own change: hjkl 0.48 and the hub page](dependency-updates-waiting.md)
 - [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
 - [One import per line in every Rust file](one-import-per-line.md)
+- [The packaged README links to docs the packages leave out](packaged-readme-dead-links.md)
 - [Dependency majors waiting for their own change: `windows-sys` 0.61 → 0.101](windows-sys-major-upgrade.md)
 
 ## CLI and completions
@@ -147,6 +149,7 @@
 - [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
+- [Tests that a slow machine can turn red, or green for nothing](short-limits-in-tests.md)
 - [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
@@ -155,6 +158,7 @@
 
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
+- [gatr: say which hrdr session a job belongs to, and name job sizes](gatr-session-and-sizes.md)
 - [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
 - [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)
 - [Image and document input: pasted file paths become `@path` mentions and `read` supports media](image-document-input.md)

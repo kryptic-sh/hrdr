@@ -59,10 +59,20 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   deliberately keeps a shell, so it had never covered the agent it was named
   for. Prefer building a live `Agent` over hand-assembling a registry.
 
+- **A test that is not about a time limit does not run under a short production
+  one.** On a loaded machine a shell can need longer than the limit just to
+  start. Raise the limit in the test, and let a failed run fail the test with
+  the run's own reason.
+
 - **A skip that cannot fail is not a skip.** The Seatbelt end-to-end test opened
   with two silent `return`s, so a run that exercised nothing was
   indistinguishable from one that passed. Any test gated on a prerequisite must
   assert where that prerequisite is guaranteed.
+
+- **A test that a process was killed first waits until it ran.** With a kill
+  after a fixed time, a slow start means that nothing was there to kill, and the
+  test passes with the kill removed. `Grandchild` in `hrdr-tools`' `test_env.rs`
+  says when it runs and answers if it is still alive.
 
 - **The hrdr-agent `mock_server` tests stay in-crate**
   (`src/mock_server/mod.rs`, extracted from the lib.rs monolith 2026-08-30).
@@ -86,6 +96,12 @@ must compare `unwrapped` text or a wrap inside the searched phrase breaks the
   ln -sfn "$long" "$HOME/.cache/hrdr-longtmp/link"
   TMPDIR=$HOME/.cache/hrdr-longtmp/link cargo nextest run --workspace --all-features --locked
   ```
+
+- **A test that sends `SIGINT` starts its child through
+  `hrdr_test_support::with_default_sigint`.** A shell script starts a command
+  behind `&` with `SIGINT` ignored, and that is inherited: by cargo, the test
+  and hrdr. So `kill -INT` does nothing in a test run that a script puts in the
+  background, though the same test passes when it is started directly.
 
 ## Test-binary traps
 

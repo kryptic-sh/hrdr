@@ -233,7 +233,8 @@ pub fn command_arg_offset(rest: &str) -> Option<usize> {
 /// session names still complete). Returns the byte offset where the argument
 /// starts plus `(value, description)` rows ranked name-prefix → substring →
 /// description-substring; `None` when the input has no argument yet, the
-/// command takes no completable argument, or nothing matches.
+/// command takes no completable argument, nothing matches, or a space follows
+/// an argument that is a row's value or description in full.
 pub fn arg_completions(
     input: &str,
     commands: &[crate::Command],
@@ -276,7 +277,14 @@ pub fn arg_completions(
                 ("on", "show model reasoning blocks in full"),
                 ("off", "fold reasoning behind summaries"),
             ]),
-            "find" => set(&[("clear", "drop the search")]),
+            // The argument is any text, so `clear` is offered only to somebody who
+            // begins to type it: a search for "ar" must stay one.
+            "find" => {
+                if partial.is_empty() || !"clear".starts_with(&partial.to_ascii_lowercase()) {
+                    return None;
+                }
+                set(&[("clear", "drop the search")])
+            }
             "theme" => {
                 let mut rows: Vec<(String, String)> = crate::theme_choices(unix_style_paths)
                     .into_iter()
@@ -292,6 +300,18 @@ pub fn arg_completions(
             _ => return None,
         }
     };
+
+    // A space ends an argument that is complete, as after an accepted row: Enter
+    // must not put another row in its place. In any other it may be the space
+    // inside a name that is still being typed.
+    let finished = partial.trim_end();
+    if finished.len() < partial.len()
+        && candidates
+            .iter()
+            .any(|(v, d)| v.eq_ignore_ascii_case(finished) || d.eq_ignore_ascii_case(finished))
+    {
+        return None;
+    }
 
     let q = partial.to_ascii_lowercase();
     let mut scored: Vec<(u8, (String, String))> = candidates
@@ -385,6 +405,8 @@ mod tests {
         assert_eq!(names("/clear").first(), Some(&"/new"));
         assert_eq!(names("/cost").first(), Some(&"/usage"));
         assert_eq!(names("/health").first(), Some(&"/doctor"));
+        // …also when another command has the alias in its name.
+        assert_eq!(names("/load").first(), Some(&"/resume"));
         // …and alias rows themselves never appear anywhere in the list.
         for i in ["/", "/c", "/new", "/us", "/h"] {
             assert!(
@@ -435,9 +457,26 @@ mod tests {
         // Dispatch-level alt names and registry aliases both resolve.
         assert_eq!(vals("/verbose o").len(), 2); // on, off
         assert_eq!(vals("/thinking o").len(), 2); // on, off
+        // A search is free text: only the beginning of `clear` offers it, not a
+        // text that occurs in it or in its description.
+        for name in ["/find", "/search"] {
+            assert_eq!(vals(&format!("{name} cl")), vec!["clear"]);
+            for text in ["", "ar", "the", "clearly"] {
+                assert!(vals(&format!("{name} {text}")).is_empty(), "{name} {text}");
+            }
+        }
         // Theme names come from the registry (built-ins are always there).
         assert!(vals("/theme dra").contains(&"dracula".to_string()));
         assert!(vals("/theme re").contains(&"reset".to_string()));
+        // A space ends an argument that is complete, and no other: it may be
+        // the one inside a value.
+        let mut spaced = commands.clone();
+        spaced[0].args = vec!["eu west".to_string()];
+        assert!(arg_completions(":deploy eu ", &spaced, true).is_some());
+        assert!(arg_completions(":deploy eu west ", &spaced, true).is_none());
+        spaced[0].args.push("eu".to_string());
+        assert!(arg_completions(":deploy eu ", &spaced, true).is_none());
+        assert!(arg_completions(":deploy EU ", &spaced, true).is_none());
         // Command arguments come from the frontmatter `args:` list.
         assert_eq!(vals(":deploy st"), vec!["staging"]);
         assert_eq!(vals(":deploy ").len(), 2);

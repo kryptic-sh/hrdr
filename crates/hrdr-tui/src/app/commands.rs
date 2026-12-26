@@ -8,7 +8,7 @@ mod popup;
 mod usage_view;
 
 use super::*;
-use hrdr_app::resolve_alias;
+use hrdr_app::{is_known_command, resolve_alias};
 
 pub(super) use host::TuiHost;
 
@@ -40,14 +40,18 @@ impl super::App {
                     .to_string(),
             );
         }
+        // As in `hrdr_app::dispatch`: no arm runs under a name the registry lacks.
+        if !is_known_command(&cmd) {
+            return Ok(false);
+        }
         // Commands with a richer TUI rendering or that touch terminal-only state
         // are handled here; everything else falls through to the shared
         // `hrdr_app` dispatcher (so every frontend runs one implementation).
         match cmd.as_str() {
             "reload" => self.reload_cmd(),
-            "find" | "search" => self.find_cmd(arg),
+            "find" => self.find_cmd(arg),
             "next" => self.find_cycle(true),
-            "prev" | "previous" => self.find_cycle(false),
+            "prev" => self.find_cycle(false),
             // The shared dispatcher knows nothing about the registry, and an
             // unknown name there returns `false` — which would turn the input into
             // a model turn. The background list is a frontend view of state the

@@ -56,7 +56,7 @@ impl App {
         self.dir = display_dir_with_style(&self.dir_cwd, cfg.unix_style_paths);
         self.file_watch.set_unix_style_paths(cfg.unix_style_paths);
         if self.cfg.unix_style_paths != cfg.unix_style_paths {
-            self.completion_cache = None;
+            self.bump_completion_generation();
             if let Some(mut sel) = self.session_selector.take() {
                 let filter = sel.filter.clone();
                 let selected_path = sel.current().map(|meta| meta.path.clone());

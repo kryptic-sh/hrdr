@@ -153,6 +153,14 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/cost", "alias of /usage"),
     ("/health", "alias of /doctor"),
     ("/log", "alias of /errors"),
+    ("/load", "alias of /resume"),
+    ("/search", "alias of /find"),
+    ("/previous", "alias of /prev"),
+    ("/system", "alias of /prompt"),
+    ("/rails", "alias of /guardrails"),
+    ("/temperature", "alias of /temp"),
+    ("/todos", "alias of /todo-ttl"),
+    ("/todottl", "alias of /todo-ttl"),
 ];
 
 /// Commands grouped by theme, for a readable help listing.
@@ -243,7 +251,7 @@ pub fn resolve_alias(cmd: &str) -> String {
         // hrdr's pre-Claude-style name for the session summary.
         "info" => "status",
         // opencode/Claude Code resume; /sessions is the picker too now.
-        "continue" | "sessions" => "resume",
+        "continue" | "sessions" | "load" => "resume",
         // descriptive name for compaction.
         "summarize" | "summary" => "compact",
         // help variants. `/commands` is NOT one: it is the prompt-template
@@ -254,6 +262,12 @@ pub fn resolve_alias(cmd: &str) -> String {
         "health" => "doctor",
         // the diagnostics page's short name.
         "log" => "errors",
+        "search" => "find",
+        "previous" => "prev",
+        "system" => "prompt",
+        "rails" => "guardrails",
+        "temperature" => "temp",
+        "todos" | "todottl" => "todo-ttl",
         _ => return lower,
     };
     canonical.to_string()
@@ -339,6 +353,14 @@ mod tests {
         assert_eq!(resolve_alias("summarize"), "compact");
         assert_eq!(resolve_alias("?"), "help");
         assert_eq!(resolve_alias("cost"), "usage");
+        assert_eq!(resolve_alias("load"), "resume");
+        assert_eq!(resolve_alias("search"), "find");
+        assert_eq!(resolve_alias("previous"), "prev");
+        assert_eq!(resolve_alias("system"), "prompt");
+        assert_eq!(resolve_alias("rails"), "guardrails");
+        assert_eq!(resolve_alias("temperature"), "temp");
+        assert_eq!(resolve_alias("todos"), "todo-ttl");
+        assert_eq!(resolve_alias("todottl"), "todo-ttl");
         assert_eq!(resolve_alias("model"), "model"); // unknown passes through
     }
 

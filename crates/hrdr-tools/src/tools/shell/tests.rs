@@ -1127,51 +1127,40 @@ async fn the_child_is_told_not_to_colour_unless_escapes_were_asked_for() {
 
 /// The point of the whole `proc` module: a timeout must kill the entire
 /// process tree, not just the `bash` leader. `bash -c "npm run dev"`
-/// forking `node` is the motivating case — this stands a `sleep`
-/// (backgrounded, so it outlives `bash`'s own foreground sleep) in for
-/// `node` and checks it's actually dead, not just `bash`.
+/// forking `node` is the motivating case — this stands a backgrounded
+/// [`Grandchild`](test_env::Grandchild) in for `node` and checks it's
+/// actually dead, not just `bash`.
 ///
 /// Without the process-group kill, `child.kill()` alone reaps only
-/// `bash`; the backgrounded `sleep` — same process group, same session,
-/// no controlling terminal to notice `bash` is gone — keeps running for
-/// its full 5s, and the marker file would appear right on schedule.
+/// `bash`; the grandchild — same process group, same session, no
+/// controlling terminal to notice `bash` is gone — keeps running, and
+/// would answer when asked.
 #[tokio::test]
 async fn timeout_kills_the_whole_process_tree_not_just_the_leader() {
     let Some(shell) = test_env::shell() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("grandchild-finished");
+    let grandchild = test_env::Grandchild::new(dir.path());
 
-    // Background a grandchild that will touch `marker` unless it is killed
-    // (standing in for a long-lived `node` server), then block in the
-    // foreground on a sleep of our own so the leader is still alive when
-    // the one-second timeout below fires.
-    let command = match shell {
-        Shell::Bash | Shell::Posix => format!(
-            "{} sleep 30",
-            test_env::backgrounded_grandchild(shell, &marker)
-        ),
-        Shell::PowerShell => format!(
-            "{}; Start-Sleep -Seconds 30",
-            test_env::backgrounded_grandchild(shell, &marker)
-        ),
-    };
+    // Background a grandchild (standing in for a long-lived `node` server),
+    // then block in the foreground on a sleep of our own so the leader is
+    // still alive when the one-second timeout below fires.
+    let command = grandchild.under_a_busy_leader(shell);
 
     // A one-second deadline is the whole point of this test, so opt out of
     // the floor that would otherwise raise it to the default.
     let mut ctx = ToolContext::new(dir.path().to_path_buf());
     ctx.enforce_timeout_floor = false;
-    let started = std::time::Instant::now();
-    let err = ShellTool::new(shell)
-        .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
-        .await
-        .expect_err("a killed command is not a successful one");
+    let tool = ShellTool::new(shell);
+    let run = tool.execute(json!({"command": command, "timeout_secs": 1}), &ctx);
+    let (result, ()) = tokio::join!(biased; run, grandchild.block_until_running());
+    let err = result.expect_err("a killed command is not a successful one");
     let out = err.to_string();
     assert!(out.contains("timed out"), "{out}");
 
     assert!(
-        !test_env::grandchild_finished(&marker, started).await,
+        !grandchild.is_alive().await,
         "the grandchild survived the timeout — only the leader was killed, \
              not its process tree"
     );
@@ -1189,13 +1178,12 @@ async fn backgrounded_child_survives_a_successful_run() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let marker = dir.path().join("grandchild-finished");
+    let grandchild = test_env::Grandchild::new(dir.path());
     let ctx = ToolContext::new(dir.path().to_path_buf());
     // Background a child with stdio redirected away from the tool's pipes
-    // and exit 0 — a normal, successful run, exactly the shape that used to
-    // get the child killed on the guard's drop.
-    let command = test_env::backgrounded_grandchild(shell, &marker);
-    let started = std::time::Instant::now();
+    // and exit 0 once it runs — a normal, successful run, exactly the shape
+    // that used to get the child killed on the guard's drop.
+    let command = grandchild.left_by_its_leader(shell);
     let out = run_streamed_command(
         shell.command(&command),
         &command,
@@ -1212,7 +1200,7 @@ async fn backgrounded_child_survives_a_successful_run() {
         out.output
     );
     assert!(
-        test_env::grandchild_finished(&marker, started).await,
+        grandchild.is_alive().await,
         "the backgrounded child was killed by the guard's drop after its \
              leader's run finished normally — release-on-success is missing"
     );

@@ -797,6 +797,10 @@ async fn extensions_discovered_populates_commands_and_skills_and_discards_stale_
         "deferred startup must not discover skills synchronously"
     );
 
+    // The popup is computed, and remembered, before the commands are there.
+    app.editor.set_content(":hello");
+    assert!(app.active_completions().is_none());
+
     app.spawn_discover_extensions();
     let first_gen = app.extensions_generation;
     let before_comp_gen = app.completion_generation;
@@ -837,10 +841,10 @@ async fn extensions_discovered_populates_commands_and_skills_and_discards_stale_
         app.completion_generation > before_comp_gen,
         "ExtensionsDiscovered must bump completion_generation"
     );
-    assert!(
-        app.completion_cache.is_none(),
-        "ExtensionsDiscovered must invalidate completion_cache"
-    );
+    let offered = app
+        .active_completions()
+        .expect("a popup for the text that had none before");
+    assert_eq!(offered.items[0].insertion, ":hello", "not a stale popup");
 
     let other = tempfile::tempdir().unwrap();
     let other = hrdr_tools::canonical_cwd(other.path()).unwrap();
