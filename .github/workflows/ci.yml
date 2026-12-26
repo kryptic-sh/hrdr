@@ -26,15 +26,18 @@ env:
 # superseded pushes to main used to hold the shared runners for hours. A newer
 # push to main cancels the bump commit's run too, so push nothing to main
 # between a release's bump commit and its tag (see docs/release.md). A tag push
-# is the release and must finish, and a workflow_dispatch is started by hand,
-# so both keep their own group per ref and sha and are never cancelled.
+# is the release and a workflow_dispatch is started by hand, so no other run may
+# cancel either. A group holds only one pending run, and a newer one replaces it
+# even without cancel-in-progress, so each of these runs has a group of its own.
+# So does a re-run, which is started by hand but keeps its event and ref.
 concurrency:
   group: >-
     ci-${{ github.workflow }}-${{ (github.event_name == 'push' &&
-    github.ref_type == 'branch' && github.ref) || format('{0}-{1}', github.ref,
-    github.sha) }}
+    github.ref_type == 'branch' && github.run_attempt == 1 && github.ref) ||
+    github.run_id }}
   cancel-in-progress: >-
-    ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
+    ${{ github.event_name == 'push' && github.ref_type == 'branch' &&
+    github.run_attempt == 1 }}
 
 jobs:
   # One job for every Linux check: the org shares one concurrent-job limit, so
@@ -973,11 +976,14 @@ jobs:
   # The verdict on the checks and the dry-run builds: every needed job must
   # succeed, and none is skipped by design, so a skipped job fails it too. It
   # does not cover `rehearse-release` on main, nor the publish jobs on a tag
-  # (`tag-release-status` covers those).
+  # (`tag-release-status` covers those). A cancelled run does not run this job,
+  # so a superseded run ends without waiting for a runner; `tag-release-status`
+  # stays on `always()`, as nothing supersedes a tag run and the verdict job of
+  # a release cancelled by hand should read red.
   ci-result:
     name: CI result
     needs: [preflight, linux, windows, macos, build]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

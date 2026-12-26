@@ -9,6 +9,12 @@ Since 2026-12-22, CI runs only on pushes to `main`, `v*` tags and
 `workflow_dispatch`: work is gated by the full local gate before it lands, and a
 pull request does not trigger CI.
 
+A newer push to `main` cancels the older run, which then does not run
+`ci-result` (see [Release rehearsal](#release-rehearsal) for what this means for
+a release). Tag runs, manual runs and re-runs are never cancelled by another
+run. A cancelled job that `ci-result` needs, in a run that is not itself
+cancelled, still turns the verdict red.
+
 The checks run as one job per OS (`linux`, `windows`, `macos`), so the org's
 concurrent-job limit is not spent on a job per check. Each calls the shared
 `kryptic-sh/actions/rust-checks` action: all three run clippy, build, nextest
