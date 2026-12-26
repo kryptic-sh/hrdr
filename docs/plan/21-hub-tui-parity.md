@@ -631,8 +631,8 @@ text-only.**
   filesystem paths.
 - If deferred: explicitly scope the hub/PWA as text-only for now, show a clear
   refusal/notice when a prompt would need an attachment, document the limitation
-  in README/hub docs, and keep local file paths private. Record the decision in
-  the backlog rather than half-implementing uploads.
+  in `docs/remote-control.md`/`docs/hub.md`, and keep local file paths private.
+  Record the decision in the backlog rather than half-implementing uploads.
 - Tests follow the chosen path (upload/auth/limits/render/restore tests, or
   refusal/UX/docs tests).
 
@@ -666,9 +666,10 @@ is closed either by shipped implementation or by documented, tested scope.
 ### Slice 17 — Remaining polish, docs, coverage and closeout
 
 - Resolve remaining UX/API gaps found during slices (for example protocol
-  documentation and versioning notes in README/docs, hub deployment docs for
-  `--state-dir`/TUI/remote commands, error/usage messages, metrics, bounded
-  memory/disk cleanup, and any skip/deferred findings).
+  documentation and versioning notes in `docs/hub.md`/`docs/remote-control.md`,
+  hub deployment docs for `--state-dir`/TUI/remote commands, error/usage
+  messages, metrics, bounded memory/disk cleanup, and any skip/deferred
+  findings).
 - Extend the approved Playwright headless-browser E2E gate (wired in Slice 1) to
   cover real DOM/service-worker/offline flows against a running hub; keep the
   Node/fake-DOM + Rust integration coverage and state any remaining gap honestly

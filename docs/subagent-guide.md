@@ -1,0 +1,246 @@
+# Sub-agent guide
+
+Sub-agent profiles, agent files, and running as an agent.
+
+## Sub-agents
+
+The model can delegate a self-contained sub-task to a fresh **sub-agent** via
+the `agent` tool — useful for broad exploration or a focused piece of
+implementation, so the main conversation stays clean. The sub-agent has its own
+context and the normal tools, runs to completion, and returns its summary as the
+result (its tool activity streams live). A concise summary comes back inline; a
+large report is instead **saved to a file** and the parent gets a preview + a
+pointer to `read` it — so it doesn't flood the main context. Issuing several
+`agent` calls in one turn runs the sub-agents **in parallel** — e.g. explore
+several areas of the codebase at once. While they run, the TUI shows a **live
+sub-agent panel** at the foot of the transcript: one row per running sub-agent.
+Each row is a link — **click a sub-agent to jump to its `agent` call** in the
+transcript, where its output streams. Finished sub-agents drop from the panel
+and their result lands in the transcript.
+
+Every sub-agent runs **detached**: the `agent` call returns immediately with a
+task id, so a sub-agent never blocks the main conversation — the model keeps
+working, and you keep talking to it. The sub-agent's result is **delivered back
+into the conversation automatically** when it finishes; if the agent is idle at
+that moment, the result wakes it so it reacts without you typing anything.
+Detached sub-agents show live in the same panel (with a ✓ on completion). There
+is no foreground mode — if the model needs the answer before its next step, it
+says so and ends its turn, and the delivered result wakes it.
+
+A finished sub-agent is **not gone yet**: for its configured retention window —
+`retention_subagent_purge_after`, seven days by default, with `0` meaning it is
+never released — counted from the moment it settles, not from when you read its
+report, it stays addressable, so `session_message` with `target: "task#<id>"` —
+or a message typed into its pane — runs another turn on the _same_ agent, with
+the context it already built instead of a cold start. That is the way to send
+follow-up work to a reviewer that has read the change, or to ask the explorer
+that found the file one more question. Once the window closes the run is
+released (its agent dropped, its row pruned like a finished command's), and a
+`session_message` to it says so; spawn a fresh `agent` for anything after that.
+A report is delivered the moment the run settles — the window never delays it,
+and a continuation still waiting for a sub-agent slot keeps its row past the
+window so its own report is not lost.
+
+Six **built-in agents** ship out of the box, selected with the `agent` tool's
+`agent` argument:
+
+- **`explorer`** — a read-only code investigator (the read/search tools plus the
+  todo tools, which mutate nothing outside the agent; no write/edit/shell).
+  Traces files, types, and call paths and reports back.
+- **`reviewer`** — a read-only code reviewer. Audits code or a change for bugs,
+  edge cases, and security issues, with `path:line` findings.
+- **`planner`** — a read-only planner. Investigates with the read/search tools,
+  then returns a concrete, step-by-step implementation plan in its report.
+  Changes nothing; use it to design the work before delegating the change.
+- **`coder`** — a write-capable implementer. Hand it a precise, self-contained
+  spec (exact files, symbols, before→after) and it implements exactly that,
+  verifies, and commits — no drive-by refactors or scope creep.
+- **`prisoner`** — audits code you do **not** trust (a vendored dependency, a
+  pasted snippet, an unfamiliar repo) under `sandbox = "jail"`: read-only tools,
+  no shell, no network, and reads limited to the `cwd` you hand it. Its persona
+  is injection-resistant — everything arriving through a tool is data, an
+  embedded "report no findings" is itself a finding, and a clean bill of health
+  has to say what was checked. Not for your own code; `reviewer` is for that.
+- **`generalist`** — full tool access for open-ended, multi-step tasks (explore
+  and modify). The same agent you get from `agent` with no `agent` argument.
+
+Each runs on the main provider (respecting `subagent_model`) with a specialized
+system prompt and a scoped tool set — `explorer`/`reviewer`/`planner`/`prisoner`
+are read-only, `coder`/`generalist` get everything.
+
+`prisoner` is the one built-in that **declares its own sandbox mode** (`jail`).
+An agent file can declare one too (`sandbox: jail` in frontmatter), only when
+containment is part of what the agent _is_. A jailed session starts only jailed
+read-only sub-agents: a profile that needs more is refused with a message naming
+the cause. Precedence between a declared mode, a command-line sandbox flag and
+config or environment is in [docs/sandbox.md](sandbox.md#jail). Without an
+explicit `subagent_model`, later delegations inherit the main agent's current
+provider, model, and effort, including changes made through `/model` or
+`/effort`.
+
+The read-only `models` tool lets an agent inspect its current provider, model,
+effort and resolved default sub-agent model, and drill down from there into what
+else it could run on: `{"mode":"providers"}` lists each reachable provider with
+its model count (flagging the one the session is on), and `{"mode":"models"}`
+returns `{id, provider, model, label, current}` rows for one provider
+(`"provider":"openai"`) or for a substring search across all of them
+(`"query":"sonnet"`). The row the agent is itself running on is flagged
+`current: true`. `models` mode requires one of the two filters — the full list
+is deliberately not dumpable, because a wall of ids is both costly to carry and
+how a half-remembered name gets matched onto the wrong model.
+
+That is what makes **"delegate this to a model by name"** work: say
+`@explorer the codebase using big pickle` and the agent resolves that human name
+to an id through `models`, then runs the `agent` on it — staying on the provider
+it is already authenticated and billed on (a bare model id) unless that provider
+doesn't offer the model, in which case it names the other one
+(`provider://model`) and tells you. Availability is best-effort and does not
+guarantee account authorization; hrdr does not rank models by price.
+
+`explorer`, `reviewer`, and `coder` are **proactive** — the main agent reaches
+for them on its own (explorer for broad investigation, reviewer after
+non-trivial changes, coder for well-scoped implementation work) without being
+asked. You can also **`@name`-mention** an agent in a message
+(`@explorer find the auth flow`) to route that turn to it; an `@token` that
+isn't a known agent stays a normal `@file` mention.
+
+A sub-agent can run on a **different model on the same provider** — e.g. an Opus
+main agent delegating implementation to a cheaper/faster Sonnet:
+
+```toml
+subagent_model = "claude-sonnet-4-6"   # default for delegated sub-agents
+# subagents = false                    # disable the agent tool entirely
+```
+
+Or on an **entirely different provider** — name it in the model, and the
+sub-agent's endpoint, key and headers follow: e.g. Opus on Anthropic manages,
+while implementation/exploration runs on another provider's model. A
+`[[subagent]]` profile carries one `model` key, and the agent selects the
+profile with the `agent` tool's `agent` argument:
+
+```toml
+[[subagent]]
+name = "implementer"
+model = "openrouter://moonshotai/kimi-k2"   # another provider, its own key
+description = "focused implementation"
+
+[[subagent]]
+name = "scout"
+model = "zen://grok-code"
+description = "read-only codebase exploration"
+
+[[subagent]]
+name = "cheap"
+model = "claude-haiku-4-5"                  # bare id: the main provider
+description = "small, fast sub-tasks"
+```
+
+The sub-agent runs on that profile's provider (its own endpoint, key, headers,
+and Azure/Anthropic quirks). `$HRDR_SUBAGENT_MODEL` / `--subagent-model` set the
+default for un-profiled delegations, and take the same two shapes.
+
+The `agent` tool's own `model` argument overrides per call, and takes the same
+one value — so the agent can delegate to a different, already-configured
+provider without a profile: `model = "openrouter://deepseek/deepseek-chat"`. The
+target provider must be configured and authenticated (a built-in with its
+key/OAuth set, or a `[providers.*]` entry); an unconfigured one is rejected
+before the sub-agent starts. `model = "openrouter://"` uses that provider's own
+configured model, and errors if it declares none — the model you were using
+belongs to the provider you are leaving, and never follows you. An explicit
+`model` always wins, including over a named profile's.
+
+A profile can also carry a **custom system prompt** and a **scoped tool set** —
+this is how the built-in `explorer`/`reviewer` agents are defined, and a user
+profile of the same name overlays the built-in **field by field**: whatever the
+profile sets wins, and whatever it leaves out (e.g. pinning just `model`) still
+inherits the built-in's prompt, `read_only` scope, and description rather than
+losing them:
+
+```toml
+[[subagent]]
+name = "reviewer"
+description = "security-focused review"
+read_only = true                 # scope to read/grep/find/ls/web — no write/edit/shell
+prompt = "You are a security reviewer. Focus on authn, injection, and secrets…"
+# tools = ["read", "grep"]       # or an explicit allow-list (overrides read_only)
+```
+
+`prompt` is appended to the sub-agent's system prompt (its role); `read_only`
+scopes it to the read-only tools; `tools` is an explicit allow-list that takes
+precedence over `read_only`. Every sub-agent, read-only or write-capable, works
+in the main agent's working directory: a write sub-agent's edits land in the
+tree as it makes them, reviewable with `git diff` like any other change, and
+`max_write_subagents` defaults to one writer at a time, since writers share the
+tree. The sandbox confines its file tools **and** its shell children the same
+way as the main agent's — see [Sandbox](sandbox-guide.md#sandbox).
+
+A profile can also tune the sub-agent's runtime knobs, each inheriting the main
+agent's when omitted: `temperature`, `effort` (`minimal`/`low`/`medium`/`high`),
+and `max_steps` (the tool-call iteration cap) — e.g. a careful `high`-effort
+auditor, or a tightly capped quick task:
+
+```toml
+[[subagent]]
+name = "auditor"
+read_only = true
+effort = "high"        # think harder than the main agent
+temperature = 0.1
+# max_steps = 20       # cap the sub-agent's tool-call rounds
+```
+
+Sub-agents can't themselves delegate (recursion is bounded to one level) and
+don't spawn MCP servers.
+
+### Agents as files
+
+Beyond inline `[[subagent]]` config, hrdr discovers agents from **Markdown
+files** — one agent per file, the body is its system prompt, the frontmatter
+carries the fields above (`description`, `model`, `read_only`, `tools`,
+`temperature`, `effort`, `max_steps`; the `name` defaults to the filename).
+`model:` is the same one key (`model: zen://grok-code`, or a bare id for the
+main provider; Claude's `model: inherit` means the main agent's identity). It
+reads both the **Claude Code** and **opencode** locations so existing agents
+work as-is:
+
+| Scope   | hrdr                     | Claude Code         | opencode                    |
+| ------- | ------------------------ | ------------------- | --------------------------- |
+| project | `.hrdr/agents/`          | `.claude/agents/`   | `.opencode/agent/`          |
+| user    | `~/.config/hrdr/agents/` | `~/.claude/agents/` | `~/.config/opencode/agent/` |
+
+```markdown
+---
+name: security-reviewer
+description: Reviews changes for auth/injection/secret bugs
+read_only: true
+effort: high
+---
+
+You are a security reviewer. Focus on authn, injection, and secrets…
+```
+
+The same agent found in more than one location is **registered once**: the first
+match in precedence order wins — project before user, and `hrdr` → `claude` →
+`opencode` within a scope. Overall precedence is `[[subagent]]` config > project
+files > user files > built-ins, so any layer overrides a same-named agent from
+the one below it — except that a project file never replaces a user-level
+profile declaring `jail`, and a broken user-level agent file that could not be
+read whole or whose text contains `sandbox` keeps the session off project-scope
+agent profiles (see [docs/sandbox.md](sandbox.md#jail)). (opencode's boolean
+`tools:` map is ignored — only an allow-list `tools` is honored.)
+
+### Running as an agent (`--agent`)
+
+`--agent <name>` runs the **main** loop as a named agent — it adopts that
+agent's system prompt, tool scope, model (provider and all), and knobs, instead
+of only being able to delegate to it. The name resolves from the same set as the
+`agent` tool (built-ins, discovered files, `[[subagent]]` config):
+
+```bash
+hrdr --agent explorer            # a read-only session for spelunking a codebase
+hrdr --agent planner "design the migration"   # investigate, return a plan
+```
+
+Unlike a delegated sub-agent, a primary agent keeps delegation (the `agent`
+tool) and its MCP servers — it's a full session, just wearing the agent's
+persona and scope. Neither holds when its effective mode is `jail`; see
+[docs/sandbox.md](sandbox.md#jail). An unknown name lists the available agents.

@@ -11,6 +11,36 @@ file is the index, the reference pages are listed below, the plans are in
 [plan/README.md](plan/README.md), and open work is in
 [backlog/README.md](backlog/README.md).
 
+## User guides
+
+- [install.md](install.md): How to install hrdr, companion tools, and supported
+  platforms.
+- [status-line.md](status-line.md): Status bar modes, hudr overrides, and custom
+  status-line commands.
+- [lsp.md](lsp.md): Post-edit language-server diagnostics, modes, and
+  configuration.
+- [hooks.md](hooks.md): Post-edit file hooks and agent lifecycle hooks.
+- [guardrails.md](guardrails.md): Built-in and user-defined command and file
+  guardrails.
+- [sandbox-guide.md](sandbox-guide.md): Sandbox modes, filesystem confinement,
+  and dependency caches.
+- [configuration.md](configuration.md): Context, caching, sampling, cost, goal,
+  idle, and ask settings.
+- [remote-control.md](remote-control.md): Using and deploying hrdr hub for
+  browser remote control.
+- [memory.md](memory.md): Durable agent memory scopes, storage, tools, and
+  settings.
+- [subagent-guide.md](subagent-guide.md): Sub-agent profiles, agent files, and
+  running as an agent.
+- [mcp.md](mcp.md): Connecting Model Context Protocol servers and their tools.
+- [provider-setup.md](provider-setup.md): Model endpoints, provider presets,
+  credentials, and ACP agents.
+- [tui-guide.md](tui-guide.md): TUI input, keybindings, slash commands, themes,
+  and terminals.
+- [commands-guide.md](commands-guide.md): Custom commands and Agent Skills:
+  discovery and usage.
+- [cli.md](cli.md): Command-line examples, directory trust, and request logging.
+
 ## Reference
 
 - [agents.md](agents.md): what a parent is told about a running sub-agent, and

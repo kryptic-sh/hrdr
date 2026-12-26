@@ -3,6 +3,63 @@
 How hrdr's crates divide the work, the rules that keep them that way, and the
 refactors already weighed and declined.
 
+## Design
+
+- **Provider-agnostic client.** Speaks clean OpenAI chat-completions with native
+  `tools`/`tool_calls` and SSE streaming, plus a **native Anthropic Messages
+  API** backend (auto-selected for `api.anthropic.com`) that translates the same
+  internal history to Claude's wire format — unlocking native prompt caching.
+  The server owns chat-template application; hrdr only ever sends structured
+  `messages[]` + `tools[]`.
+- **A deliberately small tool set.** `read`, `write`, `edit`, `replace`
+  (project-wide substitution with a diff and a `dry_run`), `todo_list` /
+  `todo_create` / `todo_update`, `verify`, `fetch`, `search`, `command` (load
+  one of the user's / project's reusable procedures — see
+  [Commands](commands-guide.md#commands)), `ask` (put a question with options in
+  front of the user when their decision blocks you), a shell, and any MCP-server
+  tools. More tools is not more capability, it is more to choose between on
+  every turn: a dedicated tool earns its place only when it carries a guarantee
+  the shell cannot — atomicity, a harness invariant, or something with no shell
+  equivalent. So `move`/`copy`/ `delete` are `mv`/`cp`/`rm` (guardrail-checked),
+  `grep`/`find`/`ls`/`tree` are `rg`/`ls` in one call, `watch` is ending your
+  turn, and the LSP `definition`/ `references`/`rename` lookups are gone (2
+  calls in 9,350 — available and ignored). The four search tools survive
+  **only** in `jail` mode, which has no shell at all. `shell` output keeps
+  **credential/secret files** out of the transcript, so a broad `rg -n token .`
+  cannot spill `.env` into the model's context. Writes are confined by a
+  **sandbox that is on by default** — a path guard on the file tools plus kernel
+  confinement for shell children (Landlock on Linux, Seatbelt on macOS) — while
+  reads stay broad by design (see [Sandbox](sandbox-guide.md#sandbox)).
+  Token-bounded outputs and line-numbered reads for precise edits — and when
+  `shell` output overflows, the **full** result is saved to a per-session temp
+  file and the model is pointed at it instead of losing the overflow. The
+  `shell` tool is presence-aware: it offers only shells that run here — `bash`
+  (Git Bash on Windows) by default, plus PowerShell on Windows and POSIX `sh`
+  elsewhere — and the prompt names each one with its syntax rules.
+- **Pluggable input discipline.** Default is a plain, claude-style input (always
+  typing; `Enter` sends, `Shift+Enter` / `\`+`Enter` insert a newline, `Ctrl+G`
+  opens `$EDITOR`, readline-ish `Ctrl+A`/`Ctrl+E`/`Ctrl+W`). `--vim` swaps in a
+  real [hjkl](https://github.com/kryptic-sh/hjkl) vim editor. Both are
+  `EditorEngine` impls behind an **FSM-agnostic** seam, so a future hjkl
+  VSCode/Helix discipline drops in with zero churn.
+- **Sectioned system prompt.** Assembled from markdown fragments compiled in
+  with `include_str!` plus runtime-built sections (commands, environment,
+  sandbox), pushed least-volatile-first so the cached prompt prefix stays stable
+  across agents.
+
+## Workspace
+
+| Crate             | Role                                                            |
+| ----------------- | --------------------------------------------------------------- |
+| `hrdr-llm`        | OpenAI-compatible client: types, streaming, tool-call assembly. |
+| `hrdr-tools`      | The tool set + registry.                                        |
+| `hrdr-transcript` | Transcript model + event reducer; pure, builds for wasm32.      |
+| `hrdr-agent`      | The agent loop + system-prompt assembly.                        |
+| `hrdr-editor`     | FSM-agnostic hjkl embedding (`EditorEngine` seam).              |
+| `hrdr-app`        | UI-agnostic app core: shared slash commands, sessions, status.  |
+| `hrdr-tui`        | Ratatui UI: transcript + vim input pane, live streaming.        |
+| `hrdr`            | Binary: TUI by default, `hrdr run <task>` for headless.         |
+
 ## Crate ownership
 
 - **hrdr-agent owns ALL agent logic; hrdr-app is only agent↔TUI glue.** Every
