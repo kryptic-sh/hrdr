@@ -599,16 +599,20 @@ mod startup_notice_tests {
 mod reload_message_tests {
     #[test]
     fn hot_reload_path_style_names_the_config_file() {
-        let path = hrdr_agent::config_file_path().expect("sandbox config path");
-        for style in [true, false] {
-            assert_eq!(
-                super::reload_hot_message(style),
-                format!(
-                    "config reloaded ({})",
-                    hrdr_agent::display_dir_with_style(&path, style)
-                )
-            );
-        }
+        // The message resolves the path again: under the lock, so that no
+        // sibling test swaps the config root in between.
+        hrdr_test_support::with_test_env(|_| {
+            let path = hrdr_agent::config_file_path().expect("sandbox config path");
+            for style in [true, false] {
+                assert_eq!(
+                    super::reload_hot_message(style),
+                    format!(
+                        "config reloaded ({})",
+                        hrdr_agent::display_dir_with_style(&path, style)
+                    )
+                );
+            }
+        });
         let error = r"invalid user text C:\keep/this";
         assert_eq!(
             super::reload_invalid_message(&error),

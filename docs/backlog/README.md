@@ -154,7 +154,7 @@
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
-- [One shared env lock for tests; hold the guard in the last-model test](test-env-locks.md)
+- [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
 

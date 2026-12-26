@@ -1203,33 +1203,39 @@ mod tests {
 
     #[test]
     fn presentation_path_config_discovery_preserves_reason() {
-        let root = tempfile::tempdir().unwrap();
-        let cwd = root
-            .path()
-            .join(if cfg!(unix) { r"repo\literal" } else { "repo" });
-        let agents = cwd.join(".hrdr").join("agents");
-        std::fs::create_dir_all(&agents).unwrap();
-        let file = agents.join("legacy.md");
-        let text = "---\nprovider: provider/mixed\\literal\nmodel: model/mixed\\literal\n---\nbody";
-        std::fs::write(&file, text).unwrap();
-        let reason = parse_agent_file(text, "legacy").unwrap_err();
-        assert!(reason.to_string().contains(r"provider/mixed\literal"));
-        for style in [false, true] {
-            let cfg = crate::AgentConfig {
-                cwd: cwd.clone(),
-                unix_style_paths: style,
-                ..Default::default()
-            };
-            assert_eq!(
-                crate::delegation::resolve_agent_profiles(&cfg)
-                    .unwrap_err()
-                    .to_string(),
-                format!(
-                    "hrdr: {}: {reason:#}",
-                    hrdr_tools::display_path(&file, style)
-                )
-            );
-        }
+        // A sibling's user-level agent file can block project profiles
+        // (`blocks_project_profiles`), and then the error this one must raise
+        // would never come.
+        hrdr_test_support::with_test_env(|_| {
+            let root = tempfile::tempdir().unwrap();
+            let cwd = root
+                .path()
+                .join(if cfg!(unix) { r"repo\literal" } else { "repo" });
+            let agents = cwd.join(".hrdr").join("agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            let file = agents.join("legacy.md");
+            let text =
+                "---\nprovider: provider/mixed\\literal\nmodel: model/mixed\\literal\n---\nbody";
+            std::fs::write(&file, text).unwrap();
+            let reason = parse_agent_file(text, "legacy").unwrap_err();
+            assert!(reason.to_string().contains(r"provider/mixed\literal"));
+            for style in [false, true] {
+                let cfg = crate::AgentConfig {
+                    cwd: cwd.clone(),
+                    unix_style_paths: style,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    crate::delegation::resolve_agent_profiles(&cfg)
+                        .unwrap_err()
+                        .to_string(),
+                    format!(
+                        "hrdr: {}: {reason:#}",
+                        hrdr_tools::display_path(&file, style)
+                    )
+                );
+            }
+        });
     }
 
     /// A profile discovered in a user-level agent directory that collides with

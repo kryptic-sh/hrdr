@@ -3,37 +3,25 @@ use crate::Entry;
 use crate::EntryKind;
 use crate::MessageRole;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
-/// Global lock so env-var-dependent session tests don't race on HOME / XDG
-/// vars (std::env::set_var is not thread-safe in Rust tests).
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+pub(super) use hrdr_test_support::with_test_env;
 
 #[test]
 fn child_transcript_dir_nests_under_session() {
     // Both paths below are derived from $XDG_DATA_HOME, and `with_test_env`
-    // swaps that process-global for other tests. Take the same lock: without
-    // it a concurrent swap lands between the two calls and they disagree —
-    // a latent race that only showed up once the suite grew enough to
-    // reschedule around it.
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let dir = child_transcript_dir("/home/me/proj", "My Session");
-    // sessions/<cwd-slug>/subagents/<sanitized-id>
-    assert!(dir.ends_with("subagents/my-session"), "got {dir:?}");
-    assert!(
-        dir.to_string_lossy().contains("home-me-proj"),
-        "keyed by cwd slug: {dir:?}"
-    );
-    // Shares the session's per-cwd directory.
-    assert!(dir.starts_with(session_dir("/home/me/proj")));
-}
-
-/// Run `f` with isolated `XDG_DATA_HOME` and `XDG_CONFIG_HOME` for its duration
-/// (via `hrdr_test_support::with_test_env`), under this module's [`ENV_LOCK`] so
-/// the path-derivation tests above never see either mid-swap.
-pub(super) fn with_test_env(f: impl FnOnce(&tempfile::TempDir)) {
-    let _lock = ENV_LOCK.lock().unwrap();
-    hrdr_test_support::with_test_env(f);
+    // swaps that process-global for other tests. Derive them under its lock:
+    // otherwise a swap can land between the two calls and they disagree.
+    with_test_env(|_| {
+        let dir = child_transcript_dir("/home/me/proj", "My Session");
+        // sessions/<cwd-slug>/subagents/<sanitized-id>
+        assert!(dir.ends_with("subagents/my-session"), "got {dir:?}");
+        assert!(
+            dir.to_string_lossy().contains("home-me-proj"),
+            "keyed by cwd slug: {dir:?}"
+        );
+        // Shares the session's per-cwd directory.
+        assert!(dir.starts_with(session_dir("/home/me/proj")));
+    });
 }
 
 /// A saveable state: one user message, named, rooted at `cwd`.

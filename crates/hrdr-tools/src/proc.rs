@@ -1433,13 +1433,10 @@ mod tests {
         .unwrap();
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            hrdr_test_support::write_script(
                 &program,
                 "#!/bin/sh\nprintf '0123456789012345678901234567890123456789\\n'\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
 
         let result = super::CommandRunner::new(&program)
@@ -1485,18 +1482,15 @@ mod tests {
         .unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             let pid = dir.path().join("pid");
-            std::fs::write(
+            hrdr_test_support::write_script(
                 &program,
-                format!(
+                &format!(
                     "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nyes x | head -c {}\nsleep {CHILD_WAIT_SECS}\n",
                     pid.display(),
                     super::CommandRunner::OUTPUT_LIMIT + 1
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
 
         let started = Instant::now();
@@ -1542,13 +1536,10 @@ mod tests {
         .unwrap();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::write(
+            hrdr_test_support::write_script(
                 &program,
                 "#!/bin/sh\ntest \"$GH_TOKEN\" = hrdr-test-token\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
         }
         let old = std::env::var_os("GH_TOKEN");
         // SAFETY: the test serializes and restores this process-wide variable.

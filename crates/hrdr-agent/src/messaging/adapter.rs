@@ -1157,12 +1157,10 @@ mod tests {
     #[tokio::test]
     async fn a_non_utf8_codex_bin_path_is_spawned_as_given() {
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("codex-ran");
         let stub = dir.path().join(std::ffi::OsStr::from_bytes(b"codex-\xff"));
-        std::fs::write(&stub, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hrdr_test_support::write_script(&stub, &format!("#!/bin/sh\n: > '{}'\n", marker.display()));
         let message = PeerMessage {
             sender: PeerIdentity {
                 session_id: "sender-1".into(),
@@ -1186,20 +1184,16 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_inbound_wake_forwards_verified_framed_message_to_codex_queue() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().unwrap();
         let captured = dir.path().join("captured.txt");
         let stub = dir.path().join("codex-stub.sh");
-        std::fs::write(
+        hrdr_test_support::write_script(
             &stub,
-            format!(
+            &format!(
                 "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n---ARG---\\n' \"$arg\" >> '{}'; done\n",
                 captured.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let root = hrdr_test_support::ipc_tempdir();
         let install_key = Arc::new(InstallKey::generate());
