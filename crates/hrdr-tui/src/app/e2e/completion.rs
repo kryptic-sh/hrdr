@@ -1,5 +1,6 @@
 //! The completion popup: commands, arguments, paths and `@` mentions.
 
+use super::super::completion::CompletionItem;
 use super::*;
 
 #[tokio::test]
@@ -244,6 +245,75 @@ async fn enter_never_rewrites_a_fully_typed_name() {
     }
 }
 
+fn skill(name: &str) -> hrdr_app::Skill {
+    hrdr_app::Skill {
+        name: name.to_string(),
+        description: "greet the user".to_string(),
+        body: "Greet nicely.".to_string(),
+        source: "test".to_string(),
+        source_path: None,
+        base_dir: std::env::temp_dir(),
+        license: None,
+        compatibility: None,
+        metadata: Default::default(),
+    }
+}
+
+/// A row picked with the arrows is filled in, also when the typed text would run
+/// by itself: `/clear` with `/goal` picked used to clear the conversation.
+#[tokio::test]
+async fn enter_fills_in_a_picked_row_over_a_fully_typed_name() {
+    let _data_home = isolated_data_home();
+    for (typed, picked) in [
+        ("/load", "/reload"),
+        ("/clear", "/goal"),
+        (":greet", ":greet-all"),
+        (":commit", ":commit-all"),
+    ] {
+        let mut h = Harness::new(vec![]).await;
+        for name in ["greet", "greet-all", "commit-all"] {
+            h.app.skills.skills.push(skill(name));
+        }
+        h.type_str(typed);
+        let rows = h.app.active_completions().expect("a popup").items;
+        let row = rows.iter().position(|row| row.insertion == picked);
+        let row = row.unwrap_or_else(|| panic!("{typed} offers {picked}: {rows:?}"));
+        assert_ne!(row, 0, "{picked} has to be picked");
+        for _ in 0..row {
+            h.press(KeyCode::Down);
+        }
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), format!("{picked} "), "{typed}");
+        assert!(!h.app.running(), "{typed} is not sent");
+
+        // Down and back up again: the typed name is meant after all.
+        h.app.editor.set_content("");
+        h.type_str(typed);
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Up);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), "", "{typed} is sent as typed");
+    }
+}
+
+/// The chosen row that is what was typed has nothing to fill in, wherever it is.
+#[tokio::test]
+async fn a_row_that_is_typed_in_full_is_exact_below_the_first_too() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.skills.skills.push(skill("greet"));
+    for (typed, other) in [("/clear", "/goal"), (":greet", ":commit")] {
+        h.type_str(typed);
+        let mut comp = h.app.active_completions().expect("a popup");
+        comp.items = [other, typed]
+            .map(|row| CompletionItem::from((row.to_string(), String::new())))
+            .into();
+        assert!(h.app.completion_is_exact(&comp, 1), "{typed}");
+        comp.items.reverse();
+        assert!(!h.app.completion_is_exact(&comp, 1), "{other} is chosen");
+        h.app.editor.set_content("");
+    }
+}
+
 /// What is searched for is any text, so Enter searches for it.
 #[tokio::test]
 async fn enter_does_not_replace_a_search_text_by_clear() {
@@ -485,17 +555,7 @@ async fn enter_sends_an_acp_agents_own_command_in_one_press() {
 #[tokio::test]
 async fn enter_runs_a_fully_typed_skill_in_one_press() {
     let mut h = Harness::new(vec![MockReply::Text("hello".to_string())]).await;
-    h.app.skills.skills.push(hrdr_app::Skill {
-        name: "greet".to_string(),
-        description: "greet the user".to_string(),
-        body: "Greet nicely.".to_string(),
-        source: "test".to_string(),
-        source_path: None,
-        base_dir: std::env::temp_dir(),
-        license: None,
-        compatibility: None,
-        metadata: Default::default(),
-    });
+    h.app.skills.skills.push(skill("greet"));
     h.type_str(":greet");
     h.press(KeyCode::Enter);
     assert!(h.app.running(), "left: {:?}", h.app.editor.content());

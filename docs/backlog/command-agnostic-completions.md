@@ -25,6 +25,8 @@ decides it now).
 - Values that mean the same as a row: `/theme default` becomes `/theme reset`,
   and `/verbose ON` and `/statusbar Wrap` get the row's spelling. This costs one
   more `Enter`.
+- A search for the beginning of `clear`: `/find c`, `/find cl` and so on become
+  `/find clear`, which drops the search.
 - `@lib` in `/find` and `/rename`, which send nothing to the model, is completed
   to a file or a sub-agent.
 - An ACP agent's own command, such as `/plan`, while a turn holds the agent:

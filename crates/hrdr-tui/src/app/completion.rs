@@ -173,31 +173,32 @@ impl super::App {
     pub(super) fn completion_is_exact(&self, comp: &Completions, idx: usize) -> bool {
         let chosen = comp.items[idx].insertion.as_str();
         let content = self.editor.content();
-        // The quit words are in no list of commands. They give way to a row picked
-        // below the first, as a session is not ended by accident.
-        let quits = idx == 0 && hrdr_app::is_quit_command(&content);
         match comp.kind {
             // A `/…` or `:…` command is "already typed in full" when it dispatches
             // as-is — NOT merely when it equals the highlighted suggestion. `/clear`
             // is a real command even though the popup surfaces its canonical `/new`,
             // so comparing against the suggestion would wrongly treat it as partial.
+            // A row picked below the first is what the user wants instead. The quit
+            // words are in no list of commands.
             CompletionKind::Slash => {
-                quits
-                    || hrdr_app::is_known_command(content.trim())
-                    || self.is_acp_available_command(content.trim())
+                let typed = content.trim();
+                typed.eq_ignore_ascii_case(chosen)
+                    || idx == 0
+                        && (hrdr_app::is_quit_command(typed)
+                            || hrdr_app::is_known_command(typed)
+                            || self.is_acp_available_command(typed))
             }
             CompletionKind::Command => {
                 let name = content.trim().trim_start_matches(':');
                 let key = command_match_key(name);
+                let typed_is = |name: &str| command_match_key(name) == key;
                 let skills = self.skills.skills.iter().map(|s| &s.name);
-                quits
-                    || !name.is_empty()
-                        && self
-                            .commands
-                            .iter()
-                            .map(|c| &c.name)
-                            .chain(skills)
-                            .any(|name| command_match_key(name) == key)
+                let mut names = self.commands.iter().map(|c| &c.name).chain(skills);
+                !name.is_empty()
+                    && (typed_is(chosen.trim_start_matches(':'))
+                        || idx == 0
+                            && (hrdr_app::is_quit_command(&content)
+                                || names.any(|name| typed_is(name))))
             }
             CompletionKind::Arg { token_start } => {
                 let typed = content.get(token_start..).unwrap_or("").trim();
