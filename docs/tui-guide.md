@@ -60,20 +60,21 @@ of the default plain input. It starts in Normal mode, and:
 Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
 
 - **Session** — `/new [name]` (aliases `/clear`, `/reset`), `/resume` (aliases
-  `/continue`, `/sessions`; a fuzzy-searchable picker of saved sessions, newest
-  first — or `/resume <id|name>` directly), `/rename`, `/compact` (alias
-  `/summarize`), `/status` (alias `/info`), `/remote-control [on|off|status]`,
-  `/find <text>` (`/search` also works, `/find clear` drops the search), `/next`
-  and `/prev`
+  `/continue`, `/sessions`, `/load`; a fuzzy-searchable picker of saved
+  sessions, newest first — or `/resume <id|name>` directly), `/rename`,
+  `/compact` (alias `/summarize`), `/status` (alias `/info`),
+  `/remote-control [on|off|status]`, `/find <text>` (alias `/search`;
+  `/find clear` drops the search), `/next` and `/prev` (alias `/previous`)
 - **Model** — `/model` (picker: switches model _and_ provider, includes the
   keyless `local` endpoint), `/mode` (list or switch ACP session mode),
   `/acp <command>` (forward a slash command to the active ACP provider),
   `/login` (modal: pick a provider from a fuzzy list, then enter the API key in
   a masked field — OAuth and keyless providers finish straight from the list),
-  `/temp`, `/effort` (picker: the reasoning levels the current model actually
-  accepts — per the models.dev catalog — highest first, "Default" on top to
-  clear the override; sent as `reasoning_effort` to OpenAI-style reasoning
-  models, or a `thinking` budget on the native Anthropic backend)
+  `/temp` (alias `/temperature`), `/effort` (picker: the reasoning levels the
+  current model actually accepts — per the models.dev catalog — highest first,
+  "Default" on top to clear the override; sent as `reasoning_effort` to
+  OpenAI-style reasoning models, or a `thinking` budget on the native Anthropic
+  backend)
 - **Files & context** — `/init` (write `AGENTS.md`), `/grill-me [topic]`
   (interview on a plan or design), `/goal` (bare shows the goal; `/goal <text>`
   sets it to the text and tells the agent; `pause`, `resume` or `clear`),
@@ -88,14 +89,15 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
   as the page last collected them, through the read-only `agent_usage` tool)
 - **Appearance** — `/theme` (picker with live preview; 5 built-in palettes +
   `~/.config/hrdr/themes/*.toml`), `/statusbar [none|truncate|wrap]`,
-  `/todo-ttl [turns]` (config `todo_ttl`, `$HRDR_TODO_TTL`; the TODO panel's
-  active-row cap is `todo_panel_max_items`, `$HRDR_TODO_PANEL_MAX_ITEMS`,
-  `--todo-panel-max-items`, default 5)
+  `/todo-ttl [turns]` (alias `/todos`; config `todo_ttl`, `$HRDR_TODO_TTL`; the
+  TODO panel's active-row cap is `todo_panel_max_items`,
+  `$HRDR_TODO_PANEL_MAX_ITEMS`, `--todo-panel-max-items`, default 5)
 - **Other** — `/commands` (picker of custom `:commands` and skills), `/prompt`
-  (show the rendered system prompt), `/guardrails` (list active shell
-  guardrails), `/reload`, `/errors` (recent warnings and errors; alias `/log`),
-  `/help` (alias `/?`), `/doctor` (check endpoint, dependencies and config;
-  alias `/health`), `/exit` (quit; also `/quit`, `/bye`, or bare `exit`/`quit`)
+  (show the rendered system prompt; alias `/system`), `/guardrails` (list active
+  shell guardrails; alias `/rails`), `/reload`, `/errors` (recent warnings and
+  errors; alias `/log`), `/help` (alias `/?`), `/doctor` (check endpoint,
+  dependencies and config; alias `/health`), `/exit` (quit; also `/quit`,
+  `/bye`, or bare `exit`/`quit`)
 
 The process's diagnostics — warnings and errors from hrdr and the libraries it
 uses — are never printed over the TUI. `/errors` keeps every `WARN` and `ERROR`

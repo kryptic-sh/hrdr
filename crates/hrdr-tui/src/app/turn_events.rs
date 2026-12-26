@@ -237,7 +237,6 @@ impl App {
                 if generation == self.extensions_generation {
                     self.commands = commands;
                     self.skills = skills;
-                    self.completion_cache = None;
                     self.bump_completion_generation();
                 }
             }
