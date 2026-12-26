@@ -97,6 +97,31 @@ async fn a_mid_stream_errors_http_code_is_its_status() {
             Some(400),
             ChatErrorKind::UsageLimit,
         ),
+        (
+            r#"{"code":"400","message":"Invalid schema for function 'billing_report'"}"#,
+            Some(400),
+            ChatErrorKind::Other,
+        ),
+        (
+            r#"{"code":403,"message":"Invalid schema for function 'billing_report'"}"#,
+            Some(403),
+            ChatErrorKind::Other,
+        ),
+        (
+            r#"{"code":422,"message":"Invalid schema for function 'billing_report'"}"#,
+            Some(422),
+            ChatErrorKind::Other,
+        ),
+        (
+            r#"{"code":429,"message":"Check your billing details"}"#,
+            Some(429),
+            ChatErrorKind::UsageLimit,
+        ),
+        (
+            r#"{"code":"503","message":"busy"}"#,
+            Some(503),
+            ChatErrorKind::Transient,
+        ),
         // 65536 + 402: cut to 16 bits it would read as a 402.
         (
             r#"{"code":65938,"message":"odd"}"#,

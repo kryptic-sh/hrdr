@@ -234,7 +234,7 @@ impl Client {
                             let http = |key: &str| {
                                 err_obj
                                     .get(key)
-                                    .and_then(serde_json::Value::as_u64)
+                                    .and_then(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()))
                                     .and_then(|n| u16::try_from(n).ok())
                                     .filter(|n| (400..=599).contains(n))
                             };
@@ -252,16 +252,16 @@ impl Client {
                             // A spent quota/billing cap is terminal, whatever the
                             // embedded code says — `insufficient_quota` or a quota
                             // message must not ride the `code == 429` transient path.
-                            // A bad request can quote what it refuses, a tool named
+                            // Any other refusal can quote the request, a tool named
                             // `billing` for one, so there the error itself has to say so.
-                            let bad_request = code.map_or_else(
-                                || type_str.contains("invalid_request"),
-                                |code| code == 400,
+                            let search_text = code.map_or_else(
+                                || !type_str.contains("invalid_request"),
+                                |code| classify_status(code) == ChatErrorKind::Transient,
                             );
-                            let spent = if bad_request {
-                                crate::retry::is_spent_account_error(err_obj)
-                            } else {
+                            let spent = if search_text {
                                 crate::retry::is_usage_limit_text(&format!("{type_str} {msg}"))
+                            } else {
+                                crate::retry::is_spent_account_error(err_obj)
                             };
                             let kind = if spent {
                                 ChatErrorKind::UsageLimit
