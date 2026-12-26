@@ -146,9 +146,13 @@ said twice and no tool of the failed turn runs again.
   refused key there is only recorded, and so is an empty balance unless the
   stream calls it a rate limit or a server error.
 - **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
-  first failure. They start when the turn has ended, after the client's own
-  retries. A provider that answers 503 costs ten requests with the whole history
-  per try, hence the end.
+  first failure of an outage: an unbroken run of the provider's failures. A turn
+  that failed for another reason ends it, and so does any request the model
+  answers, also in a turn that fails later or in a `/compact`. The next failure
+  then starts at 5 minutes, with 24 hours of its own, while `attempts` in the
+  session file goes on counting failed turns. The pauses start when the turn has
+  ended, after the client's own retries. A provider that answers 503 costs ten
+  requests with the whole history per try, hence the end.
 - **An event still starts its turn at once.** If that fails too, the count goes
   on. A message from the user, a stop, a switch of the main agent or a success
   starts it anew. A switch tries once at once; a refused one changes nothing.

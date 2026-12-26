@@ -403,6 +403,9 @@ impl App {
                     && report.shrank()
                 {
                     self.update_chrome(pane, |s| s.usage.set_last(Some((report.context_after, 0))));
+                    if pane == hrdr_app::PaneId::MAIN {
+                        self.note_model_answered();
+                    }
                 }
                 self.push_entry(Entry::system(hrdr_app::compaction_message(&res)));
                 if res.is_ok() {
@@ -456,6 +459,11 @@ impl App {
         // Mid-turn durability: the agent committed a round and sent its history.
         if let AgentEvent::History(messages) = &ev {
             self.persist_mid_turn(messages);
+        }
+        // One per answered request, so a turn that fails later has met a provider
+        // that was back.
+        if matches!(ev, AgentEvent::Usage { .. }) {
+            self.note_model_answered();
         }
         // The event is already recorded on the agent's own entry — its transcript,
         // its counters and its turn clock — by the turn that produced it

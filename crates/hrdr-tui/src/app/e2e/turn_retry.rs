@@ -235,6 +235,34 @@ async fn a_retry_after_a_tool_round_does_not_run_the_tool_again() {
     assert_eq!(count(&bodies[2], r#""role":"tool""#), 1, "{}", bodies[2]);
 }
 
+/// The provider was back in between, so its next failure is a new outage.
+#[tokio::test]
+async fn a_retry_that_got_an_answer_before_it_failed_starts_the_pauses_again() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::Refused(402),
+        MockReply::Refused(402),
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"echo ran"}"#.to_string(),
+        },
+        MockReply::Refused(402),
+    ])
+    .await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+    let due = due_after(&h, 10 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+    assert_eq!(h._mock.bodies().len(), 4);
+    due_after(&h, 5 * MINUTE);
+    assert_eq!(failed_turn(&h).unwrap().attempts, 3, "three failed turns");
+}
+
 #[tokio::test]
 async fn a_refused_request_and_a_refused_key_are_recorded_but_not_on_the_timer() {
     let _data_home = isolated_data_home();
@@ -680,6 +708,40 @@ async fn a_queued_compact_runs_before_the_retry() {
     })
     .await;
     due_after(&h, 5 * MINUTE);
+}
+
+/// The summary is an answer as well: the pauses start again, but only for the agent
+/// that got it.
+#[tokio::test]
+async fn a_compaction_that_got_its_summary_ends_the_outage() {
+    let _data_home = isolated_data_home();
+    for (pane, after, pause) in [
+        (hrdr_app::PaneId::MAIN, 3, 5 * MINUTE),
+        (hrdr_app::PaneId::MAIN, 10, 10 * MINUTE),
+        (hrdr_app::PaneId(9), 3, 10 * MINUTE),
+    ] {
+        let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
+        let due = due_after(&h, 5 * MINUTE);
+        h.app.on_turn_msg(TurnMsg::Compacted(
+            pane,
+            Ok(hrdr_agent::CompactionReport {
+                reason: hrdr_agent::CompactionReason::UserRequested,
+                before: 10,
+                after,
+                context_after: 100,
+                prompt_tokens: 0,
+                cached_prompt_tokens: None,
+                output_tokens: 0,
+                cost_usd: None,
+                stage: hrdr_agent::ShrinkStage::Full,
+                attempts: 1,
+            }),
+        ));
+        assert_eq!(h.app.turn_retry_deadline(), Some(due), "still due then");
+        h.app.maybe_retry_turn_at(due);
+        settle(&mut h).await;
+        due_after(&h, pause);
+    }
 }
 
 /// Nobody asked for these, and each sends the history to a provider that failed.
