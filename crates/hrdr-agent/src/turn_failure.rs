@@ -76,6 +76,8 @@ mod tests {
             (refused(Some(402), Other), TurnFailure::Provider),
             (refused(Some(429), Transient), TurnFailure::Provider),
             (refused(Some(429), UsageLimit), TurnFailure::Provider),
+            // How some providers refuse an empty balance.
+            (refused(Some(400), UsageLimit), TurnFailure::Provider),
             (refused(Some(503), Transient), TurnFailure::Provider),
             (refused(Some(500), Other), TurnFailure::Provider),
             (refused(Some(521), Other), TurnFailure::Provider),

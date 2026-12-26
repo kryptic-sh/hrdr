@@ -9,17 +9,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **A turn that failed because of the provider is started again by itself.**
-  When the provider is down, unreachable or over its limit, or the balance is
-  used up, the TUI tries the turn again after 5, 10 and 20 minutes and then
-  every 30, until it has failed for 24 hours without an answer, and without
-  repeating the message. Before, a report or a peer message that arrived during
-  an outage stayed unanswered until the next one. A line above the input says
-  when the next try is, and `Esc` twice, `Ctrl+C` on an empty input or the hub's
-  cancel request stops it; the hub's web page says the same and has a "Don't
-  retry" button. A switch of the model or `/login` tries once at once, also
-  after a refused key, which the timer leaves alone. The idle nudge and the
-  compaction before the prompt cache expires wait meanwhile (`crates/hrdr-tui`,
-  `crates/hrdr-agent`).
+  When the provider is down, unreachable or over its limit, or the balance or a
+  spend limit is used up, the TUI tries the turn again after 5, 10 and 20
+  minutes and then every 30, until it has failed for 24 hours without an answer,
+  and without repeating the message. Before, a report or a peer message that
+  arrived during an outage stayed unanswered until the next one. A line above
+  the input says when the next try is, and `Esc` twice, `Ctrl+C` on an empty
+  input or the hub's cancel request stops it; the hub's web page says the same
+  and has a "Don't retry" button. A switch of the model or `/login` tries once
+  at once, also after a refused key, which the timer leaves alone. The idle
+  nudge and the compaction before the prompt cache expires wait meanwhile
+  (`crates/hrdr-tui`, `crates/hrdr-agent`).
 - **The session file says when its last turn failed**, in `failed_turn`: the
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
@@ -32,6 +32,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stopped it (`crates/hrdr-tui`).
 - **`/new` no longer loses the last save of the session it leaves** when an
   earlier save is still being written (`crates/hrdr-tui`).
+- **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
+  request (`crates/hrdr-llm`).
 
 ## [0.36.0] - 2026-12-26
 

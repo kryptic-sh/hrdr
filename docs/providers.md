@@ -134,17 +134,22 @@ reports looked healthy all the time. So the TUI starts such a turn again
 said twice and no tool of the failed turn runs again.
 
 - **What failed decides** (`TurnFailure::of`): a transient error, a spent quota,
-  a 402 or a status from 500 up is the provider's and goes on the timer. A 401
-  needs another key and waits for `/login` or a switch. Everything else (400,
-  403, a hook's block, `max_cost`) is only recorded. hrdr's own refusals and a
-  request that is too long are sorted out before the text is read for signs of a
-  lost connection, since a hook can say "timed out" too. An ACP agent keeps the
-  conversation itself, and sending the last message again could say it twice, so
-  its failures are left out. A switch to one does not try the turn either when a
-  tool round came last: such a turn would send nothing. Known limit: an error
-  that the Anthropic or Codex stream reports inside a 200 has no status, so a
-  refused key there is only recorded, and so is an empty balance unless the
-  stream calls it a rate limit or a server error.
+  a 402 or a status from 500 up is the provider's and goes on the timer. So is a
+  400 that says the balance or the spend limit is used up, as Anthropic's does:
+  only its error code or the start of its message counts
+  (`is_spent_account_refusal`), since a plain bad request can quote words like
+  "billing". Known limit: other wordings, a gateway's own prefix before the
+  message included, are only recorded. A 401 needs another key and waits for
+  `/login` or a switch. Everything else (400, 403, a hook's block, `max_cost`)
+  is only recorded. hrdr's own refusals and a request that is too long are
+  sorted out before the text is read for signs of a lost connection, since a
+  hook can say "timed out" too. An ACP agent keeps the conversation itself, and
+  sending the last message again could say it twice, so its failures are left
+  out. A switch to one does not try the turn either when a tool round came last:
+  such a turn would send nothing. Known limit: an error that the Anthropic or
+  Codex stream reports inside a 200 has no status, so a refused key there is
+  only recorded, and so is an empty balance unless the stream calls it a rate
+  limit or a server error.
 - **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
   first failure of an outage: an unbroken run of the provider's failures. A turn
   that failed for another reason ends it, and so does any request the model
