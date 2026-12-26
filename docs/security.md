@@ -183,6 +183,9 @@ per-agent scratch and tool-output roots, no memory index/recall/probe, and
   and loads no project instructions; a jailed session never uses a project's
   agent files.** The rule in full, with its reasoning and coverage, is in
   [sandbox.md](sandbox.md#jail).
+- **A sandbox flag can loosen a profile's declared `jail`, never a forced jail
+  or the built-in `prisoner`'s**, which no config or agent file can claim:
+  [precedence](sandbox.md#precedence).
 
 ## Instruction surfaces
 

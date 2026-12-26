@@ -201,12 +201,17 @@ pub struct LaunchOverrides {
     pub agent: hrdr_agent::LaunchOverrides,
     pub ui: UiLaunchOverrides,
     /// The `--sandbox`-family flag in force at launch, if any: a config reload
-    /// does not advise a restart while this flag decides the mode.
+    /// does not advise a restart while this flag decides the mode (unless
+    /// `builtin_jail` keeps built-in `prisoner` in `jail`). Cleared if a forced
+    /// jail replaces the launch sandbox.
     pub sandbox_flag: Option<hrdr_tools::SandboxMode>,
     /// The mode an `--agent` profile declared at launch, if any: a config
     /// reload does not advise a restart while that declaration decides the
-    /// mode.
+    /// mode (without a `sandbox_flag`).
     pub declared_sandbox: Option<hrdr_tools::SandboxMode>,
+    /// Whether `--agent` selected the built-in `prisoner` (with its `jail`
+    /// still declared), which keeps `jail` under every sandbox flag.
+    pub builtin_jail: bool,
     /// Whether `--trust`/`--trust-always` was typed at launch. Used with
     /// `sandbox_flag` to decide hub/remote resumes of a jailed session.
     pub trust_flag: bool,

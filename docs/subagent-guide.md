@@ -73,15 +73,14 @@ Each runs on the main provider (respecting `subagent_model`) with a specialized
 system prompt and a scoped tool set — `explorer`/`reviewer`/`planner`/`prisoner`
 are read-only, `coder`/`generalist` get everything.
 
-`prisoner` is the one built-in that **declares its own sandbox mode** (`jail`).
-An agent file can declare one too (`sandbox: jail` in frontmatter), only when
-containment is part of what the agent _is_. A jailed session starts only jailed
-read-only sub-agents: a profile that needs more is refused with a message naming
-the cause. Precedence between a declared mode, a command-line sandbox flag and
-config or environment is in [docs/sandbox.md](sandbox.md#jail). Without an
-explicit `subagent_model`, later delegations inherit the main agent's current
-provider, model, and effort, including changes made through `/model` or
-`/effort`.
+`prisoner` is the one built-in that **declares its own sandbox mode** (`jail`),
+and it keeps it under every command-line sandbox flag. An agent file can declare
+one too (`sandbox: jail` in frontmatter), only when containment is part of what
+the agent _is_, but a flag replaces it: see [precedence](sandbox.md#precedence).
+A jailed session starts only jailed read-only sub-agents: a profile that needs
+more is refused with a message naming the cause. Without an explicit
+`subagent_model`, later delegations inherit the main agent's current provider,
+model, and effort, including changes made through `/model` or `/effort`.
 
 The read-only `models` tool lets an agent inspect its current provider, model,
 effort and resolved default sub-agent model, and drill down from there into what
@@ -231,11 +230,13 @@ The same agent found in more than one location is **registered once**: the first
 match in precedence order wins — project before user, and `hrdr` → `claude` →
 `opencode` within a scope. Overall precedence is `[[subagent]]` config > project
 files > user files > built-ins, so any layer overrides a same-named agent from
-the one below it — except that a project file never replaces a user-level
-profile declaring `jail`, and a broken user-level agent file that could not be
-read whole or whose text contains `sandbox` keeps the session off project-scope
-agent profiles (see [docs/sandbox.md](sandbox.md#jail)). (opencode's boolean
-`tools:` map is ignored — only an allow-list `tools` is honored.)
+the one below it — except that a discovered file never replaces a built-in (a
+`prisoner.md` of your own is ignored with a warning), a project file never
+replaces a user-level profile declaring `jail`, and a broken user-level agent
+file that could not be read whole or whose text contains `sandbox` keeps the
+session off project-scope agent profiles (see
+[docs/sandbox.md](sandbox.md#jail)). (opencode's boolean `tools:` map is ignored
+— only an allow-list `tools` is honored.)
 
 ### Running as an agent (`--agent`)
 

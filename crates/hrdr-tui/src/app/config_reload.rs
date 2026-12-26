@@ -181,8 +181,16 @@ impl App {
         match AgentConfig::reload_checked(self.cfg.unix_style_paths) {
             Ok(mut cfg) => {
                 // A CLI flag is an explicit choice for this run: a config edit
-                // reloads the file's values but must not replace one.
+                // reloads the file's values but must not replace one. The
+                // runtime-only sandbox flag is re-applied from launch overrides
+                // before the jail branches so a forced jail clears it.
                 self.launch_overrides.agent.apply(&mut cfg);
+                cfg.sandbox_flag = self.launch_overrides.sandbox_flag;
+                // The file's own `sandbox` BEFORE the running-mode branches
+                // below overwrite `cfg.sandbox`: a restart reads the file, so
+                // restart advice must compare against this, not the running
+                // mode the live session is kept on.
+                let file_sandbox = cfg.sandbox;
                 let running = self.running_sandbox_mode();
                 let requested = hrdr_agent::effective_sandbox(cfg.sandbox, cfg.read_only);
                 let sandbox_config_changed = self.cfg.config_sandbox != requested;
@@ -194,9 +202,17 @@ impl App {
                 // of the app agrees with the agent.
                 if !self.cfg.project_trusted {
                     cfg.apply_untrusted_jail();
+                    self.launch_overrides.sandbox_flag = None;
                 } else if self.session_jailed() || requested != running {
                     match running {
-                        hrdr_tools::SandboxMode::Jail => cfg.apply_jail(),
+                        hrdr_tools::SandboxMode::Jail => {
+                            cfg.apply_jail();
+                            // Only an untrusted/forced jail clears the launch
+                            // flag (and those clear `launch_overrides` above or
+                            // in `force_jail_agent`). A session running `jail`
+                            // from `--sandbox jail` keeps its flag.
+                            cfg.sandbox_flag = self.launch_overrides.sandbox_flag;
+                        }
                         hrdr_tools::SandboxMode::Read => {
                             cfg.sandbox = hrdr_tools::SandboxMode::Write;
                             cfg.session_sandbox = hrdr_tools::SandboxMode::Write;
@@ -211,14 +227,17 @@ impl App {
                         }
                     }
                 }
-                let restart_requested = hrdr_agent::effective_sandbox(
+                let restart_chosen = if self.launch_overrides.builtin_jail {
+                    hrdr_tools::SandboxMode::Jail
+                } else {
                     hrdr_agent::session_sandbox_after_profile(
-                        self.launch_overrides.sandbox_flag.unwrap_or(requested),
+                        file_sandbox,
                         self.launch_overrides.declared_sandbox,
-                        self.launch_overrides.sandbox_flag.is_some(),
-                    ),
-                    self.launch_read_only,
-                );
+                        self.launch_overrides.sandbox_flag,
+                    )
+                };
+                let restart_requested =
+                    hrdr_agent::effective_sandbox(restart_chosen, self.launch_read_only);
                 let restart_notice = if self.cfg.project_trusted
                     && sandbox_config_changed
                     && restart_requested != running

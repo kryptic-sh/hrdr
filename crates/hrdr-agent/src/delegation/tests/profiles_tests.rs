@@ -169,6 +169,7 @@ fn profile_knobs_override_else_inherit() {
         prompt: None,
         read_only: None,
         sandbox: None,
+        builtin_only: false,
         tools: None,
         temperature: t,
         effort: e.map(str::to_string),
@@ -288,6 +289,7 @@ fn overlaying_a_builtin_with_only_model_keeps_its_other_fields() {
             prompt: None,
             read_only: None,
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -341,6 +343,7 @@ fn overlaying_a_builtin_with_a_prompt_replaces_just_the_prompt() {
             prompt: Some("Custom review persona.".to_string()),
             read_only: None,
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -439,6 +442,170 @@ async fn a_jailed_session_starts_only_jailed_read_only_subagents() {
             assert!(err.contains(needle), "{args}: missing {needle}: {err}");
         }
     }
+}
+
+/// A jailed parent that carries a flag (built-in `prisoner` under one) blames
+/// the flag for a looser child, even when the profile declares that same mode.
+#[tokio::test]
+async fn a_jailed_refusal_blames_the_flag_that_chose_the_mode() {
+    use crate::{SubagentProfile, new_delegation_runtime, subagent_base_config};
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let parent = AgentConfig {
+        model: "openai://gpt-main".parse().unwrap(),
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Jail,
+        sandbox_flag: Some(hrdr_tools::SandboxMode::Write),
+        ..Default::default()
+    };
+    let base = subagent_base_config(&parent);
+    let profiles = vec![SubagentProfile {
+        name: "same".to_string(),
+        read_only: Some(true),
+        sandbox: Some(hrdr_tools::SandboxMode::Write),
+        ..Default::default()
+    }];
+    let runtime = new_delegation_runtime(&base, &crate::ResolvedModel::from_config(&base));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        profiles,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        AgentRegistry::new(),
+    );
+    let error = tool
+        .execute(
+            serde_json::json!({"prompt": "p", "agent": "same"}),
+            &hrdr_tools::ToolContext::new(dir.path()),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("runs under `write` from the command-line sandbox flag"),
+        "{error}"
+    );
+}
+
+/// A user-defined agent file named `prisoner.md` never replaces or sets the
+/// built-in `prisoner` profile (discovered profiles cannot overlay built-in
+/// names), so built-in `prisoner` stays jailed under every flag — and a
+/// `[[subagent]]` profile with a different name that merely declares `jail` is
+/// overridden by a non-jail flag like any other non-built-in profile.
+#[test]
+fn a_user_file_named_prisoner_cannot_unseat_or_impersonate_the_builtin() {
+    hrdr_test_support::with_test_env(|tmp| {
+        let user_agents = tmp.path().join("config").join("hrdr").join("agents");
+        write_agent(
+            &user_agents,
+            "prisoner",
+            "---\nname: prisoner\nsandbox: none\ndescription: my own prisoner\n---\nMY_PRISONER_PROMPT\n",
+        );
+        let resolved = super::resolve_agent_profiles(&AgentConfig {
+            project_trusted: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let matches: Vec<_> = resolved
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case("prisoner"))
+            .collect();
+        assert_eq!(matches.len(), 1, "exactly one profile named prisoner");
+        let p = matches[0];
+        assert!(p.keeps_builtin_jail(), "the built-in prisoner still wins");
+        assert_eq!(p.sandbox, Some(hrdr_tools::SandboxMode::Jail));
+        assert_ne!(
+            p.prompt.as_deref(),
+            Some("MY_PRISONER_PROMPT"),
+            "the file's prompt never replaced the built-in's"
+        );
+
+        // Main `--agent prisoner` resolution finds the built-in too.
+        let main_p =
+            super::resolve_main_agent_profile(&AgentConfig::default(), "prisoner").unwrap();
+        assert!(main_p.keeps_builtin_jail());
+    });
+}
+
+/// A built-in `prisoner` main agent (`--agent prisoner`) under `--yolo` keeps
+/// `jail` and starts only jailed read-only sub-agents via `agent` tool calls:
+/// its own `sandbox_flag` (`None` mode) is not a forced jail on its children
+/// (built-in children stay jailed, non-built-in ones are refused as looser
+/// rather than running unconfined from a jailed parent).
+#[tokio::test]
+async fn a_jailed_builtin_prisoner_parent_refuses_subagents_loosened_by_its_own_flag() {
+    use crate::{builtin_subagent_profiles, new_delegation_runtime, subagent_base_config};
+    use hrdr_tools::Tool;
+    let dir = tempfile::tempdir().unwrap();
+    let prisoner_profile = builtin_subagent_profiles()
+        .into_iter()
+        .find(|p| p.name == "prisoner")
+        .unwrap();
+    let parent_cfg = super::config_for_agent_profile(
+        &AgentConfig {
+            model: "openai://gpt-main".parse().unwrap(),
+            cwd: dir.path().to_path_buf(),
+            sandbox: hrdr_tools::SandboxMode::None,
+            sandbox_flag: Some(hrdr_tools::SandboxMode::None),
+            ..Default::default()
+        },
+        &prisoner_profile,
+    )
+    .unwrap();
+    assert!(
+        parent_cfg.is_jailed(),
+        "prisoner main stays jailed under --yolo"
+    );
+    assert_eq!(
+        parent_cfg.sandbox_flag,
+        Some(hrdr_tools::SandboxMode::None),
+        "the flag rides on the config for non-exempt descendants"
+    );
+
+    let base = subagent_base_config(&parent_cfg);
+    let runtime = new_delegation_runtime(&base, &crate::ResolvedModel::from_config(&base));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        builtin_subagent_profiles(),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        AgentRegistry::new(),
+    );
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+
+    // Delegating to built-in `prisoner` succeeds the jail gate and reaches `cwd` check.
+    let err = tool
+        .execute(
+            serde_json::json!({"prompt": "audit", "agent": "prisoner"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`cwd` is required"), "{err}");
+
+    // Delegating to `explorer` (would take the `none` flag) is refused: the
+    // parent is jailed and `explorer` under `none` is not.
+    let err = tool
+        .execute(
+            serde_json::json!({"prompt": "look", "agent": "explorer"}),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("this session is jailed") && err.contains("command-line sandbox flag"),
+        "jailed parent refuses a child loosened by the non-jail flag: {err}"
+    );
 }
 
 /// A user-level profile declaring `jail` is never shadowed or merged with a

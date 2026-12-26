@@ -109,11 +109,13 @@ pub(super) struct Cli {
     /// Filesystem confinement for this session: `write` (the default — reads
     /// unrestricted, writes confined to the working directory, temp/scratch,
     /// tool output and the package-manager caches), `read` (what read-only
-    /// agents get: reads unrestricted, writes refused everywhere), `jail`
-    /// (read-only tools only — no shell, no network, reads confined to the
-    /// working directory; applies to every agent, write-capable included, for
-    /// auditing code you do not trust), or `none`, also spelled `yolo` (no
-    /// confinement).
+    /// agents get: reads unrestricted, writes refused outside a private
+    /// cache/temp root), `jail` (read-only tools only — no shell, no network,
+    /// reads confined to the working directory; applies to every agent,
+    /// write-capable included, for auditing code you do not trust), or `none`,
+    /// also spelled `yolo` (no confinement). Overrides profile-declared
+    /// `sandbox:` modes for main and delegated agents (built-in `prisoner`
+    /// excepted).
     #[arg(long, global = true, value_name = "write|read|jail|none")]
     pub(super) sandbox: Option<String>,
 

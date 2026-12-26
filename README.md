@@ -123,7 +123,8 @@ Intel Mac builds.
 | Windows | Git Bash and Windows PowerShell (Git Bash default; never WSL's `bash`) | Low integrity in `read` mode; unconfined in `write` mode, with a session notice |
 
 `--sandbox none` (`--yolo`) turns the sandbox off, and `jail` mode has no shell
-at all.
+at all. A sandbox flag also overrides the mode a profile declares, except the
+built-in `prisoner`'s jail: see [precedence](docs/sandbox.md#precedence).
 
 Details: [`docs/install.md`](docs/install.md#platform-support) and
 [`docs/sandbox-guide.md`](docs/sandbox-guide.md#sandbox).

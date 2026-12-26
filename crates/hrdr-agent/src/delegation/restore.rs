@@ -4,9 +4,9 @@
 use super::*;
 
 /// Reconstruct a live [`Agent`] from a persisted sub-agent run record and its
-/// settled snapshot, failing closed (`Err(reason)`) whenever any scope
-/// invariant cannot be verified and reconstructed verbatim. `parent_resolved`
-/// is the session's stored folder, compared as given.
+/// settled snapshot, failing closed (`Err(reason)`) whenever the scope the
+/// active `parent_cfg` requires cannot be verified. `parent_resolved` is the
+/// session's stored folder, compared as given.
 pub fn rebuild_restored_agent(
     parent_cfg: &AgentConfig,
     parent_resolved: &std::path::Path,
@@ -54,8 +54,17 @@ pub fn rebuild_restored_agent(
     let parent_effective =
         crate::config::effective_sandbox(parent_cfg.sandbox, parent_cfg.read_only);
     let parent_read_only = parent_cfg.is_read_only();
+
+    // A jailed parent ignores a non-jail flag: the flag must never loosen a
+    // forced jail, and a jailed session starts only jailed sub-agents.
+    let parent_jailed = parent_effective == hrdr_tools::SandboxMode::Jail;
+    let flag = parent_cfg
+        .sandbox_flag
+        .filter(|&f| !parent_jailed || f == hrdr_tools::SandboxMode::Jail);
+    // No flag lets a read-only or jailed parent rebuild a write-capable run,
+    // just as it cannot delegate one.
     if parent_read_only && !record.read_only {
-        if parent_effective == hrdr_tools::SandboxMode::Jail {
+        if parent_jailed {
             return Err(format!(
                 "recorded sandbox {:?} is write-capable under a jailed parent — a jailed \
                  session starts only jailed read-only sub-agents",
@@ -66,28 +75,37 @@ pub fn rebuild_restored_agent(
             "cannot rebuild a write-capable sub-agent under a read-only parent".to_string(),
         );
     }
-    // Re-derive the run's capability from the recorded sandbox and its own scope
-    // — never a bare persisted `read_only: false` that could widen past the
-    // active config. The guard above already refuses a write-capable record
-    // under a read-only parent, so `parent_read_only` adds nothing here.
     let read_only = record.read_only || record.sandbox == hrdr_tools::SandboxMode::Jail;
+    // A jailed record without the field may be the built-in prisoner's, so it
+    // counts as one.
+    let keeps_prisoner_jail =
+        record.sandbox == hrdr_tools::SandboxMode::Jail && record.builtin_prisoner.unwrap_or(true);
+    let (chosen, flag_governs) = if keeps_prisoner_jail {
+        (hrdr_tools::SandboxMode::Jail, true)
+    } else if let Some(flag) = flag {
+        (flag, true)
+    } else {
+        (record.sandbox, false)
+    };
+    let expected = crate::config::effective_sandbox(chosen, read_only);
 
-    let parent_rank = parent_cfg
-        .sandbox
-        .confinement_rank()
-        .max(parent_effective.confinement_rank());
-    if record.sandbox.confinement_rank() < parent_rank {
-        return Err(format!(
-            "recorded sandbox {:?} is weaker than parent sandbox {:?}",
-            record.sandbox, parent_cfg.sandbox
-        ));
-    }
-    let effective = crate::config::effective_sandbox(record.sandbox, read_only);
-    if effective != record.sandbox {
-        return Err(format!(
-            "recorded sandbox {:?} cannot be reconstructed with read_only={read_only}",
-            record.sandbox
-        ));
+    if !flag_governs {
+        let parent_rank = parent_cfg
+            .sandbox
+            .confinement_rank()
+            .max(parent_effective.confinement_rank());
+        if record.sandbox.confinement_rank() < parent_rank {
+            return Err(format!(
+                "recorded sandbox {:?} is weaker than parent sandbox {:?}",
+                record.sandbox, parent_cfg.sandbox
+            ));
+        }
+        if expected != record.sandbox {
+            return Err(format!(
+                "recorded sandbox {:?} cannot be reconstructed with read_only={read_only}",
+                record.sandbox
+            ));
+        }
     }
 
     let mut cfg = parent_cfg.clone();
@@ -158,20 +176,24 @@ pub fn rebuild_restored_agent(
     cfg.unix_style_paths = record.unix_style_paths;
     cfg.read_only = read_only;
     cfg.allowed_tools = record.allowed_tools.clone();
-    cfg.sandbox = record.sandbox;
-    cfg.session_sandbox = parent_cfg.sandbox;
+    cfg.sandbox = chosen;
+    cfg.session_sandbox = chosen;
     cfg.declared_sandbox = None;
+    // The mode is settled; the flag that chose it has no further say.
+    cfg.sandbox_flag = None;
 
     let mut agent =
         Agent::new(cfg).map_err(|e| format!("failed to construct restored sub-agent: {e:#}"))?;
 
-    if agent.sandbox_mode != record.sandbox {
+    if agent.sandbox_mode != expected {
         return Err(format!(
-            "rebuilt sandbox {:?} does not match recorded sandbox {:?}",
-            agent.sandbox_mode, record.sandbox
+            "rebuilt sandbox {:?} does not match expected sandbox {:?}",
+            agent.sandbox_mode, expected
         ));
     }
-    if let Some(allow) = &record.allowed_tools {
+    if expected == record.sandbox
+        && let Some(allow) = &record.allowed_tools
+    {
         for name in allow {
             if agent.tools.get(name).is_none() {
                 return Err(format!(
@@ -226,8 +248,9 @@ impl Agent {
     /// Attempt to restore a persisted sub-agent run into a live, retained,
     /// steerable background sub-agent.
     ///
-    /// Fails closed (`Err(reason)`) whenever the recorded scope cannot be
-    /// reconstructed verbatim, the snapshot is missing/empty, the transcript is
+    /// Fails closed (`Err(reason)`) whenever the scope required by the active
+    /// parent config (and its command-line sandbox flag, when one is in force)
+    /// cannot be reconstructed, the snapshot is missing/empty, the transcript is
     /// compressed (`.jsonl.zst`), the retention window has already expired, or
     /// no async runtime is available to host the lingering worker task.
     ///
@@ -335,6 +358,7 @@ impl Agent {
         // file that `adopt_state_inner` seeded the counter from, so the id is
         // above `record.spawn_bg_id`, and the counter never repeats, so no newly
         // spawned task shares it. It is the run's registry key too.
+        let actual_sandbox = sub.sandbox_policy().mode;
         let id = self.registry.next_id();
         let live_key = id;
         register_subagent_peer_tools(&mut sub, self.registry.clone(), live_key);
@@ -357,7 +381,7 @@ impl Agent {
             auto_compact: true,
             compaction_reserved: 0,
             auto_compact_at: None,
-            sandbox: record.sandbox,
+            sandbox: actual_sandbox,
             todos: Default::default(),
             goal: Default::default(),
             background_tasks: Default::default(),

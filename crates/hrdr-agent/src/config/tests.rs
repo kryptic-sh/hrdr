@@ -503,6 +503,7 @@ mod sandbox_tests {
             read_only: false,
             declared_sandbox: Some(SandboxMode::Jail),
             session_sandbox: SandboxMode::None,
+            sandbox_flag: Some(SandboxMode::None),
             project_trusted: true,
             ..Default::default()
         };
@@ -515,7 +516,120 @@ mod sandbox_tests {
         );
         assert_eq!(cfg.session_sandbox, SandboxMode::Jail);
         assert_eq!(cfg.declared_sandbox, None);
+        assert_eq!(cfg.sandbox_flag, None, "apply_jail clears sandbox_flag");
         assert!(!cfg.project_trusted);
+
+        // Plain `apply_jail` (trust-gate / running-mode jail) clears it too.
+        let mut forced = AgentConfig {
+            sandbox: SandboxMode::None,
+            session_sandbox: SandboxMode::None,
+            sandbox_flag: Some(SandboxMode::Write),
+            project_trusted: true,
+            ..Default::default()
+        };
+        forced.apply_jail();
+        assert_eq!(forced.sandbox_flag, None);
+        assert_eq!(forced.sandbox, SandboxMode::Jail);
+        assert!(forced.project_trusted, "apply_jail keeps the trust answer");
+    }
+
+    /// The command-line sandbox flag wins over every declaration and session
+    /// mode; without a flag, session `jail` holds over a declaration, otherwise
+    /// the declaration wins, and `session` is the fallback.
+    #[test]
+    fn sandbox_after_profile_flag_always_wins_and_jail_still_holds_without_one() {
+        let modes = [
+            SandboxMode::None,
+            SandboxMode::Write,
+            SandboxMode::Read,
+            SandboxMode::Jail,
+        ];
+        for session in modes {
+            for declared in [
+                None,
+                Some(SandboxMode::None),
+                Some(SandboxMode::Write),
+                Some(SandboxMode::Read),
+                Some(SandboxMode::Jail),
+            ] {
+                for flag in [None].into_iter().chain(modes.into_iter().map(Some)) {
+                    let expected = match flag {
+                        Some(f) => f,
+                        None => match (session, declared) {
+                            (SandboxMode::Jail, Some(_)) => SandboxMode::Jail,
+                            (_, Some(d)) => d,
+                            (_, None) => session,
+                        },
+                    };
+                    assert_eq!(
+                        session_sandbox_after_profile(session, declared, flag),
+                        expected,
+                        "session={session:?} declared={declared:?} flag={flag:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `sandbox_flag` is runtime-only: config `sandbox` and `$HRDR_SANDBOX`
+    /// never set it, neither `sandbox_flag` nor `builtin_only` is accepted in
+    /// `config.toml`, and `HRDR_SANDBOX` still feeds the `sandbox` baseline.
+    #[test]
+    fn sandbox_flag_is_never_set_by_config_or_env_and_unknown_flag_keys_are_refused() {
+        assert_eq!(AgentConfig::default().sandbox_flag, None);
+        assert!(toml::from_str::<FileConfig>("sandbox_flag = \"none\"\n").is_err());
+        let subagent_err = match toml::from_str::<FileConfig>(
+            "[[subagent]]\nname = \"auditor\"\nbuiltin_only = true\n",
+        ) {
+            Ok(_) => panic!("`builtin_only` must be an unknown key in [[subagent]] config"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            subagent_err.contains("builtin_only"),
+            "the config error names `builtin_only`: {subagent_err}"
+        );
+
+        hrdr_test_support::with_test_env(|tmp| {
+            let cfg_dir = tmp.path().join("config").join("hrdr");
+            std::fs::create_dir_all(&cfg_dir).unwrap();
+            let prev_env = std::env::var_os("HRDR_SANDBOX");
+            struct RestoreEnv(Option<std::ffi::OsString>);
+            impl Drop for RestoreEnv {
+                fn drop(&mut self) {
+                    // SAFETY: `with_test_env` holds `hrdr_test_support`'s env
+                    // lock for this closure's whole lifetime.
+                    unsafe {
+                        match &self.0 {
+                            Some(v) => std::env::set_var("HRDR_SANDBOX", v),
+                            None => std::env::remove_var("HRDR_SANDBOX"),
+                        }
+                    }
+                }
+            }
+            let _restore = RestoreEnv(prev_env);
+
+            for (file_mode, env_mode) in [
+                ("write", "none"),
+                ("read", "write"),
+                ("jail", "read"),
+                ("none", "jail"),
+            ] {
+                std::fs::write(
+                    cfg_dir.join("config.toml"),
+                    format!("sandbox = \"{file_mode}\"\n"),
+                )
+                .unwrap();
+                // SAFETY: serialized by `with_test_env`'s env lock; restored by
+                // `RestoreEnv` before that lock is released.
+                unsafe { std::env::set_var("HRDR_SANDBOX", env_mode) };
+                let cfg = AgentConfig::load_checked().expect("valid config and env");
+                assert_eq!(cfg.sandbox, env_mode.parse().unwrap(), "HRDR_SANDBOX wins");
+                assert_eq!(
+                    cfg.sandbox_flag, None,
+                    "file={file_mode} env={env_mode} never set sandbox_flag"
+                );
+            }
+        });
     }
 }
 

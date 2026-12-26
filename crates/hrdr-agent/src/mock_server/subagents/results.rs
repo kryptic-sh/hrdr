@@ -440,3 +440,201 @@ async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry
         "the cap stopped the sub-agent before any model call"
     );
 }
+
+/// A real `SubagentTool::execute` delegation under command-line sandbox flags:
+/// - built-in `prisoner` stays jailed under `--yolo` and `--sandbox write`
+///   (with `cwd` required, the jail tool set, `AgentEntry.sandbox == Jail`, and
+///   `PersistedSubagentRun.builtin_prisoner == Some(true)`);
+/// - a custom profile declaring `sandbox: jail` follows the flag in both
+///   directions (`none` under `--yolo`, `read` under `--sandbox write` when
+///   read-only, `jail` under `--sandbox jail` when declared `none`), and
+///   records `Some(false)` on its persisted run.
+#[tokio::test]
+async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool() {
+    use crate::SubagentProfile;
+    use hrdr_tools::{SandboxMode, Tool};
+    // (profile, read_only, declared, flag, expected mode), every profile read-only.
+    let cases = [
+        ("prisoner", None, None, SandboxMode::None, SandboxMode::Jail),
+        (
+            "prisoner",
+            None,
+            None,
+            SandboxMode::Write,
+            SandboxMode::Jail,
+        ),
+        ("prisoner", None, None, SandboxMode::Jail, SandboxMode::Jail),
+        (
+            "warden",
+            Some(true),
+            Some(SandboxMode::Jail),
+            SandboxMode::None,
+            SandboxMode::None,
+        ),
+        (
+            "warden",
+            Some(true),
+            Some(SandboxMode::Jail),
+            SandboxMode::Write,
+            SandboxMode::Read,
+        ),
+        (
+            "warden",
+            Some(true),
+            Some(SandboxMode::Jail),
+            SandboxMode::Jail,
+            SandboxMode::Jail,
+        ),
+        (
+            "loose",
+            Some(true),
+            Some(SandboxMode::None),
+            SandboxMode::Jail,
+            SandboxMode::Jail,
+        ),
+    ];
+    for (name, read_only, declared, flag, expected_mode) in cases {
+        let server = MockServer::start(vec![MockResp::Sse(vec![
+            text_chunk("p1", "done"),
+            stop_chunk("p1"),
+            "[DONE]".to_string(),
+        ])])
+        .await;
+        let cwd = tempfile::tempdir().unwrap();
+        let mut parent_cfg = test_cfg(server.base_url(), cwd.path());
+        parent_cfg.sandbox = flag;
+        parent_cfg.sandbox_flag = Some(flag);
+        let base = crate::subagent_base_config(&parent_cfg);
+        let runtime =
+            super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+        let live = AgentRegistry::new();
+        let mut profiles = crate::builtin_subagent_profiles();
+        if name != "prisoner" {
+            profiles.push(SubagentProfile {
+                name: name.to_string(),
+                read_only,
+                sandbox: declared,
+                ..Default::default()
+            });
+        }
+        let sub_dir = cwd.path().join("subagents");
+        let cell: crate::ChildDirCell =
+            Some(std::sync::Arc::new(std::sync::Mutex::new(Some(sub_dir))));
+        let tool = SubagentTool::new(
+            base,
+            runtime,
+            profiles,
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(std::sync::Mutex::new(0.0f64)),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+            cell,
+            live.clone(),
+        );
+        let ctx = hrdr_tools::ToolContext::new(cwd.path());
+        let label = format!("run-{name}-{flag:?}");
+        let args = serde_json::json!({
+            "agent": name,
+            "prompt": "audit this",
+            "description": label.clone(),
+            "cwd": ".",
+        });
+        tool.execute(args, &ctx).await.unwrap();
+        let _ = await_background(&tool, &ctx).await;
+
+        let (entry_mode, handle) = live
+            .with(|entries| {
+                entries
+                    .last()
+                    .map(|e| (e.sandbox, e.agent.clone().expect("agent handle")))
+            })
+            .expect("registered entry");
+        assert_eq!(
+            entry_mode, expected_mode,
+            "{name} flag={flag:?}: registry badge"
+        );
+        let agent = handle.lock().await;
+        assert_eq!(
+            agent.sandbox_policy().mode,
+            expected_mode,
+            "{name} flag={flag:?}: actual policy mode"
+        );
+        let mut tools: Vec<String> = agent.tools().into_iter().map(|(n, _)| n).collect();
+        tools.sort();
+        if expected_mode == SandboxMode::Jail {
+            assert_eq!(
+                tools,
+                ["find", "grep", "ls", "read", "tree"],
+                "{name}: jail tools"
+            );
+        } else {
+            assert!(
+                !tools.iter().any(|t| t == "write" || t == "edit"),
+                "{name}: {tools:?}"
+            );
+        }
+        let recorded = live.subagent_runs();
+        let rec = recorded
+            .iter()
+            .find(|r| r.label == label)
+            .expect("recorded run");
+        assert_eq!(
+            rec.builtin_prisoner,
+            Some(name == "prisoner"),
+            "{name}: builtin_prisoner provenance only for built-in prisoner"
+        );
+    }
+
+    // Jail `cwd` requirement follows the actual built mode: built-in `prisoner`
+    // requires `cwd` even under `--yolo` (stays jailed), whereas custom `warden`
+    // under `--yolo` is NOT jailed and defaults `cwd` to the parent's cwd.
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("p1", "done"),
+        stop_chunk("p1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    let mut parent_cfg = test_cfg(server.base_url(), cwd.path());
+    parent_cfg.sandbox = SandboxMode::None;
+    parent_cfg.sandbox_flag = Some(SandboxMode::None);
+    let base = crate::subagent_base_config(&parent_cfg);
+    let runtime = super::new_delegation_runtime(&base, &super::ResolvedModel::from_config(&base));
+    let live = AgentRegistry::new();
+    let mut profiles = crate::builtin_subagent_profiles();
+    profiles.push(SubagentProfile {
+        name: "warden".to_string(),
+        read_only: Some(true),
+        sandbox: Some(SandboxMode::Jail),
+        ..Default::default()
+    });
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        profiles,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(std::sync::Mutex::new(0.0f64)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        live,
+    );
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+    let err = tool
+        .execute(
+            serde_json::json!({"agent": "prisoner", "prompt": "audit"}),
+            &ctx,
+        )
+        .await
+        .expect_err("jailed prisoner requires cwd under --yolo")
+        .to_string();
+    assert!(err.contains("`cwd` is required"), "{err}");
+
+    tool.execute(
+        serde_json::json!({"agent": "warden", "prompt": "audit"}),
+        &ctx,
+    )
+    .await
+    .expect("warden under --yolo is not jailed so cwd is optional");
+    let _ = await_background(&tool, &ctx).await;
+}

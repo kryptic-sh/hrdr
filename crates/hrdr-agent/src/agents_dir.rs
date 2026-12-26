@@ -490,6 +490,7 @@ fn parse_agent_file(
             prompt,
             read_only,
             sandbox,
+            builtin_only: false,
             tools,
             temperature,
             effort,
@@ -636,6 +637,20 @@ fn split_frontmatter(text: &str) -> Result<(std::collections::HashMap<String, Fm
     let serde_json::Value::Object(mapping) = value else {
         return Err(InvalidYamlFrontmatter("frontmatter is not a YAML mapping".to_string()).into());
     };
+    // `builtin_only` marks the built-in `prisoner` exemption from command-line
+    // sandbox flags. It is set only by `builtin_subagent_profiles`, never by an
+    // agent file: refuse the key whatever its YAML value (checked on the raw
+    // mapping so a mapping value cannot slip past `fm_value_from_yaml`), and
+    // `read_dir_profiles` skips this one file closed like other invalid
+    // frontmatter. `[[subagent]]` config refuses it via `#[serde(skip)]` under
+    // `deny_unknown_fields` on `SubagentProfile`.
+    if mapping.contains_key("builtin_only") {
+        return Err(InvalidYamlFrontmatter(
+            "unknown frontmatter key `builtin_only` (reserved for hrdr's built-in profiles)"
+                .to_string(),
+        )
+        .into());
+    }
     let mut map = std::collections::HashMap::new();
     for (key, v) in mapping {
         match fm_value_from_yaml(v) {
@@ -1386,5 +1401,61 @@ mod tests {
         assert_eq!(found.unloadable.len(), 1, "the directory is unloadable");
         assert_eq!(found.unloadable[0].path, loop_link);
         assert!(found.unloadable[0].reason.contains("could not read"));
+    }
+
+    /// No agent file can set `builtin_only`: every file carrying the key in
+    /// frontmatter (whatever YAML type its value has) is refused as invalid
+    /// frontmatter and skipped closed by discovery — neither `false` nor a
+    /// nested mapping sneaks past. `[[subagent]]` config refuses it too (in
+    /// `config::tests::sandbox_flag_is_never_set_by_config_or_env_and_unknown_flag_keys_are_refused`).
+    #[test]
+    fn an_agent_file_naming_builtin_only_is_refused_like_unknown_frontmatter() {
+        for value in [
+            "true",
+            "false",
+            "yes",
+            "1",
+            "jail",
+            "~",
+            "{ enabled: true }",
+            "[true]",
+        ] {
+            let text = format!(
+                "---\nname: custom\nsandbox: jail\nbuiltin_only: {value}\n---\nCustom prompt\n"
+            );
+            let err = parse_agent_file(&text, "custom")
+                .expect_err("builtin_only is refused in an agent file")
+                .to_string();
+            assert!(err.contains("builtin_only"), "error names the key: {err}");
+
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("custom.md"), &text).unwrap();
+            let found = read_dir_profiles(dir.path(), true).expect("discovery continues");
+            assert!(
+                found.profiles.is_empty(),
+                "a file with `builtin_only` must never load as a profile: {value}"
+            );
+            assert_eq!(
+                found.unloadable.len(),
+                1,
+                "the file is recorded unloadable so it cannot silently run unjailed"
+            );
+            assert!(
+                found.unloadable[0].reason.contains("builtin_only"),
+                "reason names the key: {}",
+                found.unloadable[0].reason
+            );
+        }
+
+        // Without the key, the same file loads and its marker stays `false`.
+        let ok = parse_agent_file(
+            "---\nname: custom\nsandbox: jail\n---\nCustom prompt\n",
+            "custom",
+        )
+        .unwrap()
+        .0
+        .unwrap();
+        assert!(!ok.builtin_only);
+        assert!(!ok.keeps_builtin_jail());
     }
 }

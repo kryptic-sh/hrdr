@@ -60,8 +60,9 @@ The directory trust gate sits above the sandbox: without `--trust` or
 proceeding (it runs no agent, and its agent files are not read), and makes
 `hrdr run` refuse with exit 6, except when the session sandbox was explicitly
 `jail`; the trust flags, the refusal and the jailed-audit rule are described
-under [**Directory trust**](cli.md). Precedence is in
-[docs/sandbox.md](sandbox.md#jail).
+under [**Directory trust**](cli.md). How a sandbox flag, a profile's declared
+mode and the config combine is in [precedence](sandbox.md#precedence); note that
+under `--yolo` even a read-only agent's shell is unconfined.
 
 Two layers enforce it. The file tools check every path the model hands them —
 symlinks and `..` resolved first — and refuse with

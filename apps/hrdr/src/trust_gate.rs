@@ -151,8 +151,9 @@ pub(crate) fn trust_gate(
 }
 
 /// Whether the TUI session whose trust question is about to be asked will
-/// actually be jailed: `jail` from the config/flag plus the `--agent` profile's
-/// declaration and the same precedence `main` applies. The question is asked
+/// actually be jailed: the command-line sandbox flag if any (else config/env
+/// `sandbox`) plus the `--agent` profile's declaration (built-in `prisoner`
+/// always jailed) and the same precedence `main` applies. The question is asked
 /// only for an untrusted directory, so project agent files are not part of the
 /// resolution; a profile that exists only in the project is resolved after trust.
 pub(crate) fn tui_session_jail(
@@ -171,7 +172,10 @@ pub(crate) fn tui_session_jail(
     let Ok(profile) = hrdr_agent::resolve_main_agent_profile(&probe, agent) else {
         return baseline == hrdr_tools::SandboxMode::Jail;
     };
-    hrdr_agent::session_sandbox_after_profile(baseline, profile.sandbox, sandbox_flag.is_some())
+    if profile.keeps_builtin_jail() {
+        return true;
+    }
+    hrdr_agent::session_sandbox_after_profile(baseline, profile.sandbox, sandbox_flag)
         == hrdr_tools::SandboxMode::Jail
 }
 
@@ -879,9 +883,17 @@ mod tests {
         assert!(ask(&open, Some("prisoner"), None), "prisoner is jailed");
         assert!(
             ask(&open, Some("prisoner"), Some(SandboxMode::None)),
-            "the declared jail meets --yolo by keeping the more confined"
+            "built-in prisoner stays jailed under --yolo"
+        );
+        assert!(
+            ask(&open, Some("prisoner"), Some(SandboxMode::Write)),
+            "built-in prisoner stays jailed under --sandbox write"
         );
         assert!(!ask(&open, Some("coder"), None));
+        assert!(
+            !ask(&jail, Some("coder"), Some(SandboxMode::Write)),
+            "a non-jail flag overrides config jail for a non-exempt profile"
+        );
         hrdr_test_support::with_test_env(|tmp| {
             let agents = tmp.path().join("config").join("hrdr").join("agents");
             std::fs::create_dir_all(&agents).unwrap();
@@ -903,8 +915,20 @@ mod tests {
                 "a user profile declaring jail says jailed"
             );
             assert!(
-                ask(&open, Some("warden"), Some(SandboxMode::None)),
-                "a user jail profile beats a looser flag"
+                !ask(&open, Some("warden"), Some(SandboxMode::None)),
+                "a custom user jail profile loses to a non-jail command-line flag"
+            );
+            assert!(
+                ask(&open, Some("warden"), Some(SandboxMode::Jail)),
+                "a jail flag still jails a user jail profile"
+            );
+            assert!(
+                ask(&jail, Some("warden"), Some(SandboxMode::Jail)),
+                "a jail flag jails"
+            );
+            assert!(
+                !ask(&jail, Some("warden"), Some(SandboxMode::Write)),
+                "--sandbox write overrides both config jail and user declared jail"
             );
         });
     }

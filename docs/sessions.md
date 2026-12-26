@@ -140,7 +140,8 @@ The durable contract every writer of session files has to match
   read-only). A restored sub-agent run's recorded flag is a floor the rebuild is
   not trusted to widen: `rebuild_restored_agent` keeps the run read-only when
   the record or its recorded jail sandbox requires it, and fails closed when a
-  write-capable record faces a read-only or jailed parent.
+  write-capable record faces a read-only or jailed parent. The mode a restored
+  run gets follows [precedence](sandbox.md#precedence).
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
   `transcript_log::Record` per line, tagged by `t` in snake case. Written by
   `TranscriptLog`: owner-only (`owner_only_options`, directory through

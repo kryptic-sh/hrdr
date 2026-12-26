@@ -459,6 +459,7 @@ mod roundtrip_audit {
                 read_only: true,
                 allowed_tools: Some(vec!["read".into(), "grep".into()]),
                 sandbox: hrdr_tools::SandboxMode::Read,
+                builtin_prisoner: Some(false),
                 unix_style_paths: false,
                 finished_at: Some(
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),

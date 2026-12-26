@@ -454,6 +454,7 @@ fn write_settled_subagent_fixture(
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
+        builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
     };
@@ -1255,7 +1256,8 @@ async fn a_restored_read_agent_under_a_write_parent_keeps_read_without_a_notice(
 }
 
 /// A restored sub-agent under a parent running `--agent` with a declared mode
-/// keeps the recorded mode and passes the restore scope checks unchanged.
+/// and no command-line flag keeps the recorded mode and passes the restore
+/// scope checks unchanged.
 #[tokio::test]
 async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent() {
     use crate::{builtin_subagent_profiles, config_for_agent_profile};
@@ -2771,4 +2773,514 @@ async fn cross_session_subagent_targets_are_refused_without_attachments_or_wake(
 
     let _ = rt_a.close().await;
     let _ = rt_b.close().await;
+}
+
+/// A launch flag (`AgentConfig::sandbox_flag`) sets the mode of a restored
+/// sub-agent in both directions:
+/// - a recorded `Read` run restores as `None` / `Read` / `Jail` under `--yolo` /
+///   `--sandbox write` / `--sandbox jail` flags (and `read_only` follows the
+///   record);
+/// - a recorded `None` run (weaker than a `Write` parent) restores under a
+///   `write` flag — rank checks that refuse it without a flag do not refuse it
+///   when a flag governs;
+/// - a run originally in `jail` (with `read_only: false` on disk) restores
+///   read-only (`effective_sandbox(flag, true)`) because jail made it read-only;
+/// - `restore_subagent_run` registers `AgentEntry.sandbox` as the ACTUAL rebuilt
+///   mode, not `record.sandbox`;
+/// - a built-in `prisoner` record (`builtin_prisoner: true`, `sandbox: Jail`)
+///   stays jailed under every flag, whereas a custom record of `jail` with
+///   `builtin_prisoner: false` follows the flag.
+#[tokio::test]
+async fn a_launch_flag_sets_the_mode_of_a_restored_subagent() {
+    use hrdr_tools::SandboxMode;
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+
+    for (recorded_mode, recorded_ro, flag) in [
+        (SandboxMode::Read, true, SandboxMode::None),
+        (SandboxMode::Read, true, SandboxMode::Write),
+        (SandboxMode::Read, true, SandboxMode::Jail),
+        (SandboxMode::None, false, SandboxMode::Write),
+        (SandboxMode::None, false, SandboxMode::Read),
+        (SandboxMode::Jail, false, SandboxMode::None),
+        (SandboxMode::Jail, false, SandboxMode::Write),
+    ] {
+        let mut parent_cfg = AgentConfig {
+            base_url: base_url.to_string(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: flag,
+            session_sandbox: flag,
+            sandbox_flag: Some(flag),
+            ..Default::default()
+        };
+        // A write-capable record under a read-only parent still refuses.
+        if recorded_ro {
+            parent_cfg.read_only = true;
+        }
+        let (mut record, saved) = write_settled_subagent_fixture(
+            &sub_dir,
+            "000-flagged",
+            work.path(),
+            base_url,
+            71,
+            "inspect",
+            "done",
+        );
+        record.sandbox = recorded_mode;
+        record.read_only = recorded_ro;
+
+        let mut restored = rebuild_restored_agent(
+            &parent_cfg,
+            &hrdr_tools::canonicalize_nearest(work.path()),
+            &record,
+            &saved,
+        )
+        .unwrap_or_else(|e| {
+            panic!("record {recorded_mode:?} (ro={recorded_ro}) under flag {flag:?} restores: {e}")
+        });
+        let expected_ro = recorded_ro || recorded_mode == SandboxMode::Jail;
+        let expected_mode = crate::config::effective_sandbox(flag, expected_ro);
+        assert_eq!(
+            restored.sandbox_policy().mode,
+            expected_mode,
+            "record {recorded_mode:?} (ro={recorded_ro}) under flag {flag:?}"
+        );
+        assert_eq!(
+            restored.read_only(),
+            expected_ro || expected_mode == SandboxMode::Jail,
+            "read_only posture kept"
+        );
+        let decl_notices: Vec<String> = restored
+            .take_pending_notices()
+            .into_iter()
+            .filter(|n| n.contains("declares") || n.contains("overriding"))
+            .collect();
+        assert!(
+            decl_notices.is_empty(),
+            "a flag-resolved restore announces no profile declaration: {decl_notices:?}"
+        );
+
+        // Registry badge reflects actual mode via `restore_subagent_run` on a
+        // non-read-only parent for write-capable records.
+        if !recorded_ro {
+            parent_cfg.read_only = false;
+            let parent = Agent::new(parent_cfg.clone()).unwrap();
+            let (live_key, _) = parent
+                .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+                .expect("flagged restore succeeds")
+                .expect("registers a new entry");
+            let badge = parent
+                .registry
+                .with(|v| v.iter().find(|e| e.key == live_key).map(|e| e.sandbox));
+            assert_eq!(
+                badge,
+                Some(expected_mode),
+                "AgentEntry.sandbox badge is the actual rebuilt mode, not record.sandbox ({recorded_mode:?})"
+            );
+        }
+    }
+
+    // Without a flag, a `None` record under a `Write` parent is still refused by
+    // the rank check (unchanged no-flag rule).
+    let write_parent = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: SandboxMode::Write,
+        ..Default::default()
+    };
+    let (mut weak_rec, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-weak",
+        work.path(),
+        base_url,
+        72,
+        "inspect",
+        "done",
+    );
+    weak_rec.sandbox = SandboxMode::None;
+    weak_rec.read_only = false;
+    assert!(
+        rebuild_restored_agent(
+            &write_parent,
+            &hrdr_tools::canonicalize_nearest(work.path()),
+            &weak_rec,
+            &saved,
+        )
+        .is_err(),
+        "without a flag a weaker recorded mode still fails closed"
+    );
+
+    // A weaker record (`None`) also restores under a flag from a `Read`-mode
+    // parent config (where no-flag rank checks would refuse `None` as weaker
+    // than parent `Read`), proving the flag skips the record-vs-parent rank check.
+    let read_parent_with_flag = AgentConfig {
+        sandbox: SandboxMode::Read,
+        session_sandbox: SandboxMode::Read,
+        sandbox_flag: Some(SandboxMode::None),
+        ..write_parent.clone()
+    };
+    let mut read_rec_weak = weak_rec.clone();
+    read_rec_weak.sandbox = SandboxMode::None;
+    read_rec_weak.read_only = false;
+    read_rec_weak.allowed_tools = None;
+    let restored_under_flag = rebuild_restored_agent(
+        &read_parent_with_flag,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &read_rec_weak,
+        &saved,
+    )
+    .expect("a flag overrides record-vs-parent rank refusal");
+    assert_eq!(restored_under_flag.sandbox_policy().mode, SandboxMode::None);
+    let mut read_parent_no_flag = read_parent_with_flag.clone();
+    read_parent_no_flag.sandbox_flag = None;
+    assert!(
+        rebuild_restored_agent(
+            &read_parent_no_flag,
+            &hrdr_tools::canonicalize_nearest(work.path()),
+            &read_rec_weak,
+            &saved,
+        )
+        .is_err(),
+        "same parent without the flag refuses the weaker record"
+    );
+
+    // Built-in `prisoner` provenance keeps restored runs jailed under every flag,
+    // while an ordinary `jail` record (`builtin_prisoner: false`) follows the flag.
+    let none_flag_parent = AgentConfig {
+        sandbox: SandboxMode::None,
+        session_sandbox: SandboxMode::None,
+        sandbox_flag: Some(SandboxMode::None),
+        ..write_parent.clone()
+    };
+    for (builtin_prisoner, expected) in [(true, SandboxMode::Jail), (false, SandboxMode::None)] {
+        let (mut rec, saved) = write_settled_subagent_fixture(
+            &sub_dir,
+            "000-prisoner-provenance",
+            work.path(),
+            base_url,
+            73,
+            "audit",
+            "clean",
+        );
+        rec.sandbox = SandboxMode::Jail;
+        rec.read_only = true;
+        rec.builtin_prisoner = Some(builtin_prisoner);
+        rec.allowed_tools = None;
+        let restored = rebuild_restored_agent(
+            &none_flag_parent,
+            &hrdr_tools::canonicalize_nearest(work.path()),
+            &rec,
+            &saved,
+        )
+        .expect("restores");
+        assert_eq!(
+            restored.sandbox_policy().mode,
+            expected,
+            "builtin_prisoner={builtin_prisoner} under --yolo"
+        );
+        assert!(restored.read_only(), "prisoner/jail record stays read-only");
+    }
+}
+
+/// `a_trust_jail_cannot_be_overridden_by_a_stale_flag`: when the live parent is
+/// jailed (a trust-gate or forced jail, or `apply_jail`), a stale non-jail
+/// `sandbox_flag` on `parent_cfg` never overtakes it — restored runs come up
+/// jailed, never unconfined, and a write-capable record under a jailed parent is
+/// refused.
+#[tokio::test]
+async fn a_trust_jail_cannot_be_overridden_by_a_stale_flag() {
+    use hrdr_tools::SandboxMode;
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+
+    // Build a real jailed parent (`apply_untrusted_jail` clears sandbox_flag on
+    // the live agent's config, then simulate a caller passing a stale
+    // `parent_cfg` whose `sandbox_flag` still holds `Some(None)`).
+    let mut clean_parent = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: SandboxMode::Jail,
+        session_sandbox: SandboxMode::Jail,
+        ..Default::default()
+    };
+    clean_parent.apply_jail();
+    assert_eq!(clean_parent.sandbox_flag, None);
+    let live_jailed_parent = Agent::new(clean_parent).unwrap();
+    assert_eq!(live_jailed_parent.sandbox_policy().mode, SandboxMode::Jail);
+
+    // Stale `parent_cfg` claims flag `none` while live parent is jailed.
+    let mut stale_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: SandboxMode::None,
+        session_sandbox: SandboxMode::None,
+        sandbox_flag: Some(SandboxMode::None),
+        project_trusted: false,
+        ..Default::default()
+    };
+    // Live agent's own sandbox_mode is Jail, so restore_subagent_run sets
+    // `sandbox = Jail` on `effective_parent` and `rebuild_restored_agent`
+    // ignores the stale non-jail `sandbox_flag`: a weaker `Read` record is
+    // refused (never run unjailed or under `read`), and a `Jail` record
+    // restores jailed.
+    let (mut read_rec, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-stale-flag-read",
+        work.path(),
+        base_url,
+        81,
+        "look",
+        "ok",
+    );
+    read_rec.sandbox = SandboxMode::Read;
+    read_rec.read_only = true;
+    read_rec.allowed_tools = None;
+
+    let read_err = live_jailed_parent
+        .restore_subagent_run(&stale_cfg, &read_rec, &saved, Some(&sub_dir))
+        .expect_err("weaker record under jailed parent with stale flag must not restore");
+    assert!(read_err.contains("sandbox"), "{read_err}");
+
+    let mut jail_rec = read_rec.clone();
+    jail_rec.sandbox = SandboxMode::Jail;
+    jail_rec.transcript_stem = "000-stale-flag-jail".to_string();
+    // Copy fixture files under the jail stem so `resolve_transcript` finds them.
+    std::fs::copy(
+        sub_dir.join("000-stale-flag-read.jsonl"),
+        sub_dir.join("000-stale-flag-jail.jsonl"),
+    )
+    .unwrap();
+    std::fs::copy(
+        sub_dir.join("000-stale-flag-read.json"),
+        sub_dir.join("000-stale-flag-jail.json"),
+    )
+    .unwrap();
+
+    let (live_key, _) = live_jailed_parent
+        .restore_subagent_run(&stale_cfg, &jail_rec, &saved, Some(&sub_dir))
+        .expect("jail record restores under jailed live parent")
+        .expect("registers");
+    let entry_sandbox = live_jailed_parent
+        .registry
+        .with(|v| v.iter().find(|e| e.key == live_key).map(|e| e.sandbox))
+        .expect("entry exists");
+    assert_eq!(
+        entry_sandbox,
+        SandboxMode::Jail,
+        "a restored sub-agent under a jailed live parent runs in jail despite stale flag"
+    );
+    let restored_handle = live_jailed_parent
+        .registry
+        .with(|v| {
+            v.iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("agent handle");
+    assert_eq!(
+        restored_handle.lock().await.sandbox_policy().mode,
+        SandboxMode::Jail,
+        "the restored agent is actually jailed, never unconfined"
+    );
+
+    // Direct `rebuild_restored_agent` with a jailed `parent_cfg` and stale flag:
+    // parent_effective is Jail, so the non-jail flag is ignored and today's
+    // no-flag checks apply (a `Jail` record rebuilds jailed; `Read` fails rank).
+    stale_cfg.sandbox = SandboxMode::Jail;
+    stale_cfg.session_sandbox = SandboxMode::Jail;
+    let rebuilt = rebuild_restored_agent(
+        &stale_cfg,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &jail_rec,
+        &saved,
+    )
+    .expect("jail record rebuilds under jailed parent");
+    assert_eq!(rebuilt.sandbox_policy().mode, SandboxMode::Jail);
+    assert!(
+        rebuild_restored_agent(
+            &stale_cfg,
+            &hrdr_tools::canonicalize_nearest(work.path()),
+            &read_rec,
+            &saved,
+        )
+        .is_err(),
+        "a weaker Read record under jailed parent is refused even with stale flag"
+    );
+
+    // A write-capable record still fails closed under a jailed parent.
+    let mut write_rec = read_rec.clone();
+    write_rec.read_only = false;
+    write_rec.sandbox = SandboxMode::Write;
+    let err = rebuild_restored_agent(
+        &stale_cfg,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &write_rec,
+        &saved,
+    )
+    .err()
+    .expect("write-capable record refused under jailed parent");
+    assert!(
+        err.contains("write-capable") || err.contains("read-only"),
+        "{err}"
+    );
+}
+
+/// The record as it is read from a session file: a jailed run with no
+/// `builtin_prisoner` field predates it and keeps its jail under every flag,
+/// as `true` does; only `false` lets a flag move it.
+#[tokio::test]
+async fn a_jailed_record_without_builtin_prisoner_stays_jailed_under_a_flag() {
+    use hrdr_tools::SandboxMode;
+    let work = tempfile::tempdir().unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &work.path().join("subagents"),
+        "000-provenance",
+        work.path(),
+        base_url,
+        91,
+        "audit",
+        "clean",
+    );
+    record.sandbox = SandboxMode::Jail;
+    record.read_only = true;
+    record.allowed_tools = None;
+    record.builtin_prisoner = None;
+    let absent = serde_json::to_string(&record).unwrap();
+    assert!(!absent.contains("builtin_prisoner"), "{absent}");
+    let with = |value: &str| {
+        format!(
+            "{},\"builtin_prisoner\":{value}}}",
+            absent.strip_suffix('}').unwrap()
+        )
+    };
+
+    for flag in [SandboxMode::None, SandboxMode::Write] {
+        let parent_cfg = AgentConfig {
+            base_url: base_url.to_string(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: flag,
+            session_sandbox: flag,
+            sandbox_flag: Some(flag),
+            ..Default::default()
+        };
+        for (json, expected) in [
+            (absent.clone(), SandboxMode::Jail),
+            (with("true"), SandboxMode::Jail),
+            // A read-only agent's `write` is `read`.
+            (with("false"), crate::config::effective_sandbox(flag, true)),
+        ] {
+            let record: crate::PersistedSubagentRun = serde_json::from_str(&json).unwrap();
+            let restored = rebuild_restored_agent(
+                &parent_cfg,
+                &hrdr_tools::canonicalize_nearest(work.path()),
+                &record,
+                &saved,
+            )
+            .expect("restores");
+            assert_eq!(
+                restored.sandbox_policy().mode,
+                expected,
+                "flag {flag:?}: {json}"
+            );
+        }
+    }
+}
+
+/// A jailed parent refuses a write-capable record whatever flag it carries,
+/// `--sandbox jail` included, as it refuses a fresh write-capable delegation.
+#[tokio::test]
+async fn a_jailed_parent_refuses_a_write_capable_record_under_every_flag() {
+    use hrdr_tools::SandboxMode;
+    let work = tempfile::tempdir().unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &work.path().join("subagents"),
+        "000-writer",
+        work.path(),
+        base_url,
+        92,
+        "edit",
+        "done",
+    );
+    record.sandbox = SandboxMode::Write;
+    record.read_only = false;
+    record.allowed_tools = None;
+
+    for flag in [
+        None,
+        Some(SandboxMode::None),
+        Some(SandboxMode::Write),
+        Some(SandboxMode::Read),
+        Some(SandboxMode::Jail),
+    ] {
+        let parent_cfg = AgentConfig {
+            base_url: base_url.to_string(),
+            model: "local://m".parse().unwrap(),
+            cwd: work.path().to_path_buf(),
+            sandbox: SandboxMode::Jail,
+            session_sandbox: SandboxMode::Jail,
+            sandbox_flag: flag,
+            ..Default::default()
+        };
+        let error = rebuild_restored_agent(
+            &parent_cfg,
+            &hrdr_tools::canonicalize_nearest(work.path()),
+            &record,
+            &saved,
+        )
+        .err()
+        .unwrap_or_else(|| panic!("flag {flag:?} restored a writer under a jailed parent"));
+        assert!(
+            error.contains("write-capable under a jailed parent"),
+            "flag {flag:?}: {error}"
+        );
+    }
+}
+
+/// A flag that changes a restored run's mode keeps its recorded allow-list,
+/// tools registered outside the default registry included.
+#[tokio::test]
+async fn a_flag_restore_keeps_allowed_tools_outside_the_default_registry() {
+    use hrdr_tools::SandboxMode;
+    let work = tempfile::tempdir().unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &work.path().join("subagents"),
+        "000-skill",
+        work.path(),
+        base_url,
+        93,
+        "look",
+        "done",
+    );
+    record.sandbox = SandboxMode::Read;
+    record.read_only = true;
+    record.allowed_tools = Some(vec!["read".to_string(), "skill".to_string()]);
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: SandboxMode::None,
+        session_sandbox: SandboxMode::None,
+        sandbox_flag: Some(SandboxMode::None),
+        ..Default::default()
+    };
+    let restored = rebuild_restored_agent(
+        &parent_cfg,
+        &hrdr_tools::canonicalize_nearest(work.path()),
+        &record,
+        &saved,
+    )
+    .expect("restores");
+    let mut tools: Vec<String> = restored.tools().into_iter().map(|(n, _)| n).collect();
+    tools.sort();
+    assert_eq!(tools, ["read", "skill"]);
 }

@@ -642,6 +642,7 @@ impl Agent {
             read_only,
             config.delegated,
             sandbox_mode,
+            config.sandbox_flag.is_some(),
         ) {
             queue_notice_once(&mut pending_notices, &mut announced_notices, notice);
         }

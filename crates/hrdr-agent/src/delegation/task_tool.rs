@@ -399,6 +399,7 @@ impl hrdr_tools::Tool for SubagentTool {
         cfg.unix_style_paths = ctx.unix_style_paths;
         let parent_jailed = self.base.is_jailed();
         let mut profile_name: Option<&str> = None;
+        let mut builtin_prisoner = false;
         let runtime = self
             .runtime
             .lock()
@@ -459,15 +460,21 @@ impl hrdr_tools::Tool for SubagentTool {
             // never from the interactive last-used store, which would make the same
             // sub-agent run a different model for each developer.
             //
-            // Confinement is applied by MODE below, not per profile — except for a
-            // profile that declares its own (`sandbox:`), which is absolute; see
-            // `SubagentProfile::sandbox`.
+            // Confinement is resolved in `config_for_agent_profile`: a profile's
+            // declared `sandbox:` beats the session without a command-line flag,
+            // but a command-line sandbox flag overrides it (built-in `prisoner`
+            // and forced jails excepted); see `SubagentProfile::sandbox`.
             profile_name = Some(profile.name.as_str());
+            // `keeps_builtin_jail` holds only for the unmodified built-in
+            // `prisoner` (`builtin_only` marker + `sandbox: jail`), never for a
+            // user-defined or re-declared profile of the same name.
+            builtin_prisoner = profile.keeps_builtin_jail();
             cfg = config_for_agent_profile(&cfg, profile)
                 .map_err(|e| anyhow::anyhow!("subagent '{}': {e:#}", profile.name))?;
         }
         // A jailed session starts only jailed read-only sub-agents: a profile
-        // that asks for write capability or a looser sandbox is refused here,
+        // that asks for write capability or a looser sandbox (declared, or set
+        // by a non-jail flag that its `prisoner` parent ignores) is refused here,
         // naming the cause, before anything is scoped or spawned.
         if parent_jailed {
             let who = profile_name.unwrap_or("the default sub-agent");
@@ -479,10 +486,18 @@ impl hrdr_tools::Tool for SubagentTool {
                 );
             }
             if !cfg.is_jailed() {
+                // Only the built-in `prisoner` ignores a flag, and it is jailed.
+                let cause = if cfg.sandbox_flag.is_some() {
+                    format!(
+                        "runs under `{}` from the command-line sandbox flag",
+                        cfg.sandbox.as_str()
+                    )
+                } else {
+                    format!("declares `sandbox: {}`", cfg.sandbox.as_str())
+                };
                 bail!(
                     "this session is jailed, so it can start only jailed read-only sub-agents — \
-                     {who} declares `sandbox: {}`, which is not `jail`",
-                    cfg.sandbox.as_str()
+                     {who} {cause}, which is not `jail`"
                 );
             }
         }
@@ -636,6 +651,7 @@ impl hrdr_tools::Tool for SubagentTool {
             self.lsp.clone(),
             self.transcript_dir.clone(),
             self.live.clone(),
+            builtin_prisoner,
         )
         .await?;
         Ok(ack)
