@@ -468,6 +468,43 @@ async fn a_new_session_has_no_failed_turn() {
     );
 }
 
+/// The save that takes the next try out of the file waits for the one being written,
+/// and by then the session has been left.
+#[tokio::test]
+async fn a_new_session_during_a_save_leaves_no_next_try_in_the_old_file() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    h.save_drain().await;
+    let id = h.app.state().id.clone().expect("saved");
+    let cwd = h.app.state().cwd.clone();
+    let left = hrdr_app::session_file_path(&cwd, &id);
+    h.app.enqueue_save();
+    assert!(h.app.save_in_flight);
+
+    h.app.clear_all();
+    assert!(
+        matches!(
+            hrdr_app::Session::open_path(&left, false),
+            Err(hrdr_app::OpenError::Busy { .. })
+        ),
+        "nobody else opens it before that save is written"
+    );
+    h.app.await_saves().await.expect("both saves land");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&left).unwrap()).unwrap();
+    assert_eq!(file["failed_turn"]["attempts"], 1);
+    assert!(
+        file["failed_turn"].get("next_try_at_ms").is_none(),
+        "{}",
+        file["failed_turn"]
+    );
+    assert!(h.app.state().id.is_none(), "the new session has no file");
+    assert!(
+        hrdr_app::Session::open_path(&left, false).is_ok(),
+        "and is free again"
+    );
+}
+
 /// What a switch reports, without the network a real one may need.
 fn finish_switch(h: &mut Harness, pane: hrdr_app::PaneId, succeeded: bool) {
     h.app.on_turn_msg(TurnMsg::SwitchComplete(
