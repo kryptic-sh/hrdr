@@ -34,7 +34,7 @@ use attachments::attachments_arg_against;
 use attachments::{attachments_arg, attachments_schema};
 #[cfg(test)]
 pub(crate) use background::{BACKGROUND_REPORT_MAX_BYTES, WRITE_HANDBACK_NOTE};
-pub(crate) use background::{BgHandles, bg_handles};
+pub(crate) use background::{BackgroundStop, BgHandles, bg_handles};
 #[cfg(test)]
 use background::{TASK_CANCEL_HANDLE_LOCK_ATTEMPT, TaskCancelHandleLockAttempt};
 use background::{

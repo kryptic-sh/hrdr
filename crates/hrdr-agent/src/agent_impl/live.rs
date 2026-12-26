@@ -29,6 +29,12 @@ impl Agent {
             e.goal = goal;
             e.background_tasks = background_tasks;
         });
+        if key != crate::MAIN_KEY {
+            live.hold_delegated_background((
+                Arc::clone(&self.ctx.background_tasks),
+                self.ctx.background_gate.clone(),
+            ));
+        }
         self.live_home = Some((live, key));
         self.publish_delegation_runtime();
     }

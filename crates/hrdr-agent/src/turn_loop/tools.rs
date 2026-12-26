@@ -210,6 +210,7 @@ impl Agent {
                     name: name.clone(),
                     live: self.live_home.clone(),
                     background_tasks: Arc::clone(&ctx.background_tasks),
+                    background_gate: ctx.background_gate.clone(),
                     ids: ctx.ids.clone(),
                     detachable,
                     cancel: Arc::new(tokio::sync::Notify::new()),

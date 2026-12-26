@@ -1,7 +1,27 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(doc)]
 use crate::{Tool, ToolContext};
+
+/// Whether a background-task list still takes new rows. It sits beside the list
+/// in a [`ToolContext`], and a stop that leaves the list without an owner closes
+/// it under the list's lock. Commands and parked calls read it under that lock;
+/// a sub-agent spawn checks it after publishing and aborts its worker. A
+/// `!command` has a gate of its own.
+#[derive(Debug, Clone, Default)]
+pub struct BackgroundGate(Arc<AtomicBool>);
+
+impl BackgroundGate {
+    /// Refuse every later row. Call with the list's lock held.
+    pub fn close(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// UX label for a background `shell` command (`type` parameter on `shell`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

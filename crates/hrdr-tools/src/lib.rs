@@ -48,9 +48,9 @@ mod web;
 
 pub use attach::{ATTACH_DIR_MAX_ENTRIES, read_attach_dir, read_attach_file, read_attach_media};
 pub use background::{
-    BackgroundKind, BackgroundStatus, BackgroundTask, CancelOutcome, CancelledBackground,
-    FinishedBackground, ParkIntent, ParkWaitOuts, ShellCommandType, cancel_background_task,
-    report_is_owed, stop_repeating_watches,
+    BackgroundGate, BackgroundKind, BackgroundStatus, BackgroundTask, CancelOutcome,
+    CancelledBackground, FinishedBackground, ParkIntent, ParkWaitOuts, ShellCommandType,
+    cancel_background_task, report_is_owed, stop_repeating_watches,
 };
 pub(crate) use file_read::list_open_dir;
 pub use file_read::{
@@ -259,6 +259,8 @@ pub struct ToolContext {
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
+    /// Closed once [`Self::background_tasks`] has been stopped for good.
+    pub background_gate: BackgroundGate,
     /// The session's id counter ([`SessionIds`]) every background entry's `id`
     /// is minted from. `Agent::new` and `Agent::attach_live` point it at the
     /// session's; [`ToolContext::new`] starts a context-local one.
@@ -359,6 +361,7 @@ impl ToolContext {
             memory_project: None,
             memory_global: None,
             background_tasks: Arc::new(Mutex::new(Vec::new())),
+            background_gate: BackgroundGate::default(),
             // The no-session fallback: unique within this context only.
             ids: SessionIds::new(),
             park_intent: Arc::new(std::sync::atomic::AtomicU8::new(ParkIntent::Kill.as_u8())),

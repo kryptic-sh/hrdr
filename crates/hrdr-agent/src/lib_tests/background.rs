@@ -1552,3 +1552,100 @@ fn bg_handle_count_reaps_finished_handles() {
         );
     });
 }
+
+/// A tool call runs in a task of its own, which the abort of its sub-agent's
+/// worker does not wait for: what it registers after that must not start.
+#[tokio::test]
+async fn a_command_registered_after_its_sub_agent_was_stopped_never_starts() {
+    let Some(python) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
+    let mut sub = Agent::new(AgentConfig::default()).unwrap();
+    sub.attach_live(agent.registry(), 7);
+    let ctx = sub.ctx.clone();
+    let worker = tokio::spawn(std::future::pending::<()>());
+    let ended = worker.abort_handle();
+    agent.bg_handles.lock().unwrap().push((2, worker));
+
+    agent.abort_background_tasks();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !ended.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the worker ends");
+    assert_no_command_starts(&ctx, python).await;
+}
+
+/// The same for the session agent's own list, once that agent is replaced.
+#[tokio::test]
+async fn a_command_registered_after_its_agent_was_retired_never_starts() {
+    let Some(python) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let agent = Agent::new(AgentConfig::default()).unwrap();
+    let ctx = agent.ctx.clone();
+    let registry = agent.registry();
+
+    crate::AgentHandle::new(agent).retire_background_work();
+
+    assert!(registry.background_gate().is_closed());
+    assert_no_command_starts(&ctx, python).await;
+}
+
+/// Start a command through `ctx` as a late tool call would, and check that it
+/// gets no row and never runs.
+async fn assert_no_command_starts(ctx: &hrdr_tools::ToolContext, python: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    // Everything the call starts holds the list until it is over.
+    let holders = Arc::strong_count(&ctx.background_tasks);
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", "import sys; open(sys.argv[1], 'w')"])
+        .arg(&marker);
+    let call = ctx.clone();
+    tokio::spawn(async move {
+        hrdr_tools::start_background_command(
+            &call,
+            hrdr_tools::BackgroundCommand {
+                cmd,
+                command: "late".to_string(),
+                timeout: std::time::Duration::from_secs(30),
+                raised_from: None,
+                keep_ansi: false,
+                command_type: hrdr_tools::ShellCommandType::Normal,
+                repeat: None,
+                tool_id: None,
+            },
+        );
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while Arc::strong_count(&ctx.background_tasks) > holders {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the call is over");
+
+    assert!(ctx.background_tasks.lock().unwrap().is_empty());
+    assert!(!marker.exists(), "the command ran");
+}
+
+/// The registry keeps a sub-agent's list only while something can add to it or
+/// runs from it, so an ended sub-agent's finished rows go with it.
+#[test]
+fn an_ended_sub_agent_leaves_no_background_list_behind() {
+    let registry = AgentRegistry::new();
+    let mut sub = Agent::new(AgentConfig::default()).unwrap();
+    sub.attach_live(registry.clone(), 7);
+    push_finished_command(&sub, 1, std::time::SystemTime::now());
+    assert_eq!(registry.delegated_background().len(), 1);
+
+    drop(sub);
+
+    assert!(registry.delegated_background().is_empty());
+}

@@ -228,16 +228,43 @@ pub(super) fn publish_background_report(
     }
 }
 
-impl Agent {
-    /// Abort all running background sub-agent tasks and remove every background
-    /// registry/live entry. Finished-but-undelivered tasks are discarded too.
-    ///
-    /// Nothing on disk is touched: a sub-agent's edits went into the working
-    /// directory as it made them, and clearing the conversation must not revert
-    /// the user's tree.
-    pub fn abort_background_tasks(&mut self) {
+/// Tell everything running behind the rows of `tasks` to stop, and drop them.
+/// With a `gate`, no command or parked call is added from then on (see
+/// [`hrdr_tools::BackgroundGate`]).
+fn stop_rows(
+    tasks: &Mutex<Vec<hrdr_tools::BackgroundTask>>,
+    gate: Option<&hrdr_tools::BackgroundGate>,
+) {
+    let mut v = tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(gate) = gate {
+        gate.close();
+    }
+    // Notified before the rows go: dropping the unread report of a repeating
+    // watch releases the watch, which would start one more run and take an
+    // event nobody hears of.
+    for notify in v.iter().filter_map(|t| t.cancel_notify.as_ref()) {
+        notify.notify_waiters();
+    }
+    v.clear();
+}
+
+/// Everything it takes to stop an agent's background work, none of it behind
+/// the agent's lock.
+pub(crate) struct BackgroundStop {
+    handles: BgHandles,
+    tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    gate: hrdr_tools::BackgroundGate,
+    failures: Arc<Mutex<std::collections::HashSet<u64>>>,
+    registry: AgentRegistry,
+}
+
+impl BackgroundStop {
+    /// [`Agent::abort_background_tasks`].
+    fn stop(&self) {
         let mut handles = self
-            .bg_handles
+            .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (_, handle) in handles.drain(..) {
@@ -251,28 +278,51 @@ impl Agent {
         // afterward; no stale result can be recreated. Nothing on disk needs
         // tearing down: a sub-agent's edits went into the working dir as it made
         // them, and a reset of the conversation must not touch those.
-        {
-            let mut v = self
-                .ctx
-                .background_tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Notified before the rows go: dropping the unread report of a
-            // repeating watch releases the watch, which would start one more run
-            // and take an event nobody hears of.
-            for notify in v.iter().filter_map(|t| t.cancel_notify.as_ref()) {
-                notify.notify_waiters();
-            }
-            v.clear();
+        stop_rows(&self.tasks, None);
+        // A sub-agent's commands are in its own list, which its abort leaves.
+        // Closed as well: the abort lands at the worker's next yield, and the
+        // tool tasks it spawned can outlast it.
+        for (tasks, gate) in self.registry.delegated_background() {
+            stop_rows(&tasks, Some(&gate));
         }
-        self.ctx
-            .background_shell_failures
+        self.failures
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
         self.registry.with(|v| {
             v.retain(|e| e.key == 0 || e.bg_id.is_none());
         });
+    }
+
+    /// Stop everything for an agent that is being replaced: nothing can list or
+    /// stop what its own list would be given afterwards, so that closes too.
+    pub(crate) fn retire(&self) {
+        // Before the handles are drained: see `spawn_background`.
+        stop_rows(&self.tasks, Some(&self.gate));
+        self.stop();
+    }
+}
+
+impl Agent {
+    pub(crate) fn background_stop(&self) -> BackgroundStop {
+        BackgroundStop {
+            handles: Arc::clone(&self.bg_handles),
+            tasks: Arc::clone(&self.ctx.background_tasks),
+            gate: self.ctx.background_gate.clone(),
+            failures: Arc::clone(&self.ctx.background_shell_failures),
+            registry: self.registry.clone(),
+        }
+    }
+
+    /// Abort all running background sub-agent tasks and remove every background
+    /// registry/live entry. Finished-but-undelivered tasks are discarded too.
+    /// The background commands sub-agents started are stopped with them.
+    ///
+    /// Nothing on disk is touched: a sub-agent's edits went into the working
+    /// directory as it made them, and clearing the conversation must not revert
+    /// the user's tree.
+    pub fn abort_background_tasks(&mut self) {
+        self.background_stop().stop();
     }
 
     /// Number of background sub-agent tasks currently tracked (running or

@@ -360,6 +360,7 @@ impl Agent {
         // delegated agent is re-pointed at its parent session's in
         // `attach_live`.
         ctx.ids = registry.ids();
+        ctx.background_gate = registry.background_gate();
         ctx.unix_style_paths = config.unix_style_paths;
         ctx.lsp = lsp;
         // Every jailed agent gets its own isolated scratch and tool-output roots,

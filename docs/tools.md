@@ -401,18 +401,20 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   ends the watch, and its last report says that it is no longer listening. A
   one-shot watch's report says the same. `timeout_secs` applies to each run, so
   a quiet spell longer than it ends the watch.
-- **It does not outlive its session.** `/clear` and `/new`, a session switch and
-  the resume into jail that replaces the agent stop repeating watches first
-  (`stop_repeating_watches`), so one session's events never wake another and no
-  watch runs on under an older sandbox. The saved session keeps the watch
-  through a clean exit too (`PersistedBackgroundTask::repeating_command`). The
-  watch's next resume tells the model that it stopped and what its command was,
-  because the history still says that it listens. A command longer than
-  `REPEATING_COMMAND_MAX_CHARS` is saved shortened, and the notice then says not
-  to start the cut text. A report not delivered by then is lost and its event
-  was already taken, so the model is also told to check the source for what it
-  missed. Known limit: a queued save of the session left is dropped on a session
-  switch, so its watch is missing from that resume's notice
+- **It does not outlive its session.** `/clear`, `/new` and a session switch
+  stop repeating watches first (`stop_repeating_watches`), so one session's
+  events never wake another. The resume into jail that replaces the agent stops
+  them with the rest of its background work
+  (`AgentHandle::retire_background_work`), so no watch runs on under an older
+  sandbox. The saved session keeps the watch through a clean exit too
+  (`PersistedBackgroundTask::repeating_command`). The watch's next resume tells
+  the model that it stopped and what its command was, because the history still
+  says that it listens. A command longer than `REPEATING_COMMAND_MAX_CHARS` is
+  saved shortened, and the notice then says not to start the cut text. A report
+  not delivered by then is lost and its event was already taken, so the model is
+  also told to check the source for what it missed. Known limit: a queued save
+  of the session left is dropped on a session switch, so its watch is missing
+  from that resume's notice
   ([backlog item](backlog/queued-save-dropped-on-session-switch.md)).
 - **A fork is told too.** `Session::fork` keeps its source's repeating watches
   in the saved list, so the copy hears that they do not listen in it, though the

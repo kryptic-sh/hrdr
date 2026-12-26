@@ -118,6 +118,239 @@ async fn a_resume_into_jail_stops_the_repeating_watches_of_the_session_left() {
         .expect("the watch is told to stop");
 }
 
+/// Connects to the test and then waits to be killed: its socket closes only
+/// when the process is gone, which a test can await without timing anything.
+const HELD_PROCESS: &str = r#"
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+s.sendall(sys.argv[2].encode() + b"\n")
+time.sleep(120)
+"#;
+
+/// The processes a test started through a shell, seen over their sockets.
+struct HeldProcesses {
+    python: &'static str,
+    dir: tempfile::TempDir,
+    listener: tokio::net::TcpListener,
+}
+
+impl HeldProcesses {
+    /// `None` where the machine lacks a shell or Python.
+    async fn new() -> Option<Self> {
+        if no_user_shell() {
+            return None;
+        }
+        let python = hrdr_test_support::probe_python()?;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("held.py"), HELD_PROCESS).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Some(Self {
+            python,
+            dir,
+            listener,
+        })
+    }
+
+    /// The shell command that starts a process named `tag`.
+    fn command(&self, tag: &str) -> String {
+        let script = self.dir.path().join("held.py");
+        format!(
+            "{} \"{}\" {} {tag}",
+            self.python,
+            script.display().to_string().replace('\\', "/"),
+            self.listener.local_addr().unwrap().port()
+        )
+    }
+
+    /// Wait until one more process has started, and return its tag and socket.
+    async fn started(&self) -> (String, tokio::io::BufReader<tokio::net::TcpStream>) {
+        use tokio::io::AsyncBufReadExt;
+        tokio::time::timeout(HANG_GUARD, async {
+            let (socket, _) = self.listener.accept().await.unwrap();
+            let mut socket = tokio::io::BufReader::new(socket);
+            let mut tag = String::new();
+            socket.read_line(&mut tag).await.unwrap();
+            (tag.trim().to_string(), socket)
+        })
+        .await
+        .expect("the process starts")
+    }
+}
+
+/// Bounds a wait that only a failure reaches.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until the process behind `socket` is gone.
+async fn assert_killed(tag: &str, mut socket: tokio::io::BufReader<tokio::net::TcpStream>) {
+    use tokio::io::AsyncReadExt;
+    let mut rest = Vec::new();
+    // A killed process closes its socket, or resets it on Windows.
+    let _ = tokio::time::timeout(HANG_GUARD, socket.read_to_end(&mut rest))
+        .await
+        .unwrap_or_else(|_| panic!("the {tag} process is still running"));
+}
+
+/// Resume a jailed conversation and answer the prompt with "stay jailed".
+fn resume_into_jail(h: &mut Harness, marker: &str) {
+    let (id, path) = save_jailed_session(h, marker);
+    h.app.resume_locked_path(id, &path);
+    h.press(KeyCode::Enter);
+    assert!(h.app.session_jailed(), "Enter stays jailed");
+}
+
+/// The resume replaces the agent and its registry: a command left running would
+/// be out of reach, and outside the jail.
+#[tokio::test]
+async fn a_resume_into_jail_stops_the_running_commands_of_the_session_left() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let mut h = trusted_harness().await;
+    h.app.sync_panes();
+    h.type_str(&format!("!{}", held.command("command")));
+    h.press(KeyCode::Enter);
+    let (tag, socket) = held.started().await;
+
+    resume_into_jail(&mut h, "stops-commands");
+
+    // The new registry's ids start over, so the old command's id means nothing.
+    assert!(h.app.user_shell.is_none());
+    assert_killed(&tag, socket).await;
+}
+
+/// The agent can be locked while no turn runs (MCP servers connecting, a model
+/// switch): the stop does not wait for the lock.
+#[tokio::test]
+async fn a_resume_into_jail_stops_the_commands_of_an_agent_that_is_locked() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let mut h = trusted_harness().await;
+    h.app.sync_panes();
+    h.type_str(&format!("!{}", held.command("command")));
+    h.press(KeyCode::Enter);
+    let (tag, socket) = held.started().await;
+
+    let left = h.app.agent.clone();
+    let guard = left.lock().await;
+    resume_into_jail(&mut h, "stops-while-locked");
+
+    assert_killed(&tag, socket).await;
+    drop(guard);
+}
+
+/// A harness whose main agent delegates one sub-agent, which starts a
+/// background command and then does `then`.
+async fn delegating_harness(held: &HeldProcesses, then: MockReply) -> (Harness, MockServer) {
+    let shell = |tag: &str, background: bool| MockReply::ToolCall {
+        name: "shell".to_string(),
+        args: serde_json::json!({
+            "command": held.command(tag),
+            "description": "hold a process",
+            "background": background,
+        })
+        .to_string(),
+    };
+    let sub = MockServer::start(vec![shell("sub-background", true), then]).await;
+    let delegate = MockReply::ToolCall {
+        name: "agent".to_string(),
+        args: serde_json::json!({"prompt": "hold", "model": "sub://sub-model"}).to_string(),
+    };
+    let sub_url = sub.base_url.clone();
+    let h = Harness::build_with(
+        vec![delegate, MockReply::Text("delegated".to_string())],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |cfg| {
+            cfg.project_trusted = true;
+            cfg.providers.insert(
+                "sub".to_string(),
+                hrdr_agent::ProviderConfig {
+                    base_url: sub_url,
+                    api_key: Some("unused".into()),
+                    context_window: Some(200_000),
+                    ..Default::default()
+                },
+            );
+        },
+    )
+    .await;
+    (h, sub)
+}
+
+/// A running sub-agent is stopped with its turn's command, and so is the
+/// background command it started, which its own registry holds.
+#[tokio::test]
+async fn a_resume_into_jail_stops_the_running_sub_agents_and_their_commands() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let foreground = MockReply::ToolCall {
+        name: "shell".to_string(),
+        args: serde_json::json!({
+            "command": held.command("sub-foreground"),
+            "description": "hold the turn",
+        })
+        .to_string(),
+    };
+    let (mut h, _sub) = delegating_harness(&held, foreground).await;
+    h.app.sync_panes();
+    h.submit("delegate").await;
+    let mut started = vec![held.started().await, held.started().await];
+    started.sort_by(|a, b| a.0.cmp(&b.0));
+    let tags: Vec<&str> = started.iter().map(|(tag, _)| tag.as_str()).collect();
+    assert_eq!(tags, ["sub-background", "sub-foreground"]);
+
+    resume_into_jail(&mut h, "stops-sub-agents");
+
+    for (tag, socket) in started {
+        assert_killed(&tag, socket).await;
+    }
+}
+
+/// A sub-agent's command outlives the sub-agent's registry entry, which is
+/// dropped once the run has been delivered and its retention is over.
+#[tokio::test]
+async fn a_resume_into_jail_stops_the_command_of_a_sub_agent_that_is_gone() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let (mut h, _sub) = delegating_harness(&held, MockReply::Text("done".to_string())).await;
+    h.app.sync_panes();
+    h.submit("delegate").await;
+    let (tag, socket) = held.started().await;
+    tokio::time::timeout(HANG_GUARD, async {
+        while h.app.registry.has_running_subagent() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the sub-agent settles");
+    h.app.registry.with(|v| v.retain(|e| e.bg_id.is_none()));
+
+    resume_into_jail(&mut h, "stops-orphans");
+
+    assert_killed(&tag, socket).await;
+}
+
+/// `/new` keeps the agent, and stops the commands its sub-agents started with
+/// the rest of the conversation's work.
+#[tokio::test]
+async fn new_stops_the_command_of_a_sub_agent() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let (mut h, _sub) = delegating_harness(&held, MockReply::Text("done".to_string())).await;
+    h.app.sync_panes();
+    h.submit("delegate").await;
+    let (tag, socket) = held.started().await;
+
+    h.submit("/new").await;
+
+    assert_killed(&tag, socket).await;
+}
+
 /// `y` — plain or Shift+Y, as crossterm reports a shifted letter — resumes the
 /// jailed conversation outside jail.
 #[tokio::test]

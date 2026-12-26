@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{Mutex as TokioMutex, MutexGuard};
 
+use crate::delegation::BackgroundStop;
 use crate::{Agent, Message, PersistedAcpSession};
 
 /// A resume's handover to the agent: the pieces that must land together before
@@ -155,20 +156,31 @@ struct HandleInner {
     /// same reason as `sandbox`: a steer's `@file` mention can resolve against
     /// the agent's directory while a turn holds the lock.
     cwd: Mutex<PathBuf>,
+    /// Kept beside the mutex too: a replaced agent's background work must stop
+    /// at once, whatever holds the agent.
+    background: BackgroundStop,
 }
 
 impl AgentHandle {
     pub fn new(agent: Agent) -> Self {
         let sandbox = agent.sandbox_policy();
         let cwd = agent.cwd();
+        let background = agent.background_stop();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
                 pending: Mutex::new(PendingState::default()),
                 sandbox: Mutex::new(sandbox),
                 cwd: Mutex::new(cwd),
+                background,
             }),
         }
+    }
+
+    /// Stop every piece of background work of an agent that is being replaced,
+    /// without waiting for its lock, and let nothing more be added to it.
+    pub fn retire_background_work(&self) {
+        self.inner.background.retire();
     }
 
     /// The agent's confinement policy, readable without taking the agent lock.

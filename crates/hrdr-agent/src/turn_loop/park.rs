@@ -38,6 +38,8 @@ pub(super) struct ParkSpec {
     pub(super) live: Option<(AgentRegistry, u64)>,
     /// The registry the collector writes the finished entry into.
     pub(super) background_tasks: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    /// Closed once `background_tasks` takes no more commands or parked calls.
+    pub(super) background_gate: hrdr_tools::BackgroundGate,
     /// The session's id counter the entry's id is minted from.
     pub(super) ids: hrdr_tools::SessionIds,
     /// Whether the tool is [`detachable`](hrdr_tools::Tool::detachable): a
@@ -130,6 +132,7 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         name,
         live,
         background_tasks,
+        background_gate,
         ids,
         cancel,
         shell_failure,
@@ -141,6 +144,10 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         let mut v = background_tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if background_gate.is_closed() {
+            handle.abort();
+            return;
+        }
         v.push(hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Tool,
@@ -301,6 +308,7 @@ fn wait_out_tool_call(
         name,
         live,
         background_tasks,
+        background_gate,
         ids,
         ..
     } = spec;
@@ -309,6 +317,10 @@ fn wait_out_tool_call(
         let mut v = background_tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if background_gate.is_closed() {
+            handle.abort();
+            return;
+        }
         v.push(hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Tool,
@@ -363,6 +375,7 @@ mod tests {
                     name: "shell".to_string(),
                     live: None,
                     background_tasks: Arc::clone(&registry),
+                    background_gate: Default::default(),
                     ids: hrdr_tools::SessionIds::new(),
                     detachable: true,
                     cancel: Arc::new(tokio::sync::Notify::new()),
@@ -414,6 +427,54 @@ mod tests {
         assert!(settled.1, "a finished entry carries its finish time");
     }
 
+    /// A list a stop closed takes no parked call: both kinds are aborted.
+    #[tokio::test]
+    async fn the_batch_guard_parks_nothing_into_a_closed_list() {
+        let registry = Arc::new(Mutex::new(Vec::new()));
+        let gate = hrdr_tools::BackgroundGate::default();
+        gate.close();
+        let call = |detachable| {
+            let handle = tokio::spawn(std::future::pending::<TimedResult>());
+            let abort = handle.abort_handle();
+            let spec = ParkSpec {
+                label: "call".to_string(),
+                tool_id: None,
+                name: "shell".to_string(),
+                live: None,
+                background_tasks: Arc::clone(&registry),
+                background_gate: gate.clone(),
+                ids: hrdr_tools::SessionIds::new(),
+                detachable,
+                cancel: Arc::new(tokio::sync::Notify::new()),
+                shell_failure: Default::default(),
+                background_shell_failures: Default::default(),
+            };
+            (
+                ToolCallTask {
+                    handle,
+                    park: Some(spec),
+                },
+                abort,
+            )
+        };
+        let (detachable, detachable_abort) = call(true);
+        let (waited, waited_abort) = call(false);
+        drop(ToolBatchGuard {
+            tasks: vec![detachable, waited],
+            intent: Arc::new(AtomicU8::new(hrdr_tools::ParkIntent::Park.as_u8())),
+            waitouts: Arc::new(hrdr_tools::ParkWaitOuts::default()),
+        });
+
+        assert!(registry.lock().unwrap().is_empty());
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !(detachable_abort.is_finished() && waited_abort.is_finished()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both calls are aborted");
+    }
+
     /// Kill aborting, and a call that never ran, are still aborts: the guard
     /// kills the task — its work never finishes — and the registry stays empty.
     #[tokio::test]
@@ -436,6 +497,7 @@ mod tests {
             name: "shell".to_string(),
             live: None,
             background_tasks: Arc::clone(&registry),
+            background_gate: Default::default(),
             ids: ids.clone(),
             detachable: true,
             cancel: Arc::new(tokio::sync::Notify::new()),
@@ -509,6 +571,7 @@ mod tests {
                     name: "write".to_string(),
                     live: None,
                     background_tasks: Arc::clone(&registry),
+                    background_gate: Default::default(),
                     ids: hrdr_tools::SessionIds::new(),
                     detachable: false,
                     cancel: Arc::new(tokio::sync::Notify::new()),

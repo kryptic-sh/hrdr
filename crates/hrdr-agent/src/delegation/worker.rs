@@ -354,11 +354,18 @@ pub(super) async fn spawn_background(
         cap,
         registry.clone(),
         reg_done,
-        live,
+        live.clone(),
         live_done,
         WorkerStart::Fresh { slot, opening },
     );
     publication.publish(id, handle);
+    // The `agent` call of an agent replaced meanwhile. Its gate closes before
+    // the handles are drained, so this run is either drained or seen here.
+    if live.background_gate().is_closed() {
+        for (_, worker) in lock_task_handles(handles, id).extract_if(.., |(i, _)| *i == id) {
+            worker.abort();
+        }
+    }
     let isolation = if cfg_read_only {
         ""
     } else {

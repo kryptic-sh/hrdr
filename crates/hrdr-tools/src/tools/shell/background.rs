@@ -142,23 +142,27 @@ pub fn start_background_command(
             .background_tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        v.push(crate::BackgroundTask {
-            id,
-            kind: crate::BackgroundKind::Command,
-            command_type,
-            repeating_command: repeat.is_some().then(|| command.clone()),
-            on_removed: None,
-            tool_id,
-            label,
-            log: String::new(),
-            done: false,
-            result: None,
-            delivered: false,
-            cancelled: false,
-            finished_at: None,
-            cancel_notify: Some(std::sync::Arc::clone(&cancel)),
-            started_at: Some(std::time::Instant::now()),
-        });
+        // A closed list gets no row, and the supervisor starts no command
+        // without one.
+        if !ctx.background_gate.is_closed() {
+            v.push(crate::BackgroundTask {
+                id,
+                kind: crate::BackgroundKind::Command,
+                command_type,
+                repeating_command: repeat.is_some().then(|| command.clone()),
+                on_removed: None,
+                tool_id,
+                label,
+                log: String::new(),
+                done: false,
+                result: None,
+                delivered: false,
+                cancelled: false,
+                finished_at: None,
+                cancel_notify: Some(std::sync::Arc::clone(&cancel)),
+                started_at: Some(std::time::Instant::now()),
+            });
+        }
     }
     // Detached context: replace the caller's stream sink with a private bounded
     // channel that feeds `BackgroundTask.log`, so the caller's stream closes

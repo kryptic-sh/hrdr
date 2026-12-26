@@ -63,6 +63,17 @@ pub const MAIN_KEY: u64 = 0;
 /// sub-agent).
 pub type BackgroundTaskSource = (Option<String>, Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>);
 
+/// A sub-agent's own background-task list, and the gate that closes it.
+pub(crate) type DelegatedBackground = (
+    Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    hrdr_tools::BackgroundGate,
+);
+
+type WeakDelegatedBackground = (
+    std::sync::Weak<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    hrdr_tools::BackgroundGate,
+);
+
 /// Every agent in the session, shared between the agents and their frontend.
 #[derive(Clone)]
 pub struct AgentRegistry {
@@ -134,6 +145,14 @@ pub struct AgentRegistry {
     /// agent's own `Usage` event copies it there.
     cost_total: Arc<Mutex<f64>>,
     cost_partial: Arc<std::sync::atomic::AtomicBool>,
+    /// The background-task list of every sub-agent that attached here. Beside
+    /// the entries for the same reason as `runs`: a command a sub-agent started
+    /// outlives its entry, and aborting the session's work must still reach it.
+    /// Weak, so a list goes once nothing can add to it or runs from it.
+    delegated_background: Arc<Mutex<Vec<WeakDelegatedBackground>>>,
+    /// The gate of the session agent's own list, closed when that agent is
+    /// replaced.
+    background_gate: hrdr_tools::BackgroundGate,
 }
 
 impl Default for AgentRegistry {
@@ -154,6 +173,8 @@ impl Default for AgentRegistry {
             spawned_runs: Default::default(),
             cost_total: Default::default(),
             cost_partial: Default::default(),
+            delegated_background: Default::default(),
+            background_gate: Default::default(),
         }
     }
 }
@@ -172,6 +193,30 @@ impl AgentRegistry {
     /// The session's id counter, shared: a clone mints from the same space.
     pub fn ids(&self) -> hrdr_tools::SessionIds {
         self.ids.clone()
+    }
+
+    pub(crate) fn background_gate(&self) -> hrdr_tools::BackgroundGate {
+        self.background_gate.clone()
+    }
+
+    /// Keep a sub-agent's background-task list within reach of a stop.
+    pub(crate) fn hold_delegated_background(&self, (tasks, gate): DelegatedBackground) {
+        let mut held = self
+            .delegated_background
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        held.retain(|(tasks, _)| tasks.strong_count() > 0);
+        held.push((Arc::downgrade(&tasks), gate));
+    }
+
+    /// The lists [`Self::hold_delegated_background`] kept that still exist.
+    pub(crate) fn delegated_background(&self) -> Vec<DelegatedBackground> {
+        self.delegated_background
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter_map(|(tasks, gate)| Some((tasks.upgrade()?, gate.clone())))
+            .collect()
     }
 
     /// Run `f` over the entries under the lock. A poisoned lock is recovered

@@ -216,6 +216,12 @@ walk root through `resolve_read`, with or without an explicit `path`.
 `SandboxPolicy::check_read` enforces this in-process on canonical paths, so it
 is the same on every platform, with no OS backend.
 
+Resuming a conversation that was held in jail, into jail, replaces the main
+agent, and first stops all background work of the old one: its sub-agents, its
+commands and watches, and the commands its sub-agents started. None of that
+waits for the old agent's lock, and a tool call of it that is still ending can
+add no new work ([`BackgroundGate`](../crates/hrdr-tools/src/background.rs)).
+
 Tool-result wrapping defaults on in every sandbox mode (`none`, `write`, `read`
 and `jail`); `wrap_tool_results = false` in config opts out of the registry's
 and `shell`'s wrapping outside `jail` (self-wrapping tools such as `web`, MCP

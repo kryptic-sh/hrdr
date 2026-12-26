@@ -31,9 +31,12 @@ impl App {
             self.messaging.enabled_view(),
             self.messaging.remote_messaging(),
         );
-        // The registry goes with the agent it belongs to, so stop what nothing
-        // could reach afterwards, and what would run on outside the jail.
-        hrdr_tools::stop_repeating_watches(&self.background_tasks);
+        // The registry goes with the agent it belongs to, so stop its work, which
+        // nothing could reach afterwards and which would run on outside the
+        // jail.
+        self.agent.retire_background_work();
+        // Its ids start over in the new registry.
+        self.user_shell = None;
         agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::Woken);
         let registry = agent.registry();
         registry.set_cross_session_messaging(self.messaging.cross_session_context());
