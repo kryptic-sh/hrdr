@@ -1356,10 +1356,14 @@ async fn a_timeout_fails_the_call_but_a_non_zero_exit_does_not() {
 }
 
 /// A command that waits on a lock spends its deadline doing nothing. In the
-/// foreground the way out is the background; one that is there already must not
-/// be sent there.
+/// foreground an agent woken by its report or whose `hrdr run` waits for it is
+/// pointed at the background; a sub-agent, which nothing wakes, is pointed at
+/// the foreground with a larger `timeout_secs`. A command already in the
+/// background is sent to neither.
 #[tokio::test]
-async fn only_a_foreground_timeout_suggests_the_background() {
+async fn foreground_timeout_advice_follows_after_turn_end_and_background_never_suggests_it() {
+    use crate::AfterTurnEnd;
+
     let Some(shell) = test_env::shell() else {
         return;
     };
@@ -1373,46 +1377,45 @@ async fn only_a_foreground_timeout_suggests_the_background() {
         "sleep 30"
     };
 
-    // A sub-agent is not woken once its turn ends, and `hrdr run` exits without
-    // waiting for background commands, so neither reads a background report
-    // after the fact: both are told to wait longer where they are.
-    let unwoken = tool
-        .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
-        .await
-        .expect_err("the command is killed at its deadline")
-        .to_string();
-    assert!(
-        unwoken.contains("waiting on a lock or a queue")
-            && unwoken.contains("timeout_secs that covers the wait")
-            && !unwoken.contains("background: true"),
-        "{unwoken}"
-    );
+    for after_turn_end in [
+        AfterTurnEnd::NotWoken,
+        AfterTurnEnd::WaitedFor,
+        AfterTurnEnd::Woken,
+    ] {
+        ctx.after_turn_end = after_turn_end;
+        let foreground = tool
+            .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
+            .await
+            .expect_err("the command is killed at its deadline")
+            .to_string();
+        assert!(foreground.contains("timed out after 1s"), "{foreground}");
+        assert!(
+            foreground.contains("waiting on a lock or a queue")
+                && foreground.contains("timeout_secs that covers the wait"),
+            "{after_turn_end:?}: {foreground}"
+        );
+        if after_turn_end == AfterTurnEnd::NotWoken {
+            assert!(
+                foreground.contains("in the foreground with a larger timeout_secs")
+                    && !foreground.contains("`background: true`"),
+                "{foreground}"
+            );
+        } else {
+            assert!(foreground.contains("`background: true`"), "{foreground}");
+        }
 
-    ctx.wakes_when_idle = true;
-    let foreground = tool
-        .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
-        .await
-        .expect_err("the command is killed at its deadline")
-        .to_string();
-    assert!(foreground.contains("timed out after 1s"), "{foreground}");
-    assert!(
-        foreground.contains("waiting on a lock or a queue")
-            && foreground.contains("`background: true`")
-            && foreground.contains("timeout_secs that covers the wait"),
-        "{foreground}"
-    );
-
-    let ack = tool
-        .execute(
-            json!({"command": command, "timeout_secs": 1, "background": true}),
-            &ctx,
-        )
-        .await
-        .unwrap();
-    let task = wait_bg_done(&ctx, parse_bg_id(&ack), Duration::from_secs(20)).await;
-    let background = task.result.unwrap_or_default();
-    assert!(background.contains("timed out after 1s"), "{background}");
-    assert!(!background.contains("background: true"), "{background}");
+        let ack = tool
+            .execute(
+                json!({"command": command, "timeout_secs": 1, "background": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let task = wait_bg_done(&ctx, parse_bg_id(&ack), Duration::from_secs(20)).await;
+        let background = task.result.unwrap_or_default();
+        assert!(background.contains("timed out after 1s"), "{background}");
+        assert!(!background.contains("background: true"), "{background}");
+    }
 }
 
 #[tokio::test]

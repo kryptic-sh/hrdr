@@ -15,7 +15,7 @@
 //!   * stderr — tool/usage "chrome": `⚙ <tool> <args>` at a
 //!     tool start, streamed tool output, `✓/✗ <tool>` at tool end, a
 //!     `[usage] ctx … · out …` line, `[notice]` lines, MCP/hook notes, periodic
-//!     `[waiting …]` heartbeats while waiting on background sub-agents, plus any
+//!     `[waiting …]` heartbeats while waiting on background work, plus any
 //!     startup warnings (e.g. a missing API key). Nothing a script parses.
 //!     Coloured only when stderr is a terminal, `NO_COLOR` is unset and `TERM`
 //!     is not `dumb` — so everything captured below is plain text, and the
@@ -25,8 +25,8 @@
 //! `--json`:
 //!   * stdout — one JSON object per line: one per `AgentEvent`, plus startup
 //!     `notice` events (MCP status, jail notices, `session_start` hook notes)
-//!     before the turn and periodic sub-agent wait heartbeats (`notice` events)
-//!     while waiting on background sub-agents. Types seen:
+//!     before the turn and periodic wait heartbeats (`notice` events)
+//!     while waiting on background work. Types seen:
 //!     `prompt` (the run's first input), `text`, `reasoning`, `tool_start`,
 //!     `tool_output`, `tool_end`, `history`, `notice`, `steer` (later queued
 //!     input), `todo`, `usage`, `done`. A turn ends with exactly one
@@ -61,8 +61,9 @@ mod common;
 use std::process::{Command, Output};
 
 use common::{
-    Chat, MockServer, stop_chunk, text_chunk, tool_args_chunk, tool_calls_stop_chunk,
-    tool_start_chunk, write_config, write_config_with,
+    Chat, MockServer, json_events, run_hrdr_trusted, seed_trusted, spawn_hrdr_raw, stop_chunk,
+    text_chunk, tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk, write_config,
+    write_config_with,
 };
 
 /// Run `hrdr <args…>` against `server`, in throwaway HOME/XDG/cwd dirs so the
@@ -119,16 +120,6 @@ fn run_hrdr_inner_with_home(
     spawn_hrdr(home, cwd, args, env)
 }
 
-/// As [`run_hrdr_in`], but in a project already in the trust store so the run
-/// is accepted and tools gated by the trust store (delegation, shell) run;
-/// without it an untrusted `hrdr run` refuses.
-fn run_hrdr_trusted(server: &MockServer, args: &[&str], project: &std::path::Path) -> Output {
-    let home = tempfile::tempdir().expect("temp home");
-    write_config(home.path(), &server.base_url());
-    seed_trusted(home.path(), project);
-    spawn_hrdr_raw(home.path(), project, args, &[])
-}
-
 /// [`spawn_hrdr_raw`] with `--trust` prepended — for the tests that are not
 /// about the trust gate and run in a fresh untrusted tempdir.
 fn spawn_hrdr(
@@ -140,51 +131,6 @@ fn spawn_hrdr(
     let mut with_trust = vec!["--trust"];
     with_trust.extend_from_slice(args);
     spawn_hrdr_raw(home, cwd, &with_trust, env)
-}
-
-/// Run the binary with exactly `args`, against isolated HOME/XDG/cwd dirs.
-fn spawn_hrdr_raw(
-    home: &std::path::Path,
-    cwd: &std::path::Path,
-    args: &[&str],
-    env: &[(&str, &str)],
-) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrdr"));
-    cmd.args(args);
-    cmd.current_dir(cwd);
-    for (key, value) in [
-        ("HOME", home),
-        ("USERPROFILE", home),
-        ("APPDATA", home),
-        ("LOCALAPPDATA", home),
-        ("XDG_CONFIG_HOME", home),
-        ("XDG_DATA_HOME", home),
-        ("XDG_STATE_HOME", home),
-        ("XDG_CACHE_HOME", home),
-    ] {
-        cmd.env(key, value);
-    }
-    // The developer's own model/key must not reach the child; the config.toml is
-    // the only identity source.
-    for key in ["HRDR_MODEL", "HRDR_API_KEY", "RUST_LOG"] {
-        cmd.env_remove(key);
-    }
-    for (key, value) in env {
-        cmd.env(key, value);
-    }
-    cmd.output().expect("spawn hrdr")
-}
-
-/// Parse a `--json` run's stdout into its JSON event objects.
-fn json_events(out: &Output) -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            serde_json::from_str(line)
-                .unwrap_or_else(|e| panic!("line is not JSON: {line:?} ({e})"))
-        })
-        .collect()
 }
 
 /// The tool names advertised in the (single) chat request a mock server saw.
@@ -2782,16 +2728,6 @@ fn probe_config_extra(py: &str) -> String {
          command = \"{py}\"\n\
          args = [\"-u\", \"mcp_probe.py\"]\n"
     )
-}
-
-fn seed_trusted(home: &std::path::Path, project: &std::path::Path) {
-    let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
-    std::fs::create_dir_all(home.join("hrdr")).expect("config dir");
-    std::fs::write(
-        home.join("hrdr").join("trusted-dirs"),
-        format!("{}\n", canonical.display()),
-    )
-    .expect("seed trusted-dirs");
 }
 
 /// The shared window the process-level jail tests give a spawned probe to leave

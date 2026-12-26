@@ -304,7 +304,8 @@ impl Agent {
     /// or a background `shell` command, detached tool call or sub-agent row
     /// that has neither finished nor been cancelled. A turn that ends while it
     /// runs is waiting, not stalling: an interactive session wakes on its
-    /// delivery (a headless run does not wait for background commands).
+    /// delivery, and `hrdr run` waits on its main agent's running reporting
+    /// rows (a sub-agent does not wait once its turn ends).
     ///
     /// Both checks are needed: [`Self::has_running_subagent`] covers a
     /// retained sub-agent with a queued steer, whose `Task` row is already

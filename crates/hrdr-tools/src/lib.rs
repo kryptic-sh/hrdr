@@ -173,6 +173,22 @@ pub const DEFAULT_MAX_OUTPUT_LINES: usize = 50;
 /// on, and one path per entry keeps the whole history a few hundred bytes.
 pub const SPOOL_MEMORY: usize = 8;
 
+/// What happens after an agent's turn ends for a background report that
+/// finishes while it is idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AfterTurnEnd {
+    /// An interactive main agent whose frontend starts a turn for a report.
+    Woken,
+    /// `hrdr run`'s main agent: its run waits for running background work and
+    /// gives owed reports another turn before exiting, but nothing wakes it
+    /// once the run has ended.
+    WaitedFor,
+    /// A sub-agent, or any agent no frontend wakes or waits for: nothing runs
+    /// after its turn ends.
+    #[default]
+    NotWoken,
+}
+
 /// Shared execution context handed to every tool call.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -307,12 +323,12 @@ pub struct ToolContext {
     /// immediately with a "no interactive user" error; only an interactive
     /// frontend attaches one via `Agent::set_ask_queue`.
     pub ask: Option<AskQueue>,
-    /// Whether a background report that arrives while this agent is idle starts
-    /// a turn for it. True only for the main agent of an interactive session,
-    /// whose frontend sets it (`Agent::set_wakes_when_idle`); false for
-    /// sub-agents, headless runs and by default. `shell` refuses a repeating
-    /// watch, and never advises the background, where it is false.
-    pub wakes_when_idle: bool,
+    /// What happens after this agent's turn ends when background work finishes:
+    /// a woken main agent starts a turn for the report, a waited-for `hrdr run`
+    /// main agent has its run wait for and deliver the report, and a sub-agent is
+    /// not woken. `shell` allows a repeating watch only in the first case, and
+    /// advises the background in the first two.
+    pub after_turn_end: AfterTurnEnd,
     /// Per-agent scratch dir override (jailed agents get their own isolated
     /// root). `None` uses the process-wide [`session_scratch_dir`].
     pub scratch_dir: Option<PathBuf>,
@@ -356,7 +372,7 @@ impl ToolContext {
             shell_failure: Default::default(),
             background_shell_failures: Default::default(),
             ask: None,
-            wakes_when_idle: false,
+            after_turn_end: AfterTurnEnd::NotWoken,
             scratch_dir: None,
             output_dir: None,
             enforce_timeout_floor: true,

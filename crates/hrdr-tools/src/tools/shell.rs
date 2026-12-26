@@ -168,11 +168,13 @@ fn shell_parameters(command_desc: &str) -> serde_json::Value {
                 "default": false,
                 "description": "Run the command detached in the background and return a task id \
                                 immediately. The main agent of an interactive session is woken \
-                                with its output and exit status when it finishes; a sub-agent \
-                                gets them only while its turn is running, and `hrdr run` exits \
-                                without waiting for background commands. Use \
-                                false when you need the result before continuing, true when \
-                                you can work on something else while waiting."
+                                with its output and exit status when it finishes, and in `hrdr \
+                                run` the main agent's run waits for a running background command \
+                                after the turn ends and gives its report a turn. A sub-agent is \
+                                not woken once its turn ends and gets the report only while its \
+                                turn is running. Use false when you need the result before \
+                                continuing, true when you can work on something else while \
+                                waiting."
             },
             "type": {
                 "type": "string",
@@ -415,7 +417,7 @@ impl Tool for ShellTool {
                  watch can be started again"
             );
         }
-        if a.repeat && !ctx.wakes_when_idle {
+        if a.repeat && ctx.after_turn_end != crate::AfterTurnEnd::Woken {
             bail!(
                 "`repeat: true` works only for the main agent of an interactive session, which a \
                  report wakes when it is idle; a sub-agent is not woken once its turn ends, so \
@@ -494,13 +496,23 @@ impl Tool for ShellTool {
                      {timeout_secs}s, ends it, and you'll be told.",
                     WATCH_REPEAT_MIN_INTERVAL.as_secs()
                 )
-            } else if ctx.wakes_when_idle {
-                "you'll be woken with its output and exit status when it finishes.".to_string()
             } else {
-                "its output and exit status reach you while your turn is running; a sub-agent is \
-                 not woken once its turn ends, and `hrdr run` exits without waiting for \
-                 background commands. Run it in the foreground if you need the result."
-                    .to_string()
+                match ctx.after_turn_end {
+                    crate::AfterTurnEnd::Woken => {
+                        "you'll be woken with its output and exit status when it finishes, so \
+                         you can end your turn while it runs."
+                    }
+                    crate::AfterTurnEnd::WaitedFor => {
+                        "`hrdr run` waits for it after your turn ends and gives its report a \
+                         turn, so you can end your turn while it runs."
+                    }
+                    crate::AfterTurnEnd::NotWoken => {
+                        "you are not woken once your turn ends, so run a command whose result \
+                         you need in the foreground with a larger `timeout_secs` instead of \
+                         ending your turn to wait for it."
+                    }
+                }
+                .to_string()
             };
             let mut ack = format!(
                 "started background command #{id} ({type_label}) — running `{preview}`; {wakes} \

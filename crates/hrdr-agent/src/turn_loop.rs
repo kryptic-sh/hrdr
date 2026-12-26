@@ -479,8 +479,8 @@ impl Agent {
                 // Not while background work is running (a long gate in a
                 // background `shell`, a sub-agent): ending the turn to wait
                 // for it is the right move. An interactive session wakes on
-                // its delivery and reconsiders the goal then; a headless run
-                // does not wait for background commands.
+                // its delivery and reconsiders the goal then; `hrdr run` also
+                // waits for its main agent's running reporting rows.
                 if !nudged_this_turn
                     && !self.has_running_background_work()
                     && let Some(pending) = self.active_goal()

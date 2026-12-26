@@ -65,7 +65,7 @@ fn chrome_fragment(colour: crossterm::style::Color, text: &str) {
 
 /// Headless single-turn run. Default: reply text on stdout, tool/usage chrome
 /// (including periodic `[waiting …]` heartbeats while waiting on background
-/// sub-agents) on stderr. `--json`: newline-delimited JSON events on stdout
+/// work) on stderr. `--json`: newline-delimited JSON events on stdout
 /// (scripting), with heartbeats as `notice` events. `--quiet`: text only, with
 /// heartbeats suppressed (without `--json`, which takes precedence). Returns
 /// the exit class on success (`MaxSteps` if any turn hit the limit, even if a
@@ -138,7 +138,10 @@ pub(crate) async fn run_headless(
     let idle_nudge_timeout_secs = config.idle_nudge_timeout_secs;
     let mut idle_nudge = hrdr_agent::IdleNudgeTracker::default();
     let mut agent = match Agent::new(config) {
-        Ok(agent) => agent,
+        Ok(mut agent) => {
+            agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::WaitedFor);
+            agent
+        }
         Err(error) => return Err(headless_failure(json, RunExitClass::Config, error)),
     };
     // Prepare the outgoing prompt: expand `@file` mentions and route any
@@ -324,10 +327,11 @@ pub(crate) async fn run_headless(
             _ => {}
         }
     };
-    // The prompt's turn, then any queued accepted peer or sub-agent message:
-    // the command ends once that bounded queue drains. Cross-session admission
-    // closes after the prompt's turn; same-session sub-agent ingress keeps the
-    // main mailbox (and `main_wake`) live while a background sub-agent runs.
+    // The prompt's turn, then any queued accepted peer or sub-agent message
+    // and owed background reports: the command ends once that bounded work
+    // drains. Cross-session admission closes after the prompt's turn;
+    // same-session sub-agent ingress keeps the main mailbox (and `main_wake`)
+    // live while background work runs.
     let mut hit_max_steps = false;
     let mut result = agent.run(mailbox.clone(), &mut on_event).await;
     note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
@@ -354,7 +358,7 @@ pub(crate) async fn run_headless(
                 snapshot,
                 &mut idle_nudge,
                 idle_nudge_timeout_secs,
-                Duration::from_secs(headless_messaging::HEADLESS_SUBAGENT_HEARTBEAT_SECS),
+                Duration::from_secs(headless_messaging::HEADLESS_WAIT_HEARTBEAT_SECS),
                 |line| emit_headless_heartbeat(line, json, quiet),
             )
             .await
@@ -433,7 +437,7 @@ fn heartbeat_sink(json: bool, quiet: bool) -> HeartbeatSink {
     }
 }
 
-/// Emit one periodic sub-agent wait heartbeat. Default mode writes stderr
+/// Emit one periodic background-work wait heartbeat. Default mode writes stderr
 /// chrome rather than stdout so reply text on stdout stays clean; `--json`
 /// emits a `notice` event (taking precedence over `--quiet`) and `--quiet`
 /// suppresses the beat entirely otherwise.

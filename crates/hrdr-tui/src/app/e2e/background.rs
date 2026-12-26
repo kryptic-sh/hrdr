@@ -59,15 +59,19 @@ async fn a_running_background_command_shows_a_panel_row_and_status_count() {
     );
 }
 
-/// `App::maybe_deliver_background` wakes the main agent, and nobody wakes a
-/// sub-agent for a background report of its own.
+/// `App::maybe_deliver_background` wakes the main agent, and an agent no
+/// frontend claims is not woken by a background report of its own.
 #[tokio::test]
 async fn only_the_main_agent_is_marked_as_woken_by_reports() {
     let h = Harness::native().await;
-    assert!(h.app.agent.lock().await.wakes_when_idle());
+    assert_eq!(
+        h.app.agent.lock().await.after_turn_end(),
+        hrdr_tools::AfterTurnEnd::Woken
+    );
     let other = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
-    assert!(
-        !other.wakes_when_idle(),
+    assert_eq!(
+        other.after_turn_end(),
+        hrdr_tools::AfterTurnEnd::NotWoken,
         "an agent no frontend claims is not woken"
     );
 }

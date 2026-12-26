@@ -33,7 +33,7 @@ mod startup;
 mod trust_gate;
 
 /// `hrdr run` exit statuses — the one place the codes live. The docs table in
-/// `docs/sessions.md`, the README and `hrdr run --help` all use these classes.
+/// `docs/sessions.md` and `hrdr run --help` both use these classes.
 mod run_exit;
 
 use chrome::print_error;

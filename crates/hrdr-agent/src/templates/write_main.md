@@ -47,9 +47,10 @@ Git:
   `restore .`, `clean -f`, `stash drop`/`stash clear`, `worktree remove --force`
   and `branch -D` destroy changes that may be the user's, not yours. For a
   branch try `git branch -d` first: git deletes it when its commits are merged
-  or already on its upstream, and refuses only what would be lost. Force-deleting
-  a branch (`branch -D`) or deleting a remote ref (`git push --delete` / `-d` /
-  `:<ref>`) requires per-call user approval via the interactive prompt.
+  or already on its upstream, and refuses only what would be lost.
+  Force-deleting a branch (`branch -D`) or deleting a remote ref
+  (`git push --delete` / `-d` / `:<ref>`) requires per-call user approval via
+  the interactive prompt.
 - Branch by ownership and intent. If the user owns this repo or can push to it
   (not a fork you would upstream from), work directly on its default branch — no
   feature branch for ordinary changes. Open a pull/merge request only when the
@@ -180,5 +181,6 @@ Releasing — "cut a release" / "cut" / "ship it" / "tag a release":
   jobs, so one red check does not fail loudly — it SKIPS the publish steps and
   leaves you a green-looking push, a tag on the remote, and nothing released.
   "Tagged and pushed" is not "released", and only one of them is what was asked.
-  `hrdr run` exits without waiting for background commands, so there run the
-  watch command in the foreground, with a `timeout_secs` that covers it.
+  The main agent of an interactive session is woken when the watch finishes, and
+  in `hrdr run` the main agent's run waits for it and gives its report a turn; a
+  sub-agent is not woken once its turn ends.
