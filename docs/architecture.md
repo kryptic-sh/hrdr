@@ -76,10 +76,11 @@ refactors already weighed and declined.
 ## ACP agent mode
 
 `hrdr acp` (hrdr speaking ACP as a server over stdio so ACP clients drive it) is
-deferred by the owner (2026-12-22): it is not needed for using hrdr as a coder
-and reviewer, where the plain `hrdr run` CLI fits better. hrdr speaks ACP only
-as a client today (`crates/hrdr-agent/src/acp/`, driving `claude-acp`,
-`codex-acp` and the rest). When picked up it reuses the client's protocol types
+not built yet. The owner deferred it on 2026-12-22 and took it off hold on
+2026-12-26: it is planned after the display clean-up of model-only wrappers and
+the event sequence and time work, which shape the text and events it sends. hrdr
+speaks ACP only as a client today (`crates/hrdr-agent/src/acp/`, driving
+`claude-acp`, `codex-acp` and the rest). It reuses the client's protocol types
 in `acp/protocol.rs` and adds `initialize` (capabilities, auth methods),
 `session/new` / `session/load` mapped onto hrdr sessions, `session/prompt`
 streaming `session/update` (message and thought chunks, tool calls with status

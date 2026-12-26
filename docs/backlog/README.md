@@ -38,6 +38,7 @@
 - [Terminal migration from crossterm to ttyr (plan 30)](terminal-migration-ttyr.md)
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
+- [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [ACP tool calls carry backend shapes into the transcript](acp-tool-call-canonical-kind.md)
 
 ## CI and dependencies
@@ -129,7 +130,6 @@
 
 - [Run state split across overlapping fields](background-task-state-enums.md)
 - [A fork starts auto-named](fork-starts-auto-named.md)
-- [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
