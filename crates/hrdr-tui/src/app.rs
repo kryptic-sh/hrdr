@@ -78,7 +78,7 @@ pub(crate) use selector::{
 };
 // Re-exported so the `tui` driver module (which owns the event loop + terminal)
 // can reach these terminal-facing helpers.
-pub(crate) use util::{draft_from_editor, run_editor};
+pub(crate) use util::{draft_for_editor, draft_from_editor, run_editor};
 
 // The display-mode enums live in the shared `hrdr-app` core so every frontend
 // resolve/persist these settings identically.

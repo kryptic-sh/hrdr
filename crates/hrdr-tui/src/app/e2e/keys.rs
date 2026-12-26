@@ -377,6 +377,9 @@ impl hrdr_editor::EditorEngine for FailingClipboardEngine {
     fn mode_label(&self) -> &'static str {
         self.0.mode_label()
     }
+    fn chars_after_cursor(&self) -> usize {
+        self.0.chars_after_cursor()
+    }
     fn is_insert(&self) -> bool {
         self.0.is_insert()
     }
@@ -425,6 +428,41 @@ async fn vim_undo_brings_back_the_draft_a_recall_replaced() {
     assert_eq!(h.app.editor.content().trim_end(), "sent earlier");
     h.app.on_key(key('u'));
     assert_eq!(h.app.editor.content().trim_end(), "draft");
+}
+
+/// What is taken out of the vim editor and put back is the same text, and typing
+/// goes on after it.
+#[tokio::test]
+async fn a_draft_comes_back_to_vim_as_it_was() {
+    let mut h = Harness::new(vec![]).await;
+    h.vim_insert();
+    h.type_str("two");
+    h.press(KeyCode::Enter);
+    h.type_str("lines");
+    for _ in 0..2 {
+        h.ctrl('s');
+        assert_eq!(h.app.editor.content(), "", "stashed");
+        h.ctrl('s');
+        assert_eq!(h.app.editor.content(), "two\nlines", "popped");
+    }
+    h.type_str("!");
+    assert_eq!(h.app.editor.content(), "two\nlines!");
+}
+
+/// History compares the box with the entry it put there, to keep an edited one as
+/// the draft. In vim every entry looked edited, and took the draft's place.
+#[tokio::test]
+async fn browsing_history_in_vim_keeps_the_draft() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    h.vim_insert();
+    h.app.record_history("first");
+    h.app.record_history("second");
+    h.type_str("my draft");
+    for key in [KeyCode::Up, KeyCode::Up, KeyCode::Down, KeyCode::Down] {
+        h.press(key);
+    }
+    assert_eq!(h.app.editor.content(), "my draft");
 }
 
 /// Ctrl+D scrolls and never quits, whatever the box holds.
