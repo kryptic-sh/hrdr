@@ -37,11 +37,12 @@ lands. Remaining build slices are below and tracked in
   its per-agent sequence and unix-millisecond time where it is produced,
   persisting both on every record line (the first event's when deltas coalesce),
   keying entries by (agent, opening sequence) and computing thinking time from
-  event times are a later step than the move. Add native Rust tests for every
-  entry kind, group boundary (including thinking followed by repeated
-  thinking/tool calls and closing on assistant text), timing aggregation,
-  tool/file counts, streaming snapshots, truncation, restored state and durable
-  JSON/JSONL round-trips/migrations.
+  event times are a later step than the move (log lines already carry the time,
+  stamped at the log: [state](../transcript-core.md#stable-identity-and-time)).
+  Add native Rust tests for every entry kind, group boundary (including thinking
+  followed by repeated thinking/tool calls and closing on assistant text),
+  timing aggregation, tool/file counts, streaming snapshots, truncation,
+  restored state and durable JSON/JSONL round-trips/migrations.
 - Add a `cargo check --target wasm32-unknown-unknown` gate for the pure core
   crate (and the `wasm-bindgen` bridge crate when it exists).
 

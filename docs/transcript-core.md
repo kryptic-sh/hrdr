@@ -353,8 +353,9 @@ Owner, 2026-12-21:
   between the TUI and the hub.
 - **Every transcript record persists a per-agent sequence and a unix-millisecond
   time** ([stable identity and time](#stable-identity-and-time)). This reverses
-  the earlier rule that `took_ms` is display-only. Older files without them show
-  no thinking time (no migration before 1.0).
+  the earlier rule that `took_ms` is display-only. Partly built: the log lines
+  have the time, stamped at the log. Older files without them show no thinking
+  time (no migration before 1.0).
 - **Activity sections:** `edit` and `replace` keep breaking a section and render
   in full, since their diffs are the point of those calls; the summary counts
   distinct paths for the built-in file tools and calls for everything else (MCP
@@ -362,10 +363,18 @@ Owner, 2026-12-21:
 
 ## Stable identity and time
 
-Decided for the extraction (owner, 2026-12-21; not built): every canonical event
-gets a per-agent sequence number and a unix-millisecond time where it is
-produced, before it reaches the log, the hub or a pane; each record line keeps
-the sequence and time of its first event when deltas coalesce. An entry's key is
+**Built so far (2026-12-26):** every line of the JSONL log carries `at_ms`, a
+unix-millisecond time, and a coalesced line has its first delta's. It is stamped
+by `TranscriptLog::write` when the record reaches the log, not where the event
+is produced, and it is a field of the line (`Line`), not of `Record`, so no
+reader sees it. **Not built:** the sequence number, stamping at the source, the
+time in the hub and the panes, keys made from them, and thinking time computed
+from them.
+
+Decided for the extraction (owner, 2026-12-21): every canonical event gets a
+per-agent sequence number and a unix-millisecond time where it is produced,
+before it reaches the log, the hub or a pane; each record line keeps the
+sequence and time of its first event when deltas coalesce. An entry's key is
 (agent, sequence of the event that opened it), so live, reloaded, backfilled and
 cached views agree on keys without byte offsets; thinking time is the next
 event's time minus the thought's first, computed the same way live and restored.
