@@ -1,8 +1,8 @@
-# Terminal migration from crossterm to ttyr (plan 30)
+# Terminal migration from crossterm to ttyr
 
 Raised 2026-12-11; nothing started.
 
-**Open:** execute [plan 30](../plan/30-ttyr-migration.md): move the ratatui
+**Open:** execute [ttyr-migration](../plan/ttyr-migration.md): move the ratatui
 backend, event reader, terminal modes, title/cursor, Windows VT handling and PTY
 tests onto `ttyr 0.3`, then drop crossterm from the workspace; re-check the
 Windows cursor flicker on ttyr. `hrdr-editor` already uses `ttyr` but still also
@@ -13,4 +13,4 @@ synchronized output written unconditionally) are in
 `docs/tui.md#terminal-backend-ttyr`.
 
 **Evidence:** root and crate `Cargo.toml` crossterm pins,
-`docs/plan/30-ttyr-migration.md`.
+`docs/plan/ttyr-migration.md`.

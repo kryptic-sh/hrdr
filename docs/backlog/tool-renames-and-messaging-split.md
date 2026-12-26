@@ -27,8 +27,9 @@ destination:
   The foreign-harness MCP adapter (`messaging/adapter.rs`) matches:
   `session_list`/`session_message` for local sessions,
   `peer_list`/`peer_message` for peers, no `peer` field on `session_message`.
-  They map onto plan 26's destinations (`Destination::Agent`, `Session`, `Peer`;
-  [plan 26](../plan/26-messaging-router.md)).
+  They map onto [messaging-router](../plan/messaging-router.md)'s destinations
+  (`Destination::Agent`, `Session`, `Peer`;
+  [messaging-router](../plan/messaging-router.md)).
 
 **What it takes:** the renames, on-demand collection and split with tests;
 coordinates with `unified-message-router`; detail in

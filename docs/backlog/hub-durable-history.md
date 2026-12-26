@@ -10,21 +10,24 @@ Raised 2026-12-20 (live defect).
   PWA opened offline, or a session selected while offline with no preserved
   transcript shows no historical events until the hub reconnects and SSE replay
   arrives. Needs hub-side durable storage in the TUI's session format through
-  [plan 24](../plan/24-transcript-core.md) Slice 5's shared storage seam
+  [transcript-core](../plan/transcript-core.md) Slice 5's shared storage seam
   (`<state-dir>/nodes/<node-fingerprint>/sessions/…`), a history endpoint,
   `SessionHandle::history`, idempotent/deduped on-demand fetch and offline
-  reads; plan 21 Slices 7–10 and [plan 28](../plan/28-agent-seam.md) slices 5.1,
-  5.2 and 5.3. `docs/hub.md` records the replay behaviour.
+  reads; [hub-tui-parity](../plan/hub-tui-parity.md) Slices 7–10 and
+  [agent-seam](../plan/agent-seam.md) slices 5.1, 5.2 and 5.3. `docs/hub.md`
+  records the replay behaviour.
 - The PWA's initial transcript load/render is not bounded by size: load and
   render only the newest transcript entries within a transcript size budget
-  (define the exact payload/render byte budget in plan 21 Slice 10; always
-  include the newest entry even if it exceeds the budget), and lazy-load older
-  entries from durable history when the user scrolls above the loaded transcript
-  while preserving the scroll anchor. The earlier “last N turns” idea is
-  replaced by a size budget.
+  (define the exact payload/render byte budget in
+  [hub-tui-parity](../plan/hub-tui-parity.md) Slice 10; always include the
+  newest entry even if it exceeds the budget), and lazy-load older entries from
+  durable history when the user scrolls above the loaded transcript while
+  preserving the scroll anchor. The earlier “last N turns” idea is replaced by a
+  size budget.
 
-**What it takes:** durable history API (plan 21 Slices 7-10) plus the PWA
-lazy-load and anchor-preserving scroll work, bounded by the chosen byte budget.
+**What it takes:** durable history API
+([hub-tui-parity](../plan/hub-tui-parity.md) Slices 7-10) plus the PWA lazy-load
+and anchor-preserving scroll work, bounded by the chosen byte budget.
 
 **Evidence:** `crates/hrdr-agent/src/hub/server/mod.rs`, `store.rs`,
 `crates/hrdr-agent/web/hub/src`, `docs/hub.md`.

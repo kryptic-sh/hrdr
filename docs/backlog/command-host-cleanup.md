@@ -19,7 +19,7 @@ Raised 2026-10-20.
   give it a real caller.
 
 **What it takes:** remove the default bodies, update the test hosts, and keep
-the trait a documented UI-only seam after [plan 28](../plan/28-agent-seam.md)
+the trait a documented UI-only seam after [agent-seam](../plan/agent-seam.md)
 slice 4.4; delete `show_as_user` or add a caller.
 
 **Evidence:** `crates/hrdr-app/src/commands/host.rs`, `dispatch.rs`,

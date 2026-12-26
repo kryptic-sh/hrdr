@@ -1,0 +1,397 @@
+# One session seam
+
+Status: **planned** (owner, 2026-12-26). One `SessionService` / `SessionHost` /
+`SessionHandle` seam serves `hrdr run`, `hrdr mcp`, `hrdr acp`, the TUI and the
+hub. Translators speak their own wire protocols; none of them owns an agent, a
+queue or a save writer. [hrdr-mcp](hrdr-mcp.md) (`hrdr mcp`) and
+[hrdr-acp](hrdr-acp.md) (`hrdr acp`) are the two translators;
+[hrdr-mcp](hrdr-mcp.md) comes first.
+
+## Direction
+
+Every frontend starts, drives, watches and closes sessions through one
+`SessionService` in `hrdr-agent`. The host owns the `Agent`, its `AgentHandle`,
+`Mailbox`/`InputQueue`, `AgentRegistry` entries, the one host `AskQueue`,
+per-agent turn tasks, the event log, persistence and startup. Clients hold
+`SessionHandle`s and never reach into the agent. Nothing in the seam is called
+"hub"; `hrdr hub` is a network stack and a `SessionClient`, not the session
+owner.
+
+There are no reserved or stub variants: a command, event or field enters the
+seam in the slice that first uses it. hrdr is pre-1.0 and in-process callers
+change with it.
+
+A caller of `hrdr mcp` or `hrdr acp` may choose any model configured in hrdr
+(`SessionSpec.model: Option<ModelRef>`); it can only narrow policy, never widen
+it. `hrdr run` stays without a saved session (`Persistence::Ephemeral`) and
+saves nothing; `hrdr mcp` and `hrdr acp` save theirs (`Persistence::Save`).
+`SessionSpec.profile` is persisted in `SessionState` and
+`SessionService::resume` re-applies a persisted profile only when narrower, so
+no resume widens what a previous session narrowed (used by
+[hrdr-acp](hrdr-acp.md) slice 4).
+
+Sub-agent limits (owner, 2026-12-26): no limit on sub-agent counts by default; a
+user can still set one. The write cap is replaced by a guard of one writer per
+working folder; several writers may run at once, each in its own copy
+(worktree). An explicit sandbox flag always wins over a profile's declared mode,
+for the main and delegated agents; the built-in `prisoner` profile stays jailed
+under every flag, `--yolo` included.
+
+`ask` goes to every attached interactive client; the first valid answer wins and
+the others receive `AskClosed`. With no interactive client the host fails closed
+(`AskPolicy::FailClosed`).
+
+## What exists today
+
+- `AgentHandle` (`crates/hrdr-agent/src/agent_handle.rs`) is a mutex with
+  pending handover, not a command-in/event-out interface.
+- `Agent::run`, `Mailbox`, `InputQueue` and `AgentRegistry` exist in
+  `hrdr-agent`; `Session` and `SessionLock` exist in
+  `crates/hrdr-agent/src/session/`, `TranscriptLog` in
+  `crates/hrdr-agent/src/transcript_log.rs`. The TUI owns startup, saving,
+  cancel and per-pane turns. `hrdr run` has no cancel path and saves nothing;
+  neither talks to the hub directly.
+- Slice 1 has one submit function over `InputQueue` inside the host. When
+  [messaging-router](messaging-router.md) slice 1 lands, before or after, that
+  function calls `MessageRouter::send`; that slice is not a prerequisite for
+  slice 1, nor is [transcript-core](transcript-core.md)'s storage seam or any
+  display slice. `Transport`/`InProcess` are unused and deleted by
+  [messaging-router](messaging-router.md) slice 4.
+- Event stamping and stamped `Record`s land in
+  [transcript-core](transcript-core.md) before the seam's event type; the exact
+  slices are listed under [Prerequisites](#prerequisites).
+- `SubagentId` and `AgentRef` are defined in `hrdr-transcript`
+  ([transcript-core](transcript-core.md) slice 2b) and re-exported by the seam;
+  `SessionId` lives in `session_host`.
+
+## Design
+
+Names, with the clashes resolved: `SessionService` owns the registry of live
+`SessionHost`s; `AgentHandle` stays internal to `SessionHost`; clients hold
+`SessionHandle`s and speak the `SessionClient` trait (`SessionHandle` implements
+it in-process; the detached owner IPC and the hub node client are later
+implementations); `AgentRef { Main, Sub(SubagentId) }` gives stable identity
+(`seam::AgentId` is messaging `Main | Task(u64)`, whose `task#N` does not
+survive restore); `SessionId` is the persisted id; `EventCursor` is the host log
+position, never a transcript `seq`;
+`hrdr_transcript::Event { seq, at_ms, body }` inside `Record` is the one stamped
+canonical event.
+
+`SessionServiceConfig` holds base config and the trust decision in slice 1; the
+trust decision reaches the host as a value from the frontend (a plain enum in
+`hrdr-agent`, not the binary's `TrustGateMode`), applied to every session the
+service starts. The client limits `max_sessions`, the total cost cap and
+`linger` enter with [hrdr-mcp](hrdr-mcp.md) as `mcp_max_sessions`,
+`mcp_max_cost_total` and `mcp_linger_secs`. `SessionSpec` carries `cwd`, `model`
+and `Persistence` in slice 1; `name` enters with slice 2, the narrow-only
+`profile` and `Narrowing` (`read_only`, `no_background`, `no_watches`,
+`no_messaging`) with [hrdr-mcp](hrdr-mcp.md). `SessionPolicy` (with `AskPolicy`)
+appears in [hrdr-mcp](hrdr-mcp.md) first; callers only narrow.
+
+Slice 1's seam has only what `hrdr run` uses:
+
+```rust
+pub use hrdr_transcript::{AgentRef, SubagentId};  // defined in transcript-core slice 2b
+
+pub struct SessionId(String);            // persisted id format unchanged
+pub struct EventCursor(u64);             // host log position; distinct from Event.seq
+
+pub enum Persistence { Save, Ephemeral }
+
+pub struct SessionSpec {
+    pub cwd: PathBuf,
+    pub model: Option<ModelRef>,         // must resolve in hrdr-configured providers
+    pub persistence: Persistence,
+}
+
+pub enum SessionCommand {
+    Submit { to: AgentRef, steer: Steer },
+    Cancel { to: AgentRef, restore_queued: bool },
+}
+
+pub enum CommandAck {
+    Accepted { submit: SubmitOutcome },
+    Cancelled { discarded: usize, restored: Vec<Steer> },
+    Refused(SessionError),
+}
+
+pub enum SubmitOutcome { Started, Queued }
+
+pub struct SessionEvent { pub cursor: EventCursor, pub body: SessionEventBody }
+pub enum SessionEventBody {
+    Record { agent: AgentRef, record: hrdr_transcript::Record },
+}
+
+pub struct SessionSnapshot {
+    pub id: SessionId, pub cwd: PathBuf,
+    pub model: ModelRef, pub status: SessionStatus,
+    pub queued: usize, pub last_turn_end: Option<TurnEndReason>,
+    pub last_error: Option<String>,
+    pub event_head: EventCursor, pub updated_at_ms: i64,
+}
+
+pub enum SessionStatus { Idle, Running { turn: u64 }, Compacting, Cancelling }
+
+pub struct WaitOutcome { pub events: Vec<SessionEvent>, pub next: EventCursor,
+    pub snapshot: SessionSnapshot, pub turn_ended: Option<TurnEndReason>,
+    pub timed_out: bool, pub has_more: bool }
+
+pub enum SessionError { Unknown, Untrusted, Refused(String), QueueFull,
+    TooLarge { bytes: usize }, Config(String), Provider(String), Io(String) }
+
+// Steer, TurnEndReason, ModelRef and the trust-decision enum are existing
+// hrdr-agent types.
+```
+
+`SessionService::start(SessionSpec) -> SessionHandle` is the only entry point in
+slice 1. `SessionHandle` has `command(SessionCommand) -> Result<CommandAck>`,
+`snapshot()` and `wait(from, timeout) -> WaitOutcome`. The other operations
+enter when their first consumer does: `close`, `shutdown`,
+`SessionEventBody::Closed` and `SessionHandle::history` with slice 2;
+`Busy { holder }` and `Closed` errors with slice 2 (a lock holder and a closed
+handle name them); `SessionCommand::Answer` and the
+`SessionEventBody::Ask`/`SessionEventBody::AskClosed` events with slice 4.1 (the
+host refuses asks until then); `SessionEventBody::State` with slice 4.2;
+`SessionSnapshot.subagents` with its first consumer (`SubagentSummary` with
+slice 4.3, where panes first list sub-agents); every other `SessionCommand`
+variant, snapshot field and client limit with the row in the table below that
+first names it.
+
+Slice 1: `Submit` calls the host's one submit function over `InputQueue` (or
+`MessageRouter::send` once [messaging-router](messaging-router.md) slice 1
+lands, before or after this slice) and atomically reserves and launches the turn
+under the registry lock so `Started` goes to one caller only. `Cancel` aborts,
+settles open tools, drains the queue and returns restored items. Host startup
+runs `SessionStart`, MCP connect and the auto-resume decision before building an
+agent; the trust decision and modal stay with the caller through
+`SessionServiceConfig.trust`.
+
+## What each frontend needs, and when
+
+Slice numbers below are this plan's own: slice 1, 2, 3
+([hrdr-mcp](hrdr-mcp.md)), 4.1–4.4 (TUI), 5.1–5.4 (hub), 6
+([hrdr-acp](hrdr-acp.md)). "Today" names one verified symbol that owns the
+operation in this checkout. The seam column names the command, event or snapshot
+field that replaces it. A row may span several slices; the last column gives the
+one in which the seam row first appears.
+
+| Operation             | Today                                   | Seam command / event / snapshot field                                                                                                  | Slice                                                                                        |
+| --------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Prompt                | `submit_input`                          | `SessionCommand::Submit`, `CommandAck::Accepted`, `Steered` record                                                                     | slice 1                                                                                      |
+| Queue and busy order  | `InputQueue::submit`                    | host `InputQueue`, `SessionSnapshot.queued`, `SubmitOutcome::Queued`                                                                   | slice 1 (messages), slice 4.3 (commands)                                                     |
+| Cancel turn           | `cancel_in_flight`                      | `SessionCommand::Cancel`, `CommandAck::Cancelled`, `SessionSnapshot.status`                                                            | slice 1 (main), slice 4.3 (per-agent)                                                        |
+| Interrupt and flush   | `interrupt_and_flush`                   | `SessionCommand::Cancel` with relaunch/flush option, host park+turn supervisor                                                         | slice 4.3                                                                                    |
+| `!` shell and cancel  | `user_shell_command`                    | `SessionCommand::UserShell` / `CancelUserShell`, `SessionSnapshot.background`                                                          | slice 4.4 (hub slice 5.4)                                                                    |
+| Slash commands        | `App::handle_slash_origin`              | typed `SessionCommand` subset, classification in `hrdr-agent`                                                                          | slice 4.4 (hub slice 5.4)                                                                    |
+| Model                 | `CommandHost::set_model_ref`            | `SessionCommand::SwitchModel`, `SessionSpec.model`, `SessionSnapshot.model`                                                            | slice 1 (`SessionSpec.model`), slice 4.4 (switch)                                            |
+| Effort and temp       | `TuiHost::set_effort`                   | `SessionCommand::SetEffort` / `SetTemp`, `SessionSnapshot.effort`                                                                      | slice 4.4                                                                                    |
+| Mode                  | `mode_cmd_origin`                       | `SessionCommand::SetMode`, `SessionSnapshot.mode`                                                                                      | slice 4.4 ([hrdr-acp](hrdr-acp.md) later)                                                    |
+| Ask answer            | `AskQueue::channel`                     | `SessionEventBody::Ask` / `AskClosed`, `SessionCommand::Answer`, `SessionSnapshot.pending_asks`; the host fails closed until slice 4.1 | slice 4.1 (interactive), [hrdr-mcp](hrdr-mcp.md) (fail closed)                               |
+| Guardrail approval    | `request_guardrail_approval`            | `SessionEventBody::Ask` (`AskKind::Guardrail`) + `SessionCommand::Answer`                                                              | slice 4.1 (interactive), [hrdr-mcp](hrdr-mcp.md) (fail closed)                               |
+| Compaction            | `spawn_compaction`                      | `SessionCommand::Compact`, `SessionSnapshot.status`, Notice/Usage records                                                              | slice 4.4                                                                                    |
+| Goal                  | `CommandHost::goal`                     | `SessionCommand::Goal`, `SessionSnapshot.goal`                                                                                         | slice 4.4                                                                                    |
+| Todos                 | `todo_list` / `AgentEvent::TodoUpdated` | `SessionSnapshot.todos` (live state event, not transcript)                                                                             | slice 4.4                                                                                    |
+| Background tasks      | `BackgroundTask`                        | `SessionSnapshot.background`, host deliveries, `Narrowing.no_background`                                                               | slice 4.4 (hub slice 5.1)                                                                    |
+| Sub-agent view        | `AgentRegistry` / `PaneSet::sync`       | `Record { agent: AgentRef, .. }`, `SessionSnapshot.subagents`, `SubagentSummary`                                                       | slice 1 (stream), slice 4.3 (`SubagentSummary`, panes), slice 5.1 (hub children)             |
+| Sub-agent steer       | `send_to_subagent`                      | `SessionCommand::Submit { to: AgentRef::Sub(..), .. }`                                                                                 | slice 4.3                                                                                    |
+| Sub-agent control     | `SubagentTool`                          | `SwitchModel` / `Compact` / `Cancel { to: Sub(..) }`; model tools stay model-driven                                                    | slice 4.4 (hub view-only, slice 5.1)                                                         |
+| Save                  | `App::autosave` / `Session::save`       | `Persistence::Save`, host persists on turn end, cancel and close                                                                       | slice 2                                                                                      |
+| Resume                | `resume_locked_path`                    | `SessionService::resume` / `attach`, trust re-check                                                                                    | slice 2 (TUI view adopt slice 4.2)                                                           |
+| Fork                  | `fork_session`                          | `SessionService::fork`                                                                                                                 | slice 2 (TUI slice 4.2)                                                                      |
+| New and clear         | `clear_all`                             | `SessionCommand::New`, `SessionCommand::SetCwd`, `SessionSnapshot`                                                                     | slice 4.4 (hub slice 5.4)                                                                    |
+| Rename                | `set_session_label`                     | `SessionCommand::Rename`, `SessionSnapshot.name`                                                                                       | slice 4.4 (hub slice 5.4)                                                                    |
+| Export                | `export_conversation`                   | `SessionCommand::Export` (host message read), `strip_for_display`                                                                      | slice 4.4 (hub slice 5.4)                                                                    |
+| Usage                 | `render_usage_page`                     | `SessionSnapshot.usage`, `cost_usd`, `cost_partial`, `max_cost_usd`, `quota`, `SessionReport`                                          | [hrdr-mcp](hrdr-mcp.md) (status and report), slice 4.4 (live state)                          |
+| List and picker       | `list_sessions`                         | `SessionService::list`, `SessionSummary`                                                                                               | slice 2 (TUI picker slice 4.2)                                                               |
+| Shutdown              | `request_quit`                          | `SessionHandle::close`, `SessionService::shutdown`, `SessionEventBody::Closed`; cancel→save→`SessionEnd`→unlock                        | slice 1 (cancel), slice 2 (save)                                                             |
+| Trust                 | `apps/hrdr/src/trust_gate.rs`           | `SessionServiceConfig.trust` (service config, not `SessionSpec`), resume re-check                                                      | slice 1 (mode), slice 2 (re-check)                                                           |
+| Attachments           | `prepare_outgoing_tracked`              | `SessionCommand::Submit` with `Steer` (display text, sent text and attachments)                                                        | slice 1 (`Steer` schema), [messaging-router](messaging-router.md) slice 1 (router `Message`) |
+| Restored runs         | `restore_subagent_rows`                 | host restores on resume, `SessionSnapshot.subagents`                                                                                   | slice 2 (TUI slice 4.3)                                                                      |
+| Hub history, backfill | none                                    | `SessionHandle::history`, durable store, hub on-demand fetch, PWA lazy load                                                            | slice 2 (host), slice 5.2 (store and fetch), slice 5.3 (PWA lazy load)                       |
+| Hub registration      | `build_hub_registration`                | `SessionSnapshot` → registration/status; host drives child register/retire                                                             | slice 5.1                                                                                    |
+| Hub offline           | `mark_connection_offline`               | `Disconnected` hub run state; host outlives clients, never invents turn end                                                            | slice 5.1 (wire), slice 5.4 (signal UI)                                                      |
+| Hub reconnect         | `HubStreamCursor`                       | hub epoch/seq separate from host `EventCursor`; canonical `seq`/`at_ms`, record outbox                                                 | slice 5.1                                                                                    |
+
+Frontend-specific commands (theme, verbose, panels, pickers) stay in the
+frontend. TUI-only commands stay TUI-only.
+
+## Design rules
+
+| #   | Binding rule                                                                                                                                                                                                                                                                                                                                                     |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | One stamped `hrdr_transcript::Event`/`Record` ([transcript-core](transcript-core.md) stamped slices first); `EventCursor` is separate from `Event.seq`. No second stamping path.                                                                                                                                                                                 |
+| 2   | Every frame carries `AgentRef`; the host streams every agent. TUI panes, hub children and ACP children are consumers. No TUI event forwarding.                                                                                                                                                                                                                   |
+| 3   | Host reserves and launches the turn atomically; no frontend calls `begin_turn`.                                                                                                                                                                                                                                                                                  |
+| 4   | Slice 1's `Submit` uses one submit function over `InputQueue` inside the host; when [messaging-router](messaging-router.md) slice 1 lands, before or after, that function calls `MessageRouter::send`. `Message` carries `Steer` (display text, sent text and attachments), in-session `Receipt` carries admission. No direct `InputQueue` path from a frontend. |
+| 5   | `SessionHost` is the sole writer of `Session`/`TranscriptLog`/`SessionLock`/`SessionState`; TUI save writer is deleted. Hub writes only its node partition.                                                                                                                                                                                                      |
+| 6   | Multiple clients attach to one host; `Ask` broadcasts to all interactive clients, first valid answer wins, others get `AskClosed`. No privileged client.                                                                                                                                                                                                         |
+| 7   | The host lives in the process that started it (TUI, `hrdr mcp`/`hrdr acp` or its detached owner, ephemeral `hrdr run`); the hub never hosts sessions. Node loss is hub `Disconnected`, never an invented turn end.                                                                                                                                               |
+| 8   | `SessionPolicy` is enforced in `hrdr-agent`'s tool gate (`ToolContext`): ACP sets `no_background`, `no_watches`, `no_messaging`; MCP sets `no_messaging`; callers only narrow.                                                                                                                                                                                   |
+| 9   | Seam carries raw canonical records; display cleaning is a view projection ([transcript-core](transcript-core.md) display slices).                                                                                                                                                                                                                                |
+| 10  | ACP uses `SessionService`/`SessionHandle`; `acp/server/*` is only a translator.                                                                                                                                                                                                                                                                                  |
+| 11  | Hub commands arrive as `SessionCommand`; delete TUI forwarding, registration derivation and hub command routing (slice 5.1).                                                                                                                                                                                                                                     |
+| 12  | Hub commands are seam commands to the host, then `Submit` reaches the host submit function (or `MessageRouter::send` when [messaging-router](messaging-router.md) slice 1 has landed); hub is not a router transport.                                                                                                                                            |
+| 13  | Command classification and execution move to `hrdr-agent`; `CommandHost` becomes UI-only; `QueuedCommand` uses `AgentRef`.                                                                                                                                                                                                                                       |
+| 14  | One breaking hub protocol bump after the seam: canonical stamped records + `AgentRef`/child ids + `State`/`SessionEventBody::Ask`/`Disconnected`. Stale v3/v4 wire text in [hub-tui-parity](hub-tui-parity.md) is replaced.                                                                                                                                      |
+| 15  | [transcript-core](transcript-core.md)'s node-partitioned durable format and fetch-on-demand win over a separate hub append log.                                                                                                                                                                                                                                  |
+| 16  | `SessionSpec.model` is validated against hrdr-configured providers; no trust, sandbox, key or cost fields from a caller.                                                                                                                                                                                                                                         |
+| 17  | `wait` reads host log/durable records with a cursor and bounded page, not the registry's in-memory ring.                                                                                                                                                                                                                                                         |
+| 18  | Typed `SwitchModel`/`SetEffort`/`SetMode` enter the seam in the slice that first uses them; ACP exposes them only in its later capability slice.                                                                                                                                                                                                                 |
+| 19  | The host installs its one `AskQueue` on every agent it creates; `AskKind` covers `Question`, `Guardrail` and `ProviderPermission`.                                                                                                                                                                                                                               |
+| 20  | `SessionStart`/`SessionEnd`, MCP connect and agent build move to the host; `hrdr run`'s peer wait loop stays in apps until [messaging-router](messaging-router.md) unification.                                                                                                                                                                                  |
+| 21  | `hrdr run` is `Ephemeral` and saves nothing; multi-turn persistence belongs to `hrdr mcp` and `hrdr acp`.                                                                                                                                                                                                                                                        |
+
+## Prerequisites
+
+From [transcript-core](transcript-core.md), for slice 1: slice 2a-2 (`Record`
+move), slice 2b (stamped core `Event`), slice 2c (per-agent `StampSource` and
+its producers) and slice 2e (`hrdr run --json` stamps). No display slice (A, B
+or C) is a prerequisite for slice 1. For slice 2:
+[transcript-core](transcript-core.md) slice 2d (durable record fields). For
+slice 5.2: [transcript-core](transcript-core.md)'s storage seam (Slice 2).
+
+Slice 1 does not depend on [messaging-router](messaging-router.md): its `Submit`
+uses one submit function over `InputQueue` inside the host, and when
+[messaging-router](messaging-router.md) slice 1 lands, before or after, that
+function calls `MessageRouter::send`. [messaging-router](messaging-router.md)
+slice 2 delivers the local-IPC and network inbound paths through the router;
+[messaging-router](messaging-router.md) slice 4 deletes `Transport`/`InProcess`.
+
+[input-queue](input-queue.md) slice 1 (command audit and queued commands in
+`hrdr-agent`) owns moving classification and execution into `hrdr-agent` and is
+needed by slice 4.4, which only carries the commands through the seam.
+
+[hrdr-mcp](hrdr-mcp.md) is slice 3 and depends on slice 2.
+[hrdr-acp](hrdr-acp.md) (`hrdr acp`) starts after `hrdr mcp` and may run beside
+slices 4 and 5 once slice 2 lands.
+
+## Slices in build order
+
+1. **Seam V1 and `hrdr run` on it.** New `crates/hrdr-agent/src/session_host/*`;
+   `apps/hrdr/src/headless.rs` becomes rendering only. The types are exactly the
+   code block above (identity, `SessionSpec`, commands, events, snapshot,
+   `WaitOutcome`, `SessionError`). The host owns startup, the one `AskQueue`
+   (asks refused inside the host), per-agent turn tasks, atomic turn reservation
+   and all-agent `Record` streaming. `Submit` calls the one submit function over
+   `InputQueue` inside the host, which calls `MessageRouter::send` when
+   [messaging-router](messaging-router.md) slice 1 has landed. **Done:**
+   `hrdr run` drives a turn through `start`/`Submit`/`wait` with no session file
+   and the same exit classes; two concurrent `Submit`s yield one `Started`; an
+   ask is refused inside the host; `Cancel` settles open tools and returns
+   restored items; existing `hrdr run` tests stay green. **Depends:**
+   [transcript-core](transcript-core.md) slices 2a-2, 2b, 2c and 2e. Not
+   [messaging-router](messaging-router.md) slice 1, not
+   [transcript-core](transcript-core.md)'s storage seam or durable record
+   fields, not any display slice.
+
+2. **Save, lock, list, resume, fork, close.** `session_host/persist.rs`,
+   `resume.rs`, `list.rs`, `fork.rs`; `SessionHost` becomes the sole writer.
+   `SessionService::{attach,list,resume,fork,close,shutdown}`,
+   `SessionHandle::history` and `SessionEventBody::Closed`; trust re-check on
+   resume. **Done:** turn/cancel/close persist and release the lock; a second
+   host resumes the conversation and refuses while the lock is held; stale locks
+   are reaped; torn lines tolerated. **Depends:** slice 1 and
+   [transcript-core](transcript-core.md) slice 2d (durable record fields). Not
+   [transcript-core](transcript-core.md)'s storage seam.
+
+3. **[hrdr-mcp](hrdr-mcp.md): `hrdr mcp`.** Nine session tools, stdio protocol,
+   detached owner IPC, safety rules and first-use proof. **Depends:** slice 2.
+
+4. **TUI on the seam.**
+   - 4.1: attach a host for main prompt, events, cancel and interactive `ask`
+     (`SessionEventBody::Ask`, `SessionEventBody::AskClosed`,
+     `SessionCommand::Answer`, `AskPolicy::Interactive`). Files:
+     `crates/hrdr-tui/src/app.rs`, `crates/hrdr-tui/src/app/turn.rs`,
+     `crates/hrdr-tui/src/app/interrupt.rs`; host `AskQueue` wiring. **Done:**
+     the main prompt, main events and cancel go through `SessionHandle` instead
+     of `App::agent`/`TurnMsg`; an interactive ask is answered in the TUI.
+     **Depends:** slice 1.
+   - 4.2: host owns startup, auto-resume, hooks, MCP connect, save and restore;
+     the TUI view adopts `SessionSnapshot` (`SessionEventBody::State`). Files:
+     `crates/hrdr-tui/src/app/startup.rs`, `crates/hrdr-tui/src/app/session.rs`,
+     `crates/hrdr-tui/src/app/jail_resume.rs`; host startup module. **Done:**
+     the TUI save/resume writer is gone (the host is the sole writer); the
+     startup and auto-resume decisions run in the host; the TUI renders adopted
+     state. **Depends:** slice 2 and slice 4.1.
+   - 4.3: per-agent turns and panes from host streams, `AgentRef` steering,
+     `Cancel` with the interrupt-and-flush supervisor. Files:
+     `crates/hrdr-tui/src/app/panes.rs`, `crates/hrdr-tui/src/app/send.rs`,
+     `crates/hrdr-tui/src/app/interrupt.rs`, `crates/hrdr-tui/src/app.rs`; host
+     per-agent turn map. **Done:** sub-agent panes render from the host stream;
+     focused steer, cancel and interrupt-and-flush go through `SessionCommand`
+     per `AgentRef`; `SubagentSummary` first appears in
+     `SessionSnapshot.subagents` here; `turn_handle` is gone. **Depends:** slice
+     4.2.
+   - 4.4: session and agent commands through typed `SessionCommand`
+     (`UserShell`, `CancelUserShell`, `Compact`, `SwitchModel`, `SetEffort`,
+     `SetTemp`, `SetMode`, `Goal`, `New`, `Rename`, `SetCwd`, `Export` and the
+     slash-command subset), `SessionSnapshot` live fields (`mode`, `effort`,
+     `goal`, `name`, `todos`, `background`, `usage`, `quota`) and `CommandHost`
+     UI-only. Files: host `crates/hrdr-agent/src/session_host/commands.rs`,
+     `crates/hrdr-tui/src/app/commands/*`, `hrdr-app` dispatch split. **Done:**
+     typed `SessionCommand` variants reach `hrdr-agent`'s command executor from
+     the host, and the `hrdr-app` dispatch for them is deleted; every model or
+     transcript slash command reaches the seam as `SessionCommand`;
+     `CommandHost` is UI-only. **Depends:** slice 4.3 and
+     [input-queue](input-queue.md) slice 1 (which owns the classification and
+     execution move).
+
+5. **Hub on the seam**, as four slices:
+   - 5.1: one breaking protocol bump after v5 carrying canonical stamped
+     records, `AgentRef`/child ids, `State`, `SessionEventBody::Ask`/
+     `SessionEventBody::AskClosed` and `Disconnected`, with large tool payloads
+     as continuation records; the node client is a `SessionClient`; child
+     register/retire derive from host `SessionSnapshot.subagents` with no
+     parallel hub child-metadata copy duplicating the session store. Files:
+     `crates/hrdr-agent/src/hub/protocol.rs`,
+     `crates/hrdr-agent/src/hub/client.rs`,
+     `crates/hrdr-agent/src/hub/server/*`, `crates/hrdr-tui/src/app/hub.rs`
+     deletions, `docs/hub.md`. **Done:** `forward_agent_event_to_hub`, TUI hub
+     command routing and registration derivation are gone; the dead
+     `HubEvent::UserMessage` is removed; notices keep their produced order and
+     `HubServerState::record_event` injects none; `bound_hub_event` no longer
+     truncates per field; the hub serves every agent and event kind.
+     **Depends:** slice 4.4.
+   - 5.2: hub durable store (`--state-dir`) and history through
+     [transcript-core](transcript-core.md)'s storage seam, with fetch-on-demand.
+     This slice implements it; [transcript-core](transcript-core.md) Slice 5
+     owns the node-partitioned format and [hub-tui-parity](hub-tui-parity.md)
+     Slice 7 keeps only what is its own (hub-only state, retention,
+     permissions). Files:
+     `crates/hrdr-agent/src/hub/server/{state,store,http}.rs`. **Done:** hub and
+     TUI sessions share one layout; the hub fetches node sessions on demand; a
+     restart shows no duplicates. **Depends:** slice 5.1 and
+     [transcript-core](transcript-core.md) Slice 2 (storage seam).
+   - 5.3: PWA on the core's view: WASM core rendering, lazy-loaded history,
+     offline cache and dedupe. Files: `crates/hrdr-agent/web/hub/*`, wasm bridge
+     crate, CI config. **Done:** the PWA renders from the core view model over
+     WASM, lazy-loads older history, and a cold offline open shows the last
+     state without duplicate entries. **Depends:** slice 5.1 and
+     [transcript-core](transcript-core.md) Slices 4 and 6.
+   - 5.4: remote commands and their UI: non-interactive command forms, captured
+     `!` output, server-side authorization and confirmation, the PWA composer,
+     the session-list push stream and the offline signal UI. Files: hub HTTP
+     routes, node client commands, PWA composer, `docs/security.md`. **Done:** a
+     remote slash/`!` command runs with captured output under an enforced
+     classification and confirmation policy; the session list pushes changes and
+     lost nodes show as disconnected. **Depends:** slice 4.4 and slice 5.1.
+
+6. **[hrdr-acp](hrdr-acp.md): `hrdr acp`.** ACP v1 wire and translator over this
+   seam. Starts after `hrdr mcp` (slice 3) and may run beside slices 4 and 5
+   once slice 2 lands; its tool-policy gate in `hrdr-agent` should land before
+   or with slice 4.4.
+
+## Decided by the owner (2026-12-26)
+
+- A run keeps going after its MCP client closes, until it is told to stop
+  (detached owner, [hrdr-mcp](hrdr-mcp.md) slice 3).
+- A second session that can write in the same working directory is refused; a
+  read-only one may run beside it ([hrdr-mcp](hrdr-mcp.md) slice 4).
+- An optional cost cap over all sessions, beside the one per session
+  (`mcp_max_cost_total`, [hrdr-mcp](hrdr-mcp.md) slice 4).
+- `cron` is removed; the repeating watch stays. No cron row, no
+  `SessionSnapshot.crons`; a removal slice is planned separately, and the
+  [clock-jump item](../backlog/cron-late-after-clock-jump.md) goes with it.
+- Switching sessions: running sub-agents stay with their own session — cost,
+  report and pane included. Built in the TUI slices (4.1–4.4); see
+  [the closed item](../backlog/session-switch-leaves-subagents-running.md).

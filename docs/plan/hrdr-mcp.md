@@ -1,13 +1,13 @@
-# 33 — `hrdr mcp` (MCP server)
+# `hrdr mcp` (MCP server)
 
 Status: **planned** (owner, 2026-12-26). `hrdr mcp` is a stdio MCP translator
-over [plan 28](28-agent-seam.md)'s `SessionService` / `SessionHandle`. It owns
+over [agent-seam](agent-seam.md)'s `SessionService` / `SessionHandle`. It owns
 no agent, queue, event log or save writer; it carries messages and results
 between MCP and the seam. Sessions are saved (`Persistence::Save`) so a coder
 and a reviewer can return to them across client restarts.
 
 Prerequisites, decisions and safety rules are stated in
-[plan 28](28-agent-seam.md) (Prerequisites, Direction, Design rules and decided
+[agent-seam](agent-seam.md) (Prerequisites, Direction, Design rules and decided
 calls); this plan owns only the MCP translator. The build order is in the
 [plan index](README.md#build-order).
 
@@ -87,7 +87,7 @@ children similarly (treat as process-tree kill; not individually documented).
 
 The run continuing after its MCP client closes is decided (owner, 2026-12-26):
 it keeps going until it is told to stop, in a detached process
-([plan 28](28-agent-seam.md), "Decided by the owner"). Until slice 3 lands,
+([agent-seam](agent-seam.md), "Decided by the owner"). Until slice 3 lands,
 slice 2's in-process owner dies with `hrdr mcp` and the turn with it; a session
 closed cleanly stays resumable from disk.
 
@@ -111,7 +111,7 @@ concurrent sessions require it; the tool contract and IPC frames do not change.
 
 | Concern                      | Rule                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Trust per directory          | `hrdr_agent::trust::is_trusted`, exact paths only; the trust decision reaches the host as a value from the frontend ([plan 28](28-agent-seam.md), Design), not the binary's `TrustGateMode`; `--trust`/`--trust-always` on `hrdr mcp` apply to its sessions. An untrusted cwd is refused with the command to trust it; a jailed launch opens confined. An MCP parameter never marks a directory trusted. |
+| Trust per directory          | `hrdr_agent::trust::is_trusted`, exact paths only; the trust decision reaches the host as a value from the frontend ([agent-seam](agent-seam.md), Design), not the binary's `TrustGateMode`; `--trust`/`--trust-always` on `hrdr mcp` apply to its sessions. An untrusted cwd is refused with the command to trust it; a jailed launch opens confined. An MCP parameter never marks a directory trusted. |
 | Sandbox and policy           | From hrdr config and launch flags only. `model` resolves in hrdr-configured providers; `read_only` and an `agent` profile narrow only. No trust, sandbox, key or cost fields in tool parameters; `Narrowing` is enforced in `hrdr-agent`'s tool gate. `read_only` sets the `Narrowing`'s `read_only`; an `agent` profile's own narrow modes apply through the profile.                                   |
 | `ask` and guardrails         | `AskPolicy::FailClosed`: no interactive client to answer; `GuardrailAction::Ask` and the `ask` tool fail closed, `Block` stays a block. The report carries the failed tool call and its message. No `elicitation/create` in v1.                                                                                                                                                                          |
 | Cost and session caps        | Per-session `AgentConfig.max_cost` from config/`--max-cost`, plus optional `mcp_max_cost_total` across sessions (decided, owner 2026-12-26) and `mcp_max_sessions`. Checked before each model call; total cap sums live owners on `session_start`/`session_send` (overshoot bounded by one in-flight call per session).                                                                                  |
@@ -142,8 +142,8 @@ concurrent sessions require it; the tool contract and IPC frames do not change.
 
 ## Slices in build order
 
-Depends on [plan 28](28-agent-seam.md) slices 1–2; its prerequisites are listed
-in [plan 28](28-agent-seam.md#prerequisites). The two-writer refusal, the total
+Depends on [agent-seam](agent-seam.md) slices 1–2; its prerequisites are listed
+in [agent-seam](agent-seam.md#prerequisites). The two-writer refusal, the total
 cost cap and the detached owner are decided (owner, 2026-12-26); the slices
 build them as decided, not as recommendations.
 
@@ -155,7 +155,8 @@ build them as decided, not as recommendations.
    `negotiate_protocol_version` echoes a supported client version and otherwise
    returns `2025-06-18` (the configured fallback version); both existing servers
    keep their fixed `2024-11-05` version, read the shared constant and their
-   wire tests stay green. Can start beside plan 28 slices 1–2.
+   wire tests stay green. Can start beside [agent-seam](agent-seam.md) slices
+   1–2.
 2. **`hrdr mcp` stdio server and the nine tools (in-process owner).**
    `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`, new
    `apps/hrdr/tests/mcp_server.rs`, `docs/mcp-server.md`. **Done:** `initialize`

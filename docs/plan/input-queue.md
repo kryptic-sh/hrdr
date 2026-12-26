@@ -1,4 +1,4 @@
-# 27 — One typed input queue for messages and commands
+# One typed input queue for messages and commands
 
 Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
 Messages and a queued `/compact` go through `InputQueue` in `hrdr-agent` (see
@@ -36,7 +36,7 @@ already reaches the model at the earliest point it can.
   (`crates/hrdr-agent/src/input_queue.rs`); the TUI still decides, through
   `CommandHost::is_busy`, whether a command queues or runs, and the other
   commands' busy handling sits in the TUI `App`, so the hub cannot share it; it
-  belongs in `hrdr-agent` behind the agent seam ([plan 28](28-agent-seam.md)).
+  belongs in `hrdr-agent` behind the agent seam ([agent-seam](agent-seam.md)).
 
 ## Design
 
@@ -79,14 +79,15 @@ already reaches the model at the earliest point it can.
    **Done:** classification is recorded beside every command and enforced by the
    walking test; execution and queued commands run in `hrdr-agent`;
    `CommandHost` is UI-only; `QueuedCommand::Compact` carries an `AgentRef`.
-   Prerequisite for [plan 28](28-agent-seam.md) slice 4.4, which only wires the
+   Prerequisite for [agent-seam](agent-seam.md) slice 4.4, which only wires the
    commands through `SessionCommand`.
 2. **Turn reservation folded into the seam.** `submit` reserves and launches the
    turn atomically under the host's registry lock so two idle submits cannot
    both start one; no caller invokes `begin_turn`. This replaces this slice's
    separate "hub uses the same queue" work and lands in
-   [plan 28](28-agent-seam.md) slice 1. Per-pane cancellation and queued-command
-   work are absorbed by the host's per-agent turns (plan 28 slice 4.3).
+   [agent-seam](agent-seam.md) slice 1. Per-pane cancellation and queued-command
+   work are absorbed by the host's per-agent turns ([agent-seam](agent-seam.md)
+   slice 4.3).
 
 ## Open decisions
 

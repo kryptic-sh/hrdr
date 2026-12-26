@@ -1,24 +1,24 @@
-# 26 — Messaging through one transport router
+# Messaging through one transport router
 
 Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
 The in-session router and the cross-session routes of `session_message` and the
 peer adapter have shipped as two routers (see [messaging.md](../messaging.md),
 "Send Paths and Their Checks"); the owner decided 2026-12-21 to unify them
 behind one `MessageRouter` with attachments on every route (slices below).
-Direction recorded 2026-12-20. How [plan 28](28-agent-seam.md)'s slice 1 relates
+Direction recorded 2026-12-20. How [agent-seam](agent-seam.md)'s slice 1 relates
 to this plan's slice 1 is stated once in
-[plan 28](28-agent-seam.md#prerequisites): its host submit function calls
-`MessageRouter::send` once slice 1 lands, before or after plan 28 slice 1. Slice
-2 delivers the local-IPC and network inbound paths through the router and slice
-4 deletes `Transport`/`InProcess`, both in this plan; hub commands are seam
-commands, not a router transport.
+[agent-seam](agent-seam.md#prerequisites): its host submit function calls
+`MessageRouter::send` once slice 1 lands, before or after
+[agent-seam](agent-seam.md) slice 1. Slice 2 delivers the local-IPC and network
+inbound paths through the router and slice 4 deletes `Transport`/`InProcess`,
+both in this plan; hub commands are seam commands, not a router transport.
 
 **Direction (owner, 2026-12-20):** the messaging seam is agnostic to its
 transport in fact, not only in type. Main ↔ sub-agent and sibling messages use
 the in-memory transport; main ↔ main uses local IPC on one machine and the
 network transport across machines. A sender names a destination; one router
 picks the transport (a `Destination`, as decided below, not the old `Address`).
-This is the pattern the agent seam ([plan 28](28-agent-seam.md)) reuses.
+This is the pattern the agent seam ([agent-seam](agent-seam.md)) reuses.
 
 ## Current-tree findings (verified 2026-12-21)
 
@@ -69,7 +69,8 @@ enum Receipt { Delivered(Admitted), Pending(DeliveryTicket) }
 
 `Message` carries the sender's `Origin` and a `Steer` (sent text, display text
 and attachments), in-session and cross-session alike. The in-session receipt
-carries admission (`Started`/`Queued`) for plan 28's `SessionCommand::Submit`.
+carries admission (`Started`/`Queued`) for [agent-seam](agent-seam.md)'s
+`SessionCommand::Submit`.
 
 - **`send` is synchronous and non-blocking.** An in-session delivery is done
   before it returns (`Receipt::Delivered(Admitted)`); a cross-session one
@@ -82,8 +83,9 @@ carries admission (`Started`/`Queued`) for plan 28's `SessionCommand::Submit`.
 - **Inbound goes through it too.** Local-IPC inbound (`admit_envelope`), network
   inbound, TUI input, hub prompts and sub-agent messages all call
   `send(Destination::Agent(..), ..)`, ending in that agent's `InputQueue`
-  ([plan 27](27-input-queue.md)). Plan 28's `SessionCommand::Submit` is this
-  same call; no frontend calls `InputQueue::submit` directly.
+  ([input-queue](input-queue.md)). [agent-seam](agent-seam.md)'s
+  `SessionCommand::Submit` is this same call; no frontend calls
+  `InputQueue::submit` directly.
 - **Cross-session resolution lives inside the router:** the `cwd` discovery
   match, the peer name and the durable outbox.
 - **The model's tools map onto it:** `agent_message` → `Destination::Agent`,
@@ -103,7 +105,7 @@ carries admission (`Started`/`Queued`) for plan 28's `SessionCommand::Submit`.
    sender's `Origin` and a `Steer`), `Receipt` (in-session `Admitted` carrying
    `SubmitOutcome`), `DeliveryTicket` and `MessageRouter::send` over today's two
    internals (`Router`, `SessionRouter`); every caller moves onto `send`. No
-   behaviour change. Can land before or after [plan 28](28-agent-seam.md) slice
+   behaviour change. Can land before or after [agent-seam](agent-seam.md) slice
    1, whose host submit function calls `MessageRouter::send` once this slice has
    landed.
 2. **Local-IPC and network inbound through the router.** `admit_envelope` (local
@@ -115,8 +117,8 @@ carries admission (`Started`/`Queued`) for plan 28's `SessionCommand::Submit`.
 3. **Attachments on in-session messages.** A sub-agent's `session_message` (and
    later `agent_message`) accepts `attachments`; `relay_subagent_to_main` and
    `relay_sibling_dm` carry them; the recipient model's media check and the
-   sender's read-sandbox check run at the router. Exercised by plan 28's
-   `Submit` and hub attachments.
+   sender's read-sandbox check run at the router. Exercised by
+   [agent-seam](agent-seam.md)'s `Submit` and hub attachments.
 4. **Delete the old layer.** `Transport`, `InProcess`, `Address`,
    `impl Transport for Messaging`, `impl Transport for NetworkTransport` and
    `NetworkTransport::register_route` / `unregister_route` go with their tests;

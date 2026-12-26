@@ -2,17 +2,17 @@
 
 ## Next
 
-- [One session seam](../plan/28-agent-seam.md)
+- [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
-- [One unified message router (plan 26)](unified-message-router.md)
+- [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
 - [`hrdr mcp`: hrdr as an MCP server](hrdr-mcp-server.md)
 - [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
-- [Shared transcript core across TUI, hub PWA and future renderers (plan 24)](shared-transcript-core.md)
+- [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Group thinking and tool calls into transcript sections in TUI and hub PWA](thinking-tool-grouping.md)
-- [Hub child-session follow-ups (plan 21 Slice 6)](hub-child-session-followups.md)
-- [Terminal migration from crossterm to ttyr (plan 30)](terminal-migration-ttyr.md)
+- [Hub child-session follow-ups (hub-tui-parity Slice 6)](hub-child-session-followups.md)
+- [Terminal migration from crossterm to ttyr](terminal-migration-ttyr.md)
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
 - [ACP tool calls carry backend shapes into the transcript](acp-tool-call-canonical-kind.md)

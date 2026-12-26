@@ -15,7 +15,7 @@
 - **A run stopped from outside leaves no result.** Two reviews stopped by
   `timeout` after several minutes had printed no findings, and there is no
   session to resume. Saving the session is part of the session seam
-  ([plan 28](../plan/28-agent-seam.md)); until then, a last request for a
+  ([agent-seam](../plan/agent-seam.md)); until then, a last request for a
   summary when the run is asked to stop would keep the work.
 
 Related: [headless-review-ergonomics](headless-review-ergonomics.md).

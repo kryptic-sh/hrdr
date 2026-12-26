@@ -21,7 +21,7 @@ that the sleep is gone. A SIGKILL cannot be handled this way; on Linux a
 parent-death signal on the child would cover it.
 
 Check the TUI for the same. The session seam
-([plan 28](../plan/28-agent-seam.md)) moves the cancel into the session host, so
+([agent-seam](../plan/agent-seam.md)) moves the cancel into the session host, so
 build it there if that slice comes first.
 
 Related: [headless-run-output-gaps](headless-run-output-gaps.md).

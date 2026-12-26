@@ -20,7 +20,7 @@ left is stuck, when it has an unfinished TODO or an active goal.
 cost, report and pane.
 
 **What it takes:** the host that owns a session also owns its sub-agents and its
-counter ([plan 28](../plan/28-agent-seam.md)); build it there, then re-check
+counter ([agent-seam](../plan/agent-seam.md)); build it there, then re-check
 background commands and a model switch superseded by a resume.
 
 **Evidence:** `App::apply_session`, `App::adopt_state_inner`,

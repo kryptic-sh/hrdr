@@ -20,8 +20,9 @@ per-pane, which leaves three defects:
   calls `launch_turn`) or the background-report wake
   (`maybe_deliver_background`, which checks only main's `running`/`compacting`)
   launches a main turn and overwrites `turn_handle`, losing the compaction's
-  handle. The overwrite predates plan 27; plan 27 adds the held messages
-  released into that window. Not reproduced in a test.
+  handle. The overwrite predates [input-queue](../plan/input-queue.md);
+  [input-queue](../plan/input-queue.md) adds the held messages released into
+  that window. Not reproduced in a test.
 - Per-pane compaction (decided 2026-12-23): `Esc` cancels the viewed pane's
   compaction (not main's clock), and the compaction result lines land in the
   pane that was compacted rather than main's transcript. Today `in_flight`,
@@ -35,7 +36,7 @@ per-pane, which leaves three defects:
 an unhandled `Done` as busy; give a sub-agent compaction its own handle, or
 count `turn_handle` as busy in both launch paths; tests for each. Fixed when
 host-owned per-agent turns/cancel and atomic turn reservation land in
-[plan 28](../plan/28-agent-seam.md) slices 1 and 4.3.
+[agent-seam](../plan/agent-seam.md) slices 1 and 4.3.
 
 **Evidence:** `crates/hrdr-tui/src/app/activity.rs`, `interrupt.rs`,
 `crates/hrdr-agent/src/input_queue.rs`, `App::queue_compaction`,

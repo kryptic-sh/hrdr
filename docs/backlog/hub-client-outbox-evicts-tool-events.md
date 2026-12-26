@@ -11,6 +11,6 @@ replay ring folds delta runs (`HubSessionRecord::push_event` in
 accepting one upload for a range of producer `seq`s.
 
 **What it takes:** carry canonical stamped records through the hub outbox and
-range-upload protocol in the [plan 28](../plan/28-agent-seam.md) slice 5.1
+range-upload protocol in the [agent-seam](../plan/agent-seam.md) slice 5.1
 protocol bump (with the durable store in slice 5.2), or fold delta runs in the
 outbox; decide with the durable store's protocol work.

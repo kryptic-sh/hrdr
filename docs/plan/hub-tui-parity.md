@@ -1,14 +1,15 @@
-# 21 — Full hub ↔ TUI parity
+# Full hub ↔ TUI parity
 
 Status: **in progress** — Slice 1 (Svelte 5/Vite PWA migration, embedded build,
 service worker, Vitest and Playwright E2E, CI freshness gate) and Slice 2
 (sanitized GFM Markdown, per-entry cache, quiet streaming parses, windowed
 transcripts, bounded retention and benchmark) shipped 2026-12-20 and are
 recorded in [hub.md](../hub.md). Slice 6a-1 (minimal view-only child wire)
-shipped 2026-12-20; 6a-2 TUI forwarding is deleted by plan 28 slice 5.1.
-Remaining slices are below; the owner decisions are at the end of the plan.
+shipped 2026-12-20; 6a-2 TUI forwarding is deleted by
+[agent-seam](agent-seam.md) slice 5.1. Remaining slices are below; the owner
+decisions are at the end of the plan.
 
-**Hub on the session seam (owner, 2026-12-26).** [Plan 28](28-agent-seam.md)
+**Hub on the session seam (owner, 2026-12-26).** [agent-seam](agent-seam.md)
 replaces TUI forwarding with one `SessionService`/`SessionHandle` seam:
 canonical stamped records with `AgentRef`, coalesced `State`, `Ask`/`AskClosed`
 and `Disconnected`, carried in one breaking hub protocol bump (after v5). The
@@ -91,7 +92,7 @@ tests; the coder–reviewer loop and full verification gate apply to each slice.
 stamped `hrdr_transcript::Record` frames with `AgentRef`/child ids, coalesced
 `State`, `Ask`/`AskClosed` and `Disconnected`, with large tool payloads split
 into continuation records; hub `EventCursor` stays separate from `Event.seq`.
-Built in [plan 28](28-agent-seam.md) slice 5.1; no separate slice here.
+Built in [agent-seam](agent-seam.md) slice 5.1; no separate slice here.
 
 ### Slice 4 — Superseded by the seam's all-agent canonical stream
 
@@ -99,15 +100,15 @@ Built in [plan 28](28-agent-seam.md) slice 5.1; no separate slice here.
 and no entry durability classification. `SessionHost` streams every agent's
 canonical stamped `Record` frames with `AgentRef`; the node client maps them
 onto the hub protocol, and the hub store writes the node's shared session tree
-([plan 24](24-transcript-core.md) Slice 5). Stable ids come from
-`EntryKey { agent, seq }`. Built in [plan 28](28-agent-seam.md) slice 5.1.
+([transcript-core](transcript-core.md) Slice 5). Stable ids come from
+`EntryKey { agent, seq }`. Built in [agent-seam](agent-seam.md) slice 5.1.
 
 ### Slice 5 — Superseded by the seam's `State` snapshots
 
 **Replaced:** `SessionHost` emits coalesced `SessionSnapshot` (`State`) frames
 on change; the node client derives registration and capabilities from them.
 Hub-side authorization and capability enforcement stay hub-side
-([plan 28](28-agent-seam.md) slice 5.1, with the list push stream in slice 5.4).
+([agent-seam](agent-seam.md) slice 5.1, with the list push stream in slice 5.4).
 
 ### Slice 6 — Sub-agent transcripts and identity
 
@@ -129,7 +130,7 @@ Slices 7/8/9. The implementation is split:
   tree is now at v5.
 - **6a-2 (deleted, 2026-12-26):** TUI forwarding is replaced by the host's
   all-agent `Record` stream with `AgentRef` and durable `SubagentId`
-  ([plan 28](28-agent-seam.md) slice 5.1). Child register/retire is driven by
+  ([agent-seam](agent-seam.md) slice 5.1). Child register/retire is driven by
   host `SessionSnapshot.subagents`, not `task#N` registry keys.
 - **6a-3 (pending):** PWA sub-agent transcript/child selector UI.
 
@@ -165,8 +166,8 @@ main transcript.
 The hub must retain transcripts when the PWA was closed and across hub restarts.
 
 **Scope (owner, 2026-12-26):** the node-partitioned format is owned by
-[plan 24](24-transcript-core.md) Slice 5, and the store itself is built in
-[plan 28](28-agent-seam.md) slice 5.2. This slice keeps only what is its own:
+[transcript-core](transcript-core.md) Slice 5, and the store itself is built in
+[agent-seam](agent-seam.md) slice 5.2. This slice keeps only what is its own:
 hub-only state, retention and permissions. One Done, there (5.2's).
 
 - Add explicit hub state storage configured by `--state-dir` (and the
@@ -188,7 +189,7 @@ hub-only state, retention and permissions. One Done, there (5.2's).
   replay; closed-PWA then reopen reads history; retention eviction and bounds;
   concurrent writers/readers; invalid/read-only state dir; CLI parse/validation
   and permissions. Torn/corrupt line recovery is tested with the shared seam
-  (plan 24 Slice 2's round-trip suite).
+  ([transcript-core](transcript-core.md) Slice 2's round-trip suite).
 
 **Done when** `hrdr hub` has a documented state dir with owner-only permissions,
 hub-only state, retention bounds and CLI validation are tested, and no hub-only
@@ -196,8 +197,8 @@ durable schema duplicates the session tree. **Decided (owner, 2026-12-21):** the
 store is the TUI's own session tree and files per node,
 `<state-dir>/nodes/<node-fingerprint>/sessions/…`, with hub-only state under
 `<state-dir>/hub/`, written through the shared storage seam
-([plan 24](24-transcript-core.md) Slice 5). The default root is decided (owner,
-2026-12-26): XDG data dir with JSONL files.
+([transcript-core](transcript-core.md) Slice 5). The default root is decided
+(owner, 2026-12-26): XDG data dir with JSONL files.
 
 ### Slice 8 — History/state HTTP API and durable SSE catch-up
 
@@ -231,10 +232,11 @@ and an explicit online/offline frame for open streams (decision 7).
 
 ### Slice 9 — Host history and hub fetch on demand
 
-**Re-scoped (owner, 2026-12-26):** plan 24 Slice 5's node-partitioned shared
-session tree replaces the TUI backfill path. `SessionHandle::history` reads
-durable records and the hub fetches node sessions on demand (plan 28 slice 5.2),
-rather than the TUI pushing a transcript mirror.
+**Re-scoped (owner, 2026-12-26):** [transcript-core](transcript-core.md) Slice
+5's node-partitioned shared session tree replaces the TUI backfill path.
+`SessionHandle::history` reads durable records and the hub fetches node sessions
+on demand ([agent-seam](agent-seam.md) slice 5.2), rather than the TUI pushing a
+transcript mirror.
 
 - On connect and reconnect, the node client reconciles the host's event cursor
   with the hub's stored history using `EntryKey { agent, seq }`: fetch missing
@@ -335,10 +337,10 @@ duration (decision 4); this slice's no-text cases are written against it.
 **Re-scoped (owner, 2026-12-26):** hub prompts and commands are
 `SessionCommand`s sent to the host through the node client; the TUI's
 `route_hub_prompt`, `handle_hub_command` and local slash/`!` forwarding go
-([plan 28](28-agent-seam.md) slices 4.4, 5.1 and 5.4). Host classification and
-execution come from [plan 27](27-input-queue.md) slice 1. Non-interactive
+([agent-seam](agent-seam.md) slices 4.4, 5.1 and 5.4). Host classification and
+execution come from [input-queue](input-queue.md) slice 1. Non-interactive
 command forms, captured `!` output/result and server-side authorization and
-confirmation are [plan 28](28-agent-seam.md) slice 5.4 with Slice 13's
+confirmation are [agent-seam](agent-seam.md) slice 5.4 with Slice 13's
 classification policy.
 
 ### Slice 13 — Command classification, authorization policy and confirmation
@@ -400,11 +402,11 @@ via the existing PWA steps of the `linux` CI job.
 ### Slice 15 — Attachments/images decision and implementation
 
 Decide whether the hub/PWA supports attachments and images end-to-end (see Open
-decisions). Plan 18 (`docs/plan/18-images.md`) defines TUI attachment input; the
-remote side is not designed yet. **Owner requirement (2026-12-20): when hrdr's
-file-attachment support lands (plan 18 or a broader implementation), the hub/PWA
-must also support image and document attachments end-to-end — not remain
-text-only.**
+decisions). [images](images.md) (`docs/plan/images.md`) defines TUI attachment
+input; the remote side is not designed yet. **Owner requirement (2026-12-20):
+when hrdr's file-attachment support lands ([images](images.md) or a broader
+implementation), the hub/PWA must also support image and document attachments
+end-to-end — not remain text-only.**
 
 - If supported: design an authenticated upload/add flow from the PWA, bounded by
   media type and size, stored through the existing content-addressed attachment
@@ -430,7 +432,7 @@ machine (decision 5).
 ### Slice 16 — Resolved: `hrdr run` is ephemeral and unregistered
 
 **Resolved:** `hrdr run` stays ephemeral (`Persistence::Ephemeral`), saves
-nothing and registers no hub client ([plan 28](28-agent-seam.md), design rules 7
+nothing and registers no hub client ([agent-seam](agent-seam.md), design rules 7
 and 21). Hub visibility comes from host processes running a hub node client; the
 hub never hosts agent sessions. No implementation slice here.
 
@@ -456,8 +458,8 @@ hub never hosts agent sessions. No implementation slice here.
   stack; any remaining gap is a named backlog entry, not an unstated gap.
 
 **Done when** the plan’s parity goals are verified, open decisions are resolved
-or recorded, docs/changelog/backlog/plan index are accurate, and plan 21 can be
-closed.
+or recorded, docs/changelog/backlog/plan index are accurate, and
+[hub-tui-parity](hub-tui-parity.md) can be closed.
 
 **Decided (owner, 2026-12-26):** the seven decisions at the end of this plan are
 settled; none waits on the owner any more.

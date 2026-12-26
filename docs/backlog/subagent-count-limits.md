@@ -11,7 +11,7 @@ otherwise it says to run heavy builds and tests one after another.
 **What it takes:** dropping the default write cap for a per-folder guard and the
 worktree copies for concurrent writers, the user-set cap beside it, and the
 prompt's conditional `gatr` mention. Built on
-[plan 28](../plan/28-agent-seam.md)'s session host.
+[agent-seam](../plan/agent-seam.md)'s session host.
 
-**Evidence:** [plan 28](../plan/28-agent-seam.md) states the same decision; this
+**Evidence:** [agent-seam](../plan/agent-seam.md) states the same decision; this
 item is its home.

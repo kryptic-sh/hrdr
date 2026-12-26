@@ -127,7 +127,7 @@ Windows Terminal is still outstanding. Diagnosis:
 ## Terminal backend (ttyr)
 
 Decided for the move from crossterm to `ttyr`
-([plan 30](plan/30-ttyr-migration.md)), owner, 2026-12-21:
+([ttyr-migration](plan/ttyr-migration.md)), owner, 2026-12-21:
 
 - **Windows consoles without VT processing are dropped.** Such consoles are
   Windows before 10 1511, or a console with VT processing switched off by

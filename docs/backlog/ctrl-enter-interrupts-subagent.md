@@ -10,5 +10,5 @@ survives the abort and is delivered), and there is no relaunch path for a
 running one.
 
 **What it takes:** park/flush supervision moves into `SessionHost` with
-per-agent turns ([plan 28](../plan/28-agent-seam.md) slice 4.3) and a `Cancel`
+per-agent turns ([agent-seam](../plan/agent-seam.md) slice 4.3) and a `Cancel`
 relaunch/flush option; the supervisor design and tests are still open.

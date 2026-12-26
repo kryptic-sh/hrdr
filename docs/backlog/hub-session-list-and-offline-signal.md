@@ -9,17 +9,18 @@ Raised 2026-12-20.
   online/offline transitions can lag by up to the poll interval (live run state
   is pushed only over per-session SSE streams). Add a hub push stream for
   session-list changes/transitions and consume it in the PWA, with polling as
-  fallback; plan 21 Slices 8/11.
+  fallback; [hub-tui-parity](../plan/hub-tui-parity.md) Slices 8/11.
 - An already-open SSE stream stays open with no offline-transition signal
   because the hub marks the record offline without broadcasting a transition to
   subscribers (`mark_connection_offline` flips `record.connected` and logs only;
-  broadcast `Disconnected` from [plan 28](../plan/28-agent-seam.md) slice 5.1's
+  broadcast `Disconnected` from [agent-seam](../plan/agent-seam.md) slice 5.1's
   protocol bump); document offline API behaviour in
-  `docs/hub.md#api-and-stream-behaviour-offline`; plan 21 Slice 8.
+  `docs/hub.md#api-and-stream-behaviour-offline`;
+  [hub-tui-parity](../plan/hub-tui-parity.md) Slice 8.
 
 **What it takes:** the session-list/state push stream, an explicit
-online/offline/`Disconnected` SSE transition, PWA handling and tests (plan 28
-slice 5.4); docs update.
+online/offline/`Disconnected` SSE transition, PWA handling and tests
+([agent-seam](../plan/agent-seam.md) slice 5.4); docs update.
 
 **Evidence:** `crates/hrdr-agent/src/hub/server/`,
 `crates/hrdr-agent/web/hub/src`, `docs/hub.md`.

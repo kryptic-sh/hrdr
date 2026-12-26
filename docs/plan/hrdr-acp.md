@@ -1,13 +1,13 @@
-# 34 — `hrdr acp` (ACP server)
+# `hrdr acp` (ACP server)
 
 Status: **planned** (owner, 2026-12-26). `hrdr acp` is an ACP v1 stable agent
-over stdio, a thin translator over [plan 28](28-agent-seam.md)'s
+over stdio, a thin translator over [agent-seam](agent-seam.md)'s
 `SessionService` / `SessionHandle`. It does not create a second session host;
 `acp/server/*` only maps ACP methods, updates and permissions onto the seam. ACP
 v2 preview is out of scope. Sessions are saved (`Persistence::Save`) so they can
 be resumed, including from a session started through `hrdr mcp`.
 
-Prerequisites and decisions are stated in [plan 28](28-agent-seam.md)
+Prerequisites and decisions are stated in [agent-seam](agent-seam.md)
 (Prerequisites, Direction, Design rules and decided calls); this plan owns only
 the ACP translator. The build order is in the
 [plan index](README.md#build-order).
@@ -63,24 +63,25 @@ parent/child ACP sessions.
 
 ## Slices in build order
 
-Depends on [plan 33](33-hrdr-mcp.md) (`hrdr mcp`) and
-[plan 28](28-agent-seam.md) slice 2; its other prerequisites are listed in
-[plan 28](28-agent-seam.md#prerequisites). It starts after `hrdr mcp` and runs
-beside plan 28's slices 4 and 5 once slice 2 lands; its tool-policy gate in
-`hrdr-agent` should land before or with slice 4.4. A session started by
-`hrdr mcp` (with its narrow-only `agent` profile) is closed before `hrdr acp`
-loads it: `SessionSpec.profile` is persisted in `SessionState` (plan 28 slice 2
-adds the field, [plan 33](33-hrdr-mcp.md) slice 2 writes it), and
-`SessionService::resume` re-applies a persisted profile only when narrower, so
-no load can widen what `hrdr mcp` started.
+Depends on [hrdr-mcp](hrdr-mcp.md) (`hrdr mcp`) and [agent-seam](agent-seam.md)
+slice 2; its other prerequisites are listed in
+[agent-seam](agent-seam.md#prerequisites). It starts after `hrdr mcp` and runs
+beside [agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands; its
+tool-policy gate in `hrdr-agent` should land before or with slice 4.4. A session
+started by `hrdr mcp` (with its narrow-only `agent` profile) is closed before
+`hrdr acp` loads it: `SessionSpec.profile` is persisted in `SessionState`
+([agent-seam](agent-seam.md) slice 2 adds the field, [hrdr-mcp](hrdr-mcp.md)
+slice 2 writes it), and `SessionService::resume` re-applies a persisted profile
+only when narrower, so no load can widen what `hrdr mcp` started.
 
 1. **Shared ACP v1 wire and transport (refactor, no behaviour change).**
    `crates/hrdr-agent/src/acp/protocol.rs` (split into `acp/protocol/` if
    needed), new `acp/stdio.rs`, `acp/mod.rs`. Add missing v1 server
    request/response/update/capability types and golden serde tests against the
    schema shapes. **Done:** the golden serde tests pass and the existing client
-   tests stay green. **Depends:** nothing from plan 28 beyond slice 1's types
-   (wire only); may run beside [plan 33](33-hrdr-mcp.md) slice 1.
+   tests stay green. **Depends:** nothing from [agent-seam](agent-seam.md)
+   beyond slice 1's types (wire only); may run beside [hrdr-mcp](hrdr-mcp.md)
+   slice 1.
 2. **Minimal `hrdr acp` server on the seam.**
    `apps/hrdr/src/{cli,main,acp_cli}.rs`,
    `acp/server/{mod,rpc,capabilities,session,translate}.rs`,
@@ -91,7 +92,7 @@ no load can widen what `hrdr mcp` started.
    against a mock provider and `with_test_env` asserts version, capabilities,
    streamed text/thought, clean display text, cancel, bad/untrusted cwd refusal,
    and stdout containing only JSON-RPC. **Depends:** slice 1 and
-   [plan 33](33-hrdr-mcp.md) slices 1–2.
+   [hrdr-mcp](hrdr-mcp.md) slices 1–2.
 3. **Tools, plans, usage, guardrail permissions, budget and policy gate.**
    `acp/server/{translate,permission}.rs`, the ACP `Narrowing` policy gate in
    `hrdr-agent`'s `ToolContext`, `AskQueue` bridge. **Done:**
@@ -108,7 +109,8 @@ no load can widen what `hrdr mcp` started.
    create/prompt/close, then second process `session/list` and `load` replays
    history without re-running tools; `resume` sends no updates; close cancels an
    active turn; corrupt transcript handled. Advertise `loadSession`, `list`,
-   `close`, `resume` only here. **Depends:** slice 2 and plan 28 slice 2.
+   `close`, `resume` only here. **Depends:** slice 2 and
+   [agent-seam](agent-seam.md) slice 2.
 5. **Capability-gated child sessions, notices and typed compaction.**
    `acp/server/translate.rs`, `AskKind::Question` elicitation. **Done:**
    `subagent_update` before child updates with durable `SubagentId` when

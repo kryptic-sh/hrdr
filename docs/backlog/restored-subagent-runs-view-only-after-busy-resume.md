@@ -10,5 +10,5 @@ the lock frees. Read from the code, not observed.
 
 **What it takes:** host-owned session/subagent lifecycle
 (`SessionService::resume`/`attach`, host-installed `AskQueue`, sole save writer)
-in [plan 28](../plan/28-agent-seam.md) slices 1–2 and 4.1–4.3; re-check whether
+in [agent-seam](../plan/agent-seam.md) slices 1–2 and 4.1–4.3; re-check whether
 the busy-lock restore gap survives and close this item if it does not.

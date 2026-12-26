@@ -1,4 +1,4 @@
-# 24 — Shared transcript core (Rust native + WebAssembly)
+# Shared transcript core (Rust native + WebAssembly)
 
 Status: **in progress** — design, measurements and decisions are in
 [transcript-core.md](../transcript-core.md); the one owner call still open is
@@ -8,9 +8,10 @@ Slice 1 and 2a-1 (2026-12-21) created `hrdr-transcript` and moved the entry
 model, reducer and transcript queries into it with a wasm32 check in CI; 2a-2
 (next) moves `Record` and its fold. Remaining slices and their order are below;
 Display Slice A (one wrapper definition with one cleaner) is being written now
-and is not a prerequisite for plan 28 slice 1. [Plan 28](28-agent-seam.md)'s
-slice 1 depends on 2a-2, slices 2b, 2c and 2e; its slice 2 adds the durable
-record fields (2d); its hub slices need the storage seam (Slice 2 below).
+and is not a prerequisite for [agent-seam](agent-seam.md) slice 1.
+[agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
+slice 2 adds the durable record fields (2d); its hub slices need the storage
+seam (Slice 2 below).
 
 ## Slice order
 
@@ -24,13 +25,13 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
   `TranscriptLog` and byte I/O in `hrdr-agent`.
 - No field, format or behaviour changes: existing golden/fold tests and fixtures
   pass unchanged; native and wasm32 builds pass.
-- **Needed by:** [plan 28](28-agent-seam.md) slice 1, stamped slices below,
+- **Needed by:** [agent-seam](agent-seam.md) slice 1, stamped slices below,
   display Slice A.
 
 ### Slice 2b — Stamped core `Event`
 
 - In `hrdr-transcript`: `Event { seq: u64, at_ms: i64, body }` — the one stamped
-  canonical event [plan 28](28-agent-seam.md) carries unchanged; live events
+  canonical event [agent-seam](agent-seam.md) carries unchanged; live events
   always carry `seq` and `at_ms`, while legacy unstamped lines parse without a
   stamp (no placeholder) — plus `AgentRef { Main, Sub(SubagentId) }` and
   `EntryKey { agent, seq }`. Add `seq` and `first_at_ms` to `Entry` and set
@@ -43,8 +44,8 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
 - **Done:** live and restored folds give the same `took_ms`; zero or backward
   wall-clock is clamped; opening entries receive keys from their opening
   sequence; no clock read in the reducer.
-- **Needed by:** [plan 28](28-agent-seam.md) slices 1–2, display Slice B,
-  [plan 33](33-hrdr-mcp.md) and [plan 34](34-hrdr-acp.md).
+- **Needed by:** [agent-seam](agent-seam.md) slices 1–2, display Slice B,
+  [hrdr-mcp](hrdr-mcp.md) and [hrdr-acp](hrdr-acp.md).
 
 ### Slice 2c — Per-agent `StampSource` and producers
 
@@ -60,7 +61,7 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
   sequences; out-of-band events share the agent's counter; coalescing retains
   the first stamp; held asides keep their production time; no canonical event
   reaches a log, pane or frontend callback unstamped.
-- **Needed by:** plan 28 slices 1–2.
+- **Needed by:** [agent-seam](agent-seam.md) slices 1–2.
 
 ### Slice 2d — Durable record fields, log coalescing and continuation
 
@@ -77,8 +78,8 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
 - **Done:** resume, fork and restored sub-agent all continue without key
   collisions; old files and torn tails survive; tests fail before the change
   because the writer ignores stamped events.
-- **Needed by:** [plan 28](28-agent-seam.md) slice 2 (save and resume); not plan
-  28 slice 1.
+- **Needed by:** [agent-seam](agent-seam.md) slice 2 (save and resume); not
+  [agent-seam](agent-seam.md) slice 1.
 
 ### Display Slice A — one wrapper definition with one cleaner
 
@@ -100,7 +101,8 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
   `DisplayFilter` equal whole-string stripping, no production wrapper literals
   elsewhere, existing writer output byte-identical. This slice is being written
   now; it changes no user-visible output.
-- **Needed by:** display Slice B/C and ACP; not plan 28 slice 1.
+- **Needed by:** display Slice B/C and ACP; not [agent-seam](agent-seam.md)
+  slice 1.
 
 ### Slice 2e — `hrdr run --json` stamps
 
@@ -108,9 +110,9 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
   canonical event line, including `prompt`/`steer` and peer events; `TurnDone`
   keeps the existing done emitter without inventing a canonical sequence.
   `event_json` keeps its own documented schema (the one remaining separate event
-  shape), and slice 1 of [plan 28](28-agent-seam.md) makes the module a
+  shape), and slice 1 of [agent-seam](agent-seam.md) makes the module a
   rendering layer over `SessionEvent`/`Record` rather than an independent
-  `AgentEvent` match. **Needed by:** [plan 28](28-agent-seam.md) slice 1.
+  `AgentEvent` match. **Needed by:** [agent-seam](agent-seam.md) slice 1.
 
 ### Display Slices B/C
 
@@ -118,15 +120,16 @@ record fields (2d); its hub slices need the storage seam (Slice 2 below).
   for every variant; TUI `ui/assembly.rs` cached-body closures,
   `DynamicBody::Reasoning`, `find_hits` and `transcript_to_text` use the
   projection. Stored `.json`, `.jsonl` and model messages remain raw; Slice E
-  seals raw text behind the core after plan 24's view model lands. **Needed
-  by:** plan 24 Slices 3 and 6 and [plan 34](34-hrdr-acp.md) slice 2; not plan
-  28 slice 1.
+  seals raw text behind the core after [transcript-core](transcript-core.md)'s
+  view model lands. **Needed by:** [transcript-core](transcript-core.md) Slices
+  3 and 6 and [hrdr-acp](hrdr-acp.md) slice 2; not [agent-seam](agent-seam.md)
+  slice 1.
 - **Display Slice C:** `/export` (`conversation_to_markdown`/
   `conversation_to_json`) and person-facing `hrdr run` strings clean through
   `strip_for_display` before truncation; `hrdr run --json` stays raw for machine
-  consumers, documented explicitly. **Needed by:** [plan 28](28-agent-seam.md)
-  slice 4.4 (`/export`) and `hrdr run`'s person-facing output; not plan 28
-  slice 1.
+  consumers, documented explicitly. **Needed by:** [agent-seam](agent-seam.md)
+  slice 4.4 (`/export`) and `hrdr run`'s person-facing output; not
+  [agent-seam](agent-seam.md) slice 1.
 
 ### Slice 2 — Durable format and storage seam
 
@@ -150,8 +153,9 @@ storage seam:
 **Done when** TUI and hub read and write one durable session layout through one
 API that takes a root, `PersistedSubagentRun` paths are relative to their
 session directory, and the golden files prove byte-compatible records. **Needed
-by:** [plan 28](28-agent-seam.md) slices 5.2 (hub store and history) and
-[plan 21](21-hub-tui-parity.md) Slice 7; not plan 28 slice 2.
+by:** [agent-seam](agent-seam.md) slices 5.2 (hub store and history) and
+[hub-tui-parity](hub-tui-parity.md) Slice 7; not [agent-seam](agent-seam.md)
+slice 2.
 
 ### Slice 3 — TUI consumes the shared core
 
@@ -195,12 +199,13 @@ reproducible embedded artifact and explicit failure semantics.
 ### Slice 5 — Hub durable transcripts use the shared TUI session format
 
 **Format owner.** This slice owns the node-partitioned durable format contract;
-[plan 28](28-agent-seam.md) slice 5.2 implements it against it, and
-[plan 21](21-hub-tui-parity.md) Slice 7 keeps only what is its own (hub-only
+[agent-seam](agent-seam.md) slice 5.2 implements it against it, and
+[hub-tui-parity](hub-tui-parity.md) Slice 7 keeps only what is its own (hub-only
 state, retention, permissions) — one Done, here.
 
-- Implement hub durable storage (`--state-dir`, plan 21 Slice 7) through the
-  shared storage seam from Slice 2, laid out per node as
+- Implement hub durable storage (`--state-dir`,
+  [hub-tui-parity](hub-tui-parity.md) Slice 7) through the shared storage seam
+  from Slice 2, laid out per node as
   `<state-dir>/nodes/<node-fingerprint>/sessions/…` with hub-only state under
   `<state-dir>/hub/`
   ([hub state directory](../transcript-core.md#hub-state-directory)): write the
@@ -216,8 +221,9 @@ state, retention, permissions) — one Done, here.
   where configured and write files that a TUI/app can read back without loss,
   preserving a clear root/config mapping for the hub's state directory and any
   hub-only metadata kept outside session files.
-- Remove/replace any parallel hub event-log persistence proposed in plan 21
-  Slice 7 with this seam, updating plan 21 and tests accordingly. Cover hub
+- Remove/replace any parallel hub event-log persistence proposed in
+  [hub-tui-parity](hub-tui-parity.md) Slice 7 with this seam, updating
+  [hub-tui-parity](hub-tui-parity.md) and tests accordingly. Cover hub
   restart/reload, PWA history, TUI/hub interchange (same session opened by
   either side), identity collisions/merges, torn-tail recovery, compression/
   retention, concurrent read/write and permission failures.
@@ -237,10 +243,10 @@ be read/restored by the other; the hub wire remains only sync/network transport.
 - Consume the canonical transcript records (the `.jsonl` lines, with their
   sequence and time) from the hub wire, history pages, backfill and the offline
   cache, folded by the core; large tool payloads arrive as continuation records,
-  not truncated per field (coordinate plan 21 Slice 3/4; update
-  protocol/changelog/docs in the same slice as needed). Ensure live streaming,
-  reconnect, history reload and offline cache all reconstruct identical
-  groups/summaries; child-session transcripts use the same core.
+  not truncated per field (coordinate [hub-tui-parity](hub-tui-parity.md) Slice
+  3/4; update protocol/changelog/docs in the same slice as needed). Ensure live
+  streaming, reconnect, history reload and offline cache all reconstruct
+  identical groups/summaries; child-session transcripts use the same core.
 - Remove the duplicate JS grouping/counting/folding code and tests that only
   pinned the duplicate; replace with core-contract tests plus PWA rendering/
   integration tests for every entry kind and the unified activity section.

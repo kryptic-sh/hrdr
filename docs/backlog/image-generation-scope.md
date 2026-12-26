@@ -14,8 +14,8 @@ then a plan if wanted.
 feature.
 
 **Recommendation (not an answer):** decline unless a concrete generation/editing
-need appears — plan 18 covers input only and no image-generation code or plan
-exists.
+need appears — [images](../plan/images.md) covers input only and no
+image-generation code or plan exists.
 
-**Evidence:** no image-generation code or plan; [plan 18](../plan/18-images.md)
+**Evidence:** no image-generation code or plan; [images](../plan/images.md)
 covers input/read only.

@@ -21,5 +21,5 @@ was closed.
   [the decision](../transcript-core.md#decisions).
 
 A new `HubRunState` value changes the wire, so it lands in the
-[plan 28](../plan/28-agent-seam.md) slice 5.1 protocol bump (`Disconnected`),
+[agent-seam](../plan/agent-seam.md) slice 5.1 protocol bump (`Disconnected`),
 with the UI in slice 5.4. A detached host never invents a turn end.

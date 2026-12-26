@@ -82,8 +82,9 @@ uploads carry their own producer epoch/sequence and a `truncated` flag when a
 field was bounded (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`), and child
 sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
 `ChildSyncComplete`. The hub is still memory-only for transcripts: no
-`--state-dir`, no history endpoint, and no durable store (plan 21 Slices 7–10;
-see [hub-durable-history.md](backlog/hub-durable-history.md)).
+`--state-dir`, no history endpoint, and no durable store
+([hub-tui-parity](plan/hub-tui-parity.md) Slices 7–10; see
+[hub-durable-history.md](backlog/hub-durable-history.md)).
 
 ## Hub identity, auth and commands
 
@@ -146,11 +147,11 @@ their own retry/cursor handling.
   decision.
 - **No durable hub transcript store yet.** The hub keeps bounded in-memory
   replay rings only; history pages, backfill, restart recovery and `--state-dir`
-  are open work in plan 21 Slices 7–10 and the
+  are open work in [hub-tui-parity](plan/hub-tui-parity.md) Slices 7–10 and the
   [durable history item](backlog/hub-durable-history.md).
 - **Headless `hrdr run` sessions do not connect to the hub.** `hrdr run` stays
   ephemeral and unregistered; hub visibility comes from host processes running a
-  hub node client ([plan 28](plan/28-agent-seam.md)).
+  hub node client ([agent-seam](plan/agent-seam.md)).
 - **Hub server CLI has no config-file loading** for its own listen/token options
   (flags/env only; paired peers still load from the agent config); see
   [hub-cli-config-loading.md](backlog/hub-cli-config-loading.md).
