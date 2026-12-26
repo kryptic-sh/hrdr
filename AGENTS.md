@@ -447,7 +447,8 @@ The docs index is [docs/README.md](docs/README.md); the plans are listed in
 close, and behaviour that surprised us but is not a bug, go in the doc that owns
 the topic.
 
-Two independent reviews are required for every change.
+**Only when hrdr runs the reviews** (`hrdr run --agent reviewer`): every change
+needs two independent ones. With any other reviewer, one is enough.
 
 ### Read before you change
 
