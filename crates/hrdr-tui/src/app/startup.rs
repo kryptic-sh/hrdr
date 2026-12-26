@@ -371,6 +371,7 @@ impl App {
             flush_in_flight: false,
             idle_nudge: hrdr_agent::IdleNudgeTracker::default(),
             idle_nudge_deadline: None,
+            turn_retry: Default::default(),
             row_hits: Vec::new(),
             show_done_todos: false,
             show_all_todos: false,

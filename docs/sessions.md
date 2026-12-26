@@ -126,10 +126,20 @@ The durable contract every writer of session files has to match
   (omitted when empty) and the flattened `SessionState` (`name`,
   `named_by_user`, `read_only`, `jailed`, `model`, `base_url`, `cwd`, `messages`
   through `persisted_messages`, `todos`, `goal`, `crons`, `usage`,
-  `turn_in_progress`, `active_background_tasks`, `clean_shutdown`,
-  `subagent_runs`, `last_id`, `acp_session`). `SessionState.transcript` is never
-  serialized (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`,
-  decompressed bytes included.
+  `turn_in_progress`, `failed_turn`, `active_background_tasks`,
+  `clean_shutdown`, `subagent_runs`, `last_id`, `acp_session`).
+  `SessionState.transcript` is never serialized (`skip_serializing`). Loads cap
+  at `MAX_SESSION_FILE_BYTES`, decompressed bytes included.
+- **`failed_turn` tells a watcher outside that a session is stuck.** From the
+  hub or the status line a session whose turns fail looks idle. The TUI writes
+  the field with the turn-end save whenever a turn failed, whatever the reason:
+  `error`, `failed_at_ms`, `attempts` (failed turns in a row, this one included)
+  and, only while a retry is armed
+  ([providers.md](providers.md#starting-a-failed-turn-again)), `next_try_at_ms`.
+  It goes with the next turn that succeeds, on resume, in a fork and on a clean
+  exit. A `next_try_at_ms` that has passed means that the process died, that it
+  went on to another session, or that the machine slept: the timer does not run
+  during a suspend, so the retry comes late.
 - **`read_only` is informational on disk, never authority on resume**
   (2026-12-25). The snapshot's `read_only` describes what a main session had;
   `/resume` re-derives its capability from the active profile/config and

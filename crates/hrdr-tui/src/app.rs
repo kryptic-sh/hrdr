@@ -46,6 +46,7 @@ mod transcript;
 mod turn;
 mod turn_events;
 mod turn_msg;
+mod turn_retry;
 pub(crate) mod types;
 mod user_shell;
 mod util;
@@ -597,6 +598,8 @@ pub(crate) struct App {
     /// `self.cfg.idle_nudge_timeout_secs` live so config reloads apply.
     idle_nudge: hrdr_agent::IdleNudgeTracker,
     idle_nudge_deadline: Option<Instant>,
+    /// The failed turns in a row and when the next try is due.
+    turn_retry: turn_retry::TurnRetry,
     /// Clickable screen rects for the live panels that close the transcript (the
     /// agent switcher's rows, the TODO list's "finished" row) → what a click on
     /// each one does. They scroll with the transcript, so the frame recomputes

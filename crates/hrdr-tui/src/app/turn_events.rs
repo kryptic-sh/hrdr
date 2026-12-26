@@ -50,6 +50,10 @@ impl App {
                         self.autosave();
                     }
                     self.sync_hub_registration();
+                    // A refused switch leaves the agent, and the timer, as they were.
+                    if completion.succeeded {
+                        self.retry_turn_after_switch();
+                    }
                 }
                 // A launch message held behind the startup model picker was waiting
                 // for exactly this: the switch it picked has landed (the agent is
@@ -125,7 +129,7 @@ impl App {
                 if outcome.generation != self.registry.turn_generation(hrdr_agent::MAIN_KEY) {
                     return;
                 }
-                let err = outcome.error;
+                let (err, failure) = (outcome.error, outcome.failure);
                 // A cancelled turn took the handle with it *and* marked the agent
                 // idle; a `Done` arriving after that is stale. Both signals are
                 // needed — see the `Event` arm above.
@@ -151,6 +155,9 @@ impl App {
                 // (an interrupted turn may not have delivered their ToolEnd).
                 if let Some(e) = &err {
                     self.push_entry(Entry::system(format!("[error] {e}")));
+                    self.note_turn_failed(e, failure);
+                } else {
+                    self.note_turn_succeeded();
                 }
                 // Flush any remaining debounced watched-file changes before
                 // closing the turn and appending its stats footer.

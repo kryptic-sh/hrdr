@@ -45,6 +45,15 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   rather than falling back to the process cwd; the TUI uses `App::tools_cwd`,
   which falls back to the app's own `dir_cwd` — fixed 2026-10-16.
 
+- **A failed turn that waits is named above the input**, with the time of the
+  next try or with what starts it again
+  ([providers.md](providers.md#starting-a-failed-turn-again)). It gives way to a
+  confirmation and to the scroll buttons. `Esc` twice lets go of the turn, on
+  the timer or not, under the rule for running work: the editor is idle first,
+  so leaving vim's Insert mode does not count, and a draft stays. `Ctrl+C` on an
+  empty input does so too. `next_event_wake` hands the time out only while the
+  turn could start, because a passed time wakes the loop at once, over and over.
+
 - **A watched file change in overlapping agents goes to the call that started
   last** (accepted 2026-12-23). `FileWatchTracker::attribution_for` cannot
   observe which running call wrote a file, so it credits the latest-started

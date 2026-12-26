@@ -509,6 +509,9 @@ impl App {
             }
         }
 
+        if self.stop_turn_retry() {
+            parts.push("the failed turn is not tried again".to_string());
+        }
         match self.cancel_user_shell() {
             UserShellCancelOutcome::Stopped => {
                 parts.push("cancelled running !command".to_string());

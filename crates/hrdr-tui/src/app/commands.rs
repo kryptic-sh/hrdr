@@ -392,6 +392,8 @@ impl super::App {
 
     pub(super) fn clear_all_with(&mut self, restore_queued: bool) {
         self.cancel_pending_auto_resume();
+        // Saved to the session being left, which nothing will try again.
+        self.forget_failed_turns();
         self.transcript_backfill_generation = self.transcript_backfill_generation.wrapping_add(1);
         // A `/clear` replaces the conversation, so a peer message accepted for
         // it has nowhere to go — and its sender was told `Accepted`. Count the
@@ -528,6 +530,7 @@ impl super::App {
         // land there too (`Agent::clear` zeroes the agent's own cost counter).
         self.publish_main_agent();
         self.state_mut().id = None; // detach; next message starts a new session
+        self.state_mut().failed_turn = None;
         // A fresh session mints a fresh sub-agent dir, whose runs number from
         // `000-` again. The pointers of the session we just left (and the
         // registry's copies of them) must not survive into it, or an old run's

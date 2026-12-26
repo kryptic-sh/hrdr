@@ -290,16 +290,7 @@ pub(crate) async fn run_loop(
     }
 
     loop {
-        // A detached sub-agent that finished while the agent was idle wakes it,
-        // so its result reaches the model without waiting for the user to type.
-        app.maybe_deliver_background();
-        // Keep this session's peer registration current, and wake (or queue
-        // behind the running turn) the next message another session sent.
-        app.sync_messaging();
-        app.maybe_deliver_peer();
-        // Backstop for a turn that ended to wait on background work that never
-        // delivers: nudge the model after the idle-wait interval.
-        app.maybe_idle_nudge_at(Instant::now());
+        app.start_due_turns(Instant::now());
         // A warning or error the subscriber captured since the last frame is
         // never drawn over the alt screen; toast it and let `/errors` show it.
         dirty |= app.poll_error_log();

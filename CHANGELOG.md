@@ -17,6 +17,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A turn that failed because of the provider is started again by itself.**
+  When the provider is down, unreachable or over its limit, or the balance is
+  used up, the TUI tries the turn again after 5, 10 and 20 minutes and then
+  every 30, for 24 hours, without repeating the message. Before, a report or a
+  peer message that arrived during an outage stayed unanswered until the next
+  one. A line above the input says when the next try is, and `Esc` twice,
+  `Ctrl+C` on an empty input or the hub's Cancel stops it. A switch of the model
+  or `/login` tries once at once, also after a refused key, which the timer
+  leaves alone. The idle nudge and the compaction before the prompt cache
+  expires wait meanwhile (`crates/hrdr-tui`, `crates/hrdr-agent`).
+- **The session file says when its last turn failed**, in `failed_turn`: the
+  error, the time, how many turns failed in a row and when the next try is due.
+  A watcher outside could not tell such a session from an idle one
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **Every line of a session's or sub-agent's `.jsonl` event log carries
   `at_ms`,** the unix-millisecond time it was logged, so idle time, tool and
   lock waits, and late wakes can be read from the file. A line that joins

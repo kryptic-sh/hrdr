@@ -865,7 +865,7 @@ impl super::App {
     /// `/clear` after this point cannot corrupt an in-flight write; the next
     /// enqueue supersedes it (latest-wins: at most one save task runs, and a
     /// newer snapshot is always what it writes next).
-    fn enqueue_save(&mut self) {
+    pub(super) fn enqueue_save(&mut self) {
         self.enqueue_save_as(true);
     }
 
@@ -1132,6 +1132,7 @@ impl super::App {
         state.jailed |= jailed;
         state.clean_shutdown = true;
         state.turn_in_progress = false;
+        state.failed_turn = None;
         // The abort just emptied the live registry; the file says the same, but
         // for the watches.
         state.active_background_tasks = stopped_watches;
@@ -1239,6 +1240,8 @@ impl super::App {
         preserve_model: bool,
         new_cwd: Option<std::path::PathBuf>,
     ) {
+        // Not saved to the session being left: its open-lock is released already.
+        self.drop_turn_retry();
         // The session being left keeps its repeating watches in its file, and
         // hears on its own next resume that they stopped.
         hrdr_tools::stop_repeating_watches(&self.background_tasks);
@@ -1419,8 +1422,7 @@ impl super::App {
         // took it, and a user's pick or another resume's switch may be between
         // its last check and its adoption. Start this resume's own switch then
         // (a switch to the current identity is harmless).
-        let any_switch_unsettled =
-            self.adoption_switch.is_some() || self.switches_in_flight.load(Ordering::Relaxed) > 0;
+        let any_switch_unsettled = self.switch_in_flight();
         let switching = !preserve_model
             && !reference.model().is_empty()
             && (!unchanged || any_switch_unsettled);

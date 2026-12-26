@@ -25,6 +25,8 @@ pub(super) enum MockReply {
     /// A reasoning delta arrives first, then a content delta. Exercises the
     /// `AgentEvent::Reasoning` → `EntryKind::Reasoning` path.
     TextWithReasoning { reasoning: String, text: String },
+    /// A refused request: this HTTP status, with a short body.
+    Refused(u16),
 }
 
 /// A tiny in-process HTTP server speaking just enough of the OpenAI API for the
@@ -76,6 +78,7 @@ impl MockServer {
                         .split_whitespace()
                         .nth(1)
                         .unwrap_or("");
+                    let mut status = 200;
                     let (ctype, payload) = if path.ends_with("/models") {
                         ("application/json", models_body())
                     } else {
@@ -84,10 +87,15 @@ impl MockServer {
                             .unwrap()
                             .pop_front()
                             .unwrap_or(MockReply::Text("ok".to_string()));
-                        ("text/event-stream", sse_body(&reply))
+                        if let MockReply::Refused(refused) = reply {
+                            status = refused;
+                            ("application/json", r#"{"error":"refused"}"#.to_string())
+                        } else {
+                            ("text/event-stream", sse_body(&reply))
+                        }
                     };
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\
+                        "HTTP/1.1 {status} Reply\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\
                          Connection: close\r\n\r\n{payload}",
                         payload.len(),
                     );
@@ -296,6 +304,7 @@ fn sse_body(reply: &MockReply) -> String {
                  \"completion_tokens\":5}}\n\n";
     let done = "data: [DONE]\n\n";
     let (payload, finish) = match reply {
+        MockReply::Refused(status) => unreachable!("a {status} has no stream"),
         MockReply::Text(t) => (
             format!(
                 "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n\n",

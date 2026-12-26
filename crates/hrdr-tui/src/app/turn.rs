@@ -18,6 +18,7 @@ impl App {
     /// message and a steering message reach the transcript the same way.
     pub(super) fn launch_turn(&mut self) {
         self.note_idle_nudge_activity();
+        self.note_turn_started();
         // An Esc armed against the *previous* turn must not carry over and kill
         // this one on a single press.
         self.cancel_armed = false;
@@ -85,6 +86,7 @@ impl App {
     /// path is deliberately not used: it emits `Steered`, which the frontend would
     /// fold into a visible user entry.
     pub(super) fn launch_hidden(&mut self, prompt: String) {
+        self.forget_failed_turns();
         self.push_hidden_note(prompt);
         self.launch_turn();
     }
@@ -185,6 +187,21 @@ impl App {
         if ready {
             self.launch_turn();
         }
+    }
+
+    /// Start what an idle agent owes: a turn for a report, for a peer's message, for
+    /// a failed turn that is due (after those two, since a turn they start is a try
+    /// as well), or for the nudge about background work that never delivers.
+    pub(crate) fn start_due_turns(&mut self, now: Instant) {
+        // A detached sub-agent that finished while the agent was idle wakes it,
+        // so its result reaches the model without waiting for the user to type.
+        self.maybe_deliver_background();
+        // Keep this session's peer registration current, and wake (or queue
+        // behind the running turn) the next message another session sent.
+        self.sync_messaging();
+        self.maybe_deliver_peer();
+        self.maybe_retry_turn_at(now);
+        self.maybe_idle_nudge_at(now);
     }
 
     /// Start the inference clock from a test, without spawning a real turn.

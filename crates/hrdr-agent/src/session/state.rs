@@ -452,8 +452,8 @@ pub struct FailedTurn {
     /// How many turns in a row have failed, this one included.
     pub attempts: u32,
     /// When the turn is started again by itself, in unix milliseconds; absent when
-    /// nothing will start it. A time that has passed means that the process died
-    /// or the machine slept.
+    /// nothing will start it. A time that has passed means that the process died,
+    /// that it went on to another session, or that the machine slept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_try_at_ms: Option<u64>,
 }

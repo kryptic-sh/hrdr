@@ -45,6 +45,17 @@ impl App {
         self.running() || self.user_command_running()
     }
 
+    /// Whether Esc has something to stop: what is in flight, or a failed turn that
+    /// waits.
+    pub(crate) fn interruptible(&self) -> bool {
+        self.in_flight() || self.waits_for_provider()
+    }
+
+    /// Whether a model switch, a session's own included, has not settled yet.
+    pub(super) fn switch_in_flight(&self) -> bool {
+        self.adoption_switch.is_some() || self.switches_in_flight.load(Ordering::Relaxed) > 0
+    }
+
     /// Whether this instance is actively running a turn, compaction, `!command`,
     /// session save, sub-agent, or background task — used to defer the
     /// background retention sweep until the session is quiet.

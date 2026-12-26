@@ -240,7 +240,8 @@ impl App {
             }
         }
 
-        // Esc interrupts what is in flight — a turn or a user `!command` — but
+        // Esc interrupts what is in flight — a turn or a user `!command` — or
+        // lets go of a failed turn that waits, but
         // only on a second consecutive press, so a stray Esc can't kill a long
         // turn. Only while the editor is idle: in vim, Esc first leaves Insert
         // or Visual, or drops a half-typed chord or search (plain: always idle,
@@ -248,7 +249,7 @@ impl App {
         if key.code == KeyCode::Esc
             && key.modifiers.is_empty()
             && self.editor.is_idle()
-            && self.in_flight()
+            && self.interruptible()
         {
             if std::mem::take(&mut self.cancel_armed) {
                 self.cancel_in_flight();

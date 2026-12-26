@@ -363,8 +363,8 @@ Run `scripts/notes.sh` for the changelog draft.
 | `Ctrl+]`                  | Paste the clipboard: text into the input, image or PDF bytes as an attachment, a copied file (`text/uri-list`) read from disk and attached                                                                                                                                                                                            |
 | `Ctrl+L`                  | Clear + repaint the screen                                                                                                                                                                                                                                                                                                            |
 | `Ctrl+S`                  | Stash the input (a stack); on an empty input, pop the newest stash back                                                                                                                                                                                                                                                               |
-| `Ctrl+C`                  | Clear a non-empty input; on an empty one, interrupt the running turn or `!command`                                                                                                                                                                                                                                                    |
-| `Esc` twice               | Interrupt the running turn or `!command`                                                                                                                                                                                                                                                                                              |
+| `Ctrl+C`                  | Clear a non-empty input; on an empty one, interrupt the running turn or `!command`, or let go of a failed turn that waits                                                                                                                                                                                                             |
+| `Esc` twice               | Interrupt the running turn or `!command`, or let go of a failed turn that waits                                                                                                                                                                                                                                                       |
 | `Ctrl+C` twice            | Quit when idle with an empty input; `Ctrl+Q` quits at once                                                                                                                                                                                                                                                                            |
 
 Pass `--vim` (or set `vim = true` in the config file) for an
@@ -869,11 +869,11 @@ asks it to check that work in case it is stuck. The nudge names the running
 or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
 It repeats after another full interval while the same work runs, and does not
 fire when nothing is running in the background. A repeating watch does not
-count, since listening for hours is its job. The TUI reads the setting live on
-each idle poll, so config reloads apply (unlike mid-turn goal reminders, which
-are fixed at agent construction). Headless `hrdr run` applies it only while
-waiting on active sub-agent work; delegated sub-agents are not idle-nudged
-directly.
+count, since listening for hours is its job, and none is sent while the last
+turn failed because of the provider. The TUI reads the setting live on each idle
+poll, so config reloads apply (unlike mid-turn goal reminders, which are fixed
+at agent construction). Headless `hrdr run` applies it only while waiting on
+active sub-agent work; delegated sub-agents are not idle-nudged directly.
 
 ```toml
 idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)

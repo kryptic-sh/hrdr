@@ -15,6 +15,9 @@ impl App {
             || self.turn_handle.is_some()
             || self.flush_in_flight
             || self.should_quit
+            // The note would stay in the history beside the unanswered message, and
+            // another would follow after every interval.
+            || self.waits_for_provider()
         {
             self.idle_nudge.reset();
             self.idle_nudge_deadline = None;
@@ -65,13 +68,14 @@ impl App {
         self.idle_nudge_deadline = None;
     }
 
-    /// Earliest of the deferred frame, file-watch flush and idle-nudge
+    /// Earliest of the deferred frame, file-watch flush, idle-nudge and turn-retry
     /// deadlines — the `next_wake` instant passed to `wait_for_event_until`.
     pub(crate) fn next_event_wake(&self, deferred_frame: Option<Instant>) -> Option<Instant> {
         [
             deferred_frame,
             self.file_watch_deadline(),
             self.idle_nudge_deadline(),
+            self.turn_retry_deadline(),
         ]
         .into_iter()
         .flatten()

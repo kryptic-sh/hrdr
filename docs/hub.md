@@ -113,11 +113,12 @@ see [hub-durable-history.md](backlog/hub-durable-history.md)).
 - **Commands and capabilities.** `HubCommand` is `Prompt`, `Cancel` and
   `AskReply`; per-session `HubCapabilities` are enforced server-side before
   dispatch. Remote `Cancel` stops the active model turn, drains/discards queued
-  input (returning drafts to the local composer) and cancels a running `!`
-  user-shell command. There is no guardrail approval endpoint or PWA approval
-  bar; approvals flow through the `ask` path (`AskPrompt`/`AskReply`). The
-  server caps connected sessions and children, times out idle node connections
-  (`node_idle_timeout`), and bounds event fields/frames/queues.
+  input (returning drafts to the local composer), cancels a running `!`
+  user-shell command and stops a failed turn from being tried again. The notice
+  it answers with names each. There is no guardrail approval endpoint or PWA
+  approval bar; approvals flow through the `ask` path (`AskPrompt`/`AskReply`).
+  The server caps connected sessions and children, times out idle node
+  connections (`node_idle_timeout`), and bounds event fields/frames/queues.
 - **Deployment.** `hrdr hub` prints its node/HTTP addresses, auth summary,
   allowed-node count and a concrete `[hub]` client config block. Pass
   `--advertise-addr <HOST[:PORT]>` or `HRDR_HUB_ADVERTISE_ADDR` to replace the

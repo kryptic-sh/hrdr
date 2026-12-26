@@ -1,0 +1,805 @@
+//! A failed turn is started again on the history as it stands: when, how often,
+//! and what stops it.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// Drive the turn to its end, its `Done` handled.
+async fn settle(h: &mut Harness) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while h.app.turn_handle.is_some() || h.app.running() {
+            let msg = h.rx.recv().await.expect("turn channel closed");
+            h.app.on_turn_msg(msg);
+        }
+    })
+    .await
+    .expect("the turn ends and its Done message is handled");
+}
+
+/// A harness whose first turn, on "hello there", got these replies.
+async fn after_first_turn(replies: Vec<MockReply>) -> Harness {
+    let mut h = Harness::new(replies).await;
+    h.render();
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    h
+}
+
+/// Assert that the next try is due `pause` after the turn that just ended.
+fn due_after(h: &Harness, pause: Duration) -> Instant {
+    let due = h.app.turn_retry_deadline().expect("a try is due");
+    let left = due - Instant::now();
+    assert!(
+        left <= pause && left + MINUTE > pause,
+        "due in {left:?}, not {pause:?}"
+    );
+    due
+}
+
+fn failed_turn(h: &Harness) -> Option<&hrdr_agent::FailedTurn> {
+    h.app.state().failed_turn.as_ref()
+}
+
+/// The session's file.
+fn saved(h: &Harness) -> serde_json::Value {
+    let path = hrdr_app::session_file_path(
+        &h.app.state().cwd,
+        h.app.state().id.as_deref().expect("saved"),
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// A finished one-shot watch whose report nobody has read.
+fn land_report(h: &mut Harness, id: u64, report: &str) {
+    push_background_command(h, id, "shell: watch", "");
+    let mut tasks = h.app.background_tasks.lock().unwrap();
+    let task = tasks.last_mut().unwrap();
+    task.done = true;
+    task.result = Some(report.to_string());
+}
+
+fn count(body: &str, needle: &str) -> usize {
+    body.matches(needle).count()
+}
+
+fn says(h: &Harness, text: &str) -> bool {
+    h.app
+        .transcript()
+        .iter()
+        .any(|e| matches!(&e.kind, EntryKind::System(line) if line.contains(text)))
+}
+
+#[tokio::test]
+async fn a_turn_a_provider_failed_is_tried_with_growing_pauses_until_it_succeeds() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::Refused(402),
+        MockReply::Refused(402),
+        MockReply::Refused(402),
+        MockReply::Text("back again".to_string()),
+    ])
+    .await;
+
+    for (attempts, pause) in [(1, 5 * MINUTE), (2, 10 * MINUTE), (3, 20 * MINUTE)] {
+        let due = due_after(&h, pause);
+        assert_eq!(
+            h.app.next_event_wake(None),
+            Some(due),
+            "the loop wakes for it"
+        );
+        let failed = failed_turn(&h).expect("the failure is recorded").clone();
+        assert_eq!(failed.attempts, attempts);
+        assert!(failed.error.contains("402"), "{}", failed.error);
+        assert_eq!(
+            failed.next_try_at_ms,
+            Some(failed.failed_at_ms + pause.as_millis() as u64)
+        );
+        let screen = h.render();
+        assert!(
+            screen.contains("Turn failed · next try ") && screen.contains("Esc twice stops it"),
+            "{screen}"
+        );
+
+        h.app.maybe_retry_turn_at(due - Duration::from_secs(1));
+        assert!(!h.app.running(), "not before it is due");
+        h.app.maybe_retry_turn_at(due);
+        assert!(h.app.running());
+        assert_eq!(
+            h.app.next_event_wake(None),
+            None,
+            "nothing due while it runs"
+        );
+        assert_eq!(failed_turn(&h).unwrap().next_try_at_ms, None);
+        settle(&mut h).await;
+    }
+
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 4);
+    for body in &bodies {
+        assert_eq!(count(body, "hello there"), 1, "said once: {body}");
+    }
+    assert_eq!(failed_turn(&h), None);
+    assert_eq!(h.app.turn_retry_deadline(), None);
+    assert!(!h.render().contains("Turn failed"));
+    assert_eq!(user_entries(&h), ["hello there"]);
+}
+
+/// The file is what a watcher outside reads.
+#[tokio::test]
+async fn the_session_file_has_the_failure_until_the_session_exits() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    h.save_drain().await;
+    let file = saved(&h);
+    assert_eq!(
+        file["failed_turn"]["attempts"], 1,
+        "{}",
+        file["failed_turn"]
+    );
+    assert!(file["failed_turn"]["next_try_at_ms"].is_u64());
+    assert!(file.get("turn_in_progress").is_none());
+
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    h.save_drain().await;
+    let file = saved(&h);
+    assert_eq!(file["failed_turn"]["attempts"], 1, "it still failed");
+    assert!(
+        file["failed_turn"].get("next_try_at_ms").is_none(),
+        "but nothing tries it: {}",
+        file["failed_turn"]
+    );
+
+    h.app.save_on_graceful_exit().await.unwrap();
+    assert!(saved(&h).get("failed_turn").is_none());
+}
+
+/// Neither is delivered again: each is in the history, and only the turn is new.
+#[tokio::test]
+async fn a_report_and_a_peer_message_are_answered_by_the_retry_and_said_once() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::Text("hi".to_string()),
+        MockReply::Refused(402),
+        MockReply::Text("read it".to_string()),
+        MockReply::Refused(402),
+        MockReply::Text("read that too".to_string()),
+    ])
+    .await;
+
+    land_report(&mut h, 7, "the build is green");
+    h.app.maybe_deliver_background();
+    settle(&mut h).await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.maybe_deliver_background();
+    assert!(!h.app.running(), "nothing is owed, so no event would come");
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+    let bodies = h._mock.bodies();
+    assert_eq!(count(bodies.last().unwrap(), "the build is green"), 1);
+
+    h.app.mailbox.send(hrdr_agent::Envelope::sibling_peer(
+        hrdr_agent::PeerMessage {
+            sender: hrdr_agent::PeerIdentity {
+                session_id: "peer".to_string(),
+                session_name: "peer".to_string(),
+                agent: "main".to_string(),
+                cwd: "/peer".to_string(),
+                machine: None,
+                fingerprint: None,
+                harness: None,
+            },
+            body: "please review".to_string(),
+            content_type: hrdr_agent::messaging::DEFAULT_CONTENT_TYPE.to_string(),
+            attachments: Vec::new(),
+        },
+    ));
+    h.app.maybe_deliver_peer();
+    settle(&mut h).await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 5);
+    assert_eq!(count(bodies.last().unwrap(), "please review"), 1);
+    assert_eq!(failed_turn(&h), None);
+}
+
+#[tokio::test]
+async fn a_retry_after_a_tool_round_does_not_run_the_tool_again() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::ToolCall {
+            name: "shell".to_string(),
+            args: r#"{"command":"echo ran >> tool-runs"}"#.to_string(),
+        },
+        MockReply::Refused(402),
+        MockReply::Text("done".to_string()),
+    ])
+    .await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+
+    let runs = std::fs::read_to_string(h._tmp.path().join("tool-runs")).unwrap();
+    assert_eq!(runs.lines().count(), 1);
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(count(&bodies[2], r#""role":"tool""#), 1, "{}", bodies[2]);
+}
+
+#[tokio::test]
+async fn a_refused_request_and_a_refused_key_are_recorded_but_not_on_the_timer() {
+    let _data_home = isolated_data_home();
+    for (status, screen) in [(400, None), (401, Some("/login or /model tries it again"))] {
+        let mut h = after_first_turn(vec![MockReply::Refused(status)]).await;
+        assert_eq!(h.app.turn_retry_deadline(), None, "{status}");
+        let failed = failed_turn(&h).expect("recorded").clone();
+        assert_eq!((failed.attempts, failed.next_try_at_ms), (1, None));
+        let painted = h.render();
+        match screen {
+            Some(text) => assert!(painted.contains(text), "{painted}"),
+            None => assert!(!painted.contains("Turn failed ·"), "{painted}"),
+        }
+    }
+}
+
+/// An event starts its turn at once, as always. When that fails too, the pause goes
+/// on from where it was.
+#[tokio::test]
+async fn an_event_during_the_pause_starts_a_turn_and_keeps_the_count() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::Refused(402),
+        MockReply::Refused(402),
+        MockReply::Text("both read".to_string()),
+    ])
+    .await;
+    due_after(&h, 5 * MINUTE);
+    land_report(&mut h, 7, "disk is full");
+    h.app.maybe_deliver_background();
+    assert!(h.app.running());
+    settle(&mut h).await;
+    assert_eq!(failed_turn(&h).unwrap().attempts, 2);
+    let due = due_after(&h, 10 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+    let last = h._mock.bodies().pop().unwrap();
+    assert_eq!(count(&last, "hello there"), 1);
+    assert_eq!(count(&last, "disk is full"), 1);
+}
+
+#[tokio::test]
+async fn esc_twice_stops_it_and_a_draft_does_not() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
+    h.type_str("a draft");
+    due_after(&h, 5 * MINUTE);
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "one press only arms");
+    assert!(
+        h.render()
+            .contains("Press Esc again to stop trying the failed turn")
+    );
+    h.press(KeyCode::Esc);
+    assert!(!h.app.turn_retry_armed());
+    assert!(says(&h, "The failed turn is not tried again."));
+    assert!(!h.render().contains("Turn failed ·"));
+    assert_eq!(failed_turn(&h).unwrap().next_try_at_ms, None);
+    assert_eq!(h.app.editor.content().trim(), "a draft");
+}
+
+/// A turn that only waits for a key is let go of too, so that a later switch does not
+/// start what the user stopped.
+#[tokio::test]
+async fn a_stop_holds_for_a_turn_that_is_not_on_the_timer() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(401)]).await;
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(says(&h, "The failed turn is not tried again."));
+    assert!(!h.render().contains("Turn failed ·"));
+    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+    h.app.start_due_turns(Instant::now());
+    assert!(!h.app.running());
+    assert!(failed_turn(&h).is_some(), "it still failed");
+}
+
+#[tokio::test]
+async fn ctrl_c_stops_it_on_an_empty_input_only() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    h.type_str("a draft");
+    h.ctrl('c');
+    assert!(h.app.turn_retry_armed(), "that cleared the draft");
+    h.ctrl('c');
+    assert!(!h.app.turn_retry_armed());
+    assert!(!h.app.quit_armed, "and did not ask to quit");
+}
+
+/// In vim, Esc first leaves Insert mode, as it does while a turn runs.
+#[tokio::test]
+async fn leaving_vim_insert_mode_does_not_stop_it() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with_ui(
+        vec![MockReply::Refused(402)],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.vim_mode = true,
+    )
+    .await;
+    h.app.submit_input("hello there".to_string());
+    settle(&mut h).await;
+    h.press(KeyCode::Char('i'));
+    h.press(KeyCode::Esc);
+    assert!(!h.app.cancel_armed, "that Esc belongs to vim");
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "the first press in Normal mode");
+    h.press(KeyCode::Esc);
+    assert!(!h.app.turn_retry_armed());
+}
+
+#[tokio::test]
+async fn a_message_from_the_user_counts_anew() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::Refused(402),
+        MockReply::Refused(402),
+        MockReply::Refused(402),
+    ])
+    .await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    settle(&mut h).await;
+    due_after(&h, 10 * MINUTE);
+    h.type_str("try now");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    due_after(&h, 5 * MINUTE);
+    assert_eq!(failed_turn(&h).unwrap().attempts, 1);
+}
+
+/// `/goal` and `/init` are the user speaking as well.
+#[tokio::test]
+async fn a_goal_and_an_init_count_anew() {
+    let _data_home = isolated_data_home();
+    for command in ["/goal ship it", "/init"] {
+        let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
+        h.type_str(command);
+        h.press(KeyCode::Enter);
+        assert!(h.app.running(), "{command}");
+        settle(&mut h).await;
+        due_after(&h, 5 * MINUTE);
+        assert_eq!(failed_turn(&h).unwrap().attempts, 1, "{command}");
+    }
+}
+
+/// A cancelled turn never reaches `Done`, which would have settled the count.
+#[tokio::test]
+async fn cancelling_a_running_retry_ends_the_retries() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.maybe_retry_turn_at(due);
+    assert!(h.app.running());
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.running());
+    h.app.reap_cancelled_turn().await;
+    while let Ok(msg) = h.rx.try_recv() {
+        h.app.on_turn_msg(msg);
+    }
+    assert_eq!(h.app.turn_retry_deadline(), None);
+    assert!(!h.app.waits_for_provider());
+}
+
+/// The turn that failed is not in the conversation that was resumed.
+#[tokio::test]
+async fn a_resumed_session_does_not_inherit_the_retry() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let resumed = hrdr_app::SessionState {
+        messages: vec![hrdr_agent::Message::user("another question")],
+        ..Default::default()
+    };
+    h.app
+        .adopt_state_inner(resumed, Some("other".to_string()), false, true, None);
+    assert!(!h.app.turn_retry_armed());
+    assert!(!h.app.waits_for_provider());
+    assert_eq!(failed_turn(&h), None);
+}
+
+#[tokio::test]
+async fn a_new_session_has_no_failed_turn() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    h.save_drain().await;
+    let left = hrdr_app::session_file_path(
+        &h.app.state().cwd,
+        h.app.state().id.as_deref().expect("saved"),
+    );
+    h.submit("/new").await;
+    assert_eq!(h.app.turn_retry_deadline(), None);
+    assert_eq!(failed_turn(&h), None);
+    h.save_drain().await;
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(left).unwrap()).unwrap();
+    assert_eq!(file["failed_turn"]["attempts"], 1);
+    assert!(
+        file["failed_turn"].get("next_try_at_ms").is_none(),
+        "nobody tries a turn of the session that was left"
+    );
+}
+
+/// What a switch reports, without the network a real one may need.
+fn finish_switch(h: &mut Harness, pane: hrdr_app::PaneId, succeeded: bool) {
+    h.app.on_turn_msg(TurnMsg::SwitchComplete(
+        pane,
+        0,
+        hrdr_app::SwitchCompletion {
+            succeeded,
+            ..Default::default()
+        },
+    ));
+}
+
+#[tokio::test]
+async fn a_switch_tries_once_at_once_and_a_refused_one_changes_nothing() {
+    let _data_home = isolated_data_home();
+    for status in [401, 402] {
+        let mut h = after_first_turn(vec![
+            MockReply::Refused(status),
+            MockReply::Refused(402),
+            MockReply::Text("hi".to_string()),
+        ])
+        .await;
+        let before = h.app.turn_retry_deadline();
+        finish_switch(&mut h, hrdr_app::PaneId::MAIN, false);
+        assert_eq!(h.app.turn_retry_deadline(), before, "refused: {status}");
+        finish_switch(&mut h, hrdr_app::PaneId(9), true);
+        assert_eq!(h.app.turn_retry_deadline(), before, "another agent's");
+
+        finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+        h.app.maybe_retry_turn_at(Instant::now());
+        assert!(h.app.running(), "tried at once: {status}");
+        settle(&mut h).await;
+        due_after(&h, 5 * MINUTE);
+        assert_eq!(failed_turn(&h).unwrap().attempts, 1, "counted anew");
+    }
+    // Nothing failed, nothing to try.
+    let mut h = after_first_turn(vec![MockReply::Text("hi".to_string())]).await;
+    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+    h.app.maybe_retry_turn_at(Instant::now());
+    assert!(!h.app.running());
+}
+
+/// A new key for the same provider and model is a switch like any other.
+#[tokio::test]
+async fn a_login_tries_the_turn_a_refused_key_failed() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with(
+        vec![
+            MockReply::Refused(401),
+            MockReply::Text("welcome".to_string()),
+        ],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |cfg| {
+            cfg.providers.insert(
+                "mock".to_string(),
+                hrdr_agent::ProviderConfig {
+                    base_url: cfg.base_url.clone(),
+                    model: Some("test-model".to_string()),
+                    ..Default::default()
+                },
+            );
+            cfg.model = "mock://test-model".parse().unwrap();
+        },
+    )
+    .await;
+    h.render();
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    assert!(failed_turn(&h).is_some());
+
+    h.app.login_modal = Some(LoginModal::Key {
+        name: "mock".to_string(),
+        label: "Mock".to_string(),
+        warning: String::new(),
+        input: String::new(),
+    });
+    h.type_str("sk-new");
+    h.press(KeyCode::Enter);
+    h.settle_switch().await;
+    h.app.maybe_retry_turn_at(Instant::now());
+    assert!(h.app.running());
+    settle(&mut h).await;
+    assert_eq!(failed_turn(&h), None);
+    assert_eq!(h._mock.bodies().len(), 2);
+}
+
+/// After a tool round an ACP agent would be sent nothing, and the empty turn would
+/// pass for a success.
+#[tokio::test]
+async fn a_switch_to_an_acp_agent_tries_only_what_it_can_be_sent() {
+    let _data_home = isolated_data_home();
+    for (last, tried) in [
+        (hrdr_agent::Message::user("hello there"), true),
+        (hrdr_agent::Message::assistant("a tool round"), false),
+    ] {
+        let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+            cfg.model = "claude-acp://opus".parse().expect("a model ref")
+        })
+        .await;
+        h.app
+            .agent
+            .try_lock()
+            .expect("idle")
+            .set_messages(vec![last]);
+        h.app.reserve_session_id("hello there");
+        h.app
+            .note_turn_failed("402", hrdr_agent::TurnFailure::Provider);
+        h.app.enqueue_save();
+        h.save_drain().await;
+        assert!(saved(&h)["failed_turn"]["next_try_at_ms"].is_u64());
+
+        finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+        assert_eq!(h.app.turn_retry_armed(), tried);
+        let failed = failed_turn(&h).expect("nothing was answered yet");
+        assert_eq!(failed.next_try_at_ms, None);
+        if !tried {
+            // Where it is tried, the turn that starts saves.
+            h.save_drain().await;
+            let file = saved(&h);
+            assert_eq!(file["failed_turn"]["attempts"], 1);
+            assert!(
+                file["failed_turn"].get("next_try_at_ms").is_none(),
+                "the file promises no try: {}",
+                file["failed_turn"]
+            );
+        }
+    }
+}
+
+/// What the run loop does on each pass, and when it wakes for the next one.
+#[tokio::test]
+async fn the_run_loop_wakes_for_the_retry_and_starts_it() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![
+        MockReply::Refused(402),
+        MockReply::Text("back".to_string()),
+    ])
+    .await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.start_due_turns(Instant::now());
+    assert!(!h.app.running());
+    assert_eq!(h.app.next_event_wake(None), Some(due));
+    h.app.start_due_turns(due);
+    assert!(h.app.running());
+    settle(&mut h).await;
+    assert_eq!(failed_turn(&h), None);
+}
+
+/// A time that has passed would wake the loop again at once, for as long as the
+/// retry cannot start.
+#[tokio::test]
+async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let due = due_after(&h, 5 * MINUTE);
+    let late = due + MINUTE;
+    let assert_held = |h: &mut Harness, why: &str| {
+        assert_eq!(h.app.next_event_wake(None), None, "{why}");
+        h.app.maybe_retry_turn_at(late);
+        assert!(!h.app.running(), "{why}");
+        assert!(h.app.turn_retry_armed(), "kept for later: {why}");
+    };
+
+    h.app.set_flush_in_flight_for_test(true);
+    assert_held(&mut h, "a flush");
+    h.app.set_flush_in_flight_for_test(false);
+
+    h.app.held_startup_input = Some("waiting".to_string());
+    assert_held(&mut h, "a held message");
+    h.app.held_startup_input = None;
+
+    h.app.adoption_switch = Some(1);
+    assert_held(&mut h, "a session's own switch");
+    h.app.adoption_switch = None;
+
+    h.app
+        .switches_in_flight
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    assert_held(&mut h, "a switch");
+    h.app
+        .switches_in_flight
+        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+
+    push_background_command(&mut h, 41, "!make", "");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 41,
+        command: "make".to_string(),
+    });
+    assert_held(&mut h, "a !command");
+    h.app.user_shell = None;
+
+    // It opens the next turn itself.
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("wait")));
+    assert_held(&mut h, "a queued message");
+    assert!(h.app.mailbox.try_recv().is_some());
+
+    h.app.should_quit = true;
+    assert_held(&mut h, "quitting");
+    h.app.should_quit = false;
+
+    assert_eq!(h.app.next_event_wake(None), Some(due));
+    h.app.maybe_retry_turn_at(late);
+    assert!(h.app.running());
+}
+
+/// A `/compact` typed while the turn runs comes first, and the retry waits for it.
+#[tokio::test]
+async fn a_queued_compact_runs_before_the_retry() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![
+        MockReply::Refused(402),
+        MockReply::Text("a summary".to_string()),
+        MockReply::Text("hi".to_string()),
+    ])
+    .await;
+    h.render();
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    h.type_str("/compact");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.queued_commands(), 1);
+    h.wait_for("the failed turn", |msg| matches!(msg, TurnMsg::Done(_)))
+        .await;
+    assert!(h.app.turn_handle_is_compaction, "the /compact runs");
+    assert!(h.app.turn_retry_armed());
+    assert_eq!(
+        h.app.turn_retry_deadline(),
+        None,
+        "and holds the retry back"
+    );
+    h.wait_for("the compaction", |msg| {
+        matches!(msg, TurnMsg::Compacted(..))
+    })
+    .await;
+    due_after(&h, 5 * MINUTE);
+}
+
+/// Nobody asked for these, and each sends the history to a provider that failed.
+#[tokio::test]
+async fn hrdr_asks_the_model_nothing_on_its_own_while_the_provider_fails() {
+    let _data_home = isolated_data_home();
+    for status in [401, 402] {
+        let mut h = Harness::build_with(
+            vec![
+                MockReply::Refused(status),
+                MockReply::Text("hi".to_string()),
+            ],
+            50,
+            hrdr_tools::SandboxMode::None,
+            false,
+            |cfg| cfg.idle_nudge_timeout_secs = Some(1),
+        )
+        .await;
+        h.render();
+        h.type_str("hello there");
+        h.press(KeyCode::Enter);
+        settle(&mut h).await;
+        push_background_command(&mut h, 36, "shell: long build", "");
+        *h.app.goal.lock().unwrap() = Some(hrdr_agent::Goal {
+            content: "ship it".to_string(),
+            status: hrdr_tools::GoalStatus::Pending,
+        });
+        {
+            let mut agent = h.app.agent.lock().await;
+            for i in 0..3 {
+                agent.push_user_note(format!("{} turn {i}", "x".repeat(120_000)));
+            }
+            agent.set_context_window(Some(100_000));
+            agent.set_cache_expiry_for_test(
+                Some(Duration::from_secs(300)),
+                Some(Instant::now() - Duration::from_secs(250)),
+                None,
+            );
+        }
+        let now = Instant::now();
+        h.app.maybe_idle_nudge_at(now);
+        h.app.maybe_idle_nudge_at(now + Duration::from_secs(3600));
+        assert!(!h.app.running(), "no idle nudge: {status}");
+        h.app.maybe_compact_expiring_cache();
+        assert!(!h.app.running(), "no compaction: {status}");
+
+        // Once the user took over, both are back.
+        h.app.forget_failed_turns();
+        h.app.maybe_idle_nudge_at(now);
+        assert!(h.app.idle_nudge_deadline().is_some(), "{status}");
+        h.app.maybe_compact_expiring_cache();
+        assert!(h.app.running(), "{status}");
+    }
+}
+
+/// An ACP agent keeps the conversation itself: sending the last message again could
+/// say it twice. That holds when its answer reads like a provider's failure too.
+#[tokio::test]
+async fn an_acp_agents_failure_is_not_tried_again() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.model = "claude-acp://opus".parse().expect("a model ref")
+    })
+    .await;
+    let (client_out, server_in) = tokio::io::duplex(64 * 1024);
+    let (mut server_out, client_in) = tokio::io::duplex(64 * 1024);
+    let client = Arc::new(hrdr_agent::acp::AcpClient::from_io(
+        tokio::io::BufReader::new(client_in),
+        client_out,
+    ));
+    h.app.agent.try_lock().expect("idle").set_acp_client(client);
+    // Refuses everything it is asked.
+    tokio::spawn(async move {
+        let mut requests = tokio::io::BufReader::new(server_in).lines();
+        while let Ok(Some(line)) = requests.next_line().await {
+            let request: serde_json::Value = serde_json::from_str(&line).expect("json");
+            let mut reply = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "error": { "code": -32000, "message": "request failed: connection reset" },
+            })
+            .to_string();
+            reply.push('\n');
+            if server_out.write_all(reply.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    let error = &failed_turn(&h).expect("it failed").error;
+    assert!(error.contains("connection reset"), "{error}");
+    assert_eq!(h.app.turn_retry_deadline(), None);
+    assert!(!h.app.waits_for_provider());
+}
+
+#[tokio::test]
+async fn the_hubs_cancel_stops_it_and_says_so() {
+    use hrdr_agent::hub::{HubCommand, HubEvent};
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Refused(402)]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    assert!(h.app.turn_retry_armed());
+
+    let request = hub.send(HubCommand::Cancel);
+    let (ok, error) = pump_until_hub_ack(&mut h, &mut hub, &request).await;
+    assert!(ok, "{error:?}");
+    assert!(!h.app.turn_retry_armed());
+    assert!(says(&h, "The failed turn is not tried again."));
+    wait_hub_event(&mut hub, |event| {
+        matches!(event, HubEvent::Notice { message }
+            if message.contains("the failed turn is not tried again"))
+    })
+    .await;
+}

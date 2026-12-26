@@ -16,7 +16,7 @@ impl App {
         } else if self.user_command_running() {
             self.cancel_user_shell();
         } else {
-            return false;
+            return self.stop_turn_retry();
         }
         true
     }
@@ -40,6 +40,8 @@ impl App {
         self.abort_in_flight_turn();
         self.settle_interrupted_turn();
         self.end_watched_turn();
+        // The turn can be the retry of a failed one, and it never reaches `Done`.
+        self.forget_failed_turns();
         // If the user typed while the turn was running, those messages are still
         // in the steering queue. They are neither dropped nor sent: they go back
         // into the composer, where the user can edit, resend or clear them.
