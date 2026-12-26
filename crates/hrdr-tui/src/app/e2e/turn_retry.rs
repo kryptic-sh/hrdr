@@ -960,10 +960,30 @@ async fn assert_the_slot_is_freed(h: &mut Harness, end: TurnMsg) {
 async fn a_compaction_whose_sub_agent_was_woken_meanwhile_frees_the_slot() {
     let _data_home = isolated_data_home();
     const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
-    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
-    h.app.registry.begin_turn(SUB.key());
+    let (mut h, mut end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+    let TurnMsg::Compacted { result, .. } = &mut end else {
+        panic!("the end of a compaction");
+    };
+    *result = Ok(hrdr_agent::CompactionReport {
+        reason: hrdr_agent::CompactionReason::UserRequested,
+        before: 10,
+        after: 3,
+        context_after: 4242,
+        prompt_tokens: 0,
+        cached_prompt_tokens: None,
+        output_tokens: 0,
+        cost_usd: None,
+        stage: hrdr_agent::ShrinkStage::Full,
+        attempts: 1,
+    });
+    let registry = h.app.registry.clone();
+    registry.begin_turn(SUB.key());
+    registry.update(SUB.key(), |entry| entry.usage.set_last(Some((100, 5))));
     assert_the_slot_is_freed(&mut h, end).await;
-    assert!(h.app.registry.is_running(SUB.key()), "its new turn runs on");
+    assert!(registry.is_running(SUB.key()), "its new turn runs on");
+    let mut reading = None;
+    registry.update(SUB.key(), |entry| reading = entry.usage.last());
+    assert_eq!(reading, Some((100, 5)), "the reading is of its new turn");
 }
 
 /// A message that waits behind the compaction starts with its end.
