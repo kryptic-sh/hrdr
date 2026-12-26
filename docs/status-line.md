@@ -1,0 +1,191 @@
+# Status bar
+
+Status bar modes, hudr overrides, and custom status-line commands.
+
+## Status line
+
+The status row is drawn by [hudr](https://github.com/kryptic-sh/hudr)'s renderer
+in-process by default: one row, in hudr's own layout and theme (dir, git,
+tokens, context gauge, model, effort, sub-agents, running background commands,
+tasks, and the provider's quota when it reports one). hrdr always reports its
+sub-agent count — a `0` included — so hudr 0.4.2 draws the robot segment, `0`
+with the default `active_only` (`0/0` without it), unless your hudr config hides
+it or a narrow row drops it, and a running background command draws hudr's
+`background` segment with its count (0.4.0/0.4.1 hide a zero sub-agent count and
+take no `background_running`). It is re-rendered when the session's payload
+moves — turn start/finish, usage, the sub-agent and task counts, the running
+background-command count, a rename, a resize — or the row's width changes; a
+frame that changed neither paints the render it already has.
+
+```toml
+statusbar_renderer = "hudr"   # the default; $HRDR_STATUSBAR_RENDERER, --statusbar-renderer
+statusbar = "truncate"        # none | truncate | wrap; $HRDR_STATUSBAR, --statusbar
+```
+
+The built-in section layout is the opt-out: `statusbar_renderer = "native"`
+draws hrdr's own bar, with its `truncate`/`wrap` modes and the clickable `bg N`
+running-command count that opens the command list. The hudr row is one row (a
+hudr `wrap` layout is not used by hrdr yet — only its first line would be
+painted) and publishes no click targets; select-to-copy still reads it, and the
+running-command count it shows is not clickable. `statusbar = "none"` hides the
+row either way.
+
+### hudr overrides
+
+hudr's own config is `~/.config/hudr/config.toml`, and hrdr's `[hudr]` table is
+layered over it (precedence: hudr's file < hrdr's `[hudr]` < the hrdr keys
+above). Only the keys the table names change: hudr owns the schema and the
+merge, so a partial table never resets the rest to hudr's defaults.
+
+```toml
+[hudr]
+color = "never"
+layout.left = ["dir", "tokens_in", "context", "model", "effort"]
+```
+
+hudr 0.5's quota gauge is one such key: `remaining` (the default) drains each
+quota window's gauge as the quota is spent, `used` fills it instead, while the
+percentage still shows what is left.
+
+```toml
+[hudr.segments.quota]
+gauge = "used"
+```
+
+A table hudr rejects — an unknown key, a value of the wrong shape — is reported
+once as a notice, and the bar goes on rendering the config that loaded. Leave
+`layout.mode` at its `truncate` default: hrdr paints one row.
+
+## Custom status line
+
+To hand the row to a program instead —
+[hudr](https://github.com/kryptic-sh/hudr) is one — set `statusline_command`,
+which outranks both renderers:
+
+```toml
+# In ~/.config/hrdr/config.toml, beside the other UI keys (there is no [ui] table):
+statusline_command = "hudr"   # any shell command; $HRDR_STATUSLINE_COMMAND, --statusline-command
+statusline_interval_secs = 1  # 0 = refresh on events only; $HRDR_STATUSLINE_INTERVAL_SECS, --statusline-interval-secs
+```
+
+hrdr writes one JSON document to the command's **stdin** and closes it, then
+paints what the command prints on **stdout** as the status row. The output is
+ANSI text (16/256/truecolour, bold, dim, italic, underline, reverse); only its
+first line is painted, truncated to the row's content width. The command runs
+through `/bin/sh -c` on Unix and `cmd /C` on Windows, and its stderr is
+discarded.
+
+The line is re-rendered when the document it would draw changes — turn
+start/finish, usage, the sub-agent and task counts, a rename, a terminal resize
+— and, while a turn is in flight, once per `statusline_interval_secs` (set `0`
+to re-render on events only, so a command that animates stands still between
+them). At most one run is in flight at a time, none of it blocks the UI, and a
+run is killed after 2 seconds, together with everything it started (its own
+process group on Unix, a Job Object on Windows); a run that finishes leaves a
+child it detached on purpose (its output sent elsewhere) running. A run that
+fails — non-zero exit, no output, the timeout, or more than 64 KiB of output —
+leaves the last good line in place with a dim `status line failed (…)` beside
+it, so the bar is never blanked; a command that has not produced a single line
+yet paints that reason in the native bar's place, and the failure is raised as a
+notice once rather than on every frame.
+
+The document (one line; keys are only ever added, and an unknown value is
+`null`, never absent — except the hudr-compatibility keys below, which are
+omitted when unknown. `subagents` is not one of them: its counts are always
+known, so it is always present):
+
+```json
+{
+  "product": "hrdr",
+  "dir": "/abs/cwd",
+  "branch": "main",
+  "session": "hrdr",
+  "provider": "anthropic",
+  "model": "claude-sonnet-4-6",
+  "effort": "high",
+  "sandbox": "Write",
+  "vim_mode": "normal",
+  "tokens_in": 1200,
+  "tokens_out": 90,
+  "ctx_used": 900,
+  "context_window": 200000,
+  "auto_compact_enabled": true,
+  "compaction_reserved": 33000,
+  "auto_compact_at": 167000,
+  "cost_usd": 0.42,
+  "cost_partial": false,
+  "cache_read_tokens": 800,
+  "cache_write_tokens": 120,
+  "subagents_running": 1,
+  "background_running": 0,
+  "subagents_total": 2,
+  "task_count": 3,
+  "ttft": 1.5,
+  "terminal_width": 120,
+  "agent_state": "working",
+  "cost": { "total_usd": 0.42 },
+  "vim": { "mode": "normal" },
+  "subagents": [{ "status": "running" }, { "status": "idle" }],
+  "quota": {
+    "requests": {
+      "remaining_fraction": 0.82,
+      "reset_in_seconds": 340,
+      "disabled": false
+    },
+    "tokens": {
+      "remaining_fraction": 0.4,
+      "reset_in_seconds": null,
+      "disabled": false
+    }
+  }
+}
+```
+
+`dir` is the **absolute** working directory (not the `~`-collapsed form the bar
+shows), so the command can resolve the Git branch and repository itself.
+`cost_partial` marks `cost_usd` as a floor: some call ran on a model the catalog
+could not price. `agent_state` is `working`, `compacting` or `idle`.
+`terminal_width` is the room the line actually has — the terminal's columns less
+the bar's padding — not the terminal's own width.
+
+The flat keys are canonical. `cost`, `vim`, `subagents` and `quota` are the
+shapes [hudr](https://github.com/kryptic-sh/hudr) reads (0.4.x and 0.5 alike)
+instead of the flat ones, so `statusline_command = "hudr"` shows the real
+figures today. `cost`, `vim` and `quota` are emitted only when their figure is
+known, because a zero would read as free or idle rather than unknown: `cost` is
+absent while no call has been priced (`cost_usd > 0` only), and `vim` is absent
+when the input pane has no vim modes. `subagents` is always present, because its
+counts are always known: it holds one entry per sub-agent —
+`{"status": "running"}` first, then `{"status": "idle"}` — and an empty list at
+zero, which hudr 0.4.2 draws as the robot with a `0` (its default `active_only`
+label; `0/0` without it), while 0.4.0/0.4.1 hide the segment. Its `status` is
+matched case-insensitively against `running`; the flat `subagents_*` counts stay
+the canonical figures.
+
+`quota` is the provider's own rate-limit report, and it is absent unless one
+reported it. **Anthropic**'s native Messages API sends
+`anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`
+on every response, hrdr keeps the last successful response's figures, and each
+window becomes one `quota` entry — `remaining_fraction` (`remaining / limit`,
+clamped to `0.0..=1.0`), `reset_in_seconds` (from the header's RFC 3339
+timestamp, or `null` when it does not parse or the window has already reset),
+and `disabled` (always `false` for these header windows; nothing in the headers
+says a reported window is inactive). A bucket the provider omitted is left out,
+never reported as empty. A window whose limit is zero is left out too — there is
+no fraction to show, and `0%` would claim an exhaustion nobody reported. **A
+ChatGPT sign-in (Codex) and ACP agents that report quota** fill it from their
+quota pools instead: one entry per meter with a share used, `remaining_fraction`
+being `1 −` that share, `reset_in_seconds` counted from the meter's reset time,
+and `disabled` set for a meter of a pool its source reports as unavailable. Each
+entry is keyed by its meter id (`five_hour`, `primary`), or by `pool/meter` when
+an earlier pool already used that id (`codex_other/primary`), so pools sharing
+meter ids each get their own entry; hudr shows the key as the window's label.
+Sources and mapping are in [docs/usage.md](usage.md). **Other OpenAI-compatible
+endpoints** report per-call `usage` only: no account-quota endpoint is called,
+so the key is simply absent rather than guessed at. Quota appears only in the
+status-line document: the `--json` event stream (`hrdr run --json`) does not
+carry it.
+
+Two costs to know about: the row is not clickable while a custom command renders
+it (the running-command count can no longer open the list), and
+`statusbar = "none"` still hides the row altogether.

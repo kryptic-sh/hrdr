@@ -1,0 +1,173 @@
+# Configuration
+
+Context, caching, sampling, cost, goal, idle, and ask settings.
+
+## Context management
+
+hrdr keeps context under control in three layers (modeled on opencode), all
+tunable in `config.toml`.
+
+> **Config keys are strict.** An unrecognised key in any table is a startup
+> error naming the field and the ones that were expected, rather than being
+> silently ignored — a typo'd `timout_secs` that quietly does nothing is worse
+> than one that fails. Every duration is **seconds**; the old `timeout_ms` /
+> `wait_ms` spellings are rejected with the converted value to use.
+
+```toml
+# Per-tool output caps: over either limit, shell/grep output is truncated and the
+# full text saved to a temp file the model can read or search (through shell, or
+# with `grep` in `jail` mode).
+# ~24 KB is ~6k tokens — enough for a normal diff/status inline, small enough to
+# catch a build wall. Raise for fewer file hand-offs, lower for a leaner context.
+[tool_output]
+max_lines = 1500
+max_bytes = 24576
+
+# Compaction: when context fills, summarize the old head and keep the recent tail.
+auto_compact = true            # on/off toggle (legacy 0<x≤1 still enables; 0 disables)
+auto_compact_size = "50%"      # fire at 50% of the model's window (or a token count); unset = context-full trigger
+compaction_reserved = 16384    # fire at context_window − this many tokens
+compaction_tail_turns = 2      # recent turns kept verbatim through a compaction
+preserve_recent_tokens = 8000  # …bounded by this token budget
+
+# Sub-agents: how many may run at once. Write-capable ones are capped lower —
+# they share the main agent's working tree, so interleaved edits race. An `agent`
+# beyond the cap is refused, and the model is told to wait or do the work itself.
+max_readonly_subagents = 2     # HRDR_MAX_READONLY_SUBAGENTS, --max-readonly-subagents
+max_write_subagents = 1        # HRDR_MAX_WRITE_SUBAGENTS, --max-write-subagents
+
+# Cost budget: stop before the next model call once the session's estimated
+# spend (USD, priced from the models.dev catalog, sub-agents included) reaches
+# the cap. `hrdr run --max-cost <USD>` overrides per run. Unset = unlimited.
+# A catalog price with a negative, non-finite or absurdly large rate counts as
+# unpriced; a zero price is valid (free and local models), and a zero price or
+# an unpriced model let through by `allow_unpriced` says once that max_cost
+# cannot be applied to it.
+max_cost = 5.0
+
+# By default a capped run refuses an unpriced model (a local server the catalog
+# can't price, or a catalog entry whose rate is negative, non-finite or absurdly
+# large), since its ceiling can't be enforced. Set this (or pass
+# `hrdr run --allow-unpriced`) to let those calls run UNCOUNTED while priced
+# usage is still capped — the reported total is then a floor ("≥ $X").
+allow_unpriced = false
+```
+
+## Prompt caching
+
+hrdr can mark `cache_control` breakpoints on each request so the stable
+system+tools prefix and the growing conversation prefix are cached across turns
+— cutting cost and latency on endpoints that consume the marker: **OpenRouter**
+(for its Anthropic/Gemini/Qwen models) and the **native Anthropic Messages API**
+(breakpoints on system, the last tool, and the last message).
+
+```toml
+prompt_cache = "auto"   # auto (default) | on | off
+```
+
+`auto` enables it **for OpenRouter and the native Anthropic backend** only,
+because sending an unknown `cache_control` field isn't universally safe: OpenAI,
+Groq, and xAI **reject it with a 400**, while others (DeepSeek, Gemini, and
+OpenAI itself) already cache automatically. Set `prompt_cache = "on"` to force
+it on an endpoint you know accepts it (env `$HRDR_PROMPT_CACHE`, flag
+`--prompt-cache off|on|auto`); `/status` shows whether it's currently active.
+
+## Sampling & limits
+
+Sampling parameters (`temperature`, `top_p`, `seed`, `max_tokens`, `stop`) are
+opt-in and off (not sent) by default so no strict provider rejects an unexpected
+field. `stream_usage` defaults to `true` (sends `stream_options` for usage
+accounting); set it to `false` only if a server rejects `stream_options`.
+Timeouts default as shown in the comments:
+
+```toml
+temperature = 0.2
+top_p = 0.9
+seed = 42                # best-effort determinism (provider support varies)
+max_tokens = 8192        # output cap; sent as max_completion_tokens for o-series/gpt-5
+stop = ["<END>"]         # stop sequences
+stream_usage = true      # set false only if a server rejects stream_options
+prompt_cache_ttl = "5m"  # or "1h" for the extended cache TTL
+request_timeout = 120    # seconds; TCP/TLS connect timeout (default: 300; 0 disables)
+stream_ttfb_timeout_secs = 120   # seconds from send to response headers (default: 120; 0 disables)
+stream_idle_timeout_secs = 60    # max seconds between body chunks (default: 60; 0 disables)
+max_attachment_bytes = 5000000  # ceiling on ONE image/PDF, in base64 bytes
+```
+
+Scalars also honor `$HRDR_MAX_TOKENS` / `$HRDR_TOP_P` / `$HRDR_SEED` /
+`$HRDR_STREAM_USAGE` / `$HRDR_PROMPT_CACHE_TTL` / `$HRDR_REQUEST_TIMEOUT` /
+`$HRDR_STREAM_TTFB_TIMEOUT_SECS` / `$HRDR_STREAM_IDLE_TIMEOUT_SECS` /
+`$HRDR_MAX_ATTACHMENT_BYTES`. A stream timeout is retryable (reported as a
+`stream timeout` retry notice on connect, or `stream interrupted` mid-stream);
+set `0` to disable either stream timer.
+
+`max_attachment_bytes` is measured on the **base64** payload the providers count
+(~4/3 the size of the file on disk), and a request carrying more than that in
+one attachment is refused before it is sent. Left unset, each kind gets the
+tightest cap of the dialects hrdr speaks: 10 MB for an image (Anthropic's
+per-image limit) and the 32 MB per-request budget for a PDF, which no dialect
+caps separately. Set it for an endpoint with different limits — OpenAI allows 50
+MB per file, a self-hosted server whatever it was built for — and it then
+applies to images and PDFs alike. The 32 MB per-request total and the
+100-image-per-request count stay fixed: those are protocol limits, and raising
+one past what the provider accepts would only trade a clear local refusal for
+a 413.
+
+A failing model call gets 10 total attempts — the first call plus up to 9
+retries — with nominal waits of 5s, 10s, 20s, 40s, then 60s (capped at 60s, plus
+jitter), honoring a server's `Retry-After` when it sends one (also capped at
+60s). That whole allowance covers one assistant round, connection and stream
+together. `$HRDR_RETRY_ATTEMPTS=<n>` changes the total attempt count (`1`
+disables retrying); the schedule itself is fixed.
+
+## Goal reminders
+
+`goal_nudge_timeout_secs` (env `$HRDR_GOAL_NUDGE_TIMEOUT_SECS`; default 30
+minutes; `0` disables) is how long a turn can keep calling tools before the
+model is reminded of the active goal and asked for a two-sentence progress
+update. The timer is checked between rounds, before each model request, so a
+turn blocked inside one long tool call is not reminded until that round returns.
+It applies to every agent's turn, sub-agents included, and each agent's reminder
+names only its own active goal: a sub-agent does not see the goal of the session
+that delegated to it.
+
+```toml
+goal_nudge_timeout_secs = 1800  # seconds between mid-turn goal reminders (0 disables)
+```
+
+## Idle nudges
+
+`idle_nudge_timeout_secs` (env `$HRDR_IDLE_NUDGE_TIMEOUT_SECS`; default 30
+minutes / `1800` seconds; `0` disables; config/env only, no CLI flag) is how
+long the main agent may sit idle — no turn running — while background work (a
+running background command, tool call, or active sub-agent) is still running and
+it has an unfinished TODO or an active (non-paused) goal before a timed nudge
+asks it to check that work in case it is stuck. The nudge names the running
+`#id`s and tells the agent to leave work that is still making progress running,
+or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
+It repeats after another full interval while the same work runs, and does not
+fire when nothing is running in the background. A repeating watch does not
+count, since listening for hours is its job. The TUI reads the setting live on
+each idle poll, so config reloads apply (unlike mid-turn goal reminders, which
+are fixed at agent construction). Headless `hrdr run` applies it only while
+waiting on active sub-agent work; delegated sub-agents are not idle-nudged
+directly.
+
+```toml
+idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)
+```
+
+## Asking the user
+
+The main agent has an **`ask` tool** for putting a question with 2–5 options in
+front of you when your decision blocks the work. In the TUI it opens a full-page
+modal with clickable rows, `Up`/`Down` + `Enter`, and `1`–`9` shortcuts (when
+the composer is empty), plus a fixed **"Chat about this"** row so you can answer
+in chat instead of picking an option; `Esc` or `[X]` cancels without hanging.
+Headless runs (`hrdr run`) return "no interactive user" immediately, and
+sub-agents do not get the tool.
+
+```toml
+ask_user = true        # default; set false or $HRDR_ASK_USER=0 to omit the ask tool
+max_ask_options = 5    # default ($HRDR_MAX_ASK_OPTIONS); clamped to 2..=9
+```

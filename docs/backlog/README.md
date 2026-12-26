@@ -9,7 +9,6 @@
 - [`/buddy` companion](buddy-companion.md)
 - [Image generation/editing scope undecided](image-generation-scope.md)
 - [Which peer-comparison features to build](peer-comparison-features.md)
-- [Open Dependabot PRs on the workflows](dependabot-prs.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
 - [Jail scope: skill and git log](jail-scope.md)
 - [Write-mode boundaries: temp dir, reads outside workspace, pre-flight](write-mode-boundaries.md)
@@ -33,6 +32,8 @@
 - [One unified message router (plan 26)](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
 - [A transport-agnostic agent seam (plan 28)](agent-seam-transport-agnostic.md)
+- [`hrdr mcp`: hrdr as an MCP server](hrdr-mcp-server.md)
+- [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [Shared transcript core across TUI, hub PWA and future renderers (plan 24)](shared-transcript-core.md)
 - [Group thinking and tool calls into transcript sections in TUI and hub PWA](thinking-tool-grouping.md)
 - [Hub child-session follow-ups (plan 21 Slice 6)](hub-child-session-followups.md)
@@ -66,13 +67,13 @@
 ## Docs and plans
 
 - [Comments, docs and private rustdoc on the wrong item; whether CI documents private items](comments-and-rustdoc-cleanup.md)
-- [The README still lists `/add`](readme-lists-removed-add.md)
 
 ## Hub
 
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
+- [A status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
@@ -90,7 +91,9 @@
 
 ## Prompt and memory
 
+- [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
+- [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
 - [Saving facts: stated facts land half the time, and machine facts are forgotten between runs](saving-stated-and-machine-facts.md)
 
 ## Providers and usage
@@ -128,7 +131,6 @@
 
 - [Run state split across overlapping fields](background-task-state-enums.md)
 - [A fork starts auto-named](fork-starts-auto-named.md)
-- [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
