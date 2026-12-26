@@ -18,11 +18,24 @@ impl super::App {
     /// keystroke. The cached value is cloned (it is small) and recomputed only
     /// when the content or a completion input (`commands`, `skills`, sub-agent
     /// names, `file_index`) changed.
+    ///
+    /// Only where text is typed: in vim's other modes the keys that the popup takes
+    /// are vim's and the history's, and Enter sends. And only with the cursor in
+    /// what gets completed, behind its first character, or at the end of the text:
+    /// Enter before it, as in an upper line, is not about it.
     pub(crate) fn active_completions(&mut self) -> Option<Completions> {
-        if self.suppress_completions {
+        if self.suppress_completions || !self.editor.is_insert() {
             return None;
         }
         let content = self.editor.content();
+        let after = self.editor.chars_after_cursor();
+        let comp = self.completions_of(content.clone())?;
+        let token = content.get(comp.token_start()..).unwrap_or("");
+        (after == 0 || after < token.chars().count()).then_some(comp)
+    }
+
+    /// The completions of this input, from the memo when nothing changed.
+    fn completions_of(&mut self, content: String) -> Option<Completions> {
         if let Some((cached_content, cached_gen, cached)) = &self.completion_cache
             && *cached_content == content
             && *cached_gen == self.completion_generation
@@ -384,6 +397,18 @@ pub(crate) struct Completions {
     /// starts — the popup is anchored above this column of the input.
     pub(crate) anchor_col: usize,
     pub(crate) items: Vec<CompletionItem>,
+}
+
+impl Completions {
+    /// The byte offset in the input where the completed token starts.
+    fn token_start(&self) -> usize {
+        match self.kind {
+            CompletionKind::Slash | CompletionKind::Command => 0,
+            CompletionKind::Arg { token_start } | CompletionKind::Mention { token_start } => {
+                token_start
+            }
+        }
+    }
 }
 
 /// Raw completion identity, kept separate from its render-time label.

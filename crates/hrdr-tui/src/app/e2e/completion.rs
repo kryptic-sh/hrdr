@@ -151,19 +151,20 @@ async fn path_style_completion_nonpath_rows_stay_verbatim() {
 /// completes just the argument.
 #[tokio::test]
 async fn argument_completion_offers_values_and_tab_fills_the_argument() {
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("/statusbar tr");
-    let screen = h.render();
-    assert!(screen.contains("truncate"), "candidate offered:\n{screen}");
-    h.press(KeyCode::Tab);
-    assert_eq!(h.app.editor.content(), "/statusbar truncate ");
+    for mut h in Harness::in_both_editors().await {
+        h.type_str("/statusbar tr");
+        let screen = h.render();
+        assert!(screen.contains("truncate"), "candidate offered:\n{screen}");
+        h.press(KeyCode::Tab);
+        assert_eq!(h.app.editor.content(), "/statusbar truncate ");
 
-    // Theme names complete too (built-ins are always registered).
-    h.app.editor.set_content("");
-    h.type_str("/theme dra");
-    assert!(h.render().contains("dracula"), "theme name offered");
-    h.press(KeyCode::Tab);
-    assert_eq!(h.app.editor.content(), "/theme dracula ");
+        // Theme names complete too (built-ins are always registered).
+        h.app.editor.set_content("");
+        h.type_str("/theme dra");
+        assert!(h.render().contains("dracula"), "theme name offered");
+        h.press(KeyCode::Tab);
+        assert_eq!(h.app.editor.content(), "/theme dracula ");
+    }
 }
 
 /// Enter on the popup ACCEPTS the highlighted suggestion into the input — it
@@ -172,26 +173,27 @@ async fn argument_completion_offers_values_and_tab_fills_the_argument() {
 #[tokio::test]
 async fn enter_accepts_a_partial_completion_then_a_second_enter_submits() {
     let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![]).await;
-    // A partial slash command: the popup completes to /statusbar.
-    h.type_str("/statusba");
-    assert!(h.render().contains("/statusbar"), "popup offers /statusbar");
+    for mut h in Harness::in_both_editors().await {
+        // A partial slash command: the popup completes to /statusbar.
+        h.type_str("/statusba");
+        assert!(h.render().contains("/statusbar"), "popup offers /statusbar");
 
-    // First Enter accepts the suggestion into the input; it does NOT submit
-    // (submitting would clear the box).
-    h.press(KeyCode::Enter);
-    assert_eq!(
-        h.app.editor.content(),
-        "/statusbar ",
-        "Enter filled the command into the box without sending it"
-    );
+        // First Enter accepts the suggestion into the input; it does NOT submit
+        // (submitting would clear the box).
+        h.press(KeyCode::Enter);
+        assert_eq!(
+            h.app.editor.content(),
+            "/statusbar ",
+            "Enter filled the command into the box without sending it"
+        );
 
-    // The popup is suppressed, so the second Enter submits — the input clears.
-    h.press(KeyCode::Enter);
-    assert!(
-        h.app.editor.content().is_empty(),
-        "the second Enter sent the message"
-    );
+        // The popup is suppressed, so the second Enter submits — the input clears.
+        h.send_typed();
+        assert!(
+            h.app.editor.content().is_empty(),
+            "the second Enter sent the message"
+        );
+    }
 }
 
 /// A command the user has already typed in full still submits on the FIRST
@@ -246,10 +248,11 @@ async fn enter_never_rewrites_a_fully_typed_name() {
 #[tokio::test]
 async fn enter_does_not_replace_a_search_text_by_clear() {
     for typed in ["/search the", "/search ar", "/find ar", "/search "] {
-        let mut h = Harness::new(vec![]).await;
-        h.type_str(typed);
-        h.press(KeyCode::Enter);
-        assert_eq!(h.app.editor.content(), "", "{typed:?} is sent as typed");
+        for mut h in Harness::in_both_editors().await {
+            h.type_str(typed);
+            h.send_typed();
+            assert_eq!(h.app.editor.content(), "", "{typed:?} is sent as typed");
+        }
     }
 }
 
@@ -501,40 +504,43 @@ async fn enter_runs_a_fully_typed_skill_in_one_press() {
 #[tokio::test]
 async fn enter_quits_on_a_fully_typed_quit_word_in_one_press() {
     for word in ["/quit", "/QUIT", "/q", ":x", ":exit", ":q"] {
-        let mut h = Harness::new(vec![]).await;
-        h.app.commands.push(hrdr_app::Command {
-            name: "quality".to_string(),
-            description: String::new(),
-            body: "check it".to_string(),
-            source: "test".to_string(),
-            source_path: None,
-            args: Vec::new(),
-            model_invocable: true,
-        });
-        h.type_str(word);
-        assert!(h.app.active_completions().is_some(), "{word} opens it");
-        h.press(KeyCode::Enter);
-        assert!(h.app.should_quit, "{word}");
+        for mut h in Harness::in_both_editors().await {
+            h.app.commands.push(hrdr_app::Command {
+                name: "quality".to_string(),
+                description: String::new(),
+                body: "check it".to_string(),
+                source: "test".to_string(),
+                source_path: None,
+                args: Vec::new(),
+                model_invocable: true,
+            });
+            h.type_str(word);
+            assert!(h.app.active_completions().is_some(), "{word} opens it");
+            h.send_typed();
+            assert!(h.app.should_quit, "{word}");
+        }
     }
 }
 
 #[tokio::test]
 async fn enter_completes_a_partial_quit_word_and_a_picked_row() {
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("/qui");
-    h.press(KeyCode::Enter);
-    assert_eq!(h.app.editor.content(), "/exit ");
-    assert!(!h.app.should_quit);
+    for mut h in Harness::in_both_editors().await {
+        h.type_str("/qui");
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), "/exit ");
+        assert!(!h.app.should_quit);
+    }
 
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("/q");
-    let picked = h.app.active_completions().expect("a popup").items[1]
-        .insertion
-        .clone();
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Enter);
-    assert_eq!(h.app.editor.content(), format!("{picked} "));
-    assert!(!h.app.should_quit, "the row was picked, not the word");
+    for mut h in Harness::in_both_editors().await {
+        h.type_str("/q");
+        let picked = h.app.active_completions().expect("a popup").items[1]
+            .insertion
+            .clone();
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), format!("{picked} "));
+        assert!(!h.app.should_quit, "the row was picked, not the word");
+    }
 }
 
 /// A picked row belongs to the text it was picked for. Left alone, it is not the
@@ -542,88 +548,248 @@ async fn enter_completes_a_partial_quit_word_and_a_picked_row() {
 #[tokio::test]
 async fn a_picked_row_is_forgotten_when_the_text_changes() {
     // Typed on, from the popup of `/`.
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("/");
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Down);
-    assert_eq!(h.app.completion_idx, 2, "picked");
-    h.app.bump_completion_generation();
-    h.render();
-    assert_eq!(
-        h.app.completion_idx, 2,
-        "new rows for the same text keep it"
-    );
-    h.type_str("q");
-    h.press(KeyCode::Enter);
-    assert!(h.app.should_quit, "typed on");
+    for mut h in Harness::in_both_editors().await {
+        h.type_str("/");
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Down);
+        assert_eq!(h.app.completion_idx, 2, "picked");
+        h.app.bump_completion_generation();
+        h.render();
+        assert_eq!(
+            h.app.completion_idx, 2,
+            "new rows for the same text keep it"
+        );
+        h.type_str("q");
+        h.send_typed();
+        assert!(h.app.should_quit, "typed on");
+    }
 
     // The commands of the project land while a row is picked.
-    let mut h = Harness::new(vec![]).await;
-    h.type_str(":");
-    h.press(KeyCode::Down);
-    h.press(KeyCode::Down);
-    let mut commands = h.app.commands.clone();
-    commands.retain(|c| c.name != "commit");
-    h.app.on_turn_msg(TurnMsg::ExtensionsDiscovered {
-        generation: h.app.extensions_generation,
-        commands,
-        skills: h.app.skills.clone(),
-    });
-    let rows = h.app.active_completions().expect("a popup").items;
-    assert!(
-        rows.iter().all(|row| row.insertion != ":commit"),
-        "new rows"
-    );
-    assert_eq!(h.app.completion_idx, 2, "new commands keep it");
+    for mut h in Harness::in_both_editors().await {
+        h.type_str(":");
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Down);
+        let mut commands = h.app.commands.clone();
+        commands.retain(|c| c.name != "commit");
+        h.app.on_turn_msg(TurnMsg::ExtensionsDiscovered {
+            generation: h.app.extensions_generation,
+            commands,
+            skills: h.app.skills.clone(),
+        });
+        let rows = h.app.active_completions().expect("a popup").items;
+        assert!(
+            rows.iter().all(|row| row.insertion != ":commit"),
+            "new rows"
+        );
+        assert_eq!(h.app.completion_idx, 2, "new commands keep it");
+    }
 
     // Cleared, and typed again.
+    for mut h in Harness::in_both_editors().await {
+        h.type_str("/q");
+        h.press(KeyCode::Down);
+        h.ctrl('c');
+        assert_eq!(h.app.editor.content(), "");
+        h.type_str("/q");
+        h.send_typed();
+        assert!(h.app.should_quit, "cleared");
+    }
+}
+
+/// In vim the popup belongs to Insert mode. In Normal mode Enter sends and the
+/// arrows are the history's, also with a command in the box.
+#[tokio::test]
+async fn esc_closes_the_popup_in_vim_and_typing_opens_it_again() {
+    let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
-    h.type_str("/q");
+    h.app.record_history("sent earlier");
+    h.vim_insert();
+    h.type_str("/he");
+    assert!(h.render().contains("list commands"), "open in Insert mode");
+
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.editor.content(), "/he", "Esc fills nothing in");
+    assert!(!h.app.cancel_armed && !h.app.quit_armed);
+    assert!(
+        !h.render().contains("list commands"),
+        "closed in Normal mode"
+    );
+    h.press(KeyCode::Up);
+    assert_eq!(h.app.editor.content(), "sent earlier");
     h.press(KeyCode::Down);
-    h.ctrl('c');
-    assert_eq!(h.app.editor.content(), "");
-    h.type_str("/q");
+    assert_eq!(h.app.editor.content(), "/he");
+
+    h.type_str("al");
+    assert_eq!(h.app.editor.content(), "/hel");
+    assert!(h.render().contains("list commands"), "open again");
     h.press(KeyCode::Enter);
-    assert!(h.app.should_quit, "cleared");
+    assert_eq!(h.app.editor.content(), "/help ", "accepted, not sent");
+}
+
+/// Nothing is left to complete, so Enter is what it is in Insert mode, a newline.
+/// It does not keep the command from being sent.
+#[tokio::test]
+async fn enter_after_a_finished_command_in_vim_insert_is_a_newline() {
+    for (typed, quits) in [(":q", true), ("/quit", true), ("/verbose", false)] {
+        let _data_home = isolated_data_home();
+        let mut h = Harness::new(vec![]).await;
+        h.vim_insert();
+        h.type_str(typed);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), format!("{typed}\n"));
+        assert!(!h.app.should_quit, "{typed}");
+        h.send_typed();
+        assert_eq!(h.app.should_quit, quits, "{typed}");
+        if !quits {
+            assert_eq!(h.app.editor.content(), "", "{typed} is sent");
+        }
+    }
+}
+
+/// What gets completed is the end of the text. With the cursor before it, in an
+/// upper line or on the same one, Enter is a newline there and leaves it alone,
+/// complete or not. The text does not change when only the cursor moves.
+#[tokio::test]
+async fn enter_before_the_completed_word_leaves_it_alone() {
+    for (typed, keys, expected) in [
+        ("fix\nthis @src/re", "ggA", "fix\nx\nthis @src/re"),
+        (
+            "fix\nthis @src/readme.md",
+            "ggIab",
+            "ab\nxfix\nthis @src/readme.md",
+        ),
+        ("@src/readme.md", "ggIab ", "ab \nx@src/readme.md"),
+        ("@src/readme.md", "ggI", "\nx@src/readme.md"),
+    ] {
+        let mut h = Harness::new(vec![]).await;
+        h.vim_insert();
+        index_readme(&mut h);
+        for c in typed.chars() {
+            h.press(match c {
+                '\n' => KeyCode::Enter,
+                c => KeyCode::Char(c),
+            });
+        }
+        assert!(h.app.active_completions().is_some(), "open at the end");
+        h.press(KeyCode::Esc);
+        h.type_str(keys);
+        assert!(h.app.active_completions().is_none(), "{keys}");
+        h.press(KeyCode::Enter);
+        h.type_str("x");
+        assert_eq!(h.app.editor.content(), expected, "{keys}");
+    }
+}
+
+/// A typo is mended where it is, and the word completed from there.
+#[tokio::test]
+async fn a_word_is_completed_with_the_cursor_inside_it() {
+    for accept in [KeyCode::Enter, KeyCode::Tab] {
+        for mut h in Harness::in_both_editors().await {
+            h.type_str("/statsba");
+            for _ in 0..3 {
+                h.press(KeyCode::Left);
+            }
+            h.type_str("u");
+            h.press(accept);
+            assert_eq!(h.app.editor.content(), "/statusbar ", "{accept:?}");
+            h.type_str("wrap");
+            assert_eq!(h.app.editor.content(), "/statusbar wrap", "at the end");
+        }
+    }
+}
+
+/// The popup is open behind the first character of what it completes, be that the
+/// `@`, and closed before it. An argument goes on over the spaces in it.
+#[tokio::test]
+async fn the_popup_is_open_from_the_first_character_of_the_word_on() {
+    let _data_home = isolated_data_home();
+    // How far from the end it is open. Behind a space nothing is typed yet.
+    for (typed, open) in [
+        ("/statusba", 9),
+        ("/theme ", 1),
+        ("über @src/re", 7),
+        (":deploy eu wé", 5),
+    ] {
+        for mut h in Harness::in_both_editors().await {
+            index_readme(&mut h);
+            h.app.commands.push(hrdr_app::Command {
+                name: "deploy".to_string(),
+                description: String::new(),
+                body: "Deploy to $ARGUMENTS.".to_string(),
+                source: "test".to_string(),
+                source_path: None,
+                args: vec!["eu wést".to_string()],
+                model_invocable: true,
+            });
+            h.type_str(typed);
+            for left in 0..=open {
+                let is_open = h.app.active_completions().is_some();
+                assert_eq!(is_open, left < open, "{typed}, {left} from the end");
+                h.press(KeyCode::Left);
+            }
+        }
+    }
+}
+
+fn index_readme(h: &mut Harness) {
+    h.app.file_index = vec![("src/readme.md".into(), "src/readme.md".into())];
+    h.app.file_index_cwd = Some(std::path::PathBuf::from(h.app.current_cwd()));
+}
+
+/// A mention completes on the last line of a longer message, whose other lines
+/// stay as they are.
+#[tokio::test]
+async fn tab_completes_in_the_last_line_of_a_message() {
+    for mut h in Harness::in_both_editors().await {
+        h.app.editor.set_content("look at\n\nthis: @src/re");
+        h.app.file_index = vec![("src/readme.md".into(), "src/readme.md".into())];
+        h.app.file_index_cwd = Some(std::path::PathBuf::from(h.app.current_cwd()));
+        h.app.bump_completion_generation();
+        h.press(KeyCode::Tab);
+        assert_eq!(h.app.editor.content(), "look at\n\nthis: @src/readme.md ");
+        h.type_str("ok");
+        assert!(h.app.editor.content().ends_with(".md ok"));
+    }
 }
 
 /// The completion popup shows at most 5 rows plus a "… N more" hint, and
 /// slides its window to keep the selection visible.
 #[tokio::test]
 async fn completion_popup_caps_at_five_rows_and_scrolls() {
-    let mut h = Harness::new(vec![]).await;
-    h.type_str("/");
-    let screen = h.render();
-    // The first five registry commands render; the sixth doesn't (cap = 5).
-    // (Counting screen lines that start with '/' is a trap: the banner's cwd
-    // path wraps onto its own line on runners with long temp paths.)
-    let names: Vec<&str> = hrdr_app::slash_completions("/")
-        .iter()
-        .map(|(n, _)| *n)
-        .collect();
-    for n in &names[..5] {
-        assert!(screen.contains(n), "{n} visible in the popup:\n{screen}");
-    }
-    assert!(screen.contains("more"), "overflow hint:\n{screen}");
-    assert!(screen.contains("/new"), "canonical /new listed:\n{screen}");
+    for mut h in Harness::in_both_editors().await {
+        h.type_str("/");
+        let screen = h.render();
+        // The first five registry commands render; the sixth doesn't (cap = 5).
+        // (Counting screen lines that start with '/' is a trap: the banner's cwd
+        // path wraps onto its own line on runners with long temp paths.)
+        let names: Vec<&str> = hrdr_app::slash_completions("/")
+            .iter()
+            .map(|(n, _)| *n)
+            .collect();
+        for n in &names[..5] {
+            assert!(screen.contains(n), "{n} visible in the popup:\n{screen}");
+        }
+        assert!(screen.contains("more"), "overflow hint:\n{screen}");
+        assert!(screen.contains("/new"), "canonical /new listed:\n{screen}");
 
-    // Moving the selection past the window slides it: the sixth command shows
-    // only after stepping the selection down to it. Match as a whitespace-
-    // delimited token so a prefix command (e.g. `/mode` vs `/model`) does not
-    // false-match as a substring.
-    let sixth = hrdr_app::slash_completions("/")[5].0;
-    let has_cmd = |s: &str, cmd: &str| s.split_whitespace().any(|tok| tok == cmd);
-    assert!(
-        !has_cmd(&h.render(), sixth),
-        "sixth command hidden initially"
-    );
-    for _ in 0..6 {
-        h.press(KeyCode::Down);
+        // Moving the selection past the window slides it: the sixth command shows
+        // only after stepping the selection down to it. Match as a whitespace-
+        // delimited token so a prefix command (e.g. `/mode` vs `/model`) does not
+        // false-match as a substring.
+        let sixth = hrdr_app::slash_completions("/")[5].0;
+        let has_cmd = |s: &str, cmd: &str| s.split_whitespace().any(|tok| tok == cmd);
+        assert!(
+            !has_cmd(&h.render(), sixth),
+            "sixth command hidden initially"
+        );
+        for _ in 0..6 {
+            h.press(KeyCode::Down);
+        }
+        assert!(
+            has_cmd(&h.render(), sixth),
+            "window slid to keep the selection visible"
+        );
     }
-    assert!(
-        has_cmd(&h.render(), sixth),
-        "window slid to keep the selection visible"
-    );
 }
 
 /// Up/Down browse HISTORY, even once a recalled entry is itself a slash command.

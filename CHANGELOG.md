@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `repeating_command` and `on_removed`, `CommandRun` the new public field
   `saved_output` (`crates/hrdr-tools`), and `PersistedBackgroundTask` the new
   public field `repeating_command` (`crates/hrdr-agent`).
+- **`hrdr_editor::EditorEngine`** has a new required method,
+  `chars_after_cursor` (`crates/hrdr-editor`).
 
 ### Added
 
@@ -55,6 +57,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The completion popup works in vim mode.** It opened only after a space, as
+  in `/theme `, and a row accepted there was put on a line of its own. It is
+  open in Insert mode now, for commands, arguments and `@` mentions, and typing
+  goes on after the accepted text. A history recall, a stash pop and the return
+  from `$EDITOR` leave the cursor at the end as well, and end Visual mode or a
+  half-typed chord (`crates/hrdr-editor`, `crates/hrdr-tui`).
+- **`Enter` in an upper line no longer completes the last word.** The completion
+  popup is open only with the cursor in the word or argument that it completes,
+  in the plain editor too (`crates/hrdr-editor`, `crates/hrdr-tui`).
+- **A newline at the end of a draft survives `Ctrl+G`** (`crates/hrdr-tui`).
+- **Browsing history in vim mode keeps the draft.** `Up` twice and back again
+  brought back a history entry in place of what had been typed. A stashed draft
+  and the draft of another agent's pane also came back one line longer each time
+  (`crates/hrdr-editor`).
 - **`/quit`, `/q`, `:x` and `:exit` quit on the first `Enter`.** The completion
   popup took them for unfinished names: `Enter` turned `/quit` into `/exit`,
   `/q` into `/usage` and `:x` into `:fix`, and only a second one ran that. A

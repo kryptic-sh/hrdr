@@ -147,6 +147,9 @@
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
 - [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
+- [Vim mode: accepting a completion row clears the undo history](vim-accepted-row-clears-undo.md)
+- [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
+- [Vim mode: no cursor when a line exactly fills the box](vim-cursor-hidden-at-full-width.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 
 ## Testing and flakes
@@ -158,6 +161,7 @@
 - [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
+- [Vim halves of completion tests do not press Enter in the popup](vim-tests-of-enter-in-the-popup.md)
 
 ## Tools and capabilities
 

@@ -210,6 +210,10 @@ impl EditorEngine for PlainEngine {
         "TEXT"
     }
 
+    fn chars_after_cursor(&self) -> usize {
+        self.chars.len() - self.cursor
+    }
+
     fn is_insert(&self) -> bool {
         true
     }
