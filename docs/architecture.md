@@ -11,31 +11,42 @@ refactors already weighed and declined.
   internal history to Claude's wire format — unlocking native prompt caching.
   The server owns chat-template application; hrdr only ever sends structured
   `messages[]` + `tools[]`.
-- **A deliberately small tool set.** `read`, `write`, `edit`, `replace`
-  (project-wide substitution with a diff and a `dry_run`), `todo_list` /
-  `todo_create` / `todo_update`, `verify`, `fetch`, `search`, `command` (load
-  one of the user's / project's reusable procedures — see
-  [Commands](commands-guide.md#commands)), `ask` (put a question with options in
-  front of the user when their decision blocks you), a shell, and any MCP-server
-  tools. More tools is not more capability, it is more to choose between on
-  every turn: a dedicated tool earns its place only when it carries a guarantee
-  the shell cannot — atomicity, a harness invariant, or something with no shell
-  equivalent. So `move`/`copy`/ `delete` are `mv`/`cp`/`rm` (guardrail-checked),
-  `grep`/`find`/`ls`/`tree` are `rg`/`ls` in one call, `watch` is ending your
-  turn, and the LSP `definition`/ `references`/`rename` lookups are gone (2
-  calls in 9,350 — available and ignored). The four search tools survive
-  **only** in `jail` mode, which has no shell at all. `shell` output keeps
-  **credential/secret files** out of the transcript, so a broad `rg -n token .`
-  cannot spill `.env` into the model's context. Writes are confined by a
-  **sandbox that is on by default** — a path guard on the file tools plus kernel
-  confinement for shell children (Landlock on Linux, Seatbelt on macOS) — while
+- **A deliberately small tool set.** File and search tools: `read`, `write`,
+  `edit`, `replace` (project-wide substitution with a diff and a `dry_run`),
+  plus `grep`, `find`, `ls`, `tree` only in `jail` mode. Execution and task
+  tracking: `shell` (outside `jail`; read-only profiles keep it, under the
+  `read` sandbox, OS-confined where a backend exists), `todo_list`,
+  `todo_create`, `todo_update`, `goal_set`, `goal_show`, `goal_pause`,
+  `goal_resume`, `goal_clear`, `cron_create`, `cron_cancel`, `cron_list`,
+  `fetch` and `search` (`ToolRegistry::with_defaults_inner` in
+  `crates/hrdr-tools/src/registry.rs`). The agent also registers delegation,
+  session, memory and harness tools (`agent`, `models`, `agent_usage`,
+  `agent_cancel`/`agent_release`/`agent_peer_access`, `memory_*`,
+  `session_list`/`session_message`, `ask` when enabled, `command` to load
+  reusable procedures — see [Commands](commands-guide.md#commands) — and
+  `skill`), and any MCP-server tools. More tools is not more capability, it is
+  more to choose between on every turn: a dedicated tool earns its place only
+  when it carries a guarantee the shell cannot — atomicity, a harness invariant,
+  or something with no shell equivalent. So `move`/`copy`/`delete` are
+  `mv`/`cp`/`rm` (guardrail-checked), `grep`/`find`/`ls`/`tree` are `rg`/`ls` in
+  one call outside `jail` (`JAIL_ONLY_TOOLS` removes them everywhere else),
+  `watch` is ending your turn, and the LSP `definition`/`references`/`rename`
+  lookups are gone (2 calls in 9,350 — available and ignored). `jail` has no
+  shell at all and holds only `JAIL_TOOLS` (`read`, `grep`, `find`, `ls`,
+  `tree`). `shell` output keeps **credential/secret files** out of the
+  transcript, so a broad `rg -n token .` cannot spill `.env` into the model's
+  context. Writes are confined by a **sandbox that is on by default** — a path
+  guard on the file tools plus kernel confinement for shell children (Landlock
+  on Linux, Seatbelt on macOS; on Windows, Low integrity in `read` mode only,
+  with `write`-mode shell commands unconfined and a session notice) — while
   reads stay broad by design (see [Sandbox](sandbox-guide.md#sandbox)).
   Token-bounded outputs and line-numbered reads for precise edits — and when
   `shell` output overflows, the **full** result is saved to a per-session temp
   file and the model is pointed at it instead of losing the overflow. The
   `shell` tool is presence-aware: it offers only shells that run here — `bash`
   (Git Bash on Windows) by default, plus PowerShell on Windows and POSIX `sh`
-  elsewhere — and the prompt names each one with its syntax rules.
+  elsewhere (`sh` on Windows only when Git Bash is absent) — and the prompt
+  names each one with its syntax rules.
 - **Pluggable input discipline.** Default is a plain, claude-style input (always
   typing; `Enter` sends, `Shift+Enter` / `\`+`Enter` insert a newline, `Ctrl+G`
   opens `$EDITOR`, readline-ish `Ctrl+A`/`Ctrl+E`/`Ctrl+W`). `--vim` swaps in a
@@ -49,16 +60,17 @@ refactors already weighed and declined.
 
 ## Workspace
 
-| Crate             | Role                                                            |
-| ----------------- | --------------------------------------------------------------- |
-| `hrdr-llm`        | OpenAI-compatible client: types, streaming, tool-call assembly. |
-| `hrdr-tools`      | The tool set + registry.                                        |
-| `hrdr-transcript` | Transcript model + event reducer; pure, builds for wasm32.      |
-| `hrdr-agent`      | The agent loop + system-prompt assembly.                        |
-| `hrdr-editor`     | FSM-agnostic hjkl embedding (`EditorEngine` seam).              |
-| `hrdr-app`        | UI-agnostic app core: shared slash commands, sessions, status.  |
-| `hrdr-tui`        | Ratatui UI: transcript + vim input pane, live streaming.        |
-| `hrdr`            | Binary: TUI by default, `hrdr run <task>` for headless.         |
+| Crate               | Role                                                                        |
+| ------------------- | --------------------------------------------------------------------------- |
+| `hrdr-llm`          | OpenAI-compatible client: types, streaming, tool-call assembly.             |
+| `hrdr-tools`        | The tool set + registry.                                                    |
+| `hrdr-transcript`   | Transcript model + event reducer; pure, builds for wasm32.                  |
+| `hrdr-agent`        | The agent loop + system-prompt assembly.                                    |
+| `hrdr-editor`       | FSM-agnostic hjkl embedding (`EditorEngine` seam).                          |
+| `hrdr-app`          | UI-agnostic app core: shared slash commands, sessions, status.              |
+| `hrdr-tui`          | Ratatui UI: transcript + vim input pane, live streaming.                    |
+| `hrdr-test-support` | Test-only ctor isolating `$HOME`/XDG roots for test binaries (unpublished). |
+| `hrdr`              | Binary: TUI by default, `hrdr run <task>` for headless.                     |
 
 ## Crate ownership
 
@@ -92,8 +104,8 @@ refactors already weighed and declined.
 - **Only the `AgentEvent` fold persists in a transcript.** User=`Steered`,
   Assistant=`Text`, `Reasoning` text, tool args+results, agent `Notice`→System.
   Frontend-pushed _chrome_ is not persisted — slash-command System output,
-  `/diff` output, per-turn Stats, Header — it is display-only, not context, and
-  not needed to resume.
+  per-turn Stats, Header — it is display-only, not context, and not needed to
+  resume.
 
 - **Thinking time is moving from display-only to persisted** (owner, 2026-12-21;
   not built). Today `Reasoning.took_ms` is measured by the frontend and never

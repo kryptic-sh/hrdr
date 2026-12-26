@@ -1,8 +1,6 @@
-# Command guardrails
+# Guardrails
 
 Built-in and user-defined command and file guardrails.
-
-## Guardrails
 
 The shell tool mechanically rejects the classic foot-guns before they run —
 blanket staging (`git add -A` / `--all` / `.`), force-push (`--force-with-lease`

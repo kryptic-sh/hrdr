@@ -212,7 +212,8 @@ other harnesses belongs to `hrdr acp` (ACP's `session/new`, `session/load` and
 `session/prompt`), not to a `--resume` flag on `hrdr run`.
 
 Each run ends with one class, as an exit status and on the `--json` stream
-(`run_exit` in `apps/hrdr/src/run_exit.rs`):
+(`run_exit` in `apps/hrdr/src/run_exit.rs`), also shown by `hrdr run --help`
+(`run_exit_help` in `apps/hrdr/src/run_exit.rs`):
 
 | Code | Meaning                                                                                                                                                  | `--json`                   |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |

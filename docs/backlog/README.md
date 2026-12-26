@@ -66,7 +66,6 @@
 ## Docs and plans
 
 - [Comments, docs and private rustdoc on the wrong item; whether CI documents private items](comments-and-rustdoc-cleanup.md)
-- [The README still lists `/add`](readme-lists-removed-add.md)
 
 ## Hub
 

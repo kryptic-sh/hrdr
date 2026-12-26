@@ -13,9 +13,8 @@ reaches the model as a background result when it finishes, so the next turn
 knows what you ran and saw; your `!` commands skip hrdr's shell guardrails). All
 share one popup: at most five rows (scroll for more), anchored above the token
 being completed. After a command name + space the popup completes the
-**argument** too — enum values (`/thinking on`, `/timestamps relative`), theme
-names, session ids for `/resume`, file paths for `/edit`/`/add`, and a command's
-declared `args:` values.
+**argument** too — enum values (`/thinking on`, `/verbose on`), theme names,
+session ids for `/resume`, and a command's declared `args:` values.
 
 ## Keybindings
 
@@ -62,33 +61,41 @@ Type `/` to see the menu (fuzzy-matched, `Tab` to accept). Highlights:
 
 - **Session** — `/new [name]` (aliases `/clear`, `/reset`), `/resume` (aliases
   `/continue`, `/sessions`; a fuzzy-searchable picker of saved sessions, newest
-  first — or `/resume <id|name>` directly), `/rename`, `/compact`, `/status`
-  (alias `/info`), `/goto <N|5m|top|end>`, `/find <text>` (`/next` `/prev`)
+  first — or `/resume <id|name>` directly), `/rename`, `/compact` (alias
+  `/summarize`), `/status` (alias `/info`), `/remote-control [on|off|status]`,
+  `/find <text>` (`/search` also works, `/find clear` drops the search), `/next`
+  and `/prev`
 - **Model** — `/model` (picker: switches model _and_ provider, includes the
-  keyless `local` endpoint), `/login` (modal: pick a provider from a fuzzy list,
-  then enter the API key in a masked field — OAuth and keyless providers finish
-  straight from the list), `/temp`, `/effort` (picker: the reasoning levels the
-  current model actually accepts — per the models.dev catalog — highest first,
-  "Default" on top to clear the override; sent as `reasoning_effort` to
-  OpenAI-style reasoning models, or a `thinking` budget on the native Anthropic
-  backend), `/reasoning`
-- **Files** — `/init` (write `AGENTS.md`), `/add`, `/edit <file>`, `/diff`,
-  `/tools`, `/verbose`, `/paste`, `/background` (list background commands —
-  running ones, plus finished ones for the retention window
-  (`retention_command_purge_after`, seven days by default) — and open one's
-  output), `/goal` (bare shows the goal; `/goal <text>` sets it to the text and
-  tells the agent; `pause`, `resume` or `clear`)
-- **Reply** — `/copy [code|all|msg N]`, `/export [--json]`, `/cost` (alias
-  `/usage`; session tokens + estimated USD, priced from the models.dev catalog,
-  sub-agents included; the agent reads the same provider cards, as the page last
-  collected them, through the read-only `agent_usage` tool)
+  keyless `local` endpoint), `/mode` (list or switch ACP session mode),
+  `/acp <command>` (forward a slash command to the active ACP provider),
+  `/login` (modal: pick a provider from a fuzzy list, then enter the API key in
+  a masked field — OAuth and keyless providers finish straight from the list),
+  `/temp`, `/effort` (picker: the reasoning levels the current model actually
+  accepts — per the models.dev catalog — highest first, "Default" on top to
+  clear the override; sent as `reasoning_effort` to OpenAI-style reasoning
+  models, or a `thinking` budget on the native Anthropic backend)
+- **Files & context** — `/init` (write `AGENTS.md`), `/grill-me [topic]`
+  (interview on a plan or design), `/goal` (bare shows the goal; `/goal <text>`
+  sets it to the text and tells the agent; `pause`, `resume` or `clear`),
+  `/cwd [path]` (alias `/cd`; show or change working directory), `/tools`,
+  `/verbose` (on|off; bare toggles), `/thinking` (show or fold model reasoning
+  blocks; on|off; bare toggles), `/paste` (paste clipboard; file path attaches),
+  `/background` (list background commands — running ones, plus finished ones for
+  the retention window (`retention_command_purge_after`, seven days by default)
+  — and open one's output)
+- **Reply** — `/export [--json] [file]`, `/usage` (alias `/cost`; session &
+  provider usage, quotas and balances; the agent reads the same provider cards,
+  as the page last collected them, through the read-only `agent_usage` tool)
 - **Appearance** — `/theme` (picker with live preview; 5 built-in palettes +
-  `~/.config/hrdr/themes/*.toml`), `/timestamps [none|relative|exact]`,
-  `/statusbar [none|truncate|wrap]`, `/todo-ttl [turns]` (config `todo_ttl`,
-  `$HRDR_TODO_TTL`; the TODO panel's active-row cap is `todo_panel_max_items`,
-  `$HRDR_TODO_PANEL_MAX_ITEMS`, `--todo-panel-max-items`, default 5)
-- **Other** — `/reload`, `/errors` (recent diagnostics; alias `/log`), `/help`,
-  `/exit`
+  `~/.config/hrdr/themes/*.toml`), `/statusbar [none|truncate|wrap]`,
+  `/todo-ttl [turns]` (config `todo_ttl`, `$HRDR_TODO_TTL`; the TODO panel's
+  active-row cap is `todo_panel_max_items`, `$HRDR_TODO_PANEL_MAX_ITEMS`,
+  `--todo-panel-max-items`, default 5)
+- **Other** — `/commands` (picker of custom `:commands` and skills), `/prompt`
+  (show the rendered system prompt), `/guardrails` (list active shell
+  guardrails), `/reload`, `/errors` (recent warnings and errors; alias `/log`),
+  `/help` (alias `/?`), `/doctor` (check endpoint, dependencies and config;
+  alias `/health`), `/exit` (quit; also `/quit`, `/bye`, or bare `exit`/`quit`)
 
 The process's diagnostics — warnings and errors from hrdr and the libraries it
 uses — are never printed over the TUI. `/errors` keeps every `WARN` and `ERROR`

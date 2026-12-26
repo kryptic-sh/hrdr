@@ -1,15 +1,15 @@
 # hrdr docs
 
-The index of everything under `docs/`. Install steps, configuration and usage
-are in the root [`README.md`](../README.md); these pages are the deeper
-reference and the project's own bookkeeping.
+The index of everything under `docs/`. The root [`README.md`](../README.md) is
+the landing page (quickstart, highlights, provider summary and links); the user
+guides below hold installation, CLI, TUI, configuration and feature guides, and
+the reference pages hold design notes and project bookkeeping.
 
 ## How these docs are organized
 
 The shared rules are in [AGENTS.md](../AGENTS.md). hrdr's own pointers: this
-file is the index, the reference pages are listed below, the plans are in
-[plan/README.md](plan/README.md), and open work is in
-[backlog/README.md](backlog/README.md).
+file is the index, the user guides and reference pages are listed below, and the
+plans and open work are linked at the end of this index.
 
 ## User guides
 

@@ -14,10 +14,11 @@ tunable in `config.toml`.
 > `wait_ms` spellings are rejected with the converted value to use.
 
 ```toml
-# Per-tool output caps: over either limit, shell/grep/git output is truncated and
-# the full text saved to a temp file the model can read/grep. ~24 KB is ~6k
-# tokens — enough for a normal diff/status inline, small enough to catch a build
-# wall. Raise for fewer file hand-offs, lower for a leaner context.
+# Per-tool output caps: over either limit, shell/grep output is truncated and the
+# full text saved to a temp file the model can read or search (through shell, or
+# with `grep` in `jail` mode).
+# ~24 KB is ~6k tokens — enough for a normal diff/status inline, small enough to
+# catch a build wall. Raise for fewer file hand-offs, lower for a leaner context.
 [tool_output]
 max_lines = 1500
 max_bytes = 24576
@@ -73,8 +74,11 @@ it on an endpoint you know accepts it (env `$HRDR_PROMPT_CACHE`, flag
 
 ## Sampling & limits
 
-Opt-in request parameters, all off (not sent) by default so no strict provider
-rejects an unexpected field:
+Sampling parameters (`temperature`, `top_p`, `seed`, `max_tokens`, `stop`) are
+opt-in and off (not sent) by default so no strict provider rejects an unexpected
+field. `stream_usage` defaults to `true` (sends `stream_options` for usage
+accounting); set it to `false` only if a server rejects `stream_options`.
+Timeouts default as shown in the comments:
 
 ```toml
 temperature = 0.2
@@ -109,11 +113,12 @@ applies to images and PDFs alike. The 32 MB per-request total and the
 one past what the provider accepts would only trade a clear local refusal for
 a 413.
 
-A failing model call is retried up to 10 times — waits of 5s, 10s, 20s, 40s,
-then 60s, honoring a server's `Retry-After` when it sends one. That whole
-allowance covers one assistant round, connection and stream together.
-`$HRDR_RETRY_ATTEMPTS=<n>` changes the count (`1` disables retrying); the
-schedule itself is fixed.
+A failing model call gets 10 total attempts — the first call plus up to 9
+retries — with nominal waits of 5s, 10s, 20s, 40s, then 60s (capped at 60s, plus
+jitter), honoring a server's `Retry-After` when it sends one (also capped at
+60s). That whole allowance covers one assistant round, connection and stream
+together. `$HRDR_RETRY_ATTEMPTS=<n>` changes the total attempt count (`1`
+disables retrying); the schedule itself is fixed.
 
 ## Goal reminders
 

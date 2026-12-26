@@ -5,7 +5,7 @@ Command-line examples, directory trust, and request logging.
 ## Usage
 
 ```bash
-# interactive TUI (see keybindings + slash commands below)
+# interactive TUI (keybindings and slash commands: tui-guide.md)
 hrdr
 
 # vim keybindings in the input pane instead
@@ -29,6 +29,11 @@ hrdr run --quiet "summarize the failing tests"
 # cap the estimated spend (USD, incl. sub-agents; priced from models.dev)
 hrdr run --max-cost 0.50 "audit the error handling"
 ```
+
+Keybindings and slash commands are in [TUI guide](tui-guide.md#keybindings) and
+[Slash commands](tui-guide.md#slash-commands). For `hrdr run` exit codes and
+`--json` events, including the `{"type":"steer","text":…}` line, see
+[Headless runs](sessions.md#headless-runs).
 
 **Directory trust.** Before a session starts, hrdr decides whether the working
 directory's files may steer the agent (`AGENTS.md`, project commands and skills,

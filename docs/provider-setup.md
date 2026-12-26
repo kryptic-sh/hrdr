@@ -73,15 +73,23 @@ either dead key is refused at startup, with the line that replaces it.
 
 Built-in presets:
 
-| Provider               | Endpoint                                 | API key env            |
-| ---------------------- | ---------------------------------------- | ---------------------- |
-| `zen` / `opencode`     | `https://opencode.ai/zen/v1`             | `OPENCODE_API_KEY`     |
-| `openai`               | `https://api.openai.com/v1`              | `OPENAI_API_KEY`       |
-| `openrouter`           | `https://openrouter.ai/api/v1`           | `OPENROUTER_API_KEY`   |
-| `claude` / `anthropic` | `https://api.anthropic.com/v1`           | `ANTHROPIC_API_KEY`    |
-| `deepseek`             | `https://api.deepseek.com`               | `DEEPSEEK_API_KEY`     |
-| `command-code`         | `https://api.commandcode.ai/provider/v1` | `COMMAND_CODE_API_KEY` |
-| `local` / `infr`       | `http://localhost:8080/v1`               | `HRDR_API_KEY`         |
+| Provider                      | Endpoint                                                                          | API key env            |
+| ----------------------------- | --------------------------------------------------------------------------------- | ---------------------- |
+| `zen` (`opencode`)            | `https://opencode.ai/zen/v1`                                                      | `OPENCODE_API_KEY`     |
+| `go` (`opencode-go`)          | `https://opencode.ai/zen/go/v1`                                                   | `OPENCODE_API_KEY`     |
+| `openai` (`chatgpt`, `codex`) | `https://api.openai.com/v1` (with OAuth: `https://chatgpt.com/backend-api/codex`) | `OPENAI_API_KEY`       |
+| `openrouter`                  | `https://openrouter.ai/api/v1`                                                    | `OPENROUTER_API_KEY`   |
+| `claude` (`anthropic`)        | `https://api.anthropic.com/v1`                                                    | `ANTHROPIC_API_KEY`    |
+| `deepseek`                    | `https://api.deepseek.com`                                                        | `DEEPSEEK_API_KEY`     |
+| `command-code`                | `https://api.commandcode.ai/provider/v1`                                          | `COMMAND_CODE_API_KEY` |
+| `local` (`infr`)              | `http://localhost:8080/v1`                                                        | `HRDR_API_KEY`         |
+
+Aliases fold onto the canonical name: `opencode`/`opencode-zen` → `zen`,
+`opencode-go` → `go`, `anthropic` → `claude`, `infr` → `local`, and `chatgpt`,
+`codex`, `openai-oauth` → `openai` (`PROVIDER_ALIASES` in `model_ref.rs`). On
+`openai` an API key talks to `https://api.openai.com/v1`; when no API key
+resolves and an OpenAI OAuth credential is saved (`/login`), `oauth_derived`
+switches the endpoint to `https://chatgpt.com/backend-api/codex`.
 
 (`claude` / `anthropic` talks to Anthropic's **native Messages API**
 (`/v1/messages`, `x-api-key` auth) rather than its OpenAI-compat endpoint — that
@@ -102,7 +110,7 @@ DeepSeek's own API; `openrouter://deepseek/...` still works via OpenRouter.)
 ```bash
 export OPENCODE_API_KEY=sk-...
 hrdr --model zen://grok-build-0.1     # chat against a Zen model
-hrdr models                           # list the current provider's models
+hrdr models                           # list reachable models from every provider this machine is set up for
 hrdr --model grok-code                # a bare id: same provider, another model
 ```
 

@@ -2,6 +2,10 @@
 
 Sub-agent profiles, agent files, and running as an agent.
 
+![A to-do list and two sub-agents working in parallel](images/sub-agents.png)
+
+A demo session with a scripted model.
+
 ## Sub-agents
 
 The model can delegate a self-contained sub-task to a fresh **sub-agent** via
@@ -44,9 +48,10 @@ window so its own report is not lost.
 Six **built-in agents** ship out of the box, selected with the `agent` tool's
 `agent` argument:
 
-- **`explorer`** — a read-only code investigator (the read/search tools plus the
-  todo tools, which mutate nothing outside the agent; no write/edit/shell).
-  Traces files, types, and call paths and reports back.
+- **`explorer`** — a read-only code investigator (the read/search tools, a shell
+  under the `read` sandbox, OS-confined where a backend exists, and the todo
+  tools, which mutate nothing outside the agent; no write/edit). Traces files,
+  types, and call paths and reports back.
 - **`reviewer`** — a read-only code reviewer. Audits code or a change for bugs,
   edge cases, and security issues, with `path:line` findings.
 - **`planner`** — a read-only planner. Investigates with the read/search tools,
@@ -160,19 +165,23 @@ losing them:
 [[subagent]]
 name = "reviewer"
 description = "security-focused review"
-read_only = true                 # scope to read/grep/find/ls/web — no write/edit/shell
+read_only = true                 # read-only tools plus a shell in the read sandbox — no write/edit
 prompt = "You are a security reviewer. Focus on authn, injection, and secrets…"
-# tools = ["read", "grep"]       # or an explicit allow-list (overrides read_only)
+# tools = ["read", "shell"]     # narrow to these tools (a read_only agent never gains write tools)
 ```
 
 `prompt` is appended to the sub-agent's system prompt (its role); `read_only`
-scopes it to the read-only tools; `tools` is an explicit allow-list that takes
-precedence over `read_only`. Every sub-agent, read-only or write-capable, works
-in the main agent's working directory: a write sub-agent's edits land in the
-tree as it makes them, reviewable with `git diff` like any other change, and
-`max_write_subagents` defaults to one writer at a time, since writers share the
-tree. The sandbox confines its file tools **and** its shell children the same
-way as the main agent's — see [Sandbox](sandbox-guide.md#sandbox).
+scopes it to the read-only tools plus a shell under the `read` sandbox,
+OS-confined where a backend exists; `tools` narrows the set to an explicit
+allow-list, which on a `read_only` agent can only narrow its read-only set plus
+that shell, never add write tools, and outside `jail` the built-in `grep` tool
+is dropped in favour of searching through `shell` (jail keeps `grep` and has no
+shell). Every sub-agent, read-only or write-capable, works in the main agent's
+working directory: a write sub-agent's edits land in the tree as it makes them,
+reviewable with `git diff` like any other change, and `max_write_subagents`
+defaults to one writer at a time, since writers share the tree. The sandbox
+confines its file tools **and** its shell children the same way as the main
+agent's — see [Sandbox](sandbox-guide.md#sandbox).
 
 A profile can also tune the sub-agent's runtime knobs, each inheriting the main
 agent's when omitted: `temperature`, `effort` (`minimal`/`low`/`medium`/`high`),

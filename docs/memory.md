@@ -20,13 +20,13 @@ greppable, git-diffable, human-editable. Both index names are recognized, so
 memory copied from Claude Code (`MEMORY.md`) or an OKF bundle (`index.md`) loads
 without renaming. At session start the bounded index (≤200 lines / 25 KB, like
 Claude Code) is loaded into the prompt for each scope; the agent reads topic
-files on demand with `read`/`grep`, and the index re-loads after `/clear` and
-`/compact` so memory survives context resets. The tools are `memory_view` (a
-scope's index, or one memory in full), `memory_write` (create or replace a
-memory), `memory_edit` (change the fields given), `memory_delete` and
-`memory_search` (rank memories by a query); writes are confined to the memory
-store. A read-only agent holds only `memory_view` and `memory_search`; a jailed
-one holds none.
+files on demand with `read` and searches them through `shell` (or with `grep` in
+`jail` mode), and the index re-loads after `/clear` and `/compact` so memory
+survives context resets. The tools are `memory_view` (a scope's index, or one
+memory in full), `memory_write` (create or replace a memory), `memory_edit`
+(change the fields given), `memory_delete` and `memory_search` (rank memories by
+a query); writes are confined to the memory store. A read-only agent holds only
+`memory_view` and `memory_search`; a jailed one holds none.
 
 Override the storage location with `memory_dir` in config, `--memory-dir`, or
 `$HRDR_MEMORY_DIR` — point hrdr at another tool's memory store (the

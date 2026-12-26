@@ -2,109 +2,172 @@
 
 [![CI](https://github.com/kryptic-sh/hrdr/actions/workflows/ci.yml/badge.svg)](https://github.com/kryptic-sh/hrdr/actions/workflows/ci.yml)
 
-**Herder** — a fast, agentic coding harness for OpenAI-compatible models.
+**Herder** — a fast, agentic coding harness for OpenAI-compatible models and
+native Anthropic Messages. It runs a terminal UI, headless runs, and `hrdr hub`
+(web app). Pre-1.0: interfaces and file formats may change between releases.
 
-hrdr drives a model through native tool calls to complete software-engineering
-tasks in a terminal. It is provider-agnostic: point it at any
-`/v1/chat/completions` endpoint — [`infr`](https://github.com/kryptic-sh/infr),
-OpenAI, llama.cpp, OpenRouter — and it streams tokens and runs tools until the
-job is done.
+[Quickstart](#quickstart) · [Highlights](#highlights) · [Providers](#providers)
+· [Configuration](#configuration) · [Platform support](#platform-support) ·
+[Building](#building) · [Documentation](#documentation) ·
+[Sponsoring](#sponsoring) · [Acknowledgments](#acknowledgments) ·
+[License](#license)
 
-hrdr runs a native shell tool for the platform it is on, offering every
-supported shell the machine has and letting the model pick one per command.
-`bash` is the default everywhere. On Windows that is **Git Bash**, found on
-`PATH` or next to the installed Git (never the WSL `bash.exe` launcher), with
-**Windows PowerShell** (`powershell.exe -NoProfile -NonInteractive -Command`)
-offered beside it and used as the default when Git Bash is absent. POSIX `sh` is
-offered beside `bash` on Linux and macOS, and is the default where there is no
-`bash`; on Windows, Git's `sh` is the same bash, so it is only that fallback.
+![hrdr's terminal UI explaining a failing test](docs/images/tui.png)
 
-> Active development. The agent loop, adaptive tool set, sub-agents, sessions,
-> config hot-reload, and a rich TUI are in place. hrdr connects to any running
-> OpenAI-compatible endpoint — a hosted provider or a server you run yourself
-> ([`infr`](https://github.com/kryptic-sh/infr), llama.cpp, vLLM, …). See the
-> roadmap for what's next.
+A demo session with a scripted model.
 
-`hrdr run` exit codes (`run_exit` in `apps/hrdr/src/run_exit.rs`), also shown by
-`hrdr run --help`:
+## Quickstart
 
-| Code | Meaning                                                                                                                                                  | `--json`                   |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| 0    | success                                                                                                                                                  | `done.reason: "completed"` |
-| 1    | a `user_prompt` hook blocked the prompt                                                                                                                  | `error.kind: "other"`      |
-| 2    | argument parsing error, printed by clap; no JSON event                                                                                                   | —                          |
-| 3    | tool-round limit reached (`--max-steps`)                                                                                                                 | `done.reason: "max_steps"` |
-| 4    | cost cap reached (`max_cost`)                                                                                                                            | `error.kind: "max_cost"`   |
-| 5    | provider/model error (model, request, auth) and any other failure during the run                                                                         | `error.kind: "provider"`   |
-| 6    | config or usage error, including `hrdr run` refusing an untrusted working directory and a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
+```bash
+cargo install hrdr                 # from source, Rust 1.99 or newer
+brew install kryptic-sh/tap/hrdr   # macOS (Apple Silicon)
+yay -S hrdr-bin                    # Arch Linux (AUR)
+scoop bucket add kryptic-sh https://github.com/kryptic-sh/scoop-bucket
+scoop install hrdr                 # Windows (PowerShell)
+```
 
-On `--json`, the opening input is `{"type":"prompt","text":…}` (later queued
-input is `{"type":"steer",…}`), every failure from the run emits an `error`
-event with its `kind` (including pre-run config errors and a `user_prompt` hook
-block; argument parsing errors are clap's own and print no event), and the
-cost-cap message is reported once with the status line's cost formatting. While
-`hrdr run` waits on active background sub-agents, it emits a `notice` event
-every 30 s naming the elapsed wait and active sub-agents (`[waiting …]` on
-stderr in default mode; suppressed by `--quiet` without `--json`).
+Prebuilt archives and `.deb`/`.rpm` packages are on the
+[releases page](https://github.com/kryptic-sh/hrdr/releases); stable releases
+also ship Alpine `.apk` packages and update AUR, Homebrew, and Scoop. More
+options are in [`docs/install.md`](docs/install.md).
 
-### Session messaging
+```bash
+hrdr /login                              # pick a provider and save its key
+hrdr "explain this repository"           # open the TUI with a message
+hrdr run "summarize the failing tests"   # one-shot headless run
+hrdr models                              # models from every provider you have set up
+```
 
-`hrdr` sessions can discover and exchange cryptographically signed messages with
-each other — on the same machine over kernel-authenticated `local_ipc` (enabled
-by default), between delegated sub-agents via explicit `agent_peer_access`
-grants (with observational `PeerRelayed` notices on the main transcript), across
-machines over TCP + mutual Noise IK (`peer_listen_addr` / `[[peers]]`, with
-automatic single-port leader election, two-source discovery, durable 30-day
-offline outbox, and SHA-256-verified chunked binary attachments up to 10 MiB per
-file / 20 MiB total), and across harnesses (`hrdr`, Claude Code, Codex, and
-antigravity `agy`) via `hrdr __peer mcp` / `list` / `send` / `drain`.
+With no setup, hrdr defaults to `local://default`, an OpenAI-compatible server
+at `http://localhost:8080/v1` (for example
+[infr](https://github.com/kryptic-sh/infr) or llama.cpp); see
+[`docs/provider-setup.md`](docs/provider-setup.md).
 
-Agents list peers with `session_list` and send messages (and optional
-`attachments`) with `session_message`: a main agent can reach its own sub-agents
-(plain orchestrator instruction) and other main sessions, while a sub-agent can
-message its own main agent and (with `agent_peer_access`) its siblings. Headless
-`hrdr run` sessions register for local IPC while their turn runs so peers can
-message them mid-task (remote `[[peers]]` transport is TUI-side). Verified peer
-messages are framed with their verified-agent-message marker and
-trust-but-verify wording — never treated as human input or allowed to approve
-guardrails; external tool/web content stays on the fully untrusted wrapper.
+## Highlights
 
-Turn local messaging off with `session_messaging = false` in config or
-`$HRDR_SESSION_MESSAGING=0`, or scope local discovery with `$HRDR_IPC_DIR`. See
-[docs/messaging.md](docs/messaging.md) for the full configuration reference,
-cross-machine pairing, attachment bounds, cross-harness adapters, and security
-model.
+- **Provider-agnostic:** OpenAI-compatible chat completions, native Anthropic
+  Messages, OpenAI OAuth, ACP agents and custom `[providers.*]` tables. Every
+  model is one `provider://model` identity
+  ([`docs/provider-setup.md`](docs/provider-setup.md)).
+- **Sandboxed by default:** native file, shell and web tools, plus MCP,
+  alongside command guardrails and hooks
+  ([`docs/sandbox-guide.md`](docs/sandbox-guide.md),
+  [`docs/guardrails.md`](docs/guardrails.md), [`docs/hooks.md`](docs/hooks.md)).
+- **Sub-agents:** background and parallel delegation with built-in `explorer`,
+  `reviewer`, `planner`, `coder`, `prisoner` and `generalist` profiles,
+  file-defined agents and `--agent`
+  ([`docs/subagent-guide.md`](docs/subagent-guide.md)).
+- **TUI and headless:** slash commands, optional vim input, themes and custom
+  status lines; `hrdr run` with NDJSON and exit codes
+  ([`docs/tui-guide.md`](docs/tui-guide.md),
+  [`docs/status-line.md`](docs/status-line.md),
+  [`docs/sessions.md`](docs/sessions.md#headless-runs)).
+- **Extensible:** MCP servers, Agent Skills and custom `:commands`, optional LSP
+  diagnostics (off by default), and durable agent memory
+  ([`docs/mcp.md`](docs/mcp.md),
+  [`docs/commands-guide.md`](docs/commands-guide.md),
+  [`docs/lsp.md`](docs/lsp.md), [`docs/memory.md`](docs/memory.md)).
+- **Remote and peers:** browser control with `hrdr hub` and a web app, and
+  signed session messaging across sessions, machines and harnesses
+  ([`docs/remote-control.md`](docs/remote-control.md),
+  [`docs/messaging.md`](docs/messaging.md)).
 
-## Status / roadmap
+![A to-do list and two sub-agents working in parallel](docs/images/sub-agents.png)
 
-- [x] OpenAI client (streaming + tool calls) + agent loop
-- [x] Adaptive tool set (files, `fetch`/`search`, presence-aware shell + grep)
-      with live output streaming
-- [x] TUI: markdown + syntax-highlighted code, diffs, `@file`, slash commands,
-      search/goto, timestamps, configurable status bar, themes
-- [x] Sessions (auto-save + auto-resume per cwd), `AGENTS.md` project
-      instructions
-- [x] Network retry + auto-compact on overflow
-- [x] Config file with persistence + OS-level hot-reload
-- [x] Cross-platform CI (Linux/macOS/Windows)
-- [x] Provider-agnostic: presets (zen/openai/openrouter/claude/local) + custom
-      `[providers.*]` at any endpoint; bring your own OpenAI-compatible server
-- [x] hjkl deps via crates.io registry pins (standalone CI)
-- [x] Shared UI-agnostic core (`hrdr-app`): one implementation of every slash
-      command, sessions, status bar, and transcript model
-- [x] Release pipeline: 7-target binaries, GitHub Releases, crates.io, AUR,
-      Homebrew, Scoop, Alpine
-- [x] MCP client (stdio + Streamable-HTTP + legacy HTTP+SSE) — `[[mcp]]`
-      servers' tools, resources, and prompts join the set
-- [x] OS sandbox, on by default: a path guard on the file tools plus
-      kernel-confined shell children (Landlock on Linux, Seatbelt on macOS; on
-      Windows only in `read` mode), so on Linux and macOS a write agent — main,
-      delegated or revived — can only write under its own working directory;
-      `--no-sandbox` opts out
-- [x] LSP diagnostics feedback: post-edit errors from the file's language server
-      (presence-aware, lazy-spawned, session-warm) ride back with the tool
-      result — see [LSP diagnostics](docs/lsp.md#lsp-diagnostics)
+Two sub-agents run in parallel while the main session tracks its to-do list.
+
+## Providers
+
+Built-in HTTP presets; common aliases fold onto the canonical name. Custom
+providers and six ACP presets are in
+[`docs/provider-setup.md`](docs/provider-setup.md).
+
+| Provider                      | Endpoint                                                                     | API key env                    |
+| ----------------------------- | ---------------------------------------------------------------------------- | ------------------------------ |
+| `zen` (`opencode`)            | `https://opencode.ai/zen/v1`                                                 | `OPENCODE_API_KEY`             |
+| `go` (`opencode-go`)          | `https://opencode.ai/zen/go/v1`                                              | `OPENCODE_API_KEY`             |
+| `openai` (`chatgpt`, `codex`) | `https://api.openai.com/v1` (OAuth: `https://chatgpt.com/backend-api/codex`) | `OPENAI_API_KEY` / OAuth       |
+| `openrouter`                  | `https://openrouter.ai/api/v1`                                               | `OPENROUTER_API_KEY`           |
+| `claude` (`anthropic`)        | `https://api.anthropic.com/v1` (native Messages)                             | `ANTHROPIC_API_KEY`            |
+| `deepseek`                    | `https://api.deepseek.com`                                                   | `DEEPSEEK_API_KEY`             |
+| `command-code`                | `https://api.commandcode.ai/provider/v1`                                     | `COMMAND_CODE_API_KEY`         |
+| `local` (`infr`)              | `http://localhost:8080/v1`                                                   | none (`HRDR_API_KEY` optional) |
+
+An API key on `openai` talks to `api.openai.com`; a stored OpenAI OAuth login
+with no API key switches `openai` to `https://chatgpt.com/backend-api/codex`.
+Credentials saved by `/login` live in `auth.json`, separate from `config.toml`.
+
+## Configuration
+
+Config lives at `$XDG_CONFIG_HOME/hrdr/config.toml` (default
+`~/.config/hrdr/config.toml`). Unknown keys are startup errors and durations are
+seconds. Credentials are kept separately in `auth.json`.
+
+References: [configuration](docs/configuration.md),
+[providers](docs/provider-setup.md), [sub-agents](docs/subagent-guide.md),
+[MCP](docs/mcp.md), [sandbox](docs/sandbox-guide.md),
+[guardrails](docs/guardrails.md), [hooks](docs/hooks.md), [LSP](docs/lsp.md),
+[status line](docs/status-line.md).
+
+## Platform support
+
+Built and tested in CI on Linux, macOS, and Windows (clippy, build, nextest and
+doctests on all three; fmt, doc, audit, deny and machete on Linux). Prebuilt
+macOS binaries are for Apple Silicon (`aarch64-apple-darwin`); there are no
+Intel Mac builds.
+
+| OS      | Shells                                                                 | Sandbox for shell commands                                                      |
+| ------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| Linux   | `bash` and POSIX `sh` (`bash` default)                                 | Landlock                                                                        |
+| macOS   | `bash` and POSIX `sh` (`bash` default)                                 | Seatbelt                                                                        |
+| Windows | Git Bash and Windows PowerShell (Git Bash default; never WSL's `bash`) | Low integrity in `read` mode; unconfined in `write` mode, with a session notice |
+
+`--sandbox none` (`--yolo`) turns the sandbox off, and `jail` mode has no shell
+at all.
+
+Details: [`docs/install.md`](docs/install.md#platform-support) and
+[`docs/sandbox-guide.md`](docs/sandbox-guide.md#sandbox).
+
+## Building
+
+```bash
+cargo build --release --locked -p hrdr   # → target/release/hrdr
+```
+
+Needs Rust 1.99 or newer (edition 2024).
+
+## Documentation
+
+Full index: [`docs/README.md`](docs/README.md).
+
+User guides: [installation](docs/install.md), [CLI](docs/cli.md),
+[TUI](docs/tui-guide.md), [commands and skills](docs/commands-guide.md),
+[providers](docs/provider-setup.md), [configuration](docs/configuration.md),
+[status line](docs/status-line.md), and
+[remote control](docs/remote-control.md).
+
+Design and project records: [architecture](docs/architecture.md),
+[messaging](docs/messaging.md), [testing](docs/testing.md),
+[release](docs/release.md), [plans](docs/plan/README.md) and
+[open work](docs/backlog/README.md).
+
+## Sponsoring
+
+Help fund hrdr's development through
+[GitHub Sponsors](https://github.com/sponsors/mxaddict).
+
+## Acknowledgments
+
+- **[infr](https://github.com/kryptic-sh/infr)** and
+  **[llama.cpp](https://github.com/ggml-org/llama.cpp)** — local
+  OpenAI-compatible servers hrdr runs against.
+- **[hjkl](https://github.com/kryptic-sh/hjkl)** — vim editor and themes for the
+  TUI.
+- **[hudr](https://github.com/kryptic-sh/hudr)** — status-line rendering and
+  overrides.
+- **[models.dev](https://models.dev)** — model context-window and pricing
+  catalog.
 
 ## License
 
-MIT
+[MIT](LICENSE)

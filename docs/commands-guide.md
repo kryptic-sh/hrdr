@@ -56,7 +56,9 @@ hrdr ships built-in commands that work with zero setup:
 - `:release [patch|minor|major]` — cut a release: bump version, update
   changelog, commit, tag, push
 - `:review [low|high]` — review the pending diff for correctness bugs
+- `:sweep` — run the review, audit, tidy and perf passes in one sweep
 - `:test` — write tests for a change and iterate to green
+- `:tickets` — create and update tickets for tasks in the context or backlog
 - `:tidy` — DRY up reuse, cut dead code and over-abstraction (quality, not bugs)
 - `:todo` — report what is left to work on from the session context
 - `:work` — work the actionable backlog items, one slice at a time (delegate →
@@ -68,10 +70,12 @@ are baked into the binary by `build.rs` — adding one is adding a file.
 They sit last in the discovery order, so a project or user command file with the
 same name overrides them.
 
-```markdown
-## <!-- .hrdr/commands/review.md -->
+In `.hrdr/commands/review.md`:
 
-## description: focused diff review
+```text
+---
+description: focused diff review
+---
 
 Review the working-tree diff. Focus on: $ARGUMENTS
 ```
