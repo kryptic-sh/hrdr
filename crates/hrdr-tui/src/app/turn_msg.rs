@@ -68,14 +68,23 @@ pub(crate) enum TurnMsg {
     /// Compaction finished: `Ok((before, after))` message counts, or an error.
     /// Carries the pane whose agent was summarized — `/compact` acts on the
     /// conversation being viewed, so its clock and its stale context reading are
-    /// that agent's, not the session's.
-    Compacted(
-        hrdr_app::PaneId,
-        Result<hrdr_agent::CompactionReport, String>,
-    ),
+    /// that agent's, not the session's. `generation` names the pass as a turn of
+    /// that agent: it can have been cancelled, and another turn started, by the
+    /// time this is handled. `answered` is whether the model answered a request
+    /// of it, which it can have done in a pass that failed or shrank nothing.
+    Compacted {
+        pane: hrdr_app::PaneId,
+        generation: u64,
+        answered: bool,
+        result: Result<hrdr_agent::CompactionReport, String>,
+    },
     /// The idle cache-expiry check finished. `Some` when it actually compacted;
-    /// `None` when the agent decided it was not due after all.
-    CacheExpiryCompacted(Option<hrdr_agent::CompactionReport>),
+    /// `None` when the agent decided it was not due after all. `generation` as in
+    /// [`Self::Compacted`].
+    CacheExpiryCompacted {
+        generation: u64,
+        report: Option<hrdr_agent::CompactionReport>,
+    },
     /// The endpoint's advertised context window, probed on a background task.
     /// Carries the pane whose agent was probed and the model it was on when it was
     /// asked: the answer describes that model only, so it is dropped if the agent

@@ -63,7 +63,7 @@ impl App {
                     }
                     let _ = tx.send(TurnMsg::Done(outcome)).await;
                 });
-        self.turn_handle_is_compaction = false;
+        self.compaction_turn = None;
         if self.turn_handle.is_none() {
             // The session's agent is registered before any input can reach here, so
             // this is unreachable in practice — but a silently dropped turn would

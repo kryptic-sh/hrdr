@@ -40,7 +40,7 @@ impl App {
         // The turn can be the retry of a failed one, and it never reaches `Done`.
         // Before the abort, which tells the hub that the session is idle: nothing
         // waits then. A compaction is no turn: the failed one goes on waiting.
-        if !self.turn_handle_is_compaction {
+        if !self.turn_handle_is_compaction() {
             self.forget_failed_turns();
         }
         self.abort_in_flight_turn();
@@ -225,8 +225,8 @@ impl App {
     /// once, a flush only after the aborted turn is reaped.
     fn abort_in_flight_turn(&mut self) {
         let had_turn = self.turn_handle.is_some() || self.running();
-        let was_compaction = self.turn_handle_is_compaction;
-        self.turn_handle_is_compaction = false;
+        let was_compaction = self.turn_handle_is_compaction();
+        self.compaction_turn = None;
         if let Some(handle) = self.turn_handle.take() {
             handle.abort();
             // Keep the aborted handle so the quit path can await it (releasing

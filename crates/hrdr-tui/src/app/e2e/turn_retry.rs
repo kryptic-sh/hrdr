@@ -733,7 +733,7 @@ async fn a_queued_compact_runs_before_the_retry() {
     assert_eq!(h.app.queued_commands(), 1);
     h.wait_for("the failed turn", |msg| matches!(msg, TurnMsg::Done(_)))
         .await;
-    assert!(h.app.turn_handle_is_compaction, "the /compact runs");
+    assert!(h.app.turn_handle_is_compaction(), "the /compact runs");
     assert!(h.app.turn_retry_armed());
     assert_eq!(
         h.app.turn_retry_deadline(),
@@ -741,44 +741,144 @@ async fn a_queued_compact_runs_before_the_retry() {
         "and holds the retry back"
     );
     h.wait_for("the compaction", |msg| {
-        matches!(msg, TurnMsg::Compacted(..))
+        matches!(msg, TurnMsg::Compacted { .. })
     })
     .await;
     due_after(&h, 5 * MINUTE);
 }
 
-/// The summary is an answer as well: the pauses start again, but only for the agent
-/// that got it.
+/// An answer to a compaction is an answer as well, whatever became of it, but only
+/// for the agent that got it.
 #[tokio::test]
-async fn a_compaction_that_got_its_summary_ends_the_outage() {
+async fn a_compaction_the_model_answered_ends_the_outage() {
     let _data_home = isolated_data_home();
-    for (pane, after, pause) in [
-        (hrdr_app::PaneId::MAIN, 3, 5 * MINUTE),
-        (hrdr_app::PaneId::MAIN, 10, 10 * MINUTE),
-        (hrdr_app::PaneId(9), 3, 10 * MINUTE),
+    for (pane, answered, pause) in [
+        (hrdr_app::PaneId::MAIN, true, 5 * MINUTE),
+        (hrdr_app::PaneId::MAIN, false, 10 * MINUTE),
+        (hrdr_app::PaneId(9), true, 10 * MINUTE),
     ] {
         let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
         let due = due_after(&h, 5 * MINUTE);
-        h.app.on_turn_msg(TurnMsg::Compacted(
+        h.app.on_turn_msg(TurnMsg::Compacted {
             pane,
-            Ok(hrdr_agent::CompactionReport {
-                reason: hrdr_agent::CompactionReason::UserRequested,
-                before: 10,
-                after,
-                context_after: 100,
-                prompt_tokens: 0,
-                cached_prompt_tokens: None,
-                output_tokens: 0,
-                cost_usd: None,
-                stage: hrdr_agent::ShrinkStage::Full,
-                attempts: 1,
-            }),
-        ));
+            generation: h.app.registry.turn_generation(pane.key()),
+            answered,
+            result: Err("the summary was cut off".to_string()),
+        });
         assert_eq!(h.app.turn_retry_deadline(), Some(due), "still due then");
         h.app.maybe_retry_turn_at(due);
         settle(&mut h).await;
         due_after(&h, pause);
     }
+}
+
+/// The compaction itself says whether it was answered.
+#[tokio::test]
+async fn a_real_compaction_reports_its_answer() {
+    let _data_home = isolated_data_home();
+    for (reply, expected) in [
+        (MockReply::Text("a summary".to_string()), true),
+        (MockReply::Refused(402), false),
+    ] {
+        let mut h = Harness::new(vec![reply]).await;
+        {
+            let mut agent = h.app.agent.lock().await;
+            for i in 0..3 {
+                agent.push_user_note(format!("{} turn {i}", "x".repeat(120_000)));
+            }
+        }
+        assert!(h.app.spawn_compaction_for(hrdr_app::PaneId::MAIN, None));
+        let TurnMsg::Compacted { answered, .. } = next_compaction_end(&mut h).await else {
+            unreachable!("waited for it");
+        };
+        assert_eq!(h._mock.bodies().len(), 1, "it asked");
+        assert_eq!(answered, expected);
+    }
+}
+
+/// Handle messages up to the end of a compaction, which is returned unhandled.
+async fn next_compaction_end(h: &mut Harness) -> TurnMsg {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match h.rx.recv().await.expect("turn channel closed") {
+                end @ (TurnMsg::Compacted { .. } | TurnMsg::CacheExpiryCompacted { .. }) => {
+                    return end;
+                }
+                msg => h.app.on_turn_msg(msg),
+            }
+        }
+    })
+    .await
+    .expect("the compaction ends")
+}
+
+/// Its end can be on its way when the user cancels it and sends a message.
+#[tokio::test]
+async fn a_late_end_of_a_cancelled_compaction_does_not_end_the_turn_that_followed() {
+    let _data_home = isolated_data_home();
+    for cache_expiry in [false, true] {
+        let mut h = after_first_turn(vec![
+            MockReply::Text("hi".to_string()),
+            MockReply::Text("second answer".to_string()),
+        ])
+        .await;
+        h.type_str("/compact");
+        h.press(KeyCode::Enter);
+        let mut end = next_compaction_end(&mut h).await;
+        if cache_expiry {
+            let TurnMsg::Compacted { generation, .. } = end else {
+                unreachable!("a /compact")
+            };
+            end = TurnMsg::CacheExpiryCompacted {
+                generation,
+                report: None,
+            };
+        }
+        h.press(KeyCode::Esc);
+        h.press(KeyCode::Esc);
+        assert!(!h.app.running(), "cancelled");
+        h.type_str("second question");
+        h.press(KeyCode::Enter);
+        // Once it has taken its message, nothing is queued that could start another.
+        while !h.app.pending().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let second = h.app.registry.turn_generation(hrdr_agent::MAIN_KEY);
+
+        h.app.on_turn_msg(end);
+        assert!(h.app.running(), "the turn still runs");
+        assert_eq!(
+            h.app.registry.turn_generation(hrdr_agent::MAIN_KEY),
+            second,
+            "and no other replaced it"
+        );
+        assert!(h.app.turn_handle.is_some(), "and can still be cancelled");
+        settle(&mut h).await;
+        assert_eq!(user_entries(&h), ["hello there", "second question"]);
+    }
+}
+
+/// A sub-agent's compaction leaves the session's agent idle, so a turn can take the
+/// one slot there is. The compaction ends on its own pane then.
+#[tokio::test]
+async fn the_end_of_a_sub_agents_compaction_leaves_the_sessions_turn_alone() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let mut h = Harness::new(vec![MockReply::Text("hi".to_string())]).await;
+    h.app
+        .registry
+        .register(subagent_entry(SUB.key(), "parent-sub".to_string(), false));
+    h.app.sync_panes();
+    assert!(h.app.spawn_compaction_for(SUB, None));
+    let end = next_compaction_end(&mut h).await;
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    assert!(h.app.running());
+
+    h.app.on_turn_msg(end);
+    assert!(!h.app.registry.is_running(SUB.key()), "its own clock stops");
+    assert!(h.app.turn_handle.is_some(), "the turn keeps its handle");
+    settle(&mut h).await;
 }
 
 /// A harness whose first turn failed and whose `/compact` runs.
@@ -790,7 +890,7 @@ async fn compacting_after_a_failed_turn() -> Harness {
     .await;
     h.type_str("/compact");
     h.press(KeyCode::Enter);
-    assert!(h.app.turn_handle_is_compaction, "the /compact runs");
+    assert!(h.app.turn_handle_is_compaction(), "the /compact runs");
     h
 }
 

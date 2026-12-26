@@ -951,9 +951,11 @@ async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_c
     h.app
         .registry
         .update(hrdr_agent::MAIN_KEY, |entry| entry.compacting = false);
-    h.app.on_turn_msg(TurnMsg::Compacted(
-        hrdr_app::PaneId::MAIN,
-        Ok(hrdr_agent::CompactionReport {
+    h.app.on_turn_msg(TurnMsg::Compacted {
+        pane: hrdr_app::PaneId::MAIN,
+        generation: h.app.registry.turn_generation(hrdr_app::PaneId::MAIN.key()),
+        answered: false,
+        result: Ok(hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,
             before: 3,
             after: 3,
@@ -965,7 +967,7 @@ async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_c
             stage: hrdr_agent::ShrinkStage::Full,
             attempts: 0,
         }),
-    ));
+    });
     assert!(h.app.running(), "the queued prompt relaunched a turn");
     h.pump().await;
     let bodies = h._mock.bodies();
@@ -2113,7 +2115,7 @@ async fn hub_compaction_publishes_running_then_idle_registration() {
 
     let before_idle = hub.registration_count();
     h.wait_for("compaction completion", |msg| {
-        matches!(msg, TurnMsg::Compacted(..))
+        matches!(msg, TurnMsg::Compacted { .. })
     })
     .await;
     hub.wait_registration_count(before_idle + 1).await;

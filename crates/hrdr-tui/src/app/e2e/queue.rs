@@ -1302,9 +1302,9 @@ async fn a_compact_waits_until_the_end_of_the_turn_is_handled() {
         h.app.registry.turn_generation(hrdr_agent::MAIN_KEY)
     );
     h.app.on_turn_msg(TurnMsg::Done(done));
-    assert!(h.app.turn_handle_is_compaction, "it runs then");
+    assert!(h.app.turn_handle_is_compaction(), "it runs then");
     h.wait_for("the compaction", |msg| {
-        matches!(msg, TurnMsg::Compacted(..))
+        matches!(msg, TurnMsg::Compacted { .. })
     })
     .await;
 }

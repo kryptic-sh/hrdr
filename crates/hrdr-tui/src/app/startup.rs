@@ -310,7 +310,7 @@ impl App {
             find: hrdr_app::FindState::default(),
             bell,
             turn_handle: None,
-            turn_handle_is_compaction: false,
+            compaction_turn: None,
             quit_reap: None,
             scroll_offset: 0,
             skip_scroll_growth_pin: false,

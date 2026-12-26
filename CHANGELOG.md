@@ -29,7 +29,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A message sent in the moment a turn ends starts a turn that keeps running.**
   The end of the first turn could mark the new one idle, so that `Esc` no longer
-  stopped it (`crates/hrdr-tui`).
+  stopped it. So could the end of a compaction that was cancelled just before
+  (`crates/hrdr-tui`).
 - **`/new` no longer loses the last save of the session it leaves** when an
   earlier save is still being written (`crates/hrdr-tui`).
 - **An error object inside a Chat Completions stream counts by its HTTP code.**

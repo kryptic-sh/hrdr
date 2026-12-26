@@ -33,7 +33,7 @@ impl App {
             agent: pane.key(),
             instructions,
         };
-        let current = if self.turn_handle_is_compaction {
+        let current = if self.turn_handle_is_compaction() {
             "compaction"
         } else {
             "turn"
@@ -82,7 +82,7 @@ impl App {
             self.system(notice);
             return false;
         };
-        self.registry.begin_turn(id.key());
+        let generation = self.registry.begin_turn(id.key());
         let tx = self.tx.clone();
         // Compaction's model calls are recorded on the agent's own registry
         // entry, exactly as a turn's are (see `AgentRegistry::start_turn`) —
@@ -92,14 +92,23 @@ impl App {
         // and their tokens reached nothing.
         let live = self.registry.clone();
         let handle = tokio::spawn(async move {
-            let res = hrdr_app::run_compaction(agent, instructions, &mut |ev| {
+            let mut answered = false;
+            let result = hrdr_app::run_compaction(agent, instructions, &mut |ev| {
+                answered |= matches!(ev, AgentEvent::Usage { .. });
                 live.record(id.key(), &ev);
             })
             .await;
-            let _ = tx.send(TurnMsg::Compacted(id, res)).await;
+            let _ = tx
+                .send(TurnMsg::Compacted {
+                    pane: id,
+                    generation,
+                    answered,
+                    result,
+                })
+                .await;
         });
         self.turn_handle = Some(handle);
-        self.turn_handle_is_compaction = true;
+        self.compaction_turn = Some((id, generation));
         self.sync_hub_registration();
         true
     }
@@ -133,7 +142,7 @@ impl App {
     /// Run [`Agent::maybe_compact_expiring_cache`] on the session's agent in the
     /// background, so the idle UI keeps drawing while it summarizes.
     fn spawn_cache_expiry_compaction(&mut self) {
-        self.registry.begin_turn(hrdr_agent::MAIN_KEY);
+        let generation = self.registry.begin_turn(hrdr_agent::MAIN_KEY);
         let agent = self.agent.clone();
         let tx = self.tx.clone();
         let live = self.registry.clone();
@@ -142,10 +151,12 @@ impl App {
             let mut on_event = |ev| live.record(hrdr_agent::MAIN_KEY, &ev);
             let report = agent.maybe_compact_expiring_cache(&mut on_event).await;
             drop(agent);
-            let _ = tx.send(TurnMsg::CacheExpiryCompacted(report)).await;
+            let _ = tx
+                .send(TurnMsg::CacheExpiryCompacted { generation, report })
+                .await;
         });
         self.turn_handle = Some(handle);
-        self.turn_handle_is_compaction = true;
+        self.compaction_turn = Some((hrdr_app::PaneId::MAIN, generation));
         self.sync_hub_registration();
     }
 }
