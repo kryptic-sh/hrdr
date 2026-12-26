@@ -18,9 +18,15 @@ env:
   CARGO_TERM_COLOR: always
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
+# A newer scheduled run supersedes an older one. A manual run, or a re-run of
+# any run, gets a group of its own, so it neither cancels another run nor is
+# cancelled by one.
 concurrency:
-  group: fuzz-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    fuzz-${{ github.ref }}-${{ (github.event_name == 'schedule' &&
+    github.run_attempt == 1 && 'schedule') || github.run_id }}
+  cancel-in-progress: >-
+    ${{ github.event_name == 'schedule' && github.run_attempt == 1 }}
 
 jobs:
   fuzz:

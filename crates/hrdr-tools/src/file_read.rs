@@ -664,19 +664,16 @@ mod tests {
         for (rel, jailed, unconfined) in table {
             for (mode, policy, expected) in [("jail", &jail, jailed), ("none", &free, unconfined)] {
                 let outcomes = if rel == "fifo" {
-                    let (tx, rx) = std::sync::mpsc::channel();
                     let policy = policy.clone();
                     let root = root.clone();
                     let rel = rel.to_string();
-                    std::thread::spawn(move || {
+                    hrdr_test_support::bounded_call(move || {
                         let rt = tokio::runtime::Builder::new_current_thread()
                             .enable_all()
                             .build()
                             .unwrap();
-                        let _ = tx.send(rt.block_on(table_outcomes(&policy, &root, &rel)));
-                    });
-                    rx.recv_timeout(std::time::Duration::from_secs(2))
-                        .unwrap_or_else(|_| panic!("a FIFO open must not block"))
+                        rt.block_on(table_outcomes(&policy, &root, &rel))
+                    })
                 } else {
                     table_outcomes(policy, &root, rel).await
                 };
@@ -832,14 +829,10 @@ mod tests {
         // SAFETY: cpath is a live NUL-terminated path and mkfifo has no other preconditions.
         assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
         let policy = SandboxPolicy::unconfined();
-        let (tx, rx) = std::sync::mpsc::channel();
         let root = dir.path().to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(open_file_outcome(&policy, &root, "fifo"));
-        });
         assert_eq!(
-            rx.recv_timeout(std::time::Duration::from_secs(2)),
-            Ok(Outcome::NotRegular)
+            hrdr_test_support::bounded_call(move || open_file_outcome(&policy, &root, "fifo")),
+            Outcome::NotRegular
         );
     }
 
