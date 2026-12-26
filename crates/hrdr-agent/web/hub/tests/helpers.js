@@ -111,9 +111,17 @@ export function installFetch(handler) {
   return fetchMock;
 }
 
+// POLL_MS in src/App.svelte. Should the two differ, `pollFn` stays null and the
+// tests that call it fail.
+const POLL_MS = 4000;
+
+// Hold the page's session poll, for the test to call as `pollFn`. Only that timer:
+// `waitFor` sets an interval too, which must not take its place, and has to run.
 export function capturePollTimer() {
   let pollFn = null;
-  vi.spyOn(window, "setInterval").mockImplementation((fn) => {
+  const setInterval = window.setInterval.bind(window);
+  vi.spyOn(window, "setInterval").mockImplementation((fn, ms) => {
+    if (ms !== POLL_MS) return setInterval(fn, ms);
     pollFn = fn;
     return 1;
   });

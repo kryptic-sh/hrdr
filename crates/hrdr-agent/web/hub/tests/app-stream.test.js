@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import App from "../src/App.svelte";
 import {
   E1,
@@ -540,14 +540,7 @@ describe("a failed turn that waits", () => {
 
   // Session a, whose stream is fed by the test, and an idle session b.
   function renderWaiting(frames) {
-    // The page's own timer, told from the interval that `waitFor` sets.
-    let poll;
-    const setInterval = window.setInterval.bind(window);
-    vi.spyOn(window, "setInterval").mockImplementation((fn, ms) => {
-      if (ms < 1000) return setInterval(fn, ms);
-      poll = fn;
-      return 0;
-    });
+    const pollTimer = capturePollTimer();
     const cancels = [];
     const encoder = new TextEncoder();
     let controller;
@@ -586,7 +579,7 @@ describe("a failed turn that waits", () => {
     return {
       cancels,
       control,
-      poll: () => poll(),
+      poll: () => pollTimer.pollFn(),
       push,
       fetches: () => fetches,
       // What the list says of session a from now on.
