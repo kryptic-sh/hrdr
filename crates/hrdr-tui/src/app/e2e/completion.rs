@@ -215,6 +215,48 @@ async fn enter_submits_a_fully_typed_command_in_one_press_despite_an_alias_sugge
     );
 }
 
+/// The quit words open the popup by the descriptions they occur in: `/quit` offers
+/// `/exit`, and `/q` offers `/usage` for its "quotas". Behind a `:` it is the names
+/// and descriptions of the commands, the user's own among them.
+#[tokio::test]
+async fn enter_quits_on_a_fully_typed_quit_word_in_one_press() {
+    for word in ["/quit", "/QUIT", "/q", ":x", ":exit", ":q"] {
+        let mut h = Harness::new(vec![]).await;
+        h.app.commands.push(hrdr_app::Command {
+            name: "quality".to_string(),
+            description: String::new(),
+            body: "check it".to_string(),
+            source: "test".to_string(),
+            source_path: None,
+            args: Vec::new(),
+            model_invocable: true,
+        });
+        h.type_str(word);
+        assert!(h.app.active_completions().is_some(), "{word} opens it");
+        h.press(KeyCode::Enter);
+        assert!(h.app.should_quit, "{word}");
+    }
+}
+
+#[tokio::test]
+async fn enter_completes_a_partial_quit_word_and_a_picked_row() {
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/qui");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), "/exit ");
+    assert!(!h.app.should_quit);
+
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/q");
+    let picked = h.app.active_completions().expect("a popup").items[1]
+        .insertion
+        .clone();
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), format!("{picked} "));
+    assert!(!h.app.should_quit, "the row was picked, not the word");
+}
+
 /// The completion popup shows at most 5 rows plus a "… N more" hint, and
 /// slides its window to keep the selection visible.
 #[tokio::test]

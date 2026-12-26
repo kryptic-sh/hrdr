@@ -150,20 +150,24 @@ impl super::App {
     pub(super) fn completion_is_exact(&self, comp: &Completions, idx: usize) -> bool {
         let chosen = comp.items[idx].insertion.as_str();
         let content = self.editor.content();
+        // The quit words are in no list of commands. They give way to a row picked
+        // below the first, as a session is not ended by accident.
+        let quits = idx == 0 && hrdr_app::is_quit_command(&content);
         match comp.kind {
             // A `/…` or `:…` command is "already typed in full" when it dispatches
             // as-is — NOT merely when it equals the highlighted suggestion. `/clear`
             // is a real command even though the popup surfaces its canonical `/new`,
             // so comparing against the suggestion would wrongly treat it as partial.
-            CompletionKind::Slash => hrdr_app::is_known_command(content.trim()),
+            CompletionKind::Slash => quits || hrdr_app::is_known_command(content.trim()),
             CompletionKind::Command => {
                 let name = content.trim().trim_start_matches(':');
                 let key = command_match_key(name);
-                !name.is_empty()
-                    && self
-                        .commands
-                        .iter()
-                        .any(|c| command_match_key(&c.name) == key)
+                quits
+                    || !name.is_empty()
+                        && self
+                            .commands
+                            .iter()
+                            .any(|c| command_match_key(&c.name) == key)
             }
             CompletionKind::Arg { token_start } => {
                 content.get(token_start..).map(str::trim) == Some(chosen)
