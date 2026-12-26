@@ -14,9 +14,9 @@ impl Agent {
     /// while the agent went on talking to the endpoint it launched with, and the bar
     /// would confidently name a provider the request never went to.
     pub fn attach_live(&mut self, live: AgentRegistry, key: u64) {
-        // Every id this agent's tools mint (a background command, a cron fire,
-        // a detached call) comes from the session it now belongs to, so a
-        // sub-agent's ids never collide with its parent's or a sibling's.
+        // Every id this agent's tools mint (a background command, a detached
+        // call) comes from the session it now belongs to, so a sub-agent's ids
+        // never collide with its parent's or a sibling's.
         self.ctx.ids = live.ids();
         // The agent's own TODO, goal and background-task lists, so a frontend
         // showing this agent (or aggregating session-wide background commands)

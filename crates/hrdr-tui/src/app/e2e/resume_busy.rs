@@ -706,37 +706,6 @@ async fn new_while_a_resume_handover_is_pending_leaves_nothing_of_the_old_sessio
     );
 }
 
-/// A resumed session's crons are armed even when the resume lands while the
-/// agent lock is held.
-#[tokio::test]
-async fn a_resume_under_a_busy_lock_arms_restored_crons() {
-    let mut h = Harness::new(vec![]).await;
-    let saved = hrdr_app::SessionState {
-        cwd: h.app.current_cwd(),
-        model: h.app.state().model.clone(),
-        base_url: h.app.state().base_url.clone(),
-        messages: vec![hrdr_agent::Message::user("earlier")],
-        crons: vec![hrdr_agent::Cron {
-            id: 7,
-            schedule: "0 0 1 1 *".to_string(),
-            content: "yearly review".to_string(),
-        }],
-        ..Default::default()
-    };
-
-    let agent = h.app.agent.clone();
-    let guard = agent.lock().await;
-    h.app.auto_resume_state(saved, "cron-resume".to_string());
-    drop(guard);
-
-    let a = h.app.agent.lock().await;
-    assert!(
-        a.armed_crons_for_test().contains(&7),
-        "the resumed cron was not armed: {:?}",
-        a.armed_crons_for_test()
-    );
-}
-
 /// A resumed session's remote ACP binding is set even when the resume lands
 /// while the agent lock is held.
 #[tokio::test]

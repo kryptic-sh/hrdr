@@ -19,15 +19,15 @@ decisions, and tool designs already declined.
     on what to show, not verbs that act.
   - _Separate `prefix_subcommand` tools_ — a tool whose subcommands are verbs is
     one tool per verb, each with its own exact schema and no `op` or `action`
-    selector (owner, 2026-12-21): `cron_create` / `cron_cancel` / `cron_list`,
-    the memory tools (`memory_view`, `memory_write`, …), the todo tools, the
-    goal tools (`goal_set`, `goal_show`, `goal_pause`, `goal_resume`,
-    `goal_clear`), `agent_cancel`. No alias keeps the old name before 1.0. One
-    mega-schema would leave most fields meaningless per verb — that is the real
-    hallucination trap. With an exact schema, an unknown key, including one
-    another verb takes, is refused by the registry before the tool runs
-    (`check_arg_keys`), and a missing required field by the tool's own argument
-    parse before it acts, rather than by per-op checks inside it.
+    selector (owner, 2026-12-21): the memory tools (`memory_view`,
+    `memory_write`, …), the todo tools, the goal tools (`goal_set`, `goal_show`,
+    `goal_pause`, `goal_resume`, `goal_clear`), `agent_cancel`. No alias keeps
+    the old name before 1.0. One mega-schema would leave most fields meaningless
+    per verb — that is the real hallucination trap. With an exact schema, an
+    unknown key, including one another verb takes, is refused by the registry
+    before the tool runs (`check_arg_keys`), and a missing required field by the
+    tool's own argument parse before it acts, rather than by per-op checks
+    inside it.
   - _CLI args-array passthrough_ — reserved for wrapping an **existing,
     well-known** CLI behind an allowlist (the removed `git` tool was the one
     case). Never the shape for a bespoke tool. A model that wants raw CLI
@@ -106,21 +106,23 @@ decisions, and tool designs already declined.
   since a bare string there could just as well be one path.
 - **Id arguments take a number or a string holding one.** Every argument that
   names a session id (`agent_cancel`/`agent_release`/`agent_peer_access` `id`,
-  `cron_cancel`'s `id`, `todo_update`'s `id`, the todo tools' `waits_on`, a
-  sub-agent's `session_message` `target`) reads `26`, `"26"`, `"#26"` and
-  `"task#26"` through `hrdr_tools::parse_id`, because models copy `#26` and
-  `task#26` straight out of tool output. The integer schemas stay
-  `"type": "integer"`; `target` stays `"type": "string"`, and a bare number is
-  accepted there too. Nothing validates arguments against the schema before
-  `execute`, and no tool schema in the tree uses a type union
-  (`["integer", "string"]`, `oneOf`, `anyOf`), so a first one would go to every
-  provider untried; the tolerance lives in the parser, not the schema. A value
-  that is not an id is refused with its JSON type and value echoed (`id_arg`).
+  `todo_update`'s `id`, the todo tools' `waits_on`, a sub-agent's
+  `session_message` `target`) reads `26`, `"26"`, `"#26"` and `"task#26"`
+  through `hrdr_tools::parse_id`, because models copy `#26` and `task#26`
+  straight out of tool output. The integer schemas stay `"type": "integer"`;
+  `target` stays `"type": "string"`, and a bare number is accepted there too.
+  Nothing validates arguments against the schema before `execute`, and no tool
+  schema in the tree uses a type union (`["integer", "string"]`, `oneOf`,
+  `anyOf`), so a first one would go to every provider untried; the tolerance
+  lives in the parser, not the schema. A value that is not an id is refused with
+  its JSON type and value echoed (`id_arg`).
 
 ## Shell selection
 
 The `shell` tool (foreground and `background: true`) offers every installed
-shell; `!command` uses the default shell (decided 2026-12-03).
+shell; `!command` uses the default shell (decided 2026-12-03). Hooks use the
+default shell only (decided 2026-12-26; `hooks.rs` calls `Shell::detect()`
+unconditionally).
 
 ## Shell description
 
@@ -252,12 +254,12 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   type (the refusal names the field, the type it needs and the type it got), a
   new completion without `evidence`, more than one `in_progress` item in the
   list it would leave, a link on a finished item, a self-link, a waiting loop
-  (counted after finished items drop their links), a link to a live cron
-  schedule, running cron delivery or detached tool call (the refusal names what
-  the id is), and a link to an id the session never handed out. `todo_create`'s
-  refusal of a second `in_progress` item says to add it as pending or move the
-  current one with `todo_update` first. A refusal for a new completion without
-  `evidence` also carries a corrected JSON call for the first offending item.
+  (counted after finished items drop their links), a link to a live detached
+  tool call (the refusal names what the id is), and a link to an id the session
+  never handed out. `todo_create`'s refusal of a second `in_progress` item says
+  to add it as pending or move the current one with `todo_update` first. A
+  refusal for a new completion without `evidence` also carries a corrected JSON
+  call for the first offending item.
 - **`waits_on` takes any session id** (another todo, a running background
   command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
   field, and the removed `waits_on_todo` is refused with an error naming
@@ -299,24 +301,24 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   `/goal <text>`, `pause`, `resume` and `clear` alike.
 - **`/goal`** (owner decision 2026-12-21). Bare `/goal` shows the goal in the
   popup, or says "no goal". `/goal <text>` sets the goal at once to the text,
-  normalized the same way `goal_set` normalizes it
-  (`normalize_cron_goal_content`: trimmed, control characters stripped, CRLF
-  turned into LF), with no model involved (owner's final decision 2026-12-21,
-  replacing a reword turn the model had to answer with `goal_set`); a user who
-  wants it reworded asks the model, which calls `goal_set`. Setting a goal
-  informs the session so it can act on it (owner decision 2026-12-21): the agent
-  is told with one note, "The user set the goal: <text>" (`goal_set_note`),
-  which only informs — the model decides what to do with it. The note takes the
-  one path any input takes, the same busy or idle (`InputQueue::submit_note`):
-  an idle agent opens a turn with it, a running turn takes it at its next round,
-  or, if it ends without one, the note opens the next turn; either way it is
-  delivered once. It is not listed among the queued messages (`pending_display`
-  leaves `Origin::System` out). It reaches history as a harness note
-  (`Origin::System`, recorded as `MessageOrigin::Nudge`), not as the user
-  speaking, and a cancel before it is taken drops it while the goal stays set.
-  The goal reminders and the turn-end nudge are unchanged. `pause`, `resume` and
-  `clear` are reserved words, never goal text; there is no `set` subcommand, and
-  `/goal resume` on an active goal says "goal already active".
+  normalized the same way `goal_set` normalizes it (`normalize_goal_content`:
+  trimmed, control characters stripped, CRLF turned into LF), with no model
+  involved (owner's final decision 2026-12-21, replacing a reword turn the model
+  had to answer with `goal_set`); a user who wants it reworded asks the model,
+  which calls `goal_set`. Setting a goal informs the session so it can act on it
+  (owner decision 2026-12-21): the agent is told with one note, "The user set
+  the goal: <text>" (`goal_set_note`), which only informs — the model decides
+  what to do with it. The note takes the one path any input takes, the same busy
+  or idle (`InputQueue::submit_note`): an idle agent opens a turn with it, a
+  running turn takes it at its next round, or, if it ends without one, the note
+  opens the next turn; either way it is delivered once. It is not listed among
+  the queued messages (`pending_display` leaves `Origin::System` out). It
+  reaches history as a harness note (`Origin::System`, recorded as
+  `MessageOrigin::Nudge`), not as the user speaking, and a cancel before it is
+  taken drops it while the goal stays set. The goal reminders and the turn-end
+  nudge are unchanged. `pause`, `resume` and `clear` are reserved words, never
+  goal text; there is no `set` subcommand, and `/goal resume` on an active goal
+  says "goal already active".
 - **Reminders.** A `pending` goal drives the turn-end nudge and the mid-turn
   reminder (`Agent::active_goal`); a paused one drives neither. Compaction
   carries the goal into the continuation (`render_carried_lists`), or says it is
@@ -353,10 +355,15 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   `timeout_secs`: `hrdr run` exits without waiting for background commands.
 - **Not chosen** (decided 2026-12-26): a longer default timeout for commands
   that start with `gatr`, and starting the timeout when the lock is taken. hrdr
-  cannot see when another program takes its lock.
+  cannot see when another program takes its lock. When the prompt names `gatr`
+  is part of the [sub-agent limits item](backlog/subagent-count-limits.md).
 
 ## Background watches
 
+- **The cron tools are gone** (removed 2026-12-26) and the repeating watch is
+  the only recurring mechanism: cron's wall-clock schedules (set times on the
+  clock) and its survival of a resume have no replacement here, and a periodic
+  reminder needs a command such as `sleep N; echo "reminder"`.
 - **A repeating watch restarts itself** (decided 2026-12-26). `shell` with
   `background: true`, `type: "watch"` and `repeat: true` starts its command
   again after every run that exits 0. Before it, a session had to start its
@@ -438,32 +445,6 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   cancelling one (`IdleNudgeSnapshot::from_state`). Known limit: every turn
   restarts that timer, so a watch that reports more often than the interval
   keeps the nudge from coming up for stuck work beside it.
-
-## Cron
-
-- **Three tools, one per verb.** `cron_create` takes a `schedule` and the
-  reminder `content`, both required; `cron_cancel` takes the cron's `id`;
-  `cron_list` takes nothing. They replaced the single `cron` tool and its `op`
-  enum (2026-12-21), with no alias kept. All three are `read_only`: they hold
-  state only in the agent's own `ToolContext`. `cron_create` and `cron_cancel`
-  opt out of `concurrent()` because two of them in one batch change the same
-  list; `cron_list` only reads it and stays concurrent, and a non-concurrent
-  call before it in a batch is a barrier, so it sees what that call changed.
-
-- **cron vs `/clear` and resume.** `/clear` never wipes `ctx.crons` (only the
-  TUI's todo list is cleared in `clear_all`), so there is no id-reuse-with-a-
-  still-armed-scheduler collision and no silently-unarmed recreate; schedulers
-  surviving `/clear` is deliberate (crons persist to the session file and are
-  re-armed on resume; `cron_armed` + idempotent `arm_crons` make resume
-  double-arm impossible).
-
-- **A cron fire is not shifted by DST.** `next_fire` resolves the target day's
-  local time with that day's own offset (`to_local_datetime`), so
-  `next - Local::now()` is the true interval across a transition, and the sleep
-  is monotonic. What does shift a fire is the wall clock moving during the sleep
-  (a manual change, an NTP step), or a suspend where the monotonic clock does
-  not count suspended time: the one pending fire is delivered late, never
-  dropped, and the loop recomputes from `Local::now()` after it.
 
 ## Lessons
 

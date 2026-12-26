@@ -6,8 +6,11 @@ Raised 2026-12-20.
 output/errors land in local toasts/popups or detached background delivery
 instead of the hub transcript, and interactive commands have no non-interactive
 form. Command classification, authorization and confirmation policy are also
-undefined (plan 21 Slices 12-13).
+undefined ([hub-tui-parity](../plan/hub-tui-parity.md) Slices 12-13).
 
-**What it takes:** capture command output/errors as hub-visible transcript
-events, define non-interactive command forms and the authorization/confirmation
-policy.
+**What it takes:** [agent-seam](../plan/agent-seam.md) slice 5.3 (remote
+commands: non-interactive forms, captured `!` output, authorization,
+confirmation) with [hub-tui-parity](../plan/hub-tui-parity.md) Slice 13's
+classification policy and Slice 14's UI; host classification comes from
+[input-queue](../plan/input-queue.md) slice 1 and execution from
+[agent-seam](../plan/agent-seam.md) slice 4.4.

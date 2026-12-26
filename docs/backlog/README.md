@@ -1,43 +1,29 @@
 # Backlog
 
-## Waiting on the owner
-
-- [Headless `hrdr run` hub client decision](headless-hub-client-decision.md)
-- [Speech: speech-to-text and text-to-speech](speech-stt-tts.md)
-- [`/buddy` companion](buddy-companion.md)
-- [Image generation/editing scope undecided](image-generation-scope.md)
-- [Which peer-comparison features to build](peer-comparison-features.md)
-- [Write-mode boundaries: temp dir, reads outside workspace, pre-flight](write-mode-boundaries.md)
-- [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
-- [Live-provider smoke tests: DeepSeek, images/PDF, head-only summarization](live-provider-smoke-tests.md)
-- [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)
-- [Man pages for internal commands](man-pages-for-internal-commands.md)
-- [Hub parity open decisions](hub-parity-open-decisions.md)
-- [Selectable shells for hooks](selectable-shells-for-hooks.md)
-- [Memory recall excludes facts about other machines (proposal)](memory-recall-exclude-other-machines.md)
-
 ## Next
 
+- [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
-- [One unified message router (plan 26)](unified-message-router.md)
+- [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
-- [A transport-agnostic agent seam (plan 28)](agent-seam-transport-agnostic.md)
 - [`hrdr mcp`: hrdr as an MCP server](hrdr-mcp-server.md)
 - [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
-- [Shared transcript core across TUI, hub PWA and future renderers (plan 24)](shared-transcript-core.md)
+- [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Group thinking and tool calls into transcript sections in TUI and hub PWA](thinking-tool-grouping.md)
-- [Hub child-session follow-ups (plan 21 Slice 6)](hub-child-session-followups.md)
-- [Terminal migration from crossterm to ttyr (plan 30)](terminal-migration-ttyr.md)
+- [Hub child-session follow-ups (hub-tui-parity Slice 6)](hub-child-session-followups.md)
+- [Terminal migration from crossterm to ttyr](terminal-migration-ttyr.md)
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
 - [ACP tool calls carry backend shapes into the transcript](acp-tool-call-canonical-kind.md)
 - [An explicit sandbox flag always wins](sandbox-flag-caps-delegated-agents.md)
+- [No default limit on sub-agent counts](subagent-count-limits.md)
 
 ## CI and dependencies
 
 - [CI does not check the minimum Rust version](ci-minimum-rust-version.md)
 - [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
+- [One import per line in every Rust file](one-import-per-line.md)
 - [Dependency majors waiting for their own change: `windows-sys` 0.61 → 0.101](windows-sys-major-upgrade.md)
 
 ## CLI and completions
@@ -45,8 +31,11 @@
 - [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
 - [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
 - [Headless `hrdr run --agent reviewer` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
+- [A stopped `hrdr run` leaves its commands running](headless-run-leaves-commands-running.md)
+- [`hrdr run` output hides why a call failed and joins messages](headless-run-output-gaps.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
 - [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
+- [Starting the TUI without a terminal exits 0 and says nothing](tui-without-terminal-exits-silently.md)
 
 ## Commands and skills
 
@@ -65,21 +54,19 @@
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
-- [A status for disconnected nodes](hub-disconnected-node-status.md)
+- [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
-- [Hub transcript logic that belongs elsewhere](hub-transcript-logic-out-of-hub.md)
-- [Open a session stored by the hub in the TUI](transcript-core-open-decisions.md)
 
 ## Messaging and transcript
 
-- [One canonical transcript event: four `AgentEvent` copies, dead `HubEvent::UserMessage`, dropped hub forwards](canonical-agent-events.md)
 - [Steer naming and the two wire formats](steer-naming-and-wire-formats.md)
 
 ## Performance and research
 
+- [`replace` refuses the argument names that `edit` uses](replace-refuses-edit-argument-names.md)
 - [Truncation caps: one experiment](truncation-caps-second-round-trip-experiment.md)
 
 ## Prompt and memory
@@ -89,9 +76,12 @@
 - [Prompt introspection is missing](prompt-introspection-missing.md)
 - [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
 - [Saving facts: stated facts land half the time, and machine facts are forgotten between runs](saving-stated-and-machine-facts.md)
+- [The last request at the step limit misses the whole prompt cache](step-limit-wrap-up-loses-cache.md)
 
 ## Providers and usage
 
+- [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
+- [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Detect an ACP agent's billing when `billing` is unset, and label Command Code's cost](acp-billing-detection.md)
 - [Enforce `max_cost` on a metered ACP agent: refuse one that reports no cost, and stop a turn at the cap](acp-metered-cap.md)
 - [An ACP quota push that arrives mid-turn shows only after the turn](acp-quota-push-delayed-mid-turn.md)
@@ -99,6 +89,7 @@
 - [A failed ACP model probe is cached as “no models”](failed-acp-model-probe-cached-empty.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
 - [Grok (xAI) provider and `grok-acp` preset](grok-xai-provider-and-grok-acp.md)
+- [Live-provider smoke tests: image/PDF and head-only summarization left](live-provider-smoke-tests.md)
 - [`list_provider_models` has no caller in the workspace](list-provider-models-has-no-caller.md)
 - [Native `gemini://` API-key provider](native-gemini-provider.md)
 - [OAuth refresh-save failure is silent; drop unused re-exports](oauth-refresh-save-warning-and-reexport-removal.md)
@@ -119,6 +110,8 @@
 
 - [`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under `--sandbox write`](cargo-audit-advisory-db-writable-root.md)
 - [Jail: load skills and read the git history](jail-scope.md)
+- [A read-only `hrdr run` cannot build or test the project](read-only-run-cannot-run-checks.md)
+- [A read-only run's scratch folder can fill RAM](scratch-folder-uses-ram.md)
 - [`/trust` and `/trust revoke`; no way to answer the trust question mid-session](trust-commands-and-modal.md)
 - [Owner-only DACL on Windows credential and session files](windows-owner-only-dacl.md)
 
@@ -131,7 +124,6 @@
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [`/resume <name>` takes the text as an id first](resume-takes-an-id-before-a-name.md)
 - [Session search is missing](session-search-missing.md)
-- [Switching sessions leaves background sub-agents running](session-switch-leaves-subagents-running.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
 
 ## TUI and editor
@@ -142,8 +134,8 @@
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [Headless `hrdr run` drops background command reports](headless-run-drops-background-reports.md)
-- [Update `hudr` integration for new layout options](hudr-layout-options.md)
 - [hudr status row: compatibility shapes, wrap layout, config refresh, and a panicking runner](hudr-status-row.md)
+- [Move to hudr 0.8.0 and its new layouts](hudr-layout-options.md)
 - [The single `turn_handle` slot: late `Done`, a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
@@ -156,9 +148,9 @@
 ## Testing and flakes
 
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
+- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
-- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
 - [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
@@ -168,7 +160,6 @@
 
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
-- [A cron fire is late after a clock jump or a suspend](cron-late-after-clock-jump.md)
 - [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
 - [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)
 - [Image and document input: pasted file paths become `@path` mentions and `read` supports media](image-document-input.md)
@@ -176,3 +167,13 @@
 - [Profile tool checks at load: alias other harnesses' names, refuse no-search-tool profiles](profile-tool-checks.md)
 - [Main-agent tool to switch the model on a sub-agent](subagent-model-switch-tool.md)
 - [Tool renames and splitting messaging tools by destination](tool-renames-and-messaging-split.md)
+- [The truncated-output notice names a tool most sessions lack](truncation-notice-names-grep-tool.md)
+
+## Parked
+
+- [Speech: speech-to-text and text-to-speech](speech-stt-tts.md)
+- [Image generation: parked](image-generation-scope.md)
+- [`/buddy` companion](buddy-companion.md)
+- [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
+- [Which peer-comparison features to build](peer-comparison-features.md)
+- [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)

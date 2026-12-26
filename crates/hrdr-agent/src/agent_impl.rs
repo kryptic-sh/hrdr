@@ -1,4 +1,4 @@
-//! `Agent`'s settings, tool registration, cron arming and read accessors here;
+//! `Agent`'s settings, tool registration and read accessors here;
 //! `new` and the rest in the child modules.
 
 mod acp_session;
@@ -166,30 +166,6 @@ impl Agent {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
             .filter(Goal::is_active)
-    }
-
-    /// Shared recurring-reminder list, mutated by `cron_create` and
-    /// `cron_cancel`.
-    pub fn crons(&self) -> Arc<Mutex<Vec<hrdr_tools::CronItem>>> {
-        self.ctx.crons.clone()
-    }
-
-    /// Test hook: the ids of crons whose scheduler tasks are armed.
-    #[doc(hidden)]
-    pub fn armed_crons_for_test(&self) -> std::collections::HashSet<u64> {
-        self.ctx
-            .cron_armed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Spawn a scheduler task for every cron in the shared list (idempotent: a
-    /// cron whose scheduler already runs is skipped). Called on session resume
-    /// so restored crons keep firing, and after a `/clear` that wiped the list
-    /// there is nothing to arm.
-    pub fn arm_crons(&self) {
-        hrdr_tools::arm_crons(&self.ctx);
     }
 
     /// Shared registry of detached background sub-agents (for the frontend's

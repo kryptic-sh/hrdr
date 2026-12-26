@@ -1,4 +1,4 @@
-# 30 — Terminal migration from crossterm to ttyr
+# Terminal migration from crossterm to ttyr
 
 Status: **planned** — in the [backlog's Next list](../backlog/README.md).
 Nothing started.
@@ -226,7 +226,7 @@ Read from the installed `ttyr-0.3.0` source.
   adapters, on every OS and only until slice 4: `tui.rs`'s `input_events` (both
   readers) and the trust prompt's own `event::read`.
 - **Merge risk.** Slice 3 rewrites the key types across `app/` and its handlers;
-  [plan 27](27-input-queue.md)'s coder is editing `app/input.rs`'s and
+  [input-queue](input-queue.md)'s coder is editing `app/input.rs`'s and
   `app/send.rs`'s submit/queue code. Slice 3 starts after that lands, or rebases
   onto it.
 

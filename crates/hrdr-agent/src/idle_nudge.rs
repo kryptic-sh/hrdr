@@ -247,7 +247,6 @@ impl IdleNudgeSnapshot {
                 BackgroundKind::Command => "background command",
                 BackgroundKind::Task => "sub-agent",
                 BackgroundKind::Tool => "background tool call",
-                BackgroundKind::Cron => "background cron",
                 BackgroundKind::WatchRun { .. } => "background watch's run",
             };
             let label = task.label.trim();

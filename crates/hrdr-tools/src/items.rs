@@ -48,10 +48,10 @@ fn default_status() -> String {
     "pending".to_string()
 }
 
-/// Normalize persisted cron and goal content at creation and session adoption.
+/// Normalize persisted goal content at creation and session adoption.
 /// Newlines and tabs remain meaningful content; every other control character is
 /// discarded before trimming outer whitespace.
-pub fn normalize_cron_goal_content(content: &str) -> String {
+pub fn normalize_goal_content(content: &str) -> String {
     content
         .chars()
         .filter(|&c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -60,27 +60,9 @@ pub fn normalize_cron_goal_content(content: &str) -> String {
         .to_string()
 }
 
-/// A single recurring reminder tracked by the cron tools — a schedule
-/// (5-field cron expression) plus the reminder content delivered to the model
-/// each time it fires. The per-cron scheduler task is spawned by
-/// `cron_create` (and re-armed on session resume) and delivers each fire as a
-/// finished `BackgroundTask`, the same path background `shell` commands use.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CronItem {
-    /// Stable per-cron id, minted by `cron_create` and shown to the model as
-    /// `#N` so it can cancel a specific cron.
-    pub id: u64,
-    /// The 5-field cron expression (`minute hour dom month dow`), as the model
-    /// passed it. Kept verbatim so a resume can re-parse and re-arm.
-    pub schedule: String,
-    /// The reminder content delivered to the model at each fire.
-    pub content: String,
-}
-
 /// A session's id counter: the one source of every id the model or the user
-/// refers to across kinds — todos, crons, background `shell` commands,
-/// sub-agent `task#N`, detached tool calls and cron deliveries — so an id names
-/// exactly one thing.
+/// refers to across kinds — todos, background `shell` commands, sub-agent
+/// `task#N` and detached tool calls — so an id names exactly one thing.
 ///
 /// A cheap clonable handle: every clone mints from the same counter. The
 /// session's agent registry in `hrdr-agent` owns the instance for a session
@@ -147,7 +129,7 @@ impl SessionIds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CronCreateTool, TodoCreateTool, Tool, ToolContext};
+    use crate::{TodoCreateTool, Tool, ToolContext};
 
     /// A session file is untrusted: seeding from an id at the top of the range
     /// must still leave the counter minting fresh ids, never panicking,
@@ -164,12 +146,16 @@ mod tests {
     }
 
     /// Every kind mints from the one session counter, so an id argument names
-    /// exactly one thing: a todo, cron and background command started in one
-    /// session never share an id.
+    /// exactly one thing: a todo and a background command started in one
+    /// session never share an id, and the todo tool spends that same counter
+    /// rather than counting ids on its own.
     #[tokio::test]
     async fn no_two_kinds_share_an_id_within_a_session() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
+        // The counter starts above any per-list counter's own first ids, so a
+        // tool counting on its own cannot agree with it by luck.
+        ctx.ids.seed_above(1_000);
         // A background command's row, minted as `shell` mints one.
         let command = ctx.ids.next();
         TodoCreateTool
@@ -182,31 +168,28 @@ mod tests {
             )
             .await
             .unwrap();
-        CronCreateTool
-            .execute(
-                serde_json::json!({"schedule": "0 9 * * *", "content": "standup"}),
-                &ctx,
-            )
-            .await
-            .unwrap();
 
         let mut ids = vec![command];
         ids.extend(ctx.todos.lock().unwrap().iter().map(|t| t.id));
-        ids.extend(ctx.crons.lock().unwrap().iter().map(|c| c.id));
         let distinct: std::collections::HashSet<u64> = ids.iter().copied().collect();
         assert_eq!(
             distinct.len(),
             ids.len(),
             "every id names one thing: {ids:?}"
         );
+        assert_eq!(
+            ctx.ids.last(),
+            *ids.last().expect("the todo call created items"),
+            "the todo tool minted from the session's counter, not its own: {ids:?}"
+        );
     }
 
     #[test]
-    fn normalizes_cron_and_goal_content() {
+    fn normalizes_goal_content() {
         assert_eq!(
-            normalize_cron_goal_content(" \u{1b}review\r\n\t日本語\u{7f}\u{85}\u{1}\u{9f} "),
+            normalize_goal_content(" \u{1b}review\r\n\t日本語\u{7f}\u{85}\u{1}\u{9f} "),
             "review\n\t日本語"
         );
-        assert_eq!(normalize_cron_goal_content("\u{1b}\r\u{1}\u{85}\u{9f}"), "");
+        assert_eq!(normalize_goal_content("\u{1b}\r\u{1}\u{85}\u{9f}"), "");
     }
 }

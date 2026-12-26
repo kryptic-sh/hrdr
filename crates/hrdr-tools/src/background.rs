@@ -33,15 +33,13 @@ impl ShellCommandType {
 }
 
 /// Which producer a [`BackgroundTask`] entry belongs to. One variant per kind
-/// of background work in the shared registry (`task` sub-agents, `cron`
-/// reminders, detached `shell` commands, and tool calls moved to the
-/// background); `task_cancel` reads it to say what cancelling means for that
-/// kind.
+/// of background work in the shared registry (`task` sub-agents, detached
+/// `shell` commands, and tool calls moved to the background); `task_cancel`
+/// reads it to say what cancelling means for that kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundKind {
     #[default]
     Task,
-    Cron,
     Command,
     /// A tool call moved to the background when the user interrupted the turn
     /// instead of being killed. A call to a [`Tool::detachable`] tool becomes
@@ -59,7 +57,7 @@ pub enum BackgroundKind {
 }
 
 /// A detached background sub-agent (every `task` runs detached), background
-/// command/cron, or a detached tool call: it runs concurrently with the main
+/// command, or a detached tool call: it runs concurrently with the main
 /// agent, streaming into `log`; when `done`, its `result` is delivered into the
 /// conversation and the entry is pruned — except a finished
 /// [`BackgroundKind::Command`], which stays for the configured command retention
@@ -76,10 +74,10 @@ pub struct BackgroundTask {
     /// Stable id for the run — shown to the model and used for delivery matching.
     pub id: u64,
     /// Which producer this entry belongs to ([`BackgroundKind::Task`],
-    /// [`BackgroundKind::Cron`], [`BackgroundKind::Command`],
-    /// [`BackgroundKind::Tool`], or [`BackgroundKind::WatchRun`]); `task_cancel`
-    /// reads it to describe what cancelling means for that kind. Defaults to
-    /// `Task` so legacy constructions (tests) keep meaning "a sub-agent".
+    /// [`BackgroundKind::Command`], [`BackgroundKind::Tool`], or
+    /// [`BackgroundKind::WatchRun`]); `task_cancel` reads it to describe what
+    /// cancelling means for that kind. Defaults to `Task` so legacy
+    /// constructions (tests) keep meaning "a sub-agent".
     pub kind: BackgroundKind,
     /// UX classification for [`BackgroundKind::Command`] entries (`normal`,
     /// `watch`, or `verify`); defaults to [`ShellCommandType::Normal`] for
@@ -456,9 +454,9 @@ mod tests {
             // discards, so that part still happens.
             v.push(BackgroundTask {
                 id: 2,
-                kind: BackgroundKind::Cron,
+                kind: BackgroundKind::Tool,
                 done: true,
-                result: Some("reminder".to_string()),
+                result: Some("report".to_string()),
                 finished_at: Some(finished_at),
                 ..Default::default()
             });
@@ -509,7 +507,7 @@ mod tests {
         assert_eq!(
             cancel_background_task(&tasks, 2, now),
             Some(CancelOutcome::Cancelled(CancelledBackground {
-                kind: BackgroundKind::Cron,
+                kind: BackgroundKind::Tool,
                 finished_on_its_own: true,
             })),
             "it produced its result before the cancel took it"

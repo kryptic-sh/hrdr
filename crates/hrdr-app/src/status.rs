@@ -222,7 +222,7 @@ pub struct StatusInputs<'a> {
     /// `jail`), shown next to the context gauge when set.
     pub sandbox: Option<&'a str>,
     /// Detached background commands (`BackgroundKind::Command`) still running —
-    /// sub-agents and crons are not counted. No section is rendered when zero.
+    /// sub-agents are not counted. No section is rendered when zero.
     pub background_running: usize,
     pub effort: Option<&'a str>,
     /// Time-to-first-token of the latest turn, seconds.

@@ -267,16 +267,13 @@ away. Not work; guardrails on work.
 - **Cron / scheduled runs.** Hermes' `cron/scheduler.py` is 194 KB around an
   in-process 60-second poll thread inside a long-lived gateway daemon under
   launchd/systemd. It presupposes a resident daemon hrdr does not have and does
-  not want; scheduled work for a coding agent lives in CI. Inside a running
-  session hrdr already has its own answer: `cron_create` delivers a reminder on
-  a cron schedule, waking the agent between turns ([tools.md](tools.md#cron)),
-  and `shell` with `background: true, type: "watch"` starts a check and wakes
-  the agent when it finishes. What stays declined is the resident daemon. Note
-  the second-order cost hermes paid: cron sessions poisoned session-search
-  ranking badly enough to need a demotion tier. The detail worth comparing with
-  hrdr's own cron tools is the _posture_ — cron runs get `skip_memory=True`
-  unconditionally because _"cron system prompts would corrupt user
-  representations"_, and approvals fail **closed** there.
+  not want; scheduled work for a coding agent lives in CI; what a session does
+  instead is in [tools.md](tools.md#background-watches). What stays declined is
+  the resident daemon. Note the second-order cost hermes paid: cron sessions
+  poisoned session-search ranking badly enough to need a demotion tier. The
+  detail worth comparing with hrdr's own background tools is the _posture_ —
+  cron runs get `skip_memory=True` unconditionally because _"cron system prompts
+  would corrupt user representations"_, and approvals fail **closed** there.
 
 - **Code mode / V8 tool execution.** Codex ships it and makes it mandatory on
   its newest models (`gpt-5.6-{sol,terra,luna}` declare

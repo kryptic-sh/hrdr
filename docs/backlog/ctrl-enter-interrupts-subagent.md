@@ -9,5 +9,6 @@ stretch that was running (an earlier stretch's owed report, if still owed,
 survives the abort and is delivered), and there is no relaunch path for a
 running one.
 
-**What it takes:** a supervisor that can park the run, keep its report, and
-start it again with the queued message.
+**What it takes:** park/flush supervision moves into `SessionHost` with
+per-agent turns ([agent-seam](../plan/agent-seam.md) slice 4.3) and a `Cancel`
+relaunch/flush option; the supervisor design and tests are still open.
