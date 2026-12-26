@@ -69,7 +69,6 @@
 
 ## Hub
 
-- [The hub page cannot stop a failed turn that waits](hub-cancel-waiting-turn.md)
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)

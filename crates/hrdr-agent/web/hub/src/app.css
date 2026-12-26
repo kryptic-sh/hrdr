@@ -297,6 +297,10 @@
       text-overflow: ellipsis;
     }
 
+    .failed-turn {
+      font-size: 11px;
+    }
+
     .topbar-right {
       display: flex;
       align-items: center;

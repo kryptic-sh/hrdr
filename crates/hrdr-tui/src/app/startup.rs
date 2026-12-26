@@ -387,7 +387,7 @@ impl App {
             hub_forwarder: None,
             hub_generation: 0,
             pending_hub_disconnect: None,
-            hub_synced_registration: None,
+            hub_synced: None,
             deferred_hub_connect: false,
             deferred_mcp_notices: Vec::new(),
             should_quit: false,

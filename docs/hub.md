@@ -114,12 +114,22 @@ see [hub-durable-history.md](backlog/hub-durable-history.md)).
   `AskReply`; per-session `HubCapabilities` are enforced server-side before
   dispatch. Remote `Cancel` stops the active model turn, discards queued input
   without restoring it to the local composer, cancels a running `!` user-shell
-  command and stops a failed turn from being tried again (by the API only: the
-  page [shows no Cancel then](backlog/hub-cancel-waiting-turn.md)). The notice
-  it answers with names each. There is no guardrail approval endpoint or PWA
-  approval bar; approvals flow through the `ask` path (`AskPrompt`/`AskReply`).
-  The server caps connected sessions and children, times out idle node
-  connections (`node_idle_timeout`), and bounds event fields/frames/queues.
+  command and stops a failed turn from being tried again. The notice it answers
+  with names each. There is no guardrail approval endpoint or PWA approval bar;
+  approvals flow through the `ask` path (`AskPrompt`/`AskReply`). The server
+  caps connected sessions and children, times out idle node connections
+  (`node_idle_timeout`), and bounds event fields/frames/queues.
+- **A failed turn that waits.** While a
+  [failed turn waits](providers.md#starting-a-failed-turn-again), the session's
+  idle `StatusUpdate` has a `detail` such as
+  `failed turn: next try 14:32 (UTC+08:00)`. The page shows it under the title
+  of the open session, with a "Don't retry" button that sends `Cancel`, so it
+  also stops a `!` command that runs meanwhile. It goes by the first words
+  (`HUB_FAILED_TURN_NOTE_PREFIX`), a stopgap: hub and node refuse fields and
+  states they do not know, so a field of its own has to wait for the next
+  protocol version. Hence the session list and `/api/sessions` do not have it. A
+  session says its status on every connect, and what it said last is sent again
+  when the link comes back, so the note survives a restart of the hub.
 - **Deployment.** `hrdr hub` prints its node/HTTP addresses, auth summary,
   allowed-node count and a concrete `[hub]` client config block. Pass
   `--advertise-addr <HOST[:PORT]>` or `HRDR_HUB_ADVERTISE_ADDR` to replace the

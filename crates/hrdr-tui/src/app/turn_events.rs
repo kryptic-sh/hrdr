@@ -49,11 +49,11 @@ impl App {
                     if completion.usage_emitted || completion.history_changed {
                         self.autosave();
                     }
-                    self.sync_hub_registration();
                     // A refused switch leaves the agent, and the timer, as they were.
                     if completion.succeeded {
                         self.retry_turn_after_switch();
                     }
+                    self.sync_hub_registration();
                 }
                 // A launch message held behind the startup model picker was waiting
                 // for exactly this: the switch it picked has landed (the agent is

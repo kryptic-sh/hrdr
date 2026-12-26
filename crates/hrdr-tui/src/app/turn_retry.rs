@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use hrdr_agent::hub::{HUB_FAILED_TURN_NOTE_PREFIX, HubRunState};
 use hrdr_agent::{FailedTurn, TurnFailure};
 
 use super::{App, Entry};
@@ -153,6 +154,7 @@ impl App {
         if self.unset_next_try() && self.state().id.is_some() {
             self.enqueue_save();
         }
+        self.withdraw_failed_turn_note();
     }
 
     /// Forget the failed turns with the session they belong to, whose state is about
@@ -238,6 +240,37 @@ impl App {
         self.turn_retry.due().filter(|_| !self.turn_retry_blocked())
     }
 
+    /// When the next try is, in local time.
+    fn next_try_at(&self) -> Option<jiff::ZonedDateTime> {
+        let at_ms = self.state().failed_turn.as_ref()?.next_try_at_ms?;
+        let at = jiff::Timestamp::from_millisecond(i64::try_from(at_ms).ok()?).ok()?;
+        Some(at.to_zoned_datetime(jiff::tz::TimeZone::system()))
+    }
+
+    /// What the hub is told while a failed turn waits. With the UTC offset, as the
+    /// page may be read in another time zone.
+    pub(super) fn failed_turn_note(&self) -> Option<String> {
+        // A flush is idle only until it starts the next turn.
+        if self.current_hub_run_state() != HubRunState::Idle || self.flush_in_flight {
+            return None;
+        }
+        let failure = self.turn_retry.waits_for()?;
+        let what = if self.turn_retry_armed() {
+            self.next_try_at().map_or_else(
+                // A switch made it due at once, and something still holds it.
+                || "about to be tried again".to_string(),
+                |at| at.strftime("next try %H:%M (UTC%:z)").to_string(),
+            )
+        } else {
+            match failure {
+                TurnFailure::Credentials => "waits for /login or another model",
+                TurnFailure::Provider | TurnFailure::Other => "not tried again by itself",
+            }
+            .to_string()
+        };
+        Some(format!("{HUB_FAILED_TURN_NOTE_PREFIX} {what}"))
+    }
+
     /// What the screen says while a failed turn waits.
     pub(crate) fn turn_retry_label(&self) -> Option<String> {
         if self.running() || self.compacting() {
@@ -245,13 +278,9 @@ impl App {
         }
         let failure = self.turn_retry.waits_for()?;
         if self.turn_retry_armed() {
-            let at_ms = self.state().failed_turn.as_ref()?.next_try_at_ms?;
-            let at = jiff::Timestamp::from_millisecond(i64::try_from(at_ms).ok()?)
-                .ok()?
-                .to_zoned_datetime(jiff::tz::TimeZone::system());
             return Some(format!(
                 "Turn failed · next try {} · Esc twice stops it",
-                at.strftime("%H:%M")
+                self.next_try_at()?.strftime("%H:%M")
             ));
         }
         Some(

@@ -666,8 +666,8 @@ pub(crate) struct App {
     hub_generation: u64,
     /// One-shot deferred disconnect for the hub-originated `/remote-control off`.
     pending_hub_disconnect: Option<HubDisconnectState>,
-    /// Last registration snapshot pushed to the hub client, for dedupe.
-    hub_synced_registration: Option<hrdr_agent::hub::HubSessionRegistration>,
+    /// What the hub client was last told about this session, for dedupe.
+    hub_synced: Option<hub::HubSnapshot>,
     /// True when a hub connect was deferred until startup auto-resume settles.
     deferred_hub_connect: bool,
     /// Notices from the startup MCP connect held while startup auto-resume is

@@ -779,6 +779,169 @@ async fn an_acp_agents_failure_is_not_tried_again() {
     assert!(!h.app.waits_for_provider());
 }
 
+/// The next status the hub is sent.
+async fn next_status(hub: &mut TestHub) -> (hrdr_agent::hub::HubRunState, Option<String>) {
+    use hrdr_agent::hub::HubEvent;
+
+    let upload = wait_hub_event(hub, |event| matches!(event, HubEvent::StatusUpdate { .. })).await;
+    let HubEvent::StatusUpdate { run_state, detail } = upload.event else {
+        unreachable!("waited for a status");
+    };
+    (run_state, detail)
+}
+
+/// The next status that is idle.
+async fn next_idle_note(hub: &mut TestHub) -> Option<String> {
+    loop {
+        let (run_state, note) = next_status(hub).await;
+        if run_state == hrdr_agent::hub::HubRunState::Idle {
+            return note;
+        }
+        assert_eq!(note, None, "only an idle session waits");
+    }
+}
+
+/// A session on a hub, whose turn on "hello there" got these replies.
+async fn after_first_turn_on_a_hub(replies: Vec<MockReply>) -> (Harness, TestHub) {
+    let mut h = Harness::new(replies).await;
+    let mut hub = TestHub::start().await;
+    assert_eq!(connect_to_test_hub(&mut h, &mut hub).await, None);
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    (h, hub)
+}
+
+#[tokio::test]
+async fn the_hub_hears_when_the_next_try_is_and_that_it_runs() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![
+        MockReply::Refused(402),
+        MockReply::Text("back again".to_string()),
+    ])
+    .await;
+
+    let at_ms = failed_turn(&h).unwrap().next_try_at_ms.unwrap();
+    let at = jiff::Timestamp::from_millisecond(at_ms as i64)
+        .unwrap()
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    assert_eq!(
+        next_idle_note(&mut hub).await,
+        Some(format!(
+            "failed turn: next try {}",
+            at.strftime("%H:%M (UTC%:z)")
+        ))
+    );
+
+    h.app
+        .maybe_retry_turn_at(h.app.turn_retry_deadline().unwrap());
+    let running = hrdr_agent::hub::HubRunState::Running;
+    assert_eq!(next_status(&mut hub).await, (running, None));
+    settle(&mut h).await;
+    assert_eq!(next_idle_note(&mut hub).await, None);
+}
+
+#[tokio::test]
+async fn a_local_stop_takes_the_note_back_from_the_hub() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    assert!(next_idle_note(&mut hub).await.is_some());
+
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.turn_retry_armed());
+    assert_eq!(next_idle_note(&mut hub).await, None);
+}
+
+#[tokio::test]
+async fn the_hub_hears_what_a_turn_off_the_timer_waits_for() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(401)]).await;
+    assert_eq!(
+        next_idle_note(&mut hub).await.as_deref(),
+        Some("failed turn: waits for /login or another model")
+    );
+
+    let request = hub.send(hrdr_agent::hub::HubCommand::Cancel);
+    let (ok, error) = pump_until_hub_ack(&mut h, &mut hub, &request).await;
+    assert!(ok, "{error:?}");
+    assert!(!h.app.waits_for_provider());
+    assert_eq!(next_idle_note(&mut hub).await, None);
+}
+
+/// A retry that runs, its status read.
+async fn running_retry_on_a_hub() -> (Harness, TestHub) {
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    assert!(next_idle_note(&mut hub).await.is_some());
+    h.app
+        .maybe_retry_turn_at(h.app.turn_retry_deadline().unwrap());
+    let running = hrdr_agent::hub::HubRunState::Running;
+    assert_eq!(next_status(&mut hub).await, (running, None));
+    (h, hub)
+}
+
+/// The abort tells the hub that the session is idle, and nothing waits then.
+#[tokio::test]
+async fn cancelling_a_running_retry_sends_the_hub_no_note() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = running_retry_on_a_hub().await;
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.running());
+    assert_eq!(next_idle_note(&mut hub).await, None, "stopped here");
+
+    let (mut h, mut hub) = running_retry_on_a_hub().await;
+    let request = hub.send(hrdr_agent::hub::HubCommand::Cancel);
+    let (ok, error) = pump_until_hub_ack(&mut h, &mut hub, &request).await;
+    assert!(ok, "{error:?}");
+    assert_eq!(next_idle_note(&mut hub).await, None, "stopped by the hub");
+}
+
+/// Of two messages queued behind a turn that fails, the second waits while the
+/// first has its turn. A flush then is idle for a moment, with a failure held.
+#[tokio::test]
+async fn a_flush_during_a_retry_sends_the_hub_no_note() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = running_retry_on_a_hub().await;
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("wait")));
+    h.app.interrupt_and_flush().await;
+    assert!(h.app.running(), "started again");
+    assert_eq!(next_idle_note(&mut hub).await, None);
+}
+
+/// A `!command` holds the retry that a switch made due: the old time is wrong then.
+#[tokio::test]
+async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
+    let _data_home = isolated_data_home();
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    assert!(next_idle_note(&mut hub).await.is_some());
+    push_background_command(&mut h, 41, "!make", "");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 41,
+        command: "make".to_string(),
+    });
+
+    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+    assert_eq!(h.app.turn_retry_deadline(), None, "held");
+    assert_eq!(
+        next_idle_note(&mut hub).await.as_deref(),
+        Some("failed turn: about to be tried again")
+    );
+}
+
+#[tokio::test]
+async fn a_hub_that_is_connected_later_hears_of_the_waiting_turn() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut hub = TestHub::start().await;
+    let note = connect_to_test_hub(&mut h, &mut hub)
+        .await
+        .expect("a turn waits");
+    assert!(note.starts_with("failed turn: next try "), "{note}");
+}
+
 #[tokio::test]
 async fn the_hubs_cancel_stops_it_and_says_so() {
     use hrdr_agent::hub::{HubCommand, HubEvent};
