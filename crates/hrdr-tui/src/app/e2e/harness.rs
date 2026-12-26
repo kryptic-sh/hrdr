@@ -2,6 +2,7 @@
 //! crossterm event loop, and the helpers several areas share.
 
 use super::*;
+use crate::app::statusline::TEST_TIMEOUT;
 
 /// Stand-in for the binary's `art.txt` (the TUI takes the art from its caller).
 pub(super) const TEST_LOGO: &str = "██   ██ ██████  ██████  ██████\n██   ██ ██   ██ ██   ██ ██   ██\n███████ ██████  ██   ██ ██████\n██   ██ ██   ██ ██   ██ ██   ██\n██   ██ ██   ██ ██████  ██   ██";
@@ -132,6 +133,7 @@ impl Harness {
         configure_ui(&mut ui);
         let env = shared_data_home();
         let mut app = App::new(config, ui, TEST_LOGO).unwrap();
+        app.status_line.set_timeout(TEST_TIMEOUT);
         let rx = app.rx.take().expect("fresh app has its receiver");
         Self {
             app,
@@ -168,6 +170,7 @@ impl Harness {
         };
         let env = shared_data_home();
         let mut app = App::new(config, ui, TEST_LOGO).unwrap();
+        app.status_line.set_timeout(TEST_TIMEOUT);
         let rx = app.rx.take().expect("fresh app has its receiver");
         Self {
             app,

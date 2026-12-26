@@ -2,6 +2,8 @@
 //! line it paints in place of the built-in bar.
 
 use super::*;
+#[cfg(unix)]
+use crate::app::statusline::TEST_TIMEOUT;
 
 /// The last painted row that has text — where the status bar's content sits.
 fn status_row(rendered: &str) -> &str {
@@ -18,6 +20,48 @@ fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     let path = dir.join("statusline.sh");
     hrdr_test_support::write_script(&path, body);
     path
+}
+
+/// Wait for the next run of the status-line command, and return why it failed.
+#[cfg(unix)]
+async fn next_run(h: &mut Harness, what: &str) -> Result<(), String> {
+    let wait = async {
+        loop {
+            let msg = h.rx.recv().await.expect("turn channel closed");
+            let outcome = match &msg {
+                TurnMsg::StatusLine(_, result) => {
+                    Some(result.as_ref().map(drop).map_err(Clone::clone))
+                }
+                _ => None,
+            };
+            h.app.on_turn_msg(msg);
+            if let Some(outcome) = outcome {
+                return outcome;
+            }
+        }
+    };
+    // Longer than the command's own limit, so a slow one is reported as that.
+    tokio::time::timeout(TEST_TIMEOUT * 2, wait)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
+/// Wait for a run that has to print a line; a failed one panics with its reason.
+#[cfg(unix)]
+async fn wait_for_line(h: &mut Harness, what: &str) {
+    if let Err(reason) = next_run(h, what).await {
+        panic!("{what}: the status line command failed: {reason}");
+    }
+}
+
+/// Wait for a run that has to exit with `code`, and not fail in another way.
+#[cfg(unix)]
+async fn wait_for_exit(h: &mut Harness, what: &str, code: i32) {
+    assert_eq!(
+        next_run(h, what).await,
+        Err(format!("exited with {code}")),
+        "{what}"
+    );
 }
 
 /// Under the vim engine the payload reports the editor's mode; the plain engine
@@ -49,10 +93,7 @@ async fn the_payload_reports_the_vim_mode_when_the_engine_is_active() {
     )
     .await;
     h.render();
-    h.wait_for("the status line", |msg| {
-        matches!(msg, TurnMsg::StatusLine(..))
-    })
-    .await;
+    wait_for_line(&mut h, "the status line").await;
     let payload =
         std::fs::read_to_string(&payload_path).expect("the command was handed the payload");
     let v: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
@@ -101,10 +142,7 @@ async fn a_status_line_command_replaces_the_native_bar_and_receives_the_payload(
     );
 
     // The frame asked the command, and its line arrives over the turn channel.
-    h.wait_for("the status line", |msg| {
-        matches!(msg, TurnMsg::StatusLine(..))
-    })
-    .await;
+    wait_for_line(&mut h, "the status line").await;
 
     let painted = h.render();
     assert_eq!(
@@ -142,10 +180,7 @@ async fn a_status_line_command_replaces_the_native_bar_and_receives_the_payload(
             waits_on: None,
         });
     h.render();
-    h.wait_for("the second run", |msg| {
-        matches!(msg, TurnMsg::StatusLine(_, Ok(_)))
-    })
-    .await;
+    wait_for_line(&mut h, "the second run").await;
 
     // The document: flat, one line, keyed by product, and carrying the absolute
     // working directory the command would resolve Git from.
@@ -214,10 +249,7 @@ async fn a_command_that_never_produced_a_line_shows_its_error() {
         "before the first run the native bar is up:\n{native}"
     );
 
-    h.wait_for("the failed run", |msg| {
-        matches!(msg, TurnMsg::StatusLine(_, Err(_)))
-    })
-    .await;
+    wait_for_exit(&mut h, "the failed run", 1).await;
 
     let painted = h.render();
     assert!(
@@ -281,10 +313,7 @@ async fn a_failing_command_keeps_the_previous_line_and_says_so() {
     .await;
 
     h.render();
-    h.wait_for("the first line", |msg| {
-        matches!(msg, TurnMsg::StatusLine(_, Ok(_)))
-    })
-    .await;
+    wait_for_line(&mut h, "the first line").await;
     assert!(h.render().contains("stable line"));
 
     // A task appearing changes the payload, so the line is stale and the command
@@ -301,10 +330,7 @@ async fn a_failing_command_keeps_the_previous_line_and_says_so() {
             waits_on: None,
         });
     h.render();
-    h.wait_for("the failed run", |msg| {
-        matches!(msg, TurnMsg::StatusLine(_, Err(_)))
-    })
-    .await;
+    wait_for_exit(&mut h, "the failed run", 3).await;
 
     let painted = h.render();
     assert!(
@@ -355,10 +381,7 @@ async fn a_hidden_bar_runs_no_command_and_re_showing_it_asks_again() {
 
     // The visible bar asks once, and paints what comes back.
     h.render();
-    h.wait_for("the first line", |msg| {
-        matches!(msg, TurnMsg::StatusLine(..))
-    })
-    .await;
+    wait_for_line(&mut h, "the first line").await;
     assert_eq!(runs(), 1);
     assert!(h.render().contains("a custom line"));
 
@@ -379,10 +402,7 @@ async fn a_hidden_bar_runs_no_command_and_re_showing_it_asks_again() {
     // Shown again with the document unmoved: the first visible frame asks again.
     h.app.statusbar_mode = StatusBarMode::Truncate;
     h.render();
-    h.wait_for("the run after re-showing", |msg| {
-        matches!(msg, TurnMsg::StatusLine(..))
-    })
-    .await;
+    wait_for_line(&mut h, "the run after re-showing").await;
     assert_eq!(runs(), 2, "re-showing the bar re-runs the command");
 }
 
@@ -721,10 +741,7 @@ async fn a_status_line_command_outranks_both_renderers() {
         .await;
 
         h.render();
-        h.wait_for("the status line", |msg| {
-            matches!(msg, TurnMsg::StatusLine(..))
-        })
-        .await;
+        wait_for_line(&mut h, "the status line").await;
 
         let painted = h.render();
         assert_eq!(
@@ -1336,10 +1353,7 @@ async fn the_status_line_command_starts_in_home_in_jail_and_inherits_the_process
         )
         .await;
         h.render();
-        h.wait_for("the status line", |msg| {
-            matches!(msg, TurnMsg::StatusLine(..))
-        })
-        .await;
+        wait_for_line(&mut h, "the status line").await;
         let actual = std::fs::canonicalize(
             std::fs::read_to_string(&pwd_file)
                 .expect("the command recorded its cwd")
