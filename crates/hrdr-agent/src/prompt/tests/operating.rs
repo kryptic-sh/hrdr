@@ -212,20 +212,17 @@ fn the_prompt_says_to_end_the_turn_rather_than_wait() {
             && says(&p, "run one background command per lock wait"),
         "a chain of lock waits outlives its one timeout: {p}"
     );
-    // The section is shared by agents that nothing wakes.
+    // The section is shared by agents that are not always woken.
     assert!(
         says(
             &p,
-            "In a sub-agent or `hrdr run`, nothing wakes you once your turn ends"
+            "A sub-agent is not woken once its turn ends, and `hrdr run` exits without waiting for background commands"
         ),
         "{p}"
     );
     assert!(
-        says(
-            &p,
-            "which nothing wakes, run the wait command in the foreground instead"
-        ),
-        "an agent nothing wakes must not end its turn to wait: {p}"
+        says(&p, "run the wait command in the foreground instead"),
+        "an agent not woken once its turn ends must not end its turn to wait: {p}"
     );
     // A repeating event needs a watch that starts itself again; a condition that
     // flips once does not.

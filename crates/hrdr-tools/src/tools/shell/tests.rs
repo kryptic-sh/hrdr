@@ -1361,8 +1361,9 @@ async fn only_a_foreground_timeout_suggests_the_background() {
         "sleep 30"
     };
 
-    // A sub-agent or a headless run is not woken by a background report, so it
-    // is told to wait longer where it is.
+    // A sub-agent is not woken once its turn ends, and `hrdr run` exits without
+    // waiting for background commands, so neither reads a background report
+    // after the fact: both are told to wait longer where they are.
     let unwoken = tool
         .execute(json!({"command": command, "timeout_secs": 1}), &ctx)
         .await

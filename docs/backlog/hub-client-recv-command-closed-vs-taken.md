@@ -1,6 +1,6 @@
 # Hub client `recv_command` closed-vs-taken states
 
-Raised 2026-12-25 (remaining minor note from the retired plan 20).
+Raised 2026-12-25 (remaining minor note from the retired plan).
 
 **Open:** `HubClientHandle::recv_command` returns `Option<VerifiedHubCommand>`
 and returns `None` both when the command receiver has already been taken via

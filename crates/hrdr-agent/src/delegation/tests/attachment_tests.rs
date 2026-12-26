@@ -910,6 +910,81 @@ async fn a_command_that_finished_before_the_cancel_is_not_called_terminated() {
     );
 }
 
+#[tokio::test]
+async fn cancelling_a_repeating_watch_that_just_ended_names_the_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    let id = 789;
+    ctx.background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            repeating_command: Some("mail listen".to_string()),
+            label: "watch: mail listen".to_string(),
+            done: true,
+            result: Some("mail arrived\n[watch has ended]".to_string()),
+            finished_at: Some(std::time::SystemTime::now()),
+            ..Default::default()
+        });
+    let tool = TaskCancelTool {
+        bg_handles: bg_handles(),
+        live: AgentRegistry::new(),
+    };
+
+    let out = tool
+        .execute(serde_json::json!({"id": id}), &ctx)
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        out.contains(&format!("Stopped repeating watch #{id}."))
+            && out.contains("It had just finished on its own")
+            && !out.contains("Stopped background command"),
+        "the reply names the repeating watch that had just ended: {out}"
+    );
+}
+
+#[tokio::test]
+async fn cancelling_a_repeating_watch_whose_end_was_reported_names_the_watch() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    let id = 790;
+    ctx.background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            repeating_command: Some("mail listen".to_string()),
+            label: "watch: mail listen".to_string(),
+            done: true,
+            delivered: true,
+            result: Some("watch ended and is no longer listening".to_string()),
+            finished_at: Some(std::time::SystemTime::now()),
+            ..Default::default()
+        });
+    let tool = TaskCancelTool {
+        bg_handles: bg_handles(),
+        live: AgentRegistry::new(),
+    };
+
+    let out = tool
+        .execute(serde_json::json!({"id": id}), &ctx)
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        out.contains(&format!("Repeating watch #{id} had already finished"))
+            && out.contains("its result already reached you")
+            && !out.contains("Background command"),
+        "the reply names the repeating watch whose end was already reported: {out}"
+    );
+}
+
 /// **A report published as the cancel decides is not dropped.** The cancel
 /// decides under one lock, and the mark used to take another: a steered
 /// continuation could publish a report in between, and the row was then

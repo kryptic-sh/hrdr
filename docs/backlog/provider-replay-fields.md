@@ -9,4 +9,5 @@ variant per dialect, so cross-provider replay stays impossible.
 through the event seam only to trigger a TUI save — move it to an agent→store
 channel.
 
-**What it takes:** plan 24 / plan 28 slices and tests.
+**What it takes:** [transcript-core](../plan/transcript-core.md) /
+[agent-seam](../plan/agent-seam.md) slices and tests.

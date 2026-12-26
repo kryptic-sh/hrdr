@@ -9,4 +9,6 @@ their reports are lost: `wait_for_main_work`
 in the background, ended its turn and exited without the result.
 
 **What it takes:** make `wait_for_main_work` also wait on running background
-rows (not done/cancelled) so their reports are not lost when headless exits.
+rows (not done/cancelled) so their reports are not lost when headless exits;
+re-check against the host's background delivery and `SessionSnapshot.background`
+in [agent-seam](../plan/agent-seam.md) slices 1 and 4.4.

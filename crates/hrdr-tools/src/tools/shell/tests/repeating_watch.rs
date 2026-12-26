@@ -151,10 +151,47 @@ async fn repeat_is_refused_where_no_report_wakes_the_agent() {
         .expect_err("nobody would read the reports")
         .to_string();
     assert!(
-        err.contains("main agent of an interactive session") && err.contains("in the foreground"),
+        err.contains("main agent of an interactive session")
+            && err.contains(
+                "a sub-agent is not woken once its turn ends, so the watch would run unread"
+            )
+            && err.contains(
+                "`hrdr run` takes another turn for each report, so a repeating watch could keep it from ending"
+            )
+            && err.contains("in the foreground"),
         "{err}"
     );
     assert!(rows(&ctx).is_empty(), "a refused call starts nothing");
+}
+
+#[test]
+fn repeat_description_names_the_default_timeout_and_minimum_interval() {
+    let tool = ShellTool::new(test_env::shell().unwrap_or(crate::Shell::Bash));
+    let desc = tool.parameters()["properties"]["repeat"]["description"]
+        .as_str()
+        .expect("repeat description is a string")
+        .to_string();
+    assert!(
+        desc.contains(&format!(
+            "default {}s, which ends the watch on a longer quiet spell",
+            crate::DEFAULT_TOOL_TIMEOUT_SECS
+        )),
+        "{desc}"
+    );
+    assert!(
+        desc.contains(&format!(
+            "Two starts are at least {}s apart",
+            WATCH_REPEAT_MIN_INTERVAL.as_secs()
+        )),
+        "{desc}"
+    );
+    assert!(
+        desc.contains("a sub-agent is not woken once its turn ends, so the watch would run unread")
+            && desc.contains(
+                "`hrdr run` takes another turn for each report, so a repeating watch could keep it from ending"
+            ),
+        "{desc}"
+    );
 }
 
 #[tokio::test]
@@ -180,7 +217,10 @@ async fn a_successful_run_is_reported_while_its_watch_stays_running() {
     let id = parse_bg_id(&ack);
     assert!(ack.contains("starts again by itself"), "{ack}");
     assert!(
-        ack.contains(&format!("every {}s", WATCH_REPEAT_MIN_INTERVAL.as_secs())),
+        ack.contains(&format!(
+            "no more often than every {}s",
+            WATCH_REPEAT_MIN_INTERVAL.as_secs()
+        )),
         "{ack}"
     );
 
@@ -444,8 +484,8 @@ async fn the_acknowledgement_promises_a_wake_only_to_an_agent_that_is_woken() {
             .unwrap();
         assert_eq!(ack.contains("you'll be woken"), wakes, "{ack}");
         assert_eq!(
-            ack.contains("nothing wakes you once it ends")
-                && ack.contains("`hrdr run` does not wait"),
+            ack.contains("a sub-agent is not woken once its turn ends")
+                && ack.contains("`hrdr run` exits without waiting for background commands"),
             !wakes,
             "{ack}"
         );

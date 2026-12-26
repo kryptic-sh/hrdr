@@ -14,5 +14,6 @@ parallel event stores remain (`AgentEntry.events`, the `.jsonl`, the hub client
 replay, the hub server ring).
 
 **What it takes:** one transcript store boundary (reader/writer/history/backfill
-by size), canonical ids, merge the four event stores; plan 24 Slice 2; audit
-facts in `docs/transcript-core.md#behaviour-inventory`.
+by size), canonical ids, merge the four event stores;
+[transcript-core](../plan/transcript-core.md) Slice 2; audit facts in
+`docs/transcript-core.md#behaviour-inventory`.

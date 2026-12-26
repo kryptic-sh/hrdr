@@ -1,4 +1,4 @@
-# 32 — Shared organisation rules for existing code
+# Shared organisation rules for existing code
 
 Status: **in progress** — docs layout conversion (slice 1) completed 2026-12-25:
 the backlog conversion, `docs/plan/README.md` rename, deletion of shipped plans
@@ -126,12 +126,14 @@ refactor of its own, apart from moves and behavioural changes.
 8. **Existing plan/slice citations (list below).** Clean these when their file
    is touched or in one cleanup commit; only the backlog and open plans keep
    slice citations, and shipped plans are deleted. Links from lasting docs to
-   plans that are still open (`docs/messaging.md` to plan 26, `docs/tui.md` to
-   plan 30) go when that plan ships. The 2026-12-25 docs layout conversion fixed
-   the docs links and the `docs/plan/README.md` rename; the remaining Rust-file
-   citations, including the plan-05 citations in `statusline.rs` and
-   `hudr_status.rs` and the plan-04 link in `background.rs`, are listed below
-   and cleaned as their files are touched. File paths with the cited text:
+   plans that are still open (`docs/messaging.md` to
+   [messaging-router](messaging-router.md), `docs/tui.md` to
+   [ttyr-migration](ttyr-migration.md)) go when that plan ships. The 2026-12-25
+   docs layout conversion fixed the docs links and the `docs/plan/README.md`
+   rename; the remaining Rust-file citations, including the plan-05 citations in
+   `statusline.rs` and `hudr_status.rs` and the plan-04 link in `background.rs`,
+   are listed below and cleaned as their files are touched. File paths with the
+   cited text:
 
    - `crates/hrdr-app/src/background.rs` — "Slice 3 of [the background panel
      plan]" (plan 04, deleted)

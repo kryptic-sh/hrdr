@@ -12,6 +12,11 @@ and no alias.
 and update tests/docs, including the `{"type":"steer","text":…}` line in
 [Headless runs](../sessions.md#headless-runs) (`docs/sessions.md`) and the
 `event_json` arm in `apps/hrdr/src/headless.rs` that emits it. The old text
-suggested `input` for the new name; no new name is fixed.
+suggested `input` for the new name; no new name is fixed. The transcript record
+collapses to the canonical stamped `Record` of
+[transcript-core](../plan/transcript-core.md) slices 2b/2d, while
+`hrdr run --json` keeps its own documented schema with `seq`/`at_ms` (slice 2e);
+the seam carries `Steer` inside `SessionCommand::Submit` from
+[agent-seam](../plan/agent-seam.md) slice 1.
 
 **What it takes:** one rename/format slice, no alias kept.

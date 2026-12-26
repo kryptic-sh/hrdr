@@ -192,8 +192,8 @@ there before), and run the binary's whole suite. A test that fails only then
 reads them without the lock. One whose result those files do not change still
 passes. Not everything user-level is under those two roots: `user_agent_dirs`
 (`crates/hrdr-agent/src/agents_dir.rs`) also reads `~/.claude/agents` under
-`HOME`, which stays the sandbox home the whole test binary shares, so
-`with_test_env` does not isolate it — a test must not write there.
+`HOME` (else `USERPROFILE`), which stays the sandbox home the whole test binary
+shares, so `with_test_env` does not isolate it — a test must not write there.
 
 ## Debug builds
 

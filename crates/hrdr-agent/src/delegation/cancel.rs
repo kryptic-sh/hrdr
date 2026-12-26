@@ -24,13 +24,18 @@ struct CancelSnapshot {
 /// The reply for a cancel that found the row already ended with nothing
 /// running. Claiming a cancel happened would be false — and for a finished
 /// command the row it would rewrite is one `/background` still shows.
-fn already_finished_reply(id: u64, row: &hrdr_tools::FinishedBackground) -> String {
-    let noun = match row.kind {
-        hrdr_tools::BackgroundKind::Task => "task",
-        hrdr_tools::BackgroundKind::Cron => "cron reminder",
-        hrdr_tools::BackgroundKind::Command => "command",
-        hrdr_tools::BackgroundKind::Tool => "detached tool call",
-        hrdr_tools::BackgroundKind::WatchRun { .. } => "watch run",
+fn already_finished_reply(
+    id: u64,
+    row: &hrdr_tools::FinishedBackground,
+    repeating: bool,
+) -> String {
+    let subject = match row.kind {
+        hrdr_tools::BackgroundKind::Task => "Background task",
+        hrdr_tools::BackgroundKind::Cron => "Background cron reminder",
+        hrdr_tools::BackgroundKind::Command if repeating => "Repeating watch",
+        hrdr_tools::BackgroundKind::Command => "Background command",
+        hrdr_tools::BackgroundKind::Tool => "Background detached tool call",
+        hrdr_tools::BackgroundKind::WatchRun { .. } => "Background watch run",
     };
     let ending = if row.cancelled {
         // Not "its result was discarded": a row cancelled mid-flight never
@@ -41,7 +46,7 @@ fn already_finished_reply(id: u64, row: &hrdr_tools::FinishedBackground) -> Stri
         "had already finished, and its result already reached you"
     };
     format!(
-        "Background {noun} #{id} {ending}. Nothing was running, so there was nothing to cancel \
+        "{subject} #{id} {ending}. Nothing was running, so there was nothing to cancel \
          and nothing was changed: it keeps the state and finish time it had."
     )
 }
@@ -168,6 +173,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 {
                     CancelSnapshot {
                         finished: Some(hrdr_tools::FinishedBackground::from(t)),
+                        repeating: t.repeating_command.is_some(),
                         ..Default::default()
                     }
                 }
@@ -215,7 +221,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
         };
         // Nothing was running, so nothing is aborted, cancelled or stamped.
         if let Some(row) = finished {
-            return Ok(already_finished_reply(id, &row));
+            return Ok(already_finished_reply(id, &row, repeating));
         }
         // Abort the worker if it is still running, and AWAIT the aborted task so
         // its future is fully dropped before we report — otherwise the worker could
@@ -261,7 +267,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 Some(hrdr_tools::CancelOutcome::AlreadyFinished(row))
                     if row.kind != hrdr_tools::BackgroundKind::Task =>
                 {
-                    return Ok(already_finished_reply(id, &row));
+                    return Ok(already_finished_reply(id, &row, repeating));
                 }
                 // A sub-agent row whose report already reached the parent owes
                 // nothing, so the cancel itself took nothing from it — and the
@@ -364,7 +370,13 @@ impl hrdr_tools::Tool for TaskCancelTool {
             // lock that marked it, so a result the worker writes afterwards
             // cannot turn a killed subprocess into one that exited on its own.
             hrdr_tools::BackgroundKind::Command => {
-                if finished_on_its_own {
+                if finished_on_its_own && repeating {
+                    Ok(format!(
+                        "Stopped repeating watch #{id}. It had just finished on its own, so its \
+                         last report will not be delivered; anything it had already written to \
+                         your working directory remains there.{dependents}"
+                    ))
+                } else if finished_on_its_own {
                     Ok(format!(
                         "Stopped background command #{id}. It had just finished on its own, so \
                          its result will not be delivered; anything it had already written to \
@@ -372,10 +384,7 @@ impl hrdr_tools::Tool for TaskCancelTool {
                     ))
                 } else if repeating {
                     Ok(format!(
-                        "Cancelled repeating watch #{id}. It will not run again, a run in progress \
-                         was terminated, and the report of its last run will not be delivered if \
-                         you have not received it; anything it had already written to your \
-                         working directory remains there.{dependents}"
+                        "Cancelled repeating watch #{id}. It will not run again, any run in progress was terminated, and the report of its last run will not be delivered if you have not received it; anything it had already written to your working directory remains there.{dependents}"
                     ))
                 } else {
                     Ok(format!(

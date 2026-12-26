@@ -18,33 +18,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **Every line of a session's or sub-agent's `.jsonl` event log carries
-  `at_ms`,** the unix-millisecond time it was logged, so idle time, tool and
-  lock waits, and late wakes can be read from the file. A line that joins
-  several streamed deltas has the time of the first. Logs without it still load
-  and read as before (`crates/hrdr-agent`).
+  `at_ms`,** the unix-millisecond time the line was logged, so idle time and
+  late wakes can be read from the file — though an event the registry held back
+  (a notice mid-thought, a parked call's end) carries the time it was released
+  to the log, not the time it happened. A line that joins several streamed
+  deltas has the time of the first. Logs without it still load and read as
+  before (`crates/hrdr-agent`).
 - **`shell` has a `repeat` argument that keeps a background watch listening.**
   With `background: true` and `type: "watch"`, `repeat: true` starts the command
   again after every run that exits 0, at most once every 10 seconds and only
-  once the last run's report was delivered, and wakes the model with each run's
-  output. A non-zero exit, a timeout (`timeout_secs` applies to each run) or a
-  failure to start ends the watch, and its last report says so. `agent_cancel`
-  stops it and discards its unread report. It also stops on exit, on `/new` and
-  on a switch to another session, and the next resume of its session tells the
-  model so. A TODO's `waits_on` cannot name it, and the idle nudge does not take
-  it for stuck work. Only the main agent of an interactive session can start
-  one: a sub-agent or `hrdr run`, which no report wakes, is refused
-  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+  once the last run's report was delivered or removed, and wakes the model with
+  each run's output. A non-zero exit, a timeout (`timeout_secs` applies to each
+  run) or a failure to start ends the watch, and its last report says so.
+  `agent_cancel` stops it and discards its unread report. It also stops on exit,
+  on `/new` and on a switch to another session, and the next resume of its
+  session tells the model so. A very long command is saved shortened, and the
+  resume notice says so. A TODO's `waits_on` cannot name it, and the idle nudge
+  does not take it for stuck work. Only the main agent of an interactive session
+  can start one: a sub-agent or `hrdr run` is refused (a sub-agent is not woken
+  once its turn ends, and `hrdr run` takes another turn for each report, so a
+  repeating watch could keep it from ending) (`crates/hrdr-tools`,
+  `crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Changed
 
-- **The crates declare the Rust version they need, 1.99.** Building with an
-  older compiler stops at once and names that version, where it used to fail
-  part-way with an unstable-feature error (all crates).
+- **Every workspace crate declares the Rust version it needs, 1.99.** Building
+  with an older compiler stops at once and names that version, where it used to
+  fail part-way with an unstable-feature error. When the lockfile is updated,
+  cargo now prefers dependency versions that support 1.99.
 - **A finished one-shot watch says that it has ended** and is no longer
   listening, and that `repeat: true` keeps one listening (`crates/hrdr-tools`).
 - **The start message and the `background` description of a `shell` command say
-  where nothing wakes the agent** (a sub-agent, `hrdr run`) instead of promising
-  a wake there (`crates/hrdr-tools`).
+  where a background report does not wake the agent** — a sub-agent once its
+  turn ends, and `hrdr run`, which exits without waiting for background commands
+  — instead of promising a wake there (`crates/hrdr-tools`).
 
 ### Fixed
 

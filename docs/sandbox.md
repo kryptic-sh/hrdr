@@ -41,7 +41,11 @@ accepted risks that shaped it.
   - _Broad reads in `write` and `read` mode and full env passthrough to the
     confined shell (apart from the temp/cache overrides below)_ are decided
     tradeoffs, not oversights. Narrowing either is follow-up work, not a bug
-    fix.
+    fix. Decided (owner, 2026-12-26): `env::temp_dir()` stays writable whole
+    (tools expect `TMPDIR`), reads stay open with output redaction as the sole
+    guard, and there is no shell-command pre-flight — the EROFS note names
+    `sandbox_writable_roots`, `--sandbox-writable-root` and `!command` as the
+    remedy.
 
 ## Lessons from the redesign
 

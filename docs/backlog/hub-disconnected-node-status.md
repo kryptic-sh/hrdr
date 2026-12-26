@@ -20,5 +20,7 @@ was closed.
 - no invented end for an open turn: see
   [the decision](../transcript-core.md#decisions).
 
-A new `HubRunState` value changes the wire, so it goes with a protocol version
-bump.
+A new `HubRunState` value changes the wire, so it lands in the
+[agent-seam](../plan/agent-seam.md) slice 5.1 protocol bump (`Disconnected`),
+with the UI in [hub-tui-parity](../plan/hub-tui-parity.md) Slice 14. A detached
+host never invents a turn end.
