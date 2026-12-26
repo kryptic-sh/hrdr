@@ -555,9 +555,18 @@ fn parse_new_item(v: Value) -> Result<NewItem> {
         evidence: take_evidence(&mut m)?,
         waits_on: match m.remove("waits_on") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(crate::id_arg("waits_on", &value)?),
+            Some(value) => waits_on_arg(&value)?,
         },
     })
+}
+
+/// A `waits_on` target, or `None` for zero in any spelling `id_arg` reads
+/// (`0`, `"0"`, `"#0"`, `"task#0"`). Ids start at 1 (`SessionIds`), so zero
+/// names nothing: it is what a model puts in an optional field it has nothing
+/// for.
+fn waits_on_arg(value: &Value) -> Result<Option<u64>> {
+    let id = crate::id_arg("waits_on", value)?;
+    Ok((id != 0).then_some(id))
 }
 
 fn parse_update(v: Value) -> Result<Update> {
@@ -574,7 +583,8 @@ fn parse_update(v: Value) -> Result<Update> {
         waits_on: match m.remove("waits_on") {
             None => None,
             Some(Value::Null) => Some(None),
-            Some(value) => Some(Some(crate::id_arg("waits_on", &value)?)),
+            // Zero clears the link, as `null` does.
+            Some(value) => Some(waits_on_arg(&value)?),
         },
     };
     if update.content.is_none()
@@ -1409,6 +1419,72 @@ mod tests {
             parse_new_item(json!({"text": "z"})).unwrap().status,
             "pending"
         );
+    }
+
+    /// Zero in every spelling is no link: create stores none, update clears the
+    /// one there, and neither reports a dropped link. Completing an item with it
+    /// works.
+    #[tokio::test]
+    async fn a_waits_on_of_zero_names_nothing() {
+        // Create: no link, no dropped-note, nothing refused.
+        for form in [json!(0), json!("0"), json!("#0"), json!("task#0")] {
+            let ctx = ctx_with(vec![]);
+            let out = create(
+                &ctx,
+                json!([{"content": "add a test", "waits_on": form, "evidence": ""}]),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("create with waits_on {form}: {e:#}"));
+            assert_eq!(stored(&ctx)[0].waits_on, None, "{form}");
+            assert!(
+                !out.contains("dropped"),
+                "a waits_on of {form} is not a stale link to drop: {out}"
+            );
+        }
+
+        // Update on an open item that already waits on something: 0 clears,
+        // with no dropped-note either — it is not a stale link.
+        for form in [json!(0), json!("0"), json!("#0"), json!("task#0")] {
+            let ctx = ctx_with(vec![TodoItem {
+                waits_on: Some(1),
+                ..item(2, "add a test", "pending")
+            }]);
+            let out = update(&ctx, json!([{"id": 2, "waits_on": form}]))
+                .await
+                .unwrap_or_else(|e| panic!("update with waits_on {form}: {e:#}"));
+            assert_eq!(stored(&ctx)[0].waits_on, None, "{form}");
+            assert!(!out.contains("dropped"), "{form}: {out}");
+        }
+
+        // The defect seen live: the completing call itself carries `waits_on: 0`.
+        let ctx = ctx_with(vec![]);
+        let out = create(
+            &ctx,
+            json!([{"content": "reproduce it", "waits_on": 0, "status": "in_progress"}]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("create for completion: {e:#}"));
+        let id = out
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("Created #"))
+            .and_then(|s| s.strip_suffix('.'))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("no single id in: {out}"));
+        update(
+            &ctx,
+            json!([{
+                "id": id,
+                "status": "completed",
+                "evidence": "cargo test: 3 passed",
+                "waits_on": 0,
+            }]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("complete with waits_on 0: {e:#}"));
+        let done = &stored(&ctx)[0];
+        assert_eq!(done.status, "completed");
+        assert_eq!(done.waits_on, None);
     }
 
     /// `"26"`, `"#26"` and `26` all name item or task 26 in every field that

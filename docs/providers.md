@@ -156,6 +156,14 @@ which endpoint produced it.
 
 ## Tool schemas
 
+- **Responses requests send `"strict": false` on every function tool** (both
+  request forms — the ordinary `tools` array and Responses Lite's `functions`
+  namespace, one `function_tool` helper in `codex.rs`). The Responses API treats
+  an **omitted `strict` as strict-first**, which makes every schema property
+  required: a model that fills an optional parameter with its neutral value
+  (`""`, `0`) got the call refused. Chat Completions defaults to not strict, and
+  Anthropic requests are unchanged.
+
 - **Per-provider tool-JSON-schema rewriting — file, don't build.** Opencode
   rewrites every tool schema per model before the wire, with three quirks and a
   reason each: OpenAI/Azure sanitisation; Moonshot/Kimi strip every sibling key

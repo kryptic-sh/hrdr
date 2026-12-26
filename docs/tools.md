@@ -263,10 +263,12 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **`waits_on` takes any session id** (another todo, a running background
   command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
   field, and the removed `waits_on_todo` is refused with an error naming
-  `waits_on`. A link to an id that is gone — a finished task, a todo aged out or
-  cleared, a run from before a restart — is dropped with a note rather than
-  refusing the call — refusals over stale links were 4 of 9 rejected `todo`
-  calls in one transcript. A finished item keeps no link.
+  `waits_on`. Zero in any spelling is no link, not a gone one: ids start at 1,
+  so `todo_create` ignores it and `todo_update` clears the link, as with `null`.
+  A link to an id that is gone — a finished task, a todo aged out or cleared, a
+  run from before a restart — is dropped with a note rather than refusing the
+  call — refusals over stale links were 4 of 9 rejected `todo` calls in one
+  transcript. A finished item keeps no link.
 - **The turn-end nudge's deletion backstop went with the replace form.** It
   re-nudged a model whose reconciling call shrank the list; with no delete the
   shape it watched for cannot happen.
