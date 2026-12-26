@@ -16,12 +16,17 @@
 //! * `POST …/chat/completions` — the next scripted [`Chat`] response, popped in
 //!   order. One per model call, so a tool-round turn scripts two.
 //! * anything else — `200 OK`, empty.
+//!
+//! Also the helpers that spawn the binary against isolated directories, and the
+//! pty plumbing, shared by the test binaries.
 
 #![allow(dead_code)] // Not every test uses every helper.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -375,6 +380,82 @@ pub fn write_config_with(config_home: &std::path::Path, base_url: &str, extra: &
         ),
     )
     .expect("write config.toml");
+}
+
+// ── spawning the binary ──────────────────────────────────────────────────────
+
+/// `hrdr <args…>` in `cwd`, with every place it reads config or keeps state
+/// pointed at `home`, and `env` applied last.
+pub fn hrdr_command(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_hrdr"));
+    cmd.args(args);
+    cmd.current_dir(cwd);
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        cmd.env(key, home);
+    }
+    // The developer's own model/key must not reach the child; the config.toml is
+    // the only identity source.
+    for key in ["HRDR_MODEL", "HRDR_API_KEY", "RUST_LOG"] {
+        cmd.env_remove(key);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd
+}
+
+/// Run the binary with exactly `args`, against isolated HOME/XDG/cwd dirs.
+pub fn spawn_hrdr_raw(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    hrdr_command(home, cwd, args, env)
+        .output()
+        .expect("spawn hrdr")
+}
+
+/// Run `hrdr <args…>` against `server` in a project already in the trust store so
+/// the run is accepted and tools gated by the trust store (delegation, shell)
+/// run; without it an untrusted `hrdr run` refuses.
+pub fn run_hrdr_trusted(server: &MockServer, args: &[&str], project: &Path) -> Output {
+    let home = tempfile::tempdir().expect("temp home");
+    write_config(home.path(), &server.base_url());
+    seed_trusted(home.path(), project);
+    spawn_hrdr_raw(home.path(), project, args, &[])
+}
+
+/// Put `project` in the trust store under `home`.
+pub fn seed_trusted(home: &Path, project: &Path) {
+    let canonical = std::fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    std::fs::create_dir_all(home.join("hrdr")).expect("config dir");
+    std::fs::write(
+        home.join("hrdr").join("trusted-dirs"),
+        format!("{}\n", canonical.display()),
+    )
+    .expect("seed trusted-dirs");
+}
+
+/// [`json_events_from_str`] over a finished run's stdout.
+pub fn json_events(out: &Output) -> Vec<serde_json::Value> {
+    json_events_from_str(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Parse `--json` stdout into its JSON event objects.
+pub fn json_events_from_str(stdout: &str) -> Vec<serde_json::Value> {
+    stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("line is not JSON: {line:?} ({e})"))
+        })
+        .collect()
 }
 
 // ── pty plumbing ─────────────────────────────────────────────────────────────

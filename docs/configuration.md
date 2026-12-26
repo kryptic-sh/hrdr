@@ -153,7 +153,8 @@ count, since listening for hours is its job, and none is sent while the last
 turn failed because of the provider. The TUI reads the setting live on each idle
 poll, so config reloads apply (unlike mid-turn goal reminders, which are fixed
 at agent construction). Headless `hrdr run` applies it only while waiting on
-active sub-agent work; delegated sub-agents are not idle-nudged directly.
+active background work (sub-agents, running background commands, detached tool
+calls); delegated sub-agents are not idle-nudged directly.
 
 ```toml
 idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)

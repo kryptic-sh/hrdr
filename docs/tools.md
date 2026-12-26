@@ -335,12 +335,13 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   steering with `session_message`. It re-arms for another full interval after
   each fire or change in state, never fires without running background work, the
   TUI reads the setting live on each poll while headless `hrdr run` reads it
-  once at startup, applies it only while waiting on active sub-agent work, and
-  does not idle-nudge delegated sub-agents directly. Independently of this
-  timer, headless `hrdr run` emits a progress heartbeat every 30 s while waiting
-  on active background sub-agents: `[waiting …]` on stderr by default, a
-  `notice` event under `--json` (which takes precedence over `--quiet`), and
-  nothing under `--quiet` without `--json`.
+  once at startup, applies it only while waiting on active background work
+  (sub-agents, running background commands, detached tool calls), and does not
+  idle-nudge delegated sub-agents directly. Independently of this timer,
+  headless `hrdr run` emits a progress heartbeat every 30 s while waiting on
+  active background work: `[waiting …]` on stderr by default, a `notice` event
+  under `--json` (which takes precedence over `--quiet`), and nothing under
+  `--quiet` without `--json`.
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 
@@ -352,9 +353,14 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   was killed at 3600 s before the third had started (2026-12-26). So the timeout
   message of a foreground command suggests `background: true` with a
   `timeout_secs` that covers the wait, and the prompt asks for one background
-  command per lock wait. A background command's message does not suggest it, and
-  a sub-agent or `hrdr run` is told to give the foreground command a larger
-  `timeout_secs`: `hrdr run` exits without waiting for background commands.
+  command per lock wait. A background command's message does not suggest it.
+  Which advice a foreground timeout gives keys on `ToolContext::after_turn_end`:
+  an interactive main agent (`AfterTurnEnd::Woken`) and `hrdr run`'s main agent
+  (`AfterTurnEnd::WaitedFor`) are suggested `background: true`, because the
+  report reaches them after the turn ends (`hrdr run` waits for it and gives its
+  report a turn), while a sub-agent (`AfterTurnEnd::NotWoken`), which is not
+  woken once its turn ends, is told to run it in the foreground with a larger
+  `timeout_secs` instead.
 - **Not chosen** (decided 2026-12-26): a longer default timeout for commands
   that start with `gatr`, and starting the timeout when the lock is taken. hrdr
   cannot see when another program takes its lock. When the prompt names `gatr`
@@ -373,13 +379,14 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   forgot once, and twelve messages waited unread for more than ten minutes. Not
   chosen: a nudge at the end of a turn when a watch started before is no longer
   running, since it leaves the step in the model's hands.
-- **Only where a report wakes the agent.** `ToolContext::wakes_when_idle` is
-  true for the main agent of a TUI session alone, and `repeat: true` is refused
-  elsewhere. Nothing touches a sub-agent's own rows when it is released,
-  cancelled, expires or its parent clears, and a settled sub-agent is not woken
-  by them, so its watch would run unread until hrdr exits. `hrdr run` takes
-  another turn for each report, so a repeating watch could keep it from ending.
-  The signal is not derived from `ask`, which a user can turn off.
+- **Only where a report wakes the agent.** `ToolContext::after_turn_end` is
+  `AfterTurnEnd::Woken` for the main agent of a TUI session alone, and
+  `repeat: true` is refused elsewhere. Nothing touches a sub-agent's own rows
+  when it is released, cancelled, expires or its parent clears, and a settled
+  sub-agent is not woken by them, so its watch would run unread until hrdr
+  exits. `hrdr run` takes another turn for each report, so a repeating watch
+  could keep it from ending. The signal is not derived from `ask`, which a user
+  can turn off.
 - **One row for the watch, one per report.** The watch's `Command` row stays
   running, so its id, the panel and `agent_cancel` hold for its whole life. Each
   successful run is pushed as a finished row of its own

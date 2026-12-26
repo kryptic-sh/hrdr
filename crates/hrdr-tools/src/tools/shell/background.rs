@@ -390,7 +390,7 @@ fn settle(
              first run that does not exit 0. Start it again if you still need it.]"
         ));
     } else if command_type == crate::ShellCommandType::Watch {
-        let hint = if bg_ctx.wakes_when_idle {
+        let hint = if bg_ctx.after_turn_end == crate::AfterTurnEnd::Woken {
             " For an event that repeats, `repeat: true` keeps one listening."
         } else {
             ""

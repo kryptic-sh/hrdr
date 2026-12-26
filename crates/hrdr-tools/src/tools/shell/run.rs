@@ -156,17 +156,21 @@ pub(crate) enum RunPlace {
 impl RunPlace {
     /// What the timeout message adds for a command that waited rather than
     /// worked: hrdr cannot see another program's lock, so it can only say "if".
-    /// The background is advised only to an agent that is woken by its report.
-    fn timeout_advice(self, wakes_when_idle: bool) -> &'static str {
+    /// The background is advised only where a report reaches the agent after
+    /// its turn ends; a sub-agent is told to use the foreground.
+    fn timeout_advice(self, after_turn_end: crate::AfterTurnEnd) -> &'static str {
+        use crate::AfterTurnEnd;
         match self {
-            Self::Foreground if wakes_when_idle => {
-                "; if it may have been waiting on a lock or a queue, run it with \
-                 `background: true` and a timeout_secs that covers the wait"
-            }
-            Self::Foreground => {
-                "; if it may have been waiting on a lock or a queue, give it a timeout_secs \
-                 that covers the wait"
-            }
+            Self::Foreground => match after_turn_end {
+                AfterTurnEnd::Woken | AfterTurnEnd::WaitedFor => {
+                    "; if it may have been waiting on a lock or a queue, run it with \
+                     `background: true` and a timeout_secs that covers the wait"
+                }
+                AfterTurnEnd::NotWoken => {
+                    "; if it may have been waiting on a lock or a queue, run it in the \
+                     foreground with a larger timeout_secs that covers the wait"
+                }
+            },
             Self::Background | Self::RepeatingWatch => "",
         }
     }
@@ -508,7 +512,7 @@ pub(crate) async fn run_streamed_command(
                 "[command timed out after {}s; process killed — raise timeout_secs or \
                  run a narrower command{}]",
                 timeout.as_secs(),
-                place.timeout_advice(ctx.wakes_when_idle)
+                place.timeout_advice(ctx.after_turn_end)
             );
             msg.push('\n');
             ingest_line!(msg);

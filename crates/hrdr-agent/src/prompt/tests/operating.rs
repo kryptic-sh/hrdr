@@ -212,17 +212,52 @@ fn the_prompt_says_to_end_the_turn_rather_than_wait() {
             && says(&p, "run one background command per lock wait"),
         "a chain of lock waits outlives its one timeout: {p}"
     );
-    // The section is shared by agents that are not always woken.
+    // A server left running would hold `hrdr run` open until its timeout.
     assert!(
         says(
             &p,
-            "A sub-agent is not woken once its turn ends, and `hrdr run` exits without waiting for background commands"
+            "In `hrdr run`, the main agent cancels it with `agent_cancel` before its last turn ends, or the run waits for it until its timeout."
+        ),
+        "a server or watcher is cancelled before `hrdr run` ends: {p}"
+    );
+    // The section is shared by main agents and sub-agents, so each context is
+    // named plainly and each fact stated once.
+    assert!(
+        says(
+            &p,
+            "The main agent of an interactive session is woken with output and exit status when a background command finishes."
+        ) && says(
+            &p,
+            "In `hrdr run`, the main agent's run waits for its running background commands after a turn ends and gives owed reports a turn before exiting."
+        ) && says(
+            &p,
+            "A sub-agent is not woken once its turn ends and gets a report only while its turn is running."
         ),
         "{p}"
     );
+    let flat_p = unwrapped(&p);
+    assert_eq!(
+        flat_p
+            .matches("In `hrdr run`, the main agent's run waits")
+            .count(),
+        1,
+        "the `hrdr run` wait fact is stated once: {p}"
+    );
+    assert_eq!(
+        flat_p
+            .matches("A sub-agent is not woken once its turn ends")
+            .count(),
+        1,
+        "the sub-agent not-woken fact is stated once: {p}"
+    );
     assert!(
-        says(&p, "run the wait command in the foreground instead"),
-        "an agent not woken once its turn ends must not end its turn to wait: {p}"
+        says(&p, "In a sub-agent, run the wait in the foreground instead")
+            && says(
+                &p,
+                "In a sub-agent, run a command whose result you need in the foreground."
+            )
+            && !says(&p, "in a sub-agent run"),
+        "a sub-agent not woken once its turn ends must not end its turn to wait: {p}"
     );
     // A repeating event needs a watch that starts itself again; a condition that
     // flips once does not.
@@ -238,6 +273,45 @@ fn the_prompt_says_to_end_the_turn_rather_than_wait() {
         !tools.defs().iter().any(|d| d.function.name == "watch"),
         "watch must not be registered as a separate tool"
     );
+}
+
+/// `ci.md` reaches sub-agents too (commands are loaded by whoever invokes
+/// them), and `write_main.md` reaches main agents in both the TUI and
+/// `hrdr run`: each states what happens after the turn ends for the main agent
+/// and for a sub-agent, with the comma in "in a sub-agent, run".
+#[test]
+fn command_and_release_templates_name_each_contexts_background_behaviour() {
+    let ci = crate::builtin_commands()
+        .into_iter()
+        .find(|c| c.name == "ci")
+        .expect("the :ci command is built in")
+        .body;
+    for (text, label) in [(ci.as_str(), "ci.md"), (frag::WRITE_MAIN, "write_main.md")] {
+        assert!(
+            says(
+                text,
+                "The main agent of an interactive session is woken when the"
+            ) && says(text, "in `hrdr run` the main agent's run waits for it"),
+            "{label} states the main agent's behaviour in interactive sessions and `hrdr run`: {text}"
+        );
+        assert!(
+            says(text, "sub-agent is not woken once its turn ends"),
+            "{label} states what a sub-agent gets: {text}"
+        );
+        if label == "ci.md" {
+            assert!(
+                says(
+                    text,
+                    "A sub-agent is not woken once its turn ends, so in a sub-agent, run"
+                ) && says(text, "in the foreground instead"),
+                "ci.md sends a sub-agent's watch to the foreground with the comma: {text}"
+            );
+        }
+        assert!(
+            !says(text, "in a sub-agent run"),
+            "{label} must not drop the comma after 'in a sub-agent': {text}"
+        );
+    }
 }
 
 /// The two halves of memory are gated differently, and must be.

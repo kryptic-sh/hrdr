@@ -78,7 +78,7 @@ fn start(
 /// watch starts in.
 fn woken_ctx(dir: &std::path::Path) -> ToolContext {
     let mut ctx = ToolContext::new(dir);
-    ctx.wakes_when_idle = true;
+    ctx.after_turn_end = crate::AfterTurnEnd::Woken;
     ctx
 }
 
@@ -135,33 +135,45 @@ async fn repeat_is_refused_on_anything_but_a_background_watch() {
 }
 
 #[tokio::test]
-async fn repeat_is_refused_where_no_report_wakes_the_agent() {
+async fn repeat_is_refused_where_a_report_does_not_wake_an_idle_agent() {
+    use crate::AfterTurnEnd;
+
     let Some(shell) = test_env::shell() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let ctx = ToolContext::new(dir.path());
-    assert!(!ctx.wakes_when_idle, "the default is not to be woken");
-    let err = ShellTool::new(shell)
-        .execute(
-            json!({"command": "echo hi", "background": true, "type": "watch", "repeat": true}),
-            &ctx,
-        )
-        .await
-        .expect_err("nobody would read the reports")
-        .to_string();
-    assert!(
-        err.contains("main agent of an interactive session")
-            && err.contains(
-                "a sub-agent is not woken once its turn ends, so the watch would run unread"
+    for after_turn_end in [AfterTurnEnd::NotWoken, AfterTurnEnd::WaitedFor] {
+        let mut ctx = ToolContext::new(dir.path());
+        assert_eq!(
+            ToolContext::new(dir.path()).after_turn_end,
+            AfterTurnEnd::NotWoken,
+            "the default is not to be woken"
+        );
+        ctx.after_turn_end = after_turn_end;
+        let err = ShellTool::new(shell)
+            .execute(
+                json!({"command": "echo hi", "background": true, "type": "watch", "repeat": true}),
+                &ctx,
             )
-            && err.contains(
-                "`hrdr run` takes another turn for each report, so a repeating watch could keep it from ending"
-            )
-            && err.contains("in the foreground"),
-        "{err}"
-    );
-    assert!(rows(&ctx).is_empty(), "a refused call starts nothing");
+            .await
+            .expect_err("nobody would read the reports once the turn ends")
+            .to_string();
+        assert!(
+            err.contains("main agent of an interactive session")
+                && err.contains(
+                    "a sub-agent is not woken once its turn ends, so the watch would run unread"
+                )
+                && err.contains(
+                    "`hrdr run` takes another turn for each report, so a repeating watch could keep it from ending"
+                )
+                && err.contains("in the foreground"),
+            "{after_turn_end:?}: {err}"
+        );
+        assert!(
+            rows(&ctx).is_empty(),
+            "a refused call starts nothing ({after_turn_end:?})"
+        );
+    }
 }
 
 #[test]
@@ -468,27 +480,55 @@ async fn cancelling_one_report_lets_its_watch_start_the_next_run() {
     );
 }
 
-/// The start acknowledgement promises a wake only where there is one.
+/// Each context's start acknowledgement carries only its own instruction.
 #[tokio::test]
-async fn the_acknowledgement_promises_a_wake_only_to_an_agent_that_is_woken() {
+async fn the_acknowledgement_gives_each_after_turn_end_its_own_instruction() {
+    use crate::AfterTurnEnd;
+
     let Some(shell) = test_env::shell() else {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    for wakes in [true, false] {
+    for (after_turn_end, own, others) in [
+        (
+            AfterTurnEnd::Woken,
+            "you'll be woken with its output and exit status when it finishes",
+            [
+                "`hrdr run` waits for it",
+                "you are not woken once your turn ends",
+            ]
+            .as_slice(),
+        ),
+        (
+            AfterTurnEnd::WaitedFor,
+            "`hrdr run` waits for it after your turn ends and gives its report a turn",
+            ["you'll be woken", "you are not woken once your turn ends"].as_slice(),
+        ),
+        (
+            AfterTurnEnd::NotWoken,
+            "you are not woken once your turn ends",
+            ["you'll be woken", "`hrdr run` waits for it"].as_slice(),
+        ),
+    ] {
         let mut ctx = ToolContext::new(dir.path());
-        ctx.wakes_when_idle = wakes;
+        ctx.after_turn_end = after_turn_end;
         let ack = ShellTool::new(shell)
             .execute(json!({"command": "echo hi", "background": true}), &ctx)
             .await
             .unwrap();
-        assert_eq!(ack.contains("you'll be woken"), wakes, "{ack}");
-        assert_eq!(
-            ack.contains("a sub-agent is not woken once its turn ends")
-                && ack.contains("`hrdr run` exits without waiting for background commands"),
-            !wakes,
-            "{ack}"
-        );
+        assert!(ack.contains(own), "{after_turn_end:?}: {ack}");
+        if after_turn_end == AfterTurnEnd::NotWoken {
+            assert!(
+                ack.contains("in the foreground with a larger `timeout_secs`"),
+                "{ack}"
+            );
+        }
+        for other in others {
+            assert!(
+                !ack.contains(other),
+                "{after_turn_end:?} got another context's instruction ({other:?}): {ack}"
+            );
+        }
         wait_bg_done(&ctx, parse_bg_id(&ack), PATIENCE).await;
     }
 }
@@ -645,14 +685,16 @@ async fn a_one_shot_watch_says_it_has_ended_and_a_normal_command_does_not() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    for (kind, wakes, ended, hint) in [
-        ("watch", true, true, true),
-        // `repeat: true` would be refused here.
-        ("watch", false, true, false),
-        ("normal", true, false, false),
+    use crate::AfterTurnEnd;
+    for (kind, after_turn_end, ended, hint) in [
+        ("watch", AfterTurnEnd::Woken, true, true),
+        // `repeat: true` would be refused in both.
+        ("watch", AfterTurnEnd::NotWoken, true, false),
+        ("watch", AfterTurnEnd::WaitedFor, true, false),
+        ("normal", AfterTurnEnd::Woken, false, false),
     ] {
         let mut ctx = ToolContext::new(dir.path());
-        ctx.wakes_when_idle = wakes;
+        ctx.after_turn_end = after_turn_end;
         let ack = ShellTool::new(shell)
             .execute(
                 json!({"command": "echo hi", "background": true, "type": kind}),
@@ -665,12 +707,12 @@ async fn a_one_shot_watch_says_it_has_ended_and_a_normal_command_does_not() {
         assert_eq!(
             report.contains("has ended and is no longer listening"),
             ended,
-            "{kind}, wakes={wakes}: {report}"
+            "{kind}, after_turn_end={after_turn_end:?}: {report}"
         );
         assert_eq!(
             report.contains("`repeat: true`"),
             hint,
-            "{kind}, wakes={wakes}: {report}"
+            "{kind}, after_turn_end={after_turn_end:?}: {report}"
         );
     }
 }
@@ -706,7 +748,7 @@ async fn approving_a_repeating_watch_allows_every_run_and_says_so() {
     };
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = confined_ctx(dir.path());
-    ctx.wakes_when_idle = true;
+    ctx.after_turn_end = crate::AfterTurnEnd::Woken;
     let (queue, mut rx) = crate::AskQueue::channel();
     ctx.ask = Some(queue);
     let responder = tokio::spawn(async move {
