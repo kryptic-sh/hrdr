@@ -8,6 +8,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- The `cron_create`, `cron_cancel` and `cron_list` tools are gone, with their
+  scheduler and the saved `crons` list; the replacement is `shell` with
+  `background: true`, `type: "watch"` and `repeat: true`, for the main agent of
+  an interactive session only: a sub-agent or `hrdr run` is refused
+  `repeat: true`. Set times on the clock are gone with them — a watch starts its
+  command again after each run that exits 0, not at a set time — and so is
+  carrying on after a resume: `/clear`, `/new`, a session switch or a process
+  restart stops it, and the resume notice tells the model to start it again. An
+  old session's `crons` list still loads and is ignored. A profile whose
+  `tools:` list names `cron_*` ignores those names — they are dropped like any
+  other unknown tool name — and a saved sub-agent whose recorded allow-list
+  names one is refused on revive, as any unavailable allowed tool is. For
+  library users, `normalize_cron_goal_content` is now `normalize_goal_content`;
+  removed are `BackgroundKind::Cron`, `CronItem`, `ToolContext.crons`,
+  `ToolContext.cron_armed`, `arm_crons`, `de_optional_id`, the
+  `hrdr_agent::Cron` and `CronCreateTool`/`CronCancelTool`/`CronListTool`
+  re-exports, `SessionState::crons` and the `crons` argument of
+  `SessionState::sync_from`, `Agent::crons`, `Agent::arm_crons`,
+  `Agent::armed_crons_for_test`, `AgentHandover::arming_crons` and
+  `AgentHandle::patch_arm_crons`.
 - **`hrdr_tools` background API:** `BackgroundCommand` has a new required field
   `repeat`, `BackgroundKind` a new variant `WatchRun`, and `ToolContext` a new
   public field `wakes_when_idle`. `BackgroundTask` has the new public fields

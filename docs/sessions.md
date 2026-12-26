@@ -125,11 +125,14 @@ The durable contract every writer of session files has to match
   seconds of the last agent interaction, which retention reads), `attachments`
   (omitted when empty) and the flattened `SessionState` (`name`,
   `named_by_user`, `read_only`, `jailed`, `model`, `base_url`, `cwd`, `messages`
-  through `persisted_messages`, `todos`, `goal`, `crons`, `usage`,
-  `turn_in_progress`, `active_background_tasks`, `clean_shutdown`,
-  `subagent_runs`, `last_id`, `acp_session`). `SessionState.transcript` is never
-  serialized (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`,
-  decompressed bytes included.
+  through `persisted_messages`, `todos`, `goal`, `usage`, `turn_in_progress`,
+  `active_background_tasks`, `clean_shutdown`, `subagent_runs`, `last_id`,
+  `acp_session`). A file written before cron was removed still carries a `crons`
+  list: it loads, the list is ignored, and the next save writes no `crons` key.
+  A file from before `last_id` was saved no longer reserves its old cron ids;
+  nothing refers to them any more. `SessionState.transcript` is never serialized
+  (`skip_serializing`). Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed
+  bytes included.
 - **`read_only` is informational on disk, never authority on resume**
   (2026-12-25). The snapshot's `read_only` describes what a main session had;
   `/resume` re-derives its capability from the active profile/config and
@@ -240,14 +243,13 @@ message is emitted once, formatted with the status line's cost formatter
 ## Session ids
 
 - **One counter names everything the model or the user refers to** (owner
-  decision 2026-12-20). Todos, crons, background `shell` commands, detached tool
-  calls, cron deliveries and every agent's `task#N` / pane key mint from one
-  `SessionIds` counter, owned by the session's `AgentRegistry` and shared by its
-  sub-agents, so an id argument names exactly one thing. The session file stores
-  the counter's high-water mark (`last_id`), and a resume seeds it above every
-  persisted id of every kind. A bare `ToolContext::new` gets a counter of its
-  own: the fallback for tests and tools driven outside a session, unique within
-  that context only.
+  decision 2026-12-20). Todos, background `shell` commands, detached tool calls
+  and every agent's `task#N` / pane key mint from one `SessionIds` counter,
+  owned by the session's `AgentRegistry` and shared by its sub-agents, so an id
+  argument names exactly one thing. The session file stores the counter's
+  high-water mark (`last_id`), and a resume seeds it above every persisted id of
+  every kind. A bare `ToolContext::new` gets a counter of its own: the fallback
+  for tests and tools driven outside a session, unique within that context only.
 - **Why:** three process-global counters plus per-list numbering let ids collide
   across kinds and across a resume. In one session an `agent_cancel` aimed at a
   new process's background shell stamped `finished_at` on a persisted sub-agent
@@ -333,9 +335,9 @@ queue work on the `AgentHandle` (`crates/hrdr-agent/src/agent_handle.rs`), an
 ordered queue every lock acquirer drains before using the agent: turn,
 compaction, save, model switch or clear. Conversation-scoped work dies when a
 resume supersedes it: the resume's `AgentHandover` (messages, ACP session
-binding, session id, cron arming, and the session's spent total with its partial
-flag), hidden notes, a cancelled `!command`'s note and an ACP mode set. `/new`
-clears the conversation and its notes and keeps the picked model; only a resume
+binding, session id, and the session's spent total with its partial flag),
+hidden notes, a cancelled `!command`'s note and an ACP mode set. `/new` clears
+the conversation and its notes and keeps the picked model; only a resume
 supersedes a model switch. Process-scoped work (the working directory,
 temperature, effort, config reload) stays in the user's order across both, and a
 handover's cwd survives a newer resume that brings none of its own. A newer

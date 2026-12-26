@@ -294,9 +294,8 @@ struct LinkTargets {
     /// Background `shell` commands and `agent` sub-agents still running: the
     /// tasks a todo can wait on.
     waitable: HashSet<u64>,
-    /// Live things that are not something a todo can wait on — a cron
-    /// schedule, a running cron delivery or detached tool call — with what each
-    /// is, for the refusal.
+    /// Live things a todo cannot wait on — detached tool calls — with what
+    /// each is, for the refusal.
     other: HashMap<u64, &'static str>,
     /// The highest id the session has given out.
     last_id: u64,
@@ -316,7 +315,6 @@ impl LinkTargets {
                 waitable.insert(task.id);
             } else if !task.done && !task.cancelled {
                 let what = match task.kind {
-                    crate::BackgroundKind::Cron => "a running cron delivery",
                     crate::BackgroundKind::Command => {
                         "a repeating watch (it stays running, so wait on a one-shot watch)"
                     }
@@ -324,14 +322,6 @@ impl LinkTargets {
                 };
                 other.insert(task.id, what);
             }
-        }
-        for cron in ctx
-            .crons
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-        {
-            other.insert(cron.id, "a cron schedule");
         }
         Self {
             waitable,
@@ -346,12 +336,12 @@ impl LinkTargets {
 /// `(item, target)` pair the call itself set.
 ///
 /// Refuses — leaving the stored list as it was — a new completion without
-/// evidence, a link on a finished item, a self-link, a link to a live cron
-/// schedule, running cron delivery or detached tool call, a link to an id
-/// the session never handed out, a waiting loop between open todos, and more
-/// than one `in_progress` item. A link to an id that is gone — a finished task,
-/// a todo aged out or cleared, a run from before a restart — is dropped from
-/// `next`, and the note returned says so. A finished item keeps no link.
+/// evidence, a link on a finished item, a self-link, a link to a live detached
+/// tool call, a link to an id the session never handed out, a waiting loop
+/// between open todos, and more than one `in_progress` item. A link to an id
+/// that is gone — a finished task, a todo aged out or cleared, a run from
+/// before a restart — is dropped from `next`, and the note returned says so.
+/// A finished item keeps no link.
 fn settle(
     prior: &[TodoItem],
     next: &mut [TodoItem],
@@ -755,7 +745,7 @@ fn task_can_be_waited_on(task: &crate::BackgroundTask) -> bool {
 }
 
 /// Whether `item` is blocked on a background `shell` command or `agent`
-/// sub-agent that is still running. A link to a finished, cancelled, cron, or
+/// sub-agent that is still running. A link to a finished, cancelled, or
 /// unknown task is inert.
 pub fn waits_on_running_watch(item: &TodoItem, tasks: &[crate::BackgroundTask]) -> bool {
     item.waits_on.is_some_and(|watch| {
@@ -1085,7 +1075,7 @@ mod tests {
     /// An id above anything the session has given out cannot be a finished
     /// task, so it is refused. (A small list position is usually at or below
     /// the counter: that is dropped as gone, or refused when it names a live
-    /// cron or other non-waitable thing.)
+    /// non-waitable thing.)
     #[tokio::test]
     async fn a_link_to_an_id_never_given_out_is_refused() {
         let ctx = ctx_with(vec![item(1, "deploy", "pending")]);
@@ -1513,43 +1503,31 @@ mod tests {
         );
     }
 
-    /// A live cron schedule, running cron delivery or detached tool call is
-    /// not gone, so a link to one is not dropped as stale: it is refused,
-    /// saying what the id names.
+    /// A live detached tool call is not gone, so a link to one is not dropped
+    /// as stale: it is refused, saying what the id names.
     #[tokio::test]
     async fn a_link_to_something_live_that_cannot_block_is_refused_naming_it() {
-        use crate::BackgroundKind::{Cron, Tool};
+        use crate::BackgroundKind::Tool;
         let ctx = ctx_with(vec![item(1, "deploy", "pending")]);
         ctx.background_tasks
             .lock()
             .unwrap()
-            .extend([task(52, Cron, false), task(53, Tool, false)]);
-        ctx.crons.lock().unwrap().push(crate::CronItem {
-            id: 55,
-            schedule: "0 9 * * *".into(),
-            content: "standup".into(),
-        });
-        ctx.ids.seed_above(55);
-        for (target, what) in [
-            (52, "a running cron delivery"),
-            (53, "a running detached tool call"),
-            (55, "a cron schedule"),
-        ] {
-            let err = format!(
-                "{:#}",
-                update(&ctx, json!([{"id": 1, "waits_on": target}]))
-                    .await
-                    .unwrap_err()
-            );
-            assert!(
-                err.contains(&format!(
-                    "waits on #{target}, which is {what}, not a todo or a running `shell` \
-                     command or `agent`"
-                )),
-                "{err}"
-            );
-            assert_eq!(stored(&ctx)[0].waits_on, None, "{what}");
-        }
+            .push(task(52, Tool, false));
+        ctx.ids.seed_above(52);
+        let err = format!(
+            "{:#}",
+            update(&ctx, json!([{"id": 1, "waits_on": 52}]))
+                .await
+                .unwrap_err()
+        );
+        assert!(
+            err.contains(
+                "waits on #52, which is a running detached tool call, not a todo or a running \
+                 `shell` command or `agent`"
+            ),
+            "{err}"
+        );
+        assert_eq!(stored(&ctx)[0].waits_on, None);
     }
 
     /// A repeating watch runs until it fails or is cancelled, so an item waiting on

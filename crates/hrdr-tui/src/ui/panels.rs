@@ -257,7 +257,7 @@ fn agent_row_title(marker: &str, title: &str, inner: usize) -> String {
 /// only what a row shows (id, label and the log's last line) under the lock;
 /// formatting happens after it is released. This runs every frame, and a running
 /// command's log streams into that same lock from its spawned task. Sub-agents
-/// and crons are not here (they have their own panels, and their output is shown
+/// are not here (they have their own panels, and their output is shown
 /// elsewhere); a finished command is not here either — slice 1 lists what is
 /// running, and a finished one is delivered and pruned by the agent's next drain.
 ///

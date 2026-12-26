@@ -2,7 +2,7 @@
 //! frontends.
 //!
 //! The live registry ([`hrdr_tools::ToolContext::background_tasks`]) holds every
-//! kind of detached work — sub-agents, crons, commands and tool calls moved to
+//! kind of detached work — sub-agents, commands and tool calls moved to
 //! the background — under one lock.
 //! [`running_rows`] is the snapshot a live panel renders: it keeps only running
 //! commands, and copies just what a row shows (id, label and the log's last
@@ -72,7 +72,7 @@ fn last_log_line(log: &str) -> Option<String> {
 }
 
 /// Snapshot the running detached commands, cloned field-by-field under the lock.
-/// Sub-agents and crons are left out: they have rows of their own, and a command
+/// Sub-agents are left out: they have rows of their own, and a command
 /// panel that listed them would count things it cannot show the output of.
 pub fn running_rows(tasks: &Mutex<Vec<BackgroundTask>>) -> Vec<BackgroundRow> {
     tasks
@@ -317,7 +317,7 @@ mod tests {
         }
     }
 
-    /// Only commands are snapshotted; a sub-agent or cron sharing the registry
+    /// Only commands are snapshotted; a sub-agent sharing the registry
     /// is not a row the command panel can show anything useful about.
     #[test]
     fn command_tasks_keeps_only_background_commands() {
@@ -326,12 +326,6 @@ mod tests {
             BackgroundTask {
                 id: 2,
                 label: "reviewer".to_string(),
-                ..Default::default()
-            },
-            BackgroundTask {
-                id: 3,
-                kind: BackgroundKind::Cron,
-                label: "reminder".to_string(),
                 ..Default::default()
             },
             BackgroundTask {
@@ -345,9 +339,9 @@ mod tests {
         assert_eq!(ids, vec![1]);
     }
 
-    /// The shared predicate: a running task, a running cron and a finished
-    /// command are all not rows — only the running command is. Both the panel
-    /// and the status count read this same rule.
+    /// The shared predicate: a running sub-agent, a running detached call and
+    /// a finished command are not rows — only the running command is. Both the
+    /// panel and the status count read this same rule.
     #[test]
     fn running_rows_and_count_keep_only_running_commands() {
         let registry = Mutex::new(vec![
@@ -355,12 +349,6 @@ mod tests {
                 id: 1,
                 kind: BackgroundKind::Task,
                 label: "reviewer".to_string(),
-                ..Default::default()
-            },
-            BackgroundTask {
-                id: 2,
-                kind: BackgroundKind::Cron,
-                label: "reminder".to_string(),
                 ..Default::default()
             },
             BackgroundTask {

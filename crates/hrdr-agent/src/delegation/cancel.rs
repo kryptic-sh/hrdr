@@ -31,7 +31,6 @@ fn already_finished_reply(
 ) -> String {
     let subject = match row.kind {
         hrdr_tools::BackgroundKind::Task => "Background task",
-        hrdr_tools::BackgroundKind::Cron => "Background cron reminder",
         hrdr_tools::BackgroundKind::Command if repeating => "Repeating watch",
         hrdr_tools::BackgroundKind::Command => "Background command",
         hrdr_tools::BackgroundKind::Tool => "Background detached tool call",
@@ -39,8 +38,7 @@ fn already_finished_reply(
     };
     let ending = if row.cancelled {
         // Not "its result was discarded": a row cancelled mid-flight never
-        // produced one, and a cron delivery may have reached the parent before
-        // the cancel did.
+        // produced one.
         "had already been cancelled, and nothing it had was left to deliver"
     } else {
         "had already finished, and its result already reached you"
@@ -351,8 +349,8 @@ impl hrdr_tools::Tool for TaskCancelTool {
         });
         // A cancelled run is never stamped by its own settle path — the abort
         // above drops that future — so its persisted pointer records the cancel
-        // as the time it ended. Only a sub-agent has such a pointer: a command,
-        // cron fire or detached call that was cancelled stamps nothing.
+        // as the time it ended. Only a sub-agent has such a pointer: a command
+        // or detached call that was cancelled stamps nothing.
         if kind == hrdr_tools::BackgroundKind::Task {
             self.live.finish_subagent_run(id, cancelled_at);
         }
@@ -446,10 +444,6 @@ impl hrdr_tools::Tool for TaskCancelTool {
                  anything it had already written is still there — this aborted the run, it \
                  did not undo the edits. Check with `git diff` and keep or revert them \
                  yourself.{dependents}"
-            )),
-            hrdr_tools::BackgroundKind::Cron => Ok(format!(
-                "Cancelled cron reminder #{id} — this cancels only this one delivery; the cron \
-                 itself keeps firing (cancel it with `cron_cancel`)."
             )),
             hrdr_tools::BackgroundKind::WatchRun { watch } => Ok(format!(
                 "Discarded report #{id}, one run of watch #{watch}. This does not end the watch \

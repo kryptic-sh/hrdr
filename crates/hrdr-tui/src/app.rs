@@ -486,9 +486,6 @@ pub(crate) struct App {
     /// Shared goal updated live by the goal tools (persisted with the
     /// session so a resume keeps the standing intention).
     pub(crate) goal: Arc<Mutex<Option<hrdr_agent::Goal>>>,
-    /// Shared recurring-reminder list updated live by the cron tools
-    /// (persisted with the session; schedulers re-armed on resume).
-    pub(crate) crons: Arc<Mutex<Vec<hrdr_agent::Cron>>>,
     /// Count of completed turns, used to age out finished TODO items.
     todo_turn: u64,
     /// Turn (in `todo_turn` units) each completed TODO was first seen finished,

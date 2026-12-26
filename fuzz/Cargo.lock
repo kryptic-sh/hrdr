@@ -1581,7 +1581,6 @@ dependencies = [
  "hjkl-xdg",
  "hrdr-llm",
  "ignore",
- "jiff",
  "landlock",
  "libc",
  "rand 0.10.5",

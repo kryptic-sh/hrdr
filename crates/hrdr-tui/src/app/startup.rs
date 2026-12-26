@@ -112,7 +112,6 @@ impl App {
         let ask_arrived = Arc::new(tokio::sync::Notify::new());
         let todos = agent.todos();
         let goal = agent.goal();
-        let crons = agent.crons();
         let registry = agent.registry();
         registry.set_cross_session_messaging(messaging.cross_session_context());
         let background_tasks = agent.background_tasks();
@@ -320,7 +319,6 @@ impl App {
             max_scroll: 0,
             todos,
             goal,
-            crons,
             todo_turn: 0,
             todo_completed_at: HashMap::new(),
             todo_ttl,

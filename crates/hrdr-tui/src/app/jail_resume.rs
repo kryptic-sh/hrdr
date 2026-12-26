@@ -36,7 +36,6 @@ impl App {
         registry.set_cross_session_messaging(self.messaging.cross_session_context());
         let todos = agent.todos();
         let goal = agent.goal();
-        let crons = agent.crons();
         let background_tasks = agent.background_tasks();
         let park_intent = agent.park_intent();
         let park_waitouts = agent.park_waitouts();
@@ -50,7 +49,6 @@ impl App {
         self.main_wake_task = super::startup::spawn_main_wake_forwarder(&self.registry, &self.tx);
         self.todos = todos;
         self.goal = goal;
-        self.crons = crons;
         self.background_tasks = background_tasks;
         self.park_intent = park_intent;
         self.park_waitouts = park_waitouts;

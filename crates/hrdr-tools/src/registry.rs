@@ -112,9 +112,6 @@ impl ToolRegistry {
         r.register(Arc::new(GoalPauseTool));
         r.register(Arc::new(GoalResumeTool));
         r.register(Arc::new(GoalClearTool));
-        r.register(Arc::new(CronCreateTool));
-        r.register(Arc::new(CronCancelTool));
-        r.register(Arc::new(CronListTool));
         r.register(Arc::new(WebFetchTool));
         r.register(Arc::new(WebSearchTool));
         r
@@ -467,7 +464,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// Read an id argument: a number (`26`), or a string holding one, bare or
 /// prefixed (`"26"`, `"#26"`, `"task#26"`). Every tool argument that names a
-/// session id — a todo, cron, background command or sub-agent — reads it
+/// session id — a todo, background command or sub-agent — reads it
 /// here, so the spelling the model sees in one tool's output works in every
 /// other tool. `None` for anything else, including a sign, a fraction or an
 /// empty string.
@@ -516,22 +513,6 @@ pub(crate) fn json_type(value: &serde_json::Value) -> &'static str {
         serde_json::Value::String(_) => "a string",
         serde_json::Value::Array(_) => "an array",
         serde_json::Value::Object(_) => "an object",
-    }
-}
-
-/// `deserialize_with` for an optional id field of a tool's argument struct:
-/// absent or `null` is `None`, anything else goes through [`parse_id`].
-/// [`tool_args`] puts the field's name in front of the error.
-pub fn de_optional_id<'de, D>(d: D) -> std::result::Result<Option<u64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::Deserialize;
-    match Option::<serde_json::Value>::deserialize(d)? {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => parse_id(&value)
-            .map(Some)
-            .ok_or_else(|| serde::de::Error::custom(expected_id(&value))),
     }
 }
 
@@ -844,35 +825,28 @@ mod tests {
         assert!(!ro.iter().any(|n| n == "shell"));
     }
 
-    /// The single `op`-enum `cron` tool is split into `cron_create`,
-    /// `cron_cancel` and `cron_list`, with no alias kept: the default set has
-    /// the three and not the old name, and a call to `cron` is refused as an
-    /// unknown tool.
+    /// No cron tool is in the default set, and a call to one is refused by
+    /// the generic unknown-tool path exactly like any other invented name —
+    /// no cron-specific error text of its own.
     #[tokio::test]
-    async fn the_cron_tools_replace_cron_in_the_default_set() {
+    async fn cron_tools_are_not_in_the_default_set() {
         let r = ToolRegistry::with_defaults();
         let names: Vec<String> = r.defs().into_iter().map(|d| d.function.name).collect();
-        for name in ["cron_create", "cron_cancel", "cron_list"] {
-            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
-            assert!(r.is_read_only(name), "{name} touches no working tree");
+        for name in ["cron", "cron_create", "cron_cancel", "cron_list"] {
+            assert!(!names.iter().any(|n| n == name), "{name}: {names:?}");
         }
-        assert!(!names.iter().any(|n| n == "cron"), "{names:?}");
 
         let dir = tempfile::tempdir().unwrap();
         let ctx = ToolContext::new(dir.path());
-        let err = r
-            .execute("cron", serde_json::json!({"op": "list"}), &ctx)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("unknown tool `cron`"), "{err}");
-        // The old `op` selector is not quietly ignored by the new tools.
-        let err = r
-            .execute("cron_list", serde_json::json!({"op": "list"}), &ctx)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("unknown key `op`"), "{err}");
+        for name in ["cron_create", "an_invented_tool"] {
+            let err = r
+                .execute(name, serde_json::json!({}), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.starts_with(&format!("unknown tool `{name}`")), "{err}");
+            assert!(err.contains("Available tools:"), "{err}");
+        }
     }
 
     #[test]

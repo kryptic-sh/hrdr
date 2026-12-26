@@ -283,10 +283,6 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
     // goal held in this agent's own `ToolContext` and touch nothing on disk, and
     // the turn-end goal nudge (which reads that same goal) applies to a
     // read-only agent as much as a write-capable one.
-    // The cron tools are in on the same terms too: they read or change a
-    // list held in this agent's own `ToolContext` and deliver reminders as
-    // `BackgroundTask`s into its own conversation — nothing on disk, no
-    // subprocesses.
     // Short, and deliberately so. `grep`/`find`/`ls`/`tree` are NOT here: they
     // are jail-only now, because every other mode has `shell` — which does all
     // four in one call and better. `definition`/`references` are gone outright
@@ -297,9 +293,6 @@ fn each_builtin_subagent_gets_exactly_the_tools_it_should() {
         // fetches nothing and touches nothing on disk.
         "agent_usage",
         "command",
-        "cron_cancel",
-        "cron_create",
-        "cron_list",
         "fetch",
         "goal_clear",
         "goal_pause",

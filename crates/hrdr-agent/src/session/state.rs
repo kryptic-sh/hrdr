@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use crate::{DEFAULT_MODEL_REF, Entry, Message, ModelRef, ModelSpec};
 use anyhow::Result;
-use hrdr_tools::{CronItem, Goal, TodoItem};
+use hrdr_tools::{Goal, TodoItem};
 use serde::{Deserialize, Serialize};
 
 use super::{Session, SessionNaming};
@@ -46,10 +46,10 @@ fn cap_repeating_command(command: &str) -> String {
     }
 }
 
-/// Snapshot of an in-flight background task (background command, sub-agent task,
-/// or cron) captured when a session is saved, so a resume after a harness
-/// restart can tell both the user and the model which background work died with
-/// the old process and will never report back.
+/// Snapshot of an in-flight background task (a background command, sub-agent
+/// task or detached tool call) captured when a session is saved, so a resume
+/// after a harness restart can tell both the user and the model which background
+/// work died with the old process and will never report back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedBackgroundTask {
     pub id: u64,
@@ -57,7 +57,7 @@ pub struct PersistedBackgroundTask {
     pub label: String,
     /// A background `shell` command's UX type
     /// ([`ShellCommandType`](hrdr_tools::ShellCommandType) spelling — `normal`,
-    /// `watch`, `verify`). `None` for sub-agent and cron entries, which have no
+    /// `watch`, `verify`). `None` for sub-agent entries, which have no
     /// command type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_type: Option<String>,
@@ -83,7 +83,6 @@ impl PersistedBackgroundTask {
             id: task.id,
             kind: match task.kind {
                 BackgroundKind::Task => "task",
-                BackgroundKind::Cron => "cron",
                 BackgroundKind::Command => "command",
                 BackgroundKind::Tool => "tool",
                 BackgroundKind::WatchRun { .. } => "watch_run",
@@ -345,10 +344,6 @@ pub struct SessionState {
     /// restored on resume so the turn-end nudge and the mid-turn reminder keep
     /// the standing intention.
     pub goal: Option<Goal>,
-    /// Recurring reminders from `cron_create` (the shared list is its runtime
-    /// owner) — restored on resume so each cron's scheduler can be re-armed.
-    #[serde(default)]
-    pub crons: Vec<CronItem>,
     /// The display transcript: every entry the user saw, each with its own
     /// timestamp. This — not `messages` — is what a resume renders.
     ///
@@ -397,9 +392,9 @@ pub struct SessionState {
     pub subagent_runs: Vec<PersistedSubagentRun>,
     /// The highest id the session's counter ([`hrdr_tools::SessionIds`]) had
     /// handed out at save time. Persisted because not every id it minted
-    /// leaves a record in the file (a finished command, a delivered cron fire),
-    /// yet the conversation may still name it; a resume seeds the counter above
-    /// this and every persisted id ([`Self::highest_persisted_id`]).
+    /// leaves a record in the file (a finished command), yet the conversation
+    /// may still name it; a resume seeds the counter above this and every
+    /// persisted id ([`Self::highest_persisted_id`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub last_id: u64,
     /// Persisted remote ACP session binding for this conversation, when it ran
@@ -445,7 +440,6 @@ impl Default for SessionState {
             messages: Vec::new(),
             todos: Vec::new(),
             goal: None,
-            crons: Vec::new(),
             transcript: Vec::new(),
             usage: SessionUsage::default(),
             turn_in_progress: false,
@@ -508,8 +502,6 @@ impl<'de> Deserialize<'de> for SessionState {
             #[serde(default)]
             todos: Vec<TodoItem>,
             goal: Option<Goal>,
-            #[serde(default)]
-            crons: Vec<CronItem>,
             #[serde(default)]
             transcript: Vec<Entry>,
             #[serde(default)]
@@ -590,7 +582,6 @@ impl<'de> Deserialize<'de> for SessionState {
             messages: raw.messages,
             todos: raw.todos,
             goal: raw.goal,
-            crons: raw.crons,
             transcript: raw.transcript,
             usage: raw.usage,
             turn_in_progress: raw.turn_in_progress,
@@ -677,30 +668,23 @@ pub(super) mod persisted_messages {
 
 impl SessionState {
     /// The highest id this file carries, of every kind: the saved counter
-    /// ([`Self::last_id`]), todos, crons, sub-agent runs and the
-    /// background tasks that were running. A resume seeds the session's id
-    /// counter above it so no new id names something already on record.
+    /// ([`Self::last_id`]), todos, sub-agent runs and the background tasks that
+    /// were running. A resume seeds the session's id counter above it so no new
+    /// id names something already on record.
     pub fn highest_persisted_id(&self) -> u64 {
         let todos = self.todos.iter().map(|t| t.id);
-        let crons = self.crons.iter().map(|c| c.id);
         let runs = self.subagent_runs.iter().map(|r| r.spawn_bg_id);
         let tasks = self.active_background_tasks.iter().map(|t| t.id);
-        todos
-            .chain(crons)
-            .chain(runs)
-            .chain(tasks)
-            .fold(self.last_id, u64::max)
+        todos.chain(runs).chain(tasks).fold(self.last_id, u64::max)
     }
 
     /// Refresh the fields whose runtime owners live elsewhere, immediately
     /// before a save. `naming` chooses how an empty `name` is derived.
-    #[allow(clippy::too_many_arguments)]
     pub fn sync_from(
         &mut self,
         messages: Vec<Message>,
         todos: Vec<TodoItem>,
         goal: Option<Goal>,
-        crons: Vec<CronItem>,
         cwd: String,
         naming: SessionNaming,
         acp_session: Option<PersistedAcpSession>,
@@ -708,7 +692,6 @@ impl SessionState {
         self.messages = messages;
         self.todos = todos;
         self.goal = goal;
-        self.crons = crons;
         self.cwd = cwd;
         self.acp_session = acp_session;
         if self.name.is_empty() {
