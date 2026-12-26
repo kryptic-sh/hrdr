@@ -233,7 +233,8 @@ pub fn command_arg_offset(rest: &str) -> Option<usize> {
 /// session names still complete). Returns the byte offset where the argument
 /// starts plus `(value, description)` rows ranked name-prefix → substring →
 /// description-substring; `None` when the input has no argument yet, the
-/// command takes no completable argument, or nothing matches.
+/// command takes no completable argument, nothing matches, or a space follows
+/// an argument that is a row's value or description in full.
 pub fn arg_completions(
     input: &str,
     commands: &[crate::Command],
@@ -299,6 +300,18 @@ pub fn arg_completions(
             _ => return None,
         }
     };
+
+    // A space ends an argument that is complete, as after an accepted row: Enter
+    // must not put another row in its place. In any other it may be the space
+    // inside a name that is still being typed.
+    let finished = partial.trim_end();
+    if finished.len() < partial.len()
+        && candidates
+            .iter()
+            .any(|(v, d)| v.eq_ignore_ascii_case(finished) || d.eq_ignore_ascii_case(finished))
+    {
+        return None;
+    }
 
     let q = partial.to_ascii_lowercase();
     let mut scored: Vec<(u8, (String, String))> = candidates
@@ -455,6 +468,15 @@ mod tests {
         // Theme names come from the registry (built-ins are always there).
         assert!(vals("/theme dra").contains(&"dracula".to_string()));
         assert!(vals("/theme re").contains(&"reset".to_string()));
+        // A space ends an argument that is complete, and no other: it may be
+        // the one inside a value.
+        let mut spaced = commands.clone();
+        spaced[0].args = vec!["eu west".to_string()];
+        assert!(arg_completions(":deploy eu ", &spaced, true).is_some());
+        assert!(arg_completions(":deploy eu west ", &spaced, true).is_none());
+        spaced[0].args.push("eu".to_string());
+        assert!(arg_completions(":deploy eu ", &spaced, true).is_none());
+        assert!(arg_completions(":deploy EU ", &spaced, true).is_none());
         // Command arguments come from the frontmatter `args:` list.
         assert_eq!(vals(":deploy st"), vec!["staging"]);
         assert_eq!(vals(":deploy ").len(), 2);

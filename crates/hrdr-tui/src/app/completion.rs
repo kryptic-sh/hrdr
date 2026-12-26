@@ -168,19 +168,54 @@ impl super::App {
             // as-is — NOT merely when it equals the highlighted suggestion. `/clear`
             // is a real command even though the popup surfaces its canonical `/new`,
             // so comparing against the suggestion would wrongly treat it as partial.
-            CompletionKind::Slash => quits || hrdr_app::is_known_command(content.trim()),
+            CompletionKind::Slash => {
+                quits
+                    || hrdr_app::is_known_command(content.trim())
+                    || self.is_acp_available_command(content.trim())
+            }
             CompletionKind::Command => {
                 let name = content.trim().trim_start_matches(':');
                 let key = command_match_key(name);
+                let skills = self.skills.skills.iter().map(|s| &s.name);
                 quits
                     || !name.is_empty()
                         && self
                             .commands
                             .iter()
-                            .any(|c| command_match_key(&c.name) == key)
+                            .map(|c| &c.name)
+                            .chain(skills)
+                            .any(|name| command_match_key(name) == key)
             }
             CompletionKind::Arg { token_start } => {
-                content.get(token_start..).map(str::trim) == Some(chosen)
+                let typed = content.get(token_start..).unwrap_or("").trim();
+                let command = content.split_whitespace().next().unwrap_or("");
+                let resumes = resolve_alias(command.trim_start_matches('/')) == "resume";
+                if typed == chosen {
+                    true
+                } else if idx != 0 || typed.is_empty() {
+                    false
+                } else if resumes {
+                    // An id or a name, which sessions of one folder share. As typed
+                    // only when one session can be meant and `/resume` takes the
+                    // text for that one: it makes an id of it first, which can be
+                    // that of a session renamed since.
+                    let mut meant = comp.items.iter().filter(|item| {
+                        item.insertion.eq_ignore_ascii_case(typed)
+                            || item.description.eq_ignore_ascii_case(typed)
+                    });
+                    let (one, other) = (meant.next(), meant.next());
+                    one.is_some_and(|one| {
+                        other.is_none()
+                            && hrdr_app::resolve_session(
+                                &self.dir_cwd.display().to_string(),
+                                typed,
+                                self.unix_style_paths(),
+                            )
+                            .is_some_and(|(id, _)| id == one.insertion)
+                    })
+                } else {
+                    comp.items.iter().any(|item| item.insertion == typed)
+                }
             }
             // Mentions never reach this (Enter always accepts them), but keep the
             // arm total: the `@…` token minus its sigil, already fully typed.
