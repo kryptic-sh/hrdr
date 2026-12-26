@@ -2,26 +2,17 @@
 
 ## Waiting on the owner
 
-- [Switching sessions leaves background sub-agents running](session-switch-leaves-subagents-running.md)
 - [Headless `hrdr run` hub client decision](headless-hub-client-decision.md)
 - [Speech: speech-to-text and text-to-speech](speech-stt-tts.md)
-- [Transcript core owner decisions](transcript-core-open-decisions.md)
 - [`/buddy` companion](buddy-companion.md)
 - [Image generation/editing scope undecided](image-generation-scope.md)
 - [Which peer-comparison features to build](peer-comparison-features.md)
-- [`ask` tool follow-ups](ask-tool-followups.md)
-- [Jail scope: skill and git log](jail-scope.md)
 - [Write-mode boundaries: temp dir, reads outside workspace, pre-flight](write-mode-boundaries.md)
-- [Should a sandbox flag cap delegated agent profiles](sandbox-flag-caps-delegated-agents.md)
-- [Memory drift detection](memory-drift-detection.md)
-- [Clipboard: PNG wins over text and UI-thread calls](clipboard-prefers-image-over-text.md)
 - [Windows multiline paste: the owner's hand check](windows-multiline-paste-hand-check.md)
 - [Live-provider smoke tests: DeepSeek, images/PDF, head-only summarization](live-provider-smoke-tests.md)
 - [OpenAI OAuth usage-dashboard parity with Codex](openai-usage-dashboard-parity.md)
 - [Man pages for internal commands](man-pages-for-internal-commands.md)
 - [Hub parity open decisions](hub-parity-open-decisions.md)
-- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
-- [`/limit` default scope: session or global?](slash-limit-default-scope.md)
 - [Selectable shells for hooks](selectable-shells-for-hooks.md)
 - [Memory recall excludes facts about other machines (proposal)](memory-recall-exclude-other-machines.md)
 
@@ -41,6 +32,7 @@
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
 - [ACP tool calls carry backend shapes into the transcript](acp-tool-call-canonical-kind.md)
+- [An explicit sandbox flag always wins](sandbox-flag-caps-delegated-agents.md)
 
 ## CI and dependencies
 
@@ -79,6 +71,7 @@
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
 - [Hub transcript logic that belongs elsewhere](hub-transcript-logic-out-of-hub.md)
+- [Open a session stored by the hub in the TUI](transcript-core-open-decisions.md)
 
 ## Messaging and transcript
 
@@ -92,6 +85,7 @@
 ## Prompt and memory
 
 - [Compaction: summarize only what would be lost, and nudge afterwards](compaction-summary-and-nudge.md)
+- [Memory: flag what may be out of date](memory-drift-detection.md)
 - [Prompt introspection is missing](prompt-introspection-missing.md)
 - [Four prompt rules that would have caught review findings](prompt-rules-from-reviews.md)
 - [Saving facts: stated facts land half the time, and machine facts are forgotten between runs](saving-stated-and-machine-facts.md)
@@ -124,6 +118,7 @@
 ## Sandbox and security
 
 - [`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under `--sandbox write`](cargo-audit-advisory-db-writable-root.md)
+- [Jail: load skills and read the git history](jail-scope.md)
 - [`/trust` and `/trust revoke`; no way to answer the trust question mid-session](trust-commands-and-modal.md)
 - [Owner-only DACL on Windows credential and session files](windows-owner-only-dacl.md)
 
@@ -135,10 +130,12 @@
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [Session search is missing](session-search-missing.md)
+- [Switching sessions leaves background sub-agents running](session-switch-leaves-subagents-running.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
 
 ## TUI and editor
 
+- [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
@@ -157,6 +154,7 @@
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
+- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
 - [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
 - [Unattributed flakes: tool round, nextest shell/watch, native pipe, messaging/IPC, PowerShell timeout, config mutation](unattributed-flakes.md)
@@ -164,6 +162,7 @@
 ## Tools and capabilities
 
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
+- [`ask` tool follow-ups](ask-tool-followups.md)
 - [A cron fire is late after a clock jump or a suspend](cron-late-after-clock-jump.md)
 - [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
 - [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)

@@ -12,9 +12,9 @@ Bare `/limit` lists current effective values and their source (session override
 overrides only the current session and is recorded in `SessionState` so resume
 restores it; `/new` clears the session override and takes the global value.
 Applying a change while running must update the live `SubagentSlots`/delegation
-runtime caps and handle lowering below the currently running count. The default
-scope when omitted is the owner decision
-[slash-limit-default-scope](slash-limit-default-scope.md).
+runtime caps and handle lowering below the currently running count. Without a
+scope it is `session` (owner, 2026-12-26), so that a trial does not silently
+change `config.toml`.
 
 **What it takes:** command, persistence, runtime slot updates and tests listed;
 not implemented.
