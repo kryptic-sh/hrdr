@@ -289,7 +289,8 @@ pub(crate) struct App {
     /// Serial for naming pasted bytes (`pasted-1.png`), so two images pasted into
     /// one message — or one session — are told apart by the model and the reader.
     paste_seq: u64,
-    /// Selected row in the completion popup (slash command or `@file`).
+    /// Selected row in the completion popup (slash command or `@file`). Back to
+    /// the first when the input changes ([`Self::active_completions`]).
     pub(crate) completion_idx: usize,
     /// When true, `active_completions()` returns `None` so Up/Down keys
     /// fall through to history navigation instead of being intercepted

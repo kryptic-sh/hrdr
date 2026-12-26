@@ -215,6 +215,378 @@ async fn enter_submits_a_fully_typed_command_in_one_press_despite_an_alias_sugge
     );
 }
 
+/// Every name in the registry runs as typed, aliases included. `/load` used to
+/// become `/reload`, which has it in its name.
+#[tokio::test]
+async fn enter_never_rewrites_a_fully_typed_name() {
+    let _data_home = isolated_data_home();
+    // By name too, as the registry says nothing of a name it has lost.
+    let once_unknown = [
+        "/load",
+        "/search",
+        "/previous",
+        "/system",
+        "/rails",
+        "/temperature",
+        "/todos",
+        "/todottl",
+    ];
+    let registry = hrdr_app::SLASH_COMMANDS.iter().map(|(name, _)| *name);
+    for name in registry.chain(once_unknown) {
+        let mut h = Harness::new(vec![]).await;
+        h.type_str(name);
+        h.press(KeyCode::Enter);
+        // `/exit` leaves the box as it is.
+        let left = h.app.editor.content();
+        assert!(left.is_empty() || h.app.should_quit, "{name}: {left:?}");
+    }
+}
+
+/// What is searched for is any text, so Enter searches for it.
+#[tokio::test]
+async fn enter_does_not_replace_a_search_text_by_clear() {
+    for typed in ["/search the", "/search ar", "/find ar", "/search "] {
+        let mut h = Harness::new(vec![]).await;
+        h.type_str(typed);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), "", "{typed:?} is sent as typed");
+    }
+}
+
+/// Change one field of a session's file.
+fn set_in_saved_session(cwd: &str, id: &str, field: &str, value: serde_json::Value) {
+    let path = hrdr_app::session_file_path(cwd, id);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved[field] = value;
+    std::fs::write(&path, saved.to_string()).unwrap();
+}
+
+/// `/resume` completes to ids, newest first: for "api" that is `api-old` here.
+#[tokio::test]
+async fn enter_resumes_the_session_that_is_named_in_full() {
+    for typed in ["/resume api", "/load API"] {
+        let _data_home = isolated_data_home();
+        let mut h = Harness::new(vec![]).await;
+        let cwd = h.app.dir_cwd.display().to_string();
+        let id = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "api");
+        // The older one: two saves in a row can bear the same second.
+        set_in_saved_session(&cwd, &id, "updated", 1_700_000_000.into());
+        save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "api old");
+        h.type_str(typed);
+        let first = h.app.active_completions().expect("a popup").items[0].clone();
+        assert_ne!(first.insertion, id, "another session comes first");
+
+        // A row that was picked is filled in, though the text is a name.
+        h.app.editor.set_content("");
+        h.type_str("/resume API");
+        h.press(KeyCode::Down);
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), format!("/resume {id} "));
+        h.app.editor.set_content("");
+        h.type_str(typed);
+
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.editor.content(), "", "{typed}: sent as typed");
+        assert_eq!(h.app.state().id.as_deref(), Some(id.as_str()), "{typed}");
+    }
+}
+
+/// Sessions are named after their folder, so several share a name. As typed it is
+/// the id of the oldest: the popup's first row, the newest, is filled in.
+#[tokio::test]
+async fn enter_completes_a_name_that_several_sessions_have() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let cwd = h.app.dir_cwd.display().to_string();
+    save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "proj");
+    save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "proj");
+    let before = h.app.state().id.clone();
+    h.type_str("/resume Proj");
+    let rows = h.app.active_completions().expect("a popup").items;
+    assert_eq!(rows.len(), 2);
+    h.press(KeyCode::Enter);
+    let filled = format!("/resume {} ", rows[0].insertion);
+    assert_eq!(h.app.editor.content(), filled);
+    assert_eq!(h.app.state().id, before, "nothing is resumed yet");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.state().id, Some(rows[0].insertion.clone()));
+}
+
+/// Nor does it run where the name is no id and `/resume` would take the first row:
+/// which of them that is has to be seen first.
+#[tokio::test]
+async fn enter_completes_a_name_that_two_renamed_sessions_have() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let cwd = h.app.dir_cwd.display().to_string();
+    for name in ["one", "two"] {
+        let id = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, name);
+        set_in_saved_session(&cwd, &id, "name", "zzz".into());
+    }
+    h.type_str("/resume zzz");
+    let rows = h.app.active_completions().expect("a popup").items;
+    assert_eq!(rows.len(), 2);
+    h.press(KeyCode::Enter);
+    let filled = format!("/resume {} ", rows[0].insertion);
+    assert_eq!(h.app.editor.content(), filled);
+}
+
+/// `/resume` makes an id of the text before it looks at names. For "api old" that
+/// is the id of a session that has another name by now.
+#[tokio::test]
+async fn enter_completes_a_name_that_is_the_id_of_a_renamed_session() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let cwd = h.app.dir_cwd.display().to_string();
+    let renamed = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "api old");
+    assert_eq!(renamed, "api-old");
+    set_in_saved_session(&cwd, &renamed, "name", "zzz".into());
+    let named = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "api old");
+    assert_ne!(named, renamed);
+
+    h.type_str("/resume api old");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), format!("/resume {named} "));
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.state().id, Some(named));
+}
+
+/// The space inside a name that is still being typed is not the end of it.
+#[tokio::test]
+async fn enter_completes_a_name_typed_up_to_a_space() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let cwd = h.app.dir_cwd.display().to_string();
+    let id = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "fix the bug");
+    h.type_str("/resume fix the ");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), format!("/resume {id} "));
+}
+
+/// The space after a finished argument, typed or put there by Tab, leaves nothing
+/// to complete, though another session goes on after it or has the same name.
+#[tokio::test]
+async fn enter_runs_an_argument_that_a_space_follows() {
+    for (name, typed, by_tab, other) in [
+        ("api", "/resume api ", false, "api old"),
+        ("the bug", "/resume the bug ", false, "the bug again"),
+        ("api", "/resume ap", true, "api old"),
+        ("api", "/resume ap", true, "api"),
+    ] {
+        let _data_home = isolated_data_home();
+        let mut h = Harness::new(vec![]).await;
+        let cwd = h.app.dir_cwd.display().to_string();
+        let id = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, name);
+        save_hub_test_session("http://127.0.0.1:1/v1", &cwd, other);
+        h.type_str(typed);
+        if by_tab {
+            // The other row than the one that `/resume api` completes to.
+            let rows = h.app.active_completions().expect("a popup").items;
+            let row = rows.iter().position(|row| row.insertion == id).unwrap();
+            for _ in 0..row {
+                h.press(KeyCode::Down);
+            }
+            h.press(KeyCode::Tab);
+            assert_eq!(h.app.editor.content(), format!("/resume {id} "));
+        }
+        assert!(h.app.active_completions().is_none(), "{typed:?}");
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.state().id, Some(id), "{typed:?}");
+    }
+}
+
+#[tokio::test]
+async fn enter_runs_a_declared_argument_that_another_one_begins_with() {
+    let mut h = Harness::new(vec![MockReply::Text("done".to_string())]).await;
+    h.app.commands.push(hrdr_app::Command {
+        name: "deploy".to_string(),
+        description: String::new(),
+        body: "Deploy to $ARGUMENTS.".to_string(),
+        source: "test".to_string(),
+        source_path: None,
+        args: vec!["staging-eu".to_string(), "staging".to_string()],
+        model_invocable: true,
+    });
+    h.type_str(":deploy staging");
+    h.press(KeyCode::Enter);
+    assert!(h.app.running(), "left: {:?}", h.app.editor.content());
+}
+
+/// An ACP agent's `/plan` is in no list of hrdr's, and occurs in the description
+/// of `/grill-me`.
+#[tokio::test]
+async fn enter_sends_an_acp_agents_own_command_in_one_press() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.model = "claude-acp://opus".parse().expect("a model ref")
+    })
+    .await;
+    let (client_out, server_in) = tokio::io::duplex(64 * 1024);
+    let (mut server_out, client_in) = tokio::io::duplex(64 * 1024);
+    let client = Arc::new(hrdr_agent::acp::AcpClient::from_io(
+        tokio::io::BufReader::new(client_in),
+        client_out,
+    ));
+    h.app.agent.try_lock().expect("idle").set_acp_client(client);
+    tokio::spawn(async move {
+        let mut requests = tokio::io::BufReader::new(server_in).lines();
+        while let Ok(Some(line)) = requests.next_line().await {
+            let request: serde_json::Value = serde_json::from_str(&line).expect("json");
+            let mut out = String::new();
+            let result = match request["method"].as_str() {
+                Some("initialize") => serde_json::json!({ "protocolVersion": 1 }),
+                Some("session/new") => serde_json::json!({ "sessionId": "s1" }),
+                Some("session/prompt") => {
+                    let update = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "s1",
+                            "update": {
+                                "sessionUpdate": "available_commands_update",
+                                "availableCommands": [{ "name": "plan", "description": "" }],
+                            },
+                        },
+                    });
+                    out = format!("{update}\n");
+                    serde_json::json!({ "stopReason": "end_turn" })
+                }
+                _ => serde_json::json!({}),
+            };
+            if request["id"].is_null() {
+                continue;
+            }
+            let id = &request["id"];
+            let reply = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            out.push_str(&format!("{reply}\n"));
+            if server_out.write_all(out.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    h.submit("hello").await;
+    assert!(h.app.is_acp_available_command("/plan"), "announced");
+
+    h.type_str("/plan");
+    assert!(h.app.active_completions().is_some(), "offers another");
+    h.press(KeyCode::Enter);
+    assert!(h.app.running(), "left: {:?}", h.app.editor.content());
+}
+
+#[tokio::test]
+async fn enter_runs_a_fully_typed_skill_in_one_press() {
+    let mut h = Harness::new(vec![MockReply::Text("hello".to_string())]).await;
+    h.app.skills.skills.push(hrdr_app::Skill {
+        name: "greet".to_string(),
+        description: "greet the user".to_string(),
+        body: "Greet nicely.".to_string(),
+        source: "test".to_string(),
+        source_path: None,
+        base_dir: std::env::temp_dir(),
+        license: None,
+        compatibility: None,
+        metadata: Default::default(),
+    });
+    h.type_str(":greet");
+    h.press(KeyCode::Enter);
+    assert!(h.app.running(), "left: {:?}", h.app.editor.content());
+}
+
+/// The quit words open the popup by the descriptions they occur in: `/quit` offers
+/// `/exit`, and `/q` offers `/usage` for its "quotas". Behind a `:` it is the names
+/// and descriptions of the commands, the user's own among them.
+#[tokio::test]
+async fn enter_quits_on_a_fully_typed_quit_word_in_one_press() {
+    for word in ["/quit", "/QUIT", "/q", ":x", ":exit", ":q"] {
+        let mut h = Harness::new(vec![]).await;
+        h.app.commands.push(hrdr_app::Command {
+            name: "quality".to_string(),
+            description: String::new(),
+            body: "check it".to_string(),
+            source: "test".to_string(),
+            source_path: None,
+            args: Vec::new(),
+            model_invocable: true,
+        });
+        h.type_str(word);
+        assert!(h.app.active_completions().is_some(), "{word} opens it");
+        h.press(KeyCode::Enter);
+        assert!(h.app.should_quit, "{word}");
+    }
+}
+
+#[tokio::test]
+async fn enter_completes_a_partial_quit_word_and_a_picked_row() {
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/qui");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), "/exit ");
+    assert!(!h.app.should_quit);
+
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/q");
+    let picked = h.app.active_completions().expect("a popup").items[1]
+        .insertion
+        .clone();
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.editor.content(), format!("{picked} "));
+    assert!(!h.app.should_quit, "the row was picked, not the word");
+}
+
+/// A picked row belongs to the text it was picked for. Left alone, it is not the
+/// pick of the next popup, where it would keep `/q` from quitting.
+#[tokio::test]
+async fn a_picked_row_is_forgotten_when_the_text_changes() {
+    // Typed on, from the popup of `/`.
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    assert_eq!(h.app.completion_idx, 2, "picked");
+    h.app.bump_completion_generation();
+    h.render();
+    assert_eq!(
+        h.app.completion_idx, 2,
+        "new rows for the same text keep it"
+    );
+    h.type_str("q");
+    h.press(KeyCode::Enter);
+    assert!(h.app.should_quit, "typed on");
+
+    // The commands of the project land while a row is picked.
+    let mut h = Harness::new(vec![]).await;
+    h.type_str(":");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    let mut commands = h.app.commands.clone();
+    commands.retain(|c| c.name != "commit");
+    h.app.on_turn_msg(TurnMsg::ExtensionsDiscovered {
+        generation: h.app.extensions_generation,
+        commands,
+        skills: h.app.skills.clone(),
+    });
+    let rows = h.app.active_completions().expect("a popup").items;
+    assert!(
+        rows.iter().all(|row| row.insertion != ":commit"),
+        "new rows"
+    );
+    assert_eq!(h.app.completion_idx, 2, "new commands keep it");
+
+    // Cleared, and typed again.
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/q");
+    h.press(KeyCode::Down);
+    h.ctrl('c');
+    assert_eq!(h.app.editor.content(), "");
+    h.type_str("/q");
+    h.press(KeyCode::Enter);
+    assert!(h.app.should_quit, "cleared");
+}
+
 /// The completion popup shows at most 5 rows plus a "… N more" hint, and
 /// slides its window to keep the selection visible.
 #[tokio::test]
