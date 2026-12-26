@@ -533,7 +533,17 @@ async fn poison_replay_event_is_skipped_while_later_events_deliver() {
     assert_eq!(metrics.poison_skipped, 1);
     assert_eq!(metrics.outbox_events, 1, "poison event is removed");
     assert_eq!(metrics.reconnect_attempts, 1);
-    assert_eq!(handle.status(), HubConnectionStatus::Connected);
+    // The client can replay its events before it has read that it was accepted.
+    timeout(HANG_TIMEOUT, async {
+        loop {
+            if handle.status() == HubConnectionStatus::Connected {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("client should connect again");
     let _ = release_tx.send(());
     timeout(HANG_TIMEOUT, server)
         .await
