@@ -29,6 +29,16 @@ impl super::App {
         {
             return cached.clone();
         }
+        // The picked row belongs to the text it was picked for. Rows that change
+        // under the same text, as when the file index or the commands land, leave
+        // it alone.
+        if self
+            .completion_cache
+            .as_ref()
+            .is_none_or(|(cached_content, ..)| *cached_content != content)
+        {
+            self.completion_idx = 0;
+        }
         let result = self.compute_completions(&content);
         self.completion_cache = Some((content, self.completion_generation, result.clone()));
         result

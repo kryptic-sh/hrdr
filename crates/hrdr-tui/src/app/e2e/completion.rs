@@ -295,6 +295,56 @@ async fn enter_completes_a_partial_quit_word_and_a_picked_row() {
     assert!(!h.app.should_quit, "the row was picked, not the word");
 }
 
+/// A picked row belongs to the text it was picked for. Left alone, it is not the
+/// pick of the next popup, where it would keep `/q` from quitting.
+#[tokio::test]
+async fn a_picked_row_is_forgotten_when_the_text_changes() {
+    // Typed on, from the popup of `/`.
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    assert_eq!(h.app.completion_idx, 2, "picked");
+    h.app.bump_completion_generation();
+    h.render();
+    assert_eq!(
+        h.app.completion_idx, 2,
+        "new rows for the same text keep it"
+    );
+    h.type_str("q");
+    h.press(KeyCode::Enter);
+    assert!(h.app.should_quit, "typed on");
+
+    // The commands of the project land while a row is picked.
+    let mut h = Harness::new(vec![]).await;
+    h.type_str(":");
+    h.press(KeyCode::Down);
+    h.press(KeyCode::Down);
+    let mut commands = h.app.commands.clone();
+    commands.retain(|c| c.name != "commit");
+    h.app.on_turn_msg(TurnMsg::ExtensionsDiscovered {
+        generation: h.app.extensions_generation,
+        commands,
+        skills: h.app.skills.clone(),
+    });
+    let rows = h.app.active_completions().expect("a popup").items;
+    assert!(
+        rows.iter().all(|row| row.insertion != ":commit"),
+        "new rows"
+    );
+    assert_eq!(h.app.completion_idx, 2, "new commands keep it");
+
+    // Cleared, and typed again.
+    let mut h = Harness::new(vec![]).await;
+    h.type_str("/q");
+    h.press(KeyCode::Down);
+    h.ctrl('c');
+    assert_eq!(h.app.editor.content(), "");
+    h.type_str("/q");
+    h.press(KeyCode::Enter);
+    assert!(h.app.should_quit, "cleared");
+}
+
 /// The completion popup shows at most 5 rows plus a "… N more" hint, and
 /// slides its window to keep the selection visible.
 #[tokio::test]
