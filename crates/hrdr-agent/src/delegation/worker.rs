@@ -126,6 +126,7 @@ pub(super) async fn spawn_background(
     lsp: Option<Arc<hrdr_tools::LspRegistry>>,
     transcript_dir: ChildDirCell,
     live: AgentRegistry,
+    builtin_prisoner: bool,
 ) -> Result<String> {
     let tool_id_for_live = tool_id.clone();
     let label_for_live = label.clone();
@@ -297,6 +298,7 @@ pub(super) async fn spawn_background(
             read_only: cfg_read_only,
             allowed_tools: cfg_allowed_tools,
             sandbox: cfg_sandbox,
+            builtin_prisoner: Some(builtin_prisoner),
             unix_style_paths: snapshot.unix_style_paths,
             finished_at: None,
         });

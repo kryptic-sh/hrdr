@@ -903,6 +903,7 @@ async fn a_resumed_session_restores_subagent_rows_and_their_transcripts() {
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
+        builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
     };
@@ -1226,6 +1227,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
             read_only: true,
             allowed_tools: None,
             sandbox: hrdr_tools::SandboxMode::None,
+            builtin_prisoner: Some(false),
             unix_style_paths: false,
             finished_at: Some(std::time::SystemTime::now()),
         });
@@ -1351,6 +1353,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
             read_only: true,
             allowed_tools: None,
             sandbox: hrdr_tools::SandboxMode::None,
+            builtin_prisoner: Some(false),
             unix_style_paths: false,
             finished_at: Some(std::time::SystemTime::now()),
         });
@@ -1484,6 +1487,7 @@ async fn restored_subagent_with_mismatched_scope_stays_view_only_and_reports_rea
         read_only: true,
         allowed_tools: Some(vec!["read".to_string(), "ghost_tool_xyz".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
+        builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
     };
@@ -1580,6 +1584,7 @@ async fn restored_subagent_with_valid_scope_is_steerable_from_its_pane_and_appen
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
+        builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
     };

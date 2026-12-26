@@ -220,6 +220,7 @@ fn subagent_profile_repoints_to_a_different_provider() {
         prompt: Some("Implement precisely.".to_string()),
         read_only: None,
         sandbox: None,
+        builtin_only: false,
         tools: None,
         temperature: None,
         effort: None,
@@ -246,6 +247,7 @@ fn subagent_profile_repoints_to_a_different_provider() {
             prompt: None,
             read_only: None,
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -270,6 +272,7 @@ fn subagent_profile_repoints_to_a_different_provider() {
                 prompt: None,
                 read_only: None,
                 sandbox: None,
+                builtin_only: false,
                 tools: None,
                 temperature: None,
                 effort: None,
@@ -463,6 +466,7 @@ fn apply_task_overrides_wins_over_profile_but_keeps_persona() {
         prompt: Some("Review only.".to_string()),
         read_only: Some(true),
         sandbox: None,
+        builtin_only: false,
         tools: None,
         temperature: None,
         effort: None,
@@ -521,6 +525,7 @@ fn apply_task_overrides_can_return_to_original_parent_provider_auth() {
         prompt: Some("Preserve this persona.".to_string()),
         read_only: Some(true),
         sandbox: None,
+        builtin_only: false,
         tools: None,
         temperature: None,
         effort: None,
@@ -639,6 +644,7 @@ async fn ad_hoc_gate_judges_against_the_live_parent_endpoint() {
         // regardless of capability.
         read_only: Some(true),
         sandbox: None,
+        builtin_only: false,
         tools: None,
         temperature: None,
         effort: None,
@@ -714,4 +720,208 @@ fn subagent_base_config_clears_the_transcript_cell() {
     };
     let base = subagent_base_config(&cfg);
     assert!(base.child_transcript_dir.is_none());
+}
+
+/// Matrix over `subagent_base_config` + `config_for_agent_profile`: a session's
+/// command-line flag reaches delegated sub-agents and overrides their profile
+/// declaration in both directions (`E(flag, read_only)`), except built-in
+/// `prisoner`, which stays jailed. Without a flag, a delegated child's own
+/// declaration still applies as-is over its parent's non-jail mode.
+#[test]
+fn delegated_children_follow_the_flag_matrix_except_builtin_prisoner() {
+    use super::{SubagentProfile, config_for_agent_profile, subagent_base_config};
+    use crate::{builtin_subagent_profiles, effective_sandbox};
+
+    let builtins = builtin_subagent_profiles();
+    let builtin = |name: &str| {
+        builtins
+            .iter()
+            .find(|p| p.name == name)
+            .expect("built-in exists")
+            .clone()
+    };
+    let custom_jail = SubagentProfile {
+        name: "warden".to_string(),
+        read_only: Some(false),
+        sandbox: Some(hrdr_tools::SandboxMode::Jail),
+        ..Default::default()
+    };
+    let custom_none = SubagentProfile {
+        name: "loose".to_string(),
+        read_only: Some(false),
+        sandbox: Some(hrdr_tools::SandboxMode::None),
+        ..Default::default()
+    };
+
+    let flags = [
+        None,
+        Some(hrdr_tools::SandboxMode::None),
+        Some(hrdr_tools::SandboxMode::Write),
+        Some(hrdr_tools::SandboxMode::Jail),
+    ];
+    let sessions = [
+        hrdr_tools::SandboxMode::Write,
+        hrdr_tools::SandboxMode::Jail,
+        hrdr_tools::SandboxMode::None,
+    ];
+    for session in sessions {
+        for flag in flags {
+            let parent = AgentConfig {
+                sandbox: session,
+                session_sandbox: session,
+                sandbox_flag: flag,
+                ..Default::default()
+            };
+            let base = subagent_base_config(&parent);
+            assert_eq!(base.sandbox_flag, flag);
+            assert_eq!(base.session_sandbox, base.sandbox);
+
+            for profile in [
+                custom_jail.clone(),
+                custom_none.clone(),
+                builtin("generalist"),
+                builtin("explorer"),
+                builtin("prisoner"),
+            ] {
+                let mut cfg = config_for_agent_profile(&base, &profile).unwrap();
+                assert_eq!(cfg.sandbox_flag, flag, "{}: flag carried", profile.name);
+                assert_eq!(
+                    cfg.read_only,
+                    profile.is_read_only(),
+                    "{}: read_only follows the profile, never widens by flag",
+                    profile.name
+                );
+                let expected_chosen = if profile.keeps_builtin_jail() {
+                    hrdr_tools::SandboxMode::Jail
+                } else if let Some(f) = flag {
+                    f
+                } else {
+                    profile.sandbox.unwrap_or(base.sandbox)
+                };
+                assert_eq!(
+                    cfg.sandbox, expected_chosen,
+                    "{} session={session:?} flag={flag:?}",
+                    profile.name
+                );
+                cfg.delegated = true;
+                let agent = crate::Agent::new(cfg).unwrap();
+                assert_eq!(
+                    agent.sandbox_policy().mode,
+                    effective_sandbox(expected_chosen, profile.is_read_only()),
+                    "{} effective mode (session={session:?} flag={flag:?})",
+                    profile.name
+                );
+            }
+        }
+    }
+
+    // Built-in `prisoner` keeps `jail` under no flag, `--yolo` and
+    // `--sandbox write`, even from a `none` session.
+    for flag in [
+        None,
+        Some(hrdr_tools::SandboxMode::None),
+        Some(hrdr_tools::SandboxMode::Write),
+    ] {
+        let base = subagent_base_config(&AgentConfig {
+            sandbox: hrdr_tools::SandboxMode::None,
+            sandbox_flag: flag,
+            ..Default::default()
+        });
+        let cfg = config_for_agent_profile(&base, &builtin("prisoner")).unwrap();
+        assert_eq!(cfg.sandbox, hrdr_tools::SandboxMode::Jail);
+        assert_eq!(
+            effective_sandbox(cfg.sandbox, cfg.read_only),
+            hrdr_tools::SandboxMode::Jail
+        );
+    }
+}
+
+/// Only hrdr's built-in `prisoner` (`builtin_only: true` + `sandbox: jail`)
+/// keeps its `jail` under a command-line sandbox flag:
+/// - a `[[subagent]]` overlay on built-in `prisoner` that does not change
+///   `sandbox` inherits the marker and stays jailed;
+/// - an overlay that replaces `sandbox` drops the exemption (`keeps_builtin_jail`
+///   requires `sandbox: jail`) and follows the flag / declared mode;
+/// - a hand-constructed custom profile (even named `prisoner`, or declaring
+///   `jail` with `builtin_only: false`) never gets the exemption, and
+///   `resolve_agent_profiles` never lets config transfer `builtin_only` onto
+///   another profile.
+#[test]
+fn only_the_builtin_prisoner_keeps_its_jail_under_flags() {
+    use super::{SubagentProfile, config_for_agent_profile, subagent_base_config};
+    use crate::{builtin_subagent_profiles, resolve_agent_profiles};
+
+    let builtin_prisoner = builtin_subagent_profiles()
+        .into_iter()
+        .find(|p| p.name == "prisoner")
+        .unwrap();
+    assert!(builtin_prisoner.keeps_builtin_jail());
+
+    let flag_base = subagent_base_config(&AgentConfig {
+        sandbox: hrdr_tools::SandboxMode::None,
+        sandbox_flag: Some(hrdr_tools::SandboxMode::None),
+        ..Default::default()
+    });
+
+    // 1. A model-only `[[subagent]]` overlay inherits the built-in's jail marker.
+    let resolved = resolve_agent_profiles(&AgentConfig {
+        subagent_profiles: vec![SubagentProfile {
+            name: "prisoner".to_string(),
+            model: Some(crate::ModelSpec::ModelOnly("other-model".to_string())),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    let overlaid = resolved.iter().find(|p| p.name == "prisoner").unwrap();
+    assert!(overlaid.keeps_builtin_jail());
+    let cfg = config_for_agent_profile(&flag_base, overlaid).unwrap();
+    assert_eq!(
+        cfg.sandbox,
+        hrdr_tools::SandboxMode::Jail,
+        "model-only overlay stays jailed"
+    );
+
+    // 2. An overlay replacing `sandbox` loses `keeps_builtin_jail` — and a
+    //    flag overrides the newly declared mode.
+    for replacement in [
+        Some(hrdr_tools::SandboxMode::Write),
+        Some(hrdr_tools::SandboxMode::None),
+    ] {
+        let resolved = resolve_agent_profiles(&AgentConfig {
+            subagent_profiles: vec![SubagentProfile {
+                name: "prisoner".to_string(),
+                sandbox: replacement,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        let overlaid = resolved.iter().find(|p| p.name == "prisoner").unwrap();
+        assert!(!overlaid.keeps_builtin_jail());
+        assert!(
+            !overlaid.builtin_only,
+            "overlay cannot smuggle the marker back in"
+        );
+        let cfg = config_for_agent_profile(&flag_base, overlaid).unwrap();
+        assert_eq!(
+            cfg.sandbox,
+            hrdr_tools::SandboxMode::None,
+            "a profile that replaced prisoner's `sandbox` is no longer exempt"
+        );
+    }
+
+    // 3. A non-built-in profile named `prisoner` (or declaring `jail`) never
+    //    gets `keeps_builtin_jail` from its name or its `sandbox` alone.
+    for name in ["prisoner", "warden"] {
+        let custom = SubagentProfile {
+            name: name.to_string(),
+            sandbox: Some(hrdr_tools::SandboxMode::Jail),
+            builtin_only: false,
+            ..Default::default()
+        };
+        assert!(!custom.keeps_builtin_jail());
+        let cfg = config_for_agent_profile(&flag_base, &custom).unwrap();
+        assert_eq!(cfg.sandbox, hrdr_tools::SandboxMode::None);
+    }
 }

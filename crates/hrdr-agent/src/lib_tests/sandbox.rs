@@ -277,82 +277,169 @@ async fn a_jailed_agent_may_read_the_user_skill_roots() {
     assert!(jailed.ctx.sandbox.writable_roots.is_empty());
 }
 
-/// **A declared mode is absolute — it beats `--yolo`.**
+/// Without a command-line sandbox flag, a declared `jail` still beats a
+/// session `none` that came from config or `$HRDR_SANDBOX` (`sandbox` field
+/// only, `sandbox_flag` `None`) — config/env `none` is not a flag.
 ///
-/// `--yolo` plus `prisoner` gives you a contained prisoner, because containment
-/// is what that agent *is*: you spawned it precisely to contain something, and a
-/// session flag aimed at everything else must not undo that. This reverses
-/// "session `none` wins everywhere", so it is not done quietly — the override
-/// emits a notice naming both modes.
-///
-/// The other half matters as much: every agent that declares nothing keeps
-/// deriving, so `--yolo` still means yolo for `coder` and `explorer`.
+/// A command-line sandbox flag overrides a custom profile's declared `jail`
+/// (`--yolo` gives it `none` with its read-only tool set plus a shell, no jail
+/// tool set), while the **built-in `prisoner`** keeps `jail` under every flag.
 #[tokio::test]
-async fn a_declared_sandbox_mode_beats_the_session_including_yolo() {
-    use crate::{builtin_subagent_profiles, config_for_agent_profile};
+async fn flag_overrides_declared_sandbox_except_builtin_prisoner_and_config_env() {
+    use crate::{SubagentProfile, builtin_subagent_profiles, config_for_agent_profile};
     let dir = tempfile::tempdir().unwrap();
+    let profiles = builtin_subagent_profiles();
+    let by = |n: &str| profiles.iter().find(|p| p.name == n).unwrap().clone();
+    let custom_jail = SubagentProfile {
+        name: "warden".to_string(),
+        sandbox: Some(hrdr_tools::SandboxMode::Jail),
+        ..Default::default()
+    };
+
+    // No CLI flag: session `none` from config/env does not override a declaration.
+    let env_none = AgentConfig {
+        cwd: dir.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::None,
+        sandbox_flag: None,
+        ..Default::default()
+    };
+    for profile in [by("prisoner"), custom_jail.clone()] {
+        let mut jailed =
+            Agent::new(config_for_agent_profile(&env_none, &profile).unwrap()).unwrap();
+        assert_eq!(
+            jailed.ctx.sandbox.mode,
+            hrdr_tools::SandboxMode::Jail,
+            "without a flag, config/env `none` must not uncontain {}: {}",
+            profile.name,
+            profile.name
+        );
+        let notice = jailed
+            .take_pending_notices()
+            .into_iter()
+            .find(|n| n.starts_with("sandbox:"))
+            .expect("the override over session none is announced");
+        assert!(
+            notice.contains("it declares `jail`, overriding the session's `none`"),
+            "no-flag wording names the session, not a flag: {notice}"
+        );
+        assert!(!notice.contains("command-line"), "{notice}");
+    }
+
+    // With `--yolo`: custom `jail` runs `none` (read-only + shell, not jail tools);
+    // built-in `prisoner` stays jailed under every flag.
     let yolo = AgentConfig {
         cwd: dir.path().to_path_buf(),
         sandbox: hrdr_tools::SandboxMode::None,
+        sandbox_flag: Some(hrdr_tools::SandboxMode::None),
         ..Default::default()
     };
-    let profiles = builtin_subagent_profiles();
-    let by = |n: &str| profiles.iter().find(|p| p.name == n).unwrap().clone();
-
-    let mut jailed = Agent::new(config_for_agent_profile(&yolo, &by("prisoner")).unwrap()).unwrap();
+    let mut custom_under_yolo =
+        Agent::new(config_for_agent_profile(&yolo, &custom_jail).unwrap()).unwrap();
     assert_eq!(
-        jailed.ctx.sandbox.mode,
-        hrdr_tools::SandboxMode::Jail,
-        "a session `none` must not uncontain the prisoner"
+        custom_under_yolo.ctx.sandbox.mode,
+        hrdr_tools::SandboxMode::None,
+        "the --yolo flag overrides a custom profile's declared jail"
     );
-    // …and the whole of jail comes with it, not just the mode name.
-    let tools: Vec<String> = jailed.tools().into_iter().map(|(n, _)| n).collect();
-    assert!(!tools.iter().any(|n| n == "shell"), "{tools:?}");
-    assert!(jailed.ctx.sandbox.wrap_tool_results);
-    assert!(jailed.ctx.sandbox.writable_roots.is_empty());
-
-    // The override is announced, naming what it displaced.
-    let notice = jailed
-        .take_pending_notices()
+    let tools: Vec<String> = custom_under_yolo
+        .tools()
         .into_iter()
-        .find(|n| n.contains("sandbox:"))
-        .expect("the override is announced");
-    assert!(notice.contains("declares `jail`"), "{notice}");
-    assert!(notice.contains("`none`"), "{notice}");
-
-    // An agent that declares nothing still derives: yolo means yolo.
-    let mut coder = Agent::new(config_for_agent_profile(&yolo, &by("coder")).unwrap()).unwrap();
-    assert_eq!(coder.ctx.sandbox.mode, hrdr_tools::SandboxMode::None);
+        .map(|(n, _)| n)
+        .collect();
+    assert!(tools.iter().any(|n| n == "shell"), "{tools:?}");
+    assert!(tools.iter().any(|n| n == "read"), "{tools:?}");
     assert!(
-        !coder
-            .take_pending_notices()
-            .iter()
-            .any(|n| n.contains("overriding the session")),
-        "nothing was overridden, so nothing is announced"
+        !tools.iter().any(|n| matches!(n.as_str(), "write" | "edit")),
+        "declaring `jail` kept read_only posture, so no write tools: {tools:?}"
     );
-
-    // A command-line sandbox flag that is more confined than the declared mode
-    // wins, and the notice says what actually governs the agent.
-    let mut overridden = Agent::new(AgentConfig {
-        cwd: dir.path().to_path_buf(),
-        sandbox: hrdr_tools::SandboxMode::Jail,
-        read_only: false,
-        session_sandbox: hrdr_tools::SandboxMode::Jail,
-        declared_sandbox: Some(hrdr_tools::SandboxMode::None),
-        ..Default::default()
-    })
-    .unwrap();
-    assert_eq!(overridden.ctx.sandbox.mode, hrdr_tools::SandboxMode::Jail);
-    let notice = overridden
+    assert!(
+        !tools
+            .iter()
+            .any(|n| matches!(n.as_str(), "find" | "grep" | "ls" | "tree")),
+        "no jail-only tools outside jail: {tools:?}"
+    );
+    assert!(custom_under_yolo.ctx.sandbox.wrap_tool_results);
+    let notice = custom_under_yolo
         .take_pending_notices()
         .into_iter()
         .find(|n| n.starts_with("sandbox:"))
-        .expect("the flag win is announced");
-    assert!(notice.contains("declares `none`"), "{notice}");
-    assert!(notice.contains("runs under `jail`"), "{notice}");
-    assert!(notice.contains("was kept"), "{notice}");
-    assert!(!notice.contains("runs under it"), "{notice}");
-    assert!(!notice.contains("more confined"), "{notice}");
+        .expect("the flag override is announced");
+    assert!(
+        notice.contains("it declares `jail`, but the command-line sandbox flag sets `none`")
+            && notice.contains("runs under `none`"),
+        "notice names the flag that won: {notice}"
+    );
+    assert!(
+        !notice.contains("--no-sandbox"),
+        "no flag-replacement advice when a flag is in force: {notice}"
+    );
+
+    for (flag_args, flag_mode) in [
+        (
+            Some(hrdr_tools::SandboxMode::None),
+            hrdr_tools::SandboxMode::None,
+        ),
+        (
+            Some(hrdr_tools::SandboxMode::Write),
+            hrdr_tools::SandboxMode::Write,
+        ),
+        (
+            Some(hrdr_tools::SandboxMode::Read),
+            hrdr_tools::SandboxMode::Read,
+        ),
+        (
+            Some(hrdr_tools::SandboxMode::Jail),
+            hrdr_tools::SandboxMode::Jail,
+        ),
+        (None, hrdr_tools::SandboxMode::Write),
+    ] {
+        let base = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            sandbox: flag_mode,
+            session_sandbox: flag_mode,
+            sandbox_flag: flag_args,
+            ..Default::default()
+        };
+        let prisoner =
+            Agent::new(config_for_agent_profile(&base, &by("prisoner")).unwrap()).unwrap();
+        assert_eq!(
+            prisoner.ctx.sandbox.mode,
+            hrdr_tools::SandboxMode::Jail,
+            "built-in prisoner is jailed under every flag (flag={flag_args:?})"
+        );
+        let tools: Vec<String> = prisoner.tools().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(
+            tools,
+            vec!["read", "grep", "find", "ls", "tree"],
+            "{tools:?}"
+        );
+        assert!(prisoner.ctx.sandbox.wrap_tool_results);
+        assert!(prisoner.ctx.sandbox.writable_roots.is_empty());
+
+        // Read-only built-ins never gain write/edit tools under any flag.
+        for name in ["prisoner", "explorer"] {
+            let mut ro = Agent::new(config_for_agent_profile(&base, &by(name)).unwrap()).unwrap();
+            let names: Vec<String> = ro.tools().into_iter().map(|(n, _)| n).collect();
+            assert!(
+                !names.iter().any(|n| matches!(n.as_str(), "write" | "edit")),
+                "{name} has no write tools under flag {flag_args:?}: {names:?}"
+            );
+            let notices: Vec<String> = ro
+                .take_pending_notices()
+                .into_iter()
+                .filter(|n| n.starts_with("sandbox:"))
+                .collect();
+            if name == "prisoner" {
+                for n in &notices {
+                    assert!(n.contains("runs under `jail`"), "{n}");
+                }
+            } else {
+                assert!(
+                    notices.is_empty(),
+                    "{name} declares nothing so emits no sandbox notice under {flag_args:?}: {notices:?}"
+                );
+            }
+        }
+    }
 }
 
 /// **A jailed agent reads no instruction out of the working tree, and a
@@ -709,6 +796,103 @@ async fn a_delegated_child_inherits_the_parents_mode_not_its_declaration() {
         notice.contains("it declares `jail`, overriding the session's `none`"),
         "{notice}"
     );
+
+    // With a command-line sandbox flag on the session, the child's flag (carried
+    // by `subagent_base_config`) overrides its own profile declaration — except
+    // for built-in `prisoner`, which stays jailed.
+    let warden_profile = SubagentProfile {
+        name: "warden".to_string(),
+        sandbox: Some(hrdr_tools::SandboxMode::Jail),
+        ..Default::default()
+    };
+    for flag in [
+        hrdr_tools::SandboxMode::None,
+        hrdr_tools::SandboxMode::Write,
+        hrdr_tools::SandboxMode::Jail,
+    ] {
+        let parent_session = AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            sandbox: flag,
+            session_sandbox: flag,
+            sandbox_flag: Some(flag),
+            ..Default::default()
+        };
+        // Custom `warden` parent declaring `jail`: overridden by a non-jail flag.
+        let warden_parent_cfg = config_for_agent_profile(&parent_session, &warden_profile).unwrap();
+        assert_eq!(
+            warden_parent_cfg.sandbox, flag,
+            "custom parent jail is overridden by the flag"
+        );
+        let warden_base = subagent_base_config(&warden_parent_cfg);
+        assert_eq!(warden_base.sandbox_flag, Some(flag));
+        assert_eq!(warden_base.sandbox, flag);
+
+        // Built-in `prisoner` parent stays jailed and refuses looser children via
+        // `task_tool`, while `subagent_base_config` still carries the flag.
+        let prisoner_parent_cfg =
+            config_for_agent_profile(&parent_session, &by("prisoner")).unwrap();
+        let prisoner_base = subagent_base_config(&prisoner_parent_cfg);
+        assert_eq!(prisoner_base.sandbox_flag, Some(flag));
+        assert_eq!(prisoner_base.sandbox, hrdr_tools::SandboxMode::Jail);
+
+        let child_custom = config_for_agent_profile(&warden_base, &loose).unwrap();
+        assert_eq!(
+            child_custom.sandbox, flag,
+            "flag beats child's declared `none`"
+        );
+        assert_eq!(child_custom.session_sandbox, flag);
+        assert_eq!(
+            child_custom.declared_sandbox,
+            Some(hrdr_tools::SandboxMode::None)
+        );
+        let mut child = Agent::new(child_custom).unwrap();
+        assert_eq!(
+            child.ctx.sandbox.mode,
+            crate::effective_sandbox(flag, false)
+        );
+        if flag != hrdr_tools::SandboxMode::None {
+            let notice = child
+                .take_pending_notices()
+                .into_iter()
+                .find(|n| n.starts_with("sandbox:"))
+                .expect("child's declaration losing to the flag is announced");
+            assert!(
+                notice.contains(&format!(
+                    "it declares `none`, but the command-line sandbox flag sets `{flag}`"
+                )),
+                "child notice names the flag: {notice}"
+            );
+            assert!(!notice.contains("to replace it"), "{notice}");
+        }
+
+        // Explorer (declares nothing, read-only): `write` flag lowers to `read`
+        // for it, never adding write/edit tools.
+        let explorer_cfg = config_for_agent_profile(&warden_base, &by("explorer")).unwrap();
+        assert_eq!(explorer_cfg.sandbox, flag);
+        let explorer = Agent::new(explorer_cfg).unwrap();
+        assert_eq!(
+            explorer.ctx.sandbox.mode,
+            crate::effective_sandbox(flag, true)
+        );
+        let explorer_tools: Vec<String> = explorer.tools().into_iter().map(|(n, _)| n).collect();
+        assert!(!explorer_tools.iter().any(|n| n == "write" || n == "edit"));
+
+        // Built-in `prisoner` child stays jailed under `none`/`write`/`jail`.
+        for parent_base in [&warden_base, &prisoner_base] {
+            let prisoner_child_cfg =
+                config_for_agent_profile(parent_base, &by("prisoner")).unwrap();
+            assert_eq!(prisoner_child_cfg.sandbox, hrdr_tools::SandboxMode::Jail);
+            assert_eq!(
+                prisoner_child_cfg.session_sandbox, parent_base.sandbox,
+                "prisoner's baseline is its parent's chosen mode"
+            );
+            let prisoner_child = Agent::new(prisoner_child_cfg).unwrap();
+            assert_eq!(
+                prisoner_child.ctx.sandbox.mode,
+                hrdr_tools::SandboxMode::Jail
+            );
+        }
+    }
 }
 
 /// **A jailed agent builds no language server and connects no MCP server**, even

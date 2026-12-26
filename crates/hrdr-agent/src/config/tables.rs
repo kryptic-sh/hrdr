@@ -146,23 +146,16 @@ pub struct SubagentProfile {
     /// [`is_read_only`](Self::is_read_only) to read the effective value.
     #[serde(default)]
     pub read_only: Option<bool>,
-    /// Filesystem confinement this agent runs under.
-    ///
-    /// The full precedence rule is in `docs/sandbox.md#jail`. Delegated
-    /// sub-agents have no command-line flags, and a jailed session starts only
-    /// jailed read-only sub-agents — a profile that needs more is refused.
-    ///
-    /// `jail` is a read-only posture for every agent: a profile declaring `jail`
-    /// runs jailed and read-only without `read_only: true`. A profile declaring
-    /// `read` without `read_only: true` is still write-capable and floors at
-    /// `write`, and the notice names the mode in effect.
-    ///
-    /// Therefore: **declare a mode only when containment is part of the agent's
-    /// identity.** `prisoner` declares `jail`. `coder`, `explorer`, `reviewer`,
-    /// `planner` and `generalist` declare nothing and keep deriving, so `--yolo`
-    /// still means yolo for them.
+    /// Filesystem confinement this profile asks for; a command-line sandbox flag
+    /// or a forced jail may replace it (`docs/sandbox.md`). `jail` also makes
+    /// the profile read-only, which outlasts a replaced `jail`: see
+    /// [`is_read_only`](Self::is_read_only).
     #[serde(default)]
     pub sandbox: Option<SandboxMode>,
+    /// Marks the built-in `prisoner`, whose `jail` no command-line sandbox flag
+    /// replaces. Skipped by serde so that no config can claim the exemption.
+    #[serde(skip)]
+    pub builtin_only: bool,
     /// Explicit tool allow-list for this sub-agent (overrides `read_only`).
     /// Omit for the full default tool set.
     #[serde(default)]
@@ -192,6 +185,13 @@ impl SubagentProfile {
     /// profile declaring `jail` is read-only whatever `read_only` says.
     pub fn is_read_only(&self) -> bool {
         self.read_only.unwrap_or(false) || self.sandbox == Some(hrdr_tools::SandboxMode::Jail)
+    }
+    /// Whether this profile is the built-in `prisoner`, which keeps its `jail`
+    /// under every command-line sandbox flag. Requires the `builtin_only`
+    /// marker that only `builtin_subagent_profiles` sets AND `sandbox: jail`,
+    /// so a config overlay that replaces `sandbox` loses the exemption.
+    pub fn keeps_builtin_jail(&self) -> bool {
+        self.builtin_only && self.sandbox == Some(SandboxMode::Jail)
     }
     /// The effective proactive-ness: unset (`None`) means opt-in only.
     pub fn is_proactive(&self) -> bool {

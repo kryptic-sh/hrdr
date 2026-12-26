@@ -565,20 +565,25 @@ fn explicit_jail_with_prisoner_does_not_claim_it_overrides_the_session() {
     );
 }
 
-/// A trusted `--agent prisoner` keeps its declared `jail` even with `--yolo` or
-/// `--sandbox write`, and the notice names the session mode it actually
-/// displaced.
+/// A trusted `--agent prisoner` (built-in) stays jailed under every flag —
+/// `--yolo` and `--sandbox write` included — keeping its fixed jail tool set
+/// and announcing that its `jail` holds over the flag's mode.
 #[test]
-fn a_trusted_prisoner_keeps_its_declared_jail_over_yolo_and_sandbox_write() {
-    for (flags, displaced) in [
-        (vec!["--yolo"], "none"),
-        (vec!["--sandbox", "write"], "write"),
+fn a_trusted_builtin_prisoner_stays_jailed_under_yolo_and_sandbox_write() {
+    for flags in [
+        vec!["--yolo"],
+        vec!["--no-sandbox"],
+        vec!["--sandbox", "none"],
+        vec!["--sandbox", "write"],
+        vec!["--sandbox", "read"],
+        vec!["--sandbox", "jail"],
     ] {
         let server = MockServer::start(vec![text_turn("jailed")]);
-        let mut args = vec!["run", "--agent", "prisoner"];
+        let mut args = vec!["run", "--trust", "--agent", "prisoner"];
         args.extend_from_slice(&flags);
         args.push("hi");
-        let out = run_hrdr(&server, &args);
+        let project = tempfile::tempdir().expect("temp project");
+        let out = run_hrdr_in(&server, &args, Some(project.path()));
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -589,28 +594,43 @@ fn a_trusted_prisoner_keeps_its_declared_jail_over_yolo_and_sandbox_write() {
         assert_eq!(
             request_tool_names(&server),
             vec!["find", "grep", "ls", "read", "tree"],
-            "{flags:?}: the declared jail keeps its tool set: {stdout}"
+            "{flags:?}: built-in prisoner keeps the jail tool set: {stdout}"
         );
+        let bodies = server.chat_bodies();
+        let system = bodies[0]["messages"][0]["content"]
+            .as_str()
+            .expect("system prompt");
         assert!(
-            stderr.contains("runs under `jail`")
-                && stderr.contains(&format!(
-                    "it declares `jail`, overriding the session's `{displaced}`"
-                )),
-            "{flags:?}: the notice names the session mode it displaced: {stderr}"
+            system.contains("- Mode: jail"),
+            "{flags:?}: Sandbox section says jail: {system}"
         );
+        if flags.contains(&"--sandbox") && flags.contains(&"jail") {
+            assert!(
+                !stderr.contains("declares `jail`"),
+                "{flags:?}: no declaration notice when the flag itself is jail: {stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains("runs under `jail`")
+                    && stderr
+                        .contains("it declares `jail`, overriding the command-line sandbox flag's"),
+                "{flags:?}: notice explains prisoner keeps jail over the flag: {stderr}"
+            );
+        }
     }
 }
 
-/// Between a sandbox flag (`--sandbox X`, `--no-sandbox`, `--yolo`) and a
-/// profile's declared sandbox mode, the more confined one wins (`jail`, `read`,
-/// `write`, `none`). Without a flag the declared mode still beats config and
-/// environment. Driven through the real binary with a read-only profile: jail
-/// shows in the tool set (no shell, the jail-only search tools), while `read`,
-/// `write` and `none` share one tool set on a read-only profile, so those rows
-/// are checked against the mode named in the system prompt's Sandbox section
-/// (`none` has none).
+/// Between a command-line sandbox flag (`--sandbox X`, `--no-sandbox`,
+/// `--yolo`) and a profile's declared sandbox mode, the FLAG wins — in both
+/// directions — for the main agent (`--agent`) on a non-built-in profile.
+/// Without a flag the declared mode beats config, and config/env `jail` beats
+/// a declaration.
+///
+/// Driven through the real binary on a write-capable and a read-only custom
+/// profile so both `read_only` postures and the `read` floor for write-capable
+/// profiles are observed in the tool set and system prompt.
 #[test]
-fn sandbox_flag_and_declared_profile_mode_keep_the_more_confined_one() {
+fn a_sandbox_flag_overrides_a_profile_declared_mode_in_both_directions() {
     use hrdr_tools::SandboxMode;
 
     let mode = |name: &str| match name {
@@ -630,90 +650,180 @@ fn sandbox_flag_and_declared_profile_mode_keep_the_more_confined_one() {
         (&["--yolo"], Some("none")),
     ];
     let mut failures = Vec::new();
-    for declared in ["jail", "read", "write", "none"] {
-        for (flag_args, flag_mode) in flags {
-            let declared_mode = mode(declared);
-            let chosen = match flag_mode {
-                Some(flag) => mode(flag).more_confined(declared_mode),
-                None => declared_mode,
-            };
-            // What `effective_sandbox(chosen, read_only = true)` must resolve to:
-            // `none` is never lowered, a read-only agent keeps `jail`, and
-            // every other chosen mode becomes `read`.
-            let expected_mode = match chosen {
-                SandboxMode::None => None,
-                SandboxMode::Jail => Some(SandboxMode::Jail),
-                SandboxMode::Read | SandboxMode::Write => Some(SandboxMode::Read),
-            };
-            let expected_jail = expected_mode == Some(SandboxMode::Jail);
-            let server = MockServer::start(vec![text_turn("ok")]);
-            let home = tempfile::tempdir().expect("temp home");
-            write_config(home.path(), &server.base_url());
-            let agents = home.path().join("hrdr").join("agents");
-            std::fs::create_dir_all(&agents).unwrap();
-            std::fs::write(
-                agents.join("auditor.md"),
-                format!(
-                    "---\nname: auditor\nread_only: true\nsandbox: {declared}\n---\nAUDIT_PROMPT\n"
-                ),
-            )
-            .unwrap();
-            let project = tempfile::tempdir().expect("temp project");
-            let mut args = vec!["run", "--trust"];
-            args.extend_from_slice(flag_args);
-            args.extend_from_slice(&["--agent", "auditor", "hi"]);
-            let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                out.status.success(),
-                "declared {declared}, flags {flag_args:?}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
-                out.status.code()
-            );
-            let tools = request_tool_names(&server);
-            let case = format!("declared {declared}, flags {flag_args:?}");
-            let bodies = server.chat_bodies();
-            assert_eq!(bodies.len(), 1, "{case}: one model call");
-            let system = bodies[0]["messages"][0]["content"]
-                .as_str()
-                .expect("system prompt in the request");
-            match expected_mode {
-                Some(expected) => {
-                    let marker = format!("- Mode: {}", expected.as_str());
-                    if !system.contains(&marker) {
-                        failures.push(format!(
-                            "{case}: expected the system prompt to say {marker:?}, got: {system}"
-                        ));
+    for profile_read_only in [false, true] {
+        for declared in ["jail", "read", "write", "none"] {
+            for (flag_args, flag_mode) in flags {
+                let chosen = match flag_mode {
+                    Some(flag) => mode(flag),
+                    None => mode(declared),
+                };
+                // A profile declaring `jail` is read-only by posture even when
+                // its `jail` is overridden by a flag (`SubagentProfile::is_read_only`).
+                let effective_read_only = profile_read_only || declared == "jail";
+                let expected_mode = match (chosen, effective_read_only) {
+                    (SandboxMode::None, _) => None,
+                    (SandboxMode::Jail, _) => Some(SandboxMode::Jail),
+                    (SandboxMode::Read | SandboxMode::Write, true) => Some(SandboxMode::Read),
+                    (SandboxMode::Read | SandboxMode::Write, false) => Some(SandboxMode::Write),
+                };
+                let expected_jail = expected_mode == Some(SandboxMode::Jail);
+                let server = MockServer::start(vec![text_turn("ok")]);
+                let home = tempfile::tempdir().expect("temp home");
+                write_config(home.path(), &server.base_url());
+                let agents = home.path().join("hrdr").join("agents");
+                std::fs::create_dir_all(&agents).unwrap();
+                std::fs::write(
+                    agents.join("auditor.md"),
+                    format!(
+                        "---\nname: auditor\nread_only: {profile_read_only}\nsandbox: {declared}\n---\nAUDIT_PROMPT\n"
+                    ),
+                )
+                .unwrap();
+                let project = tempfile::tempdir().expect("temp project");
+                let mut args = vec!["run", "--trust"];
+                args.extend_from_slice(flag_args);
+                args.extend_from_slice(&["--agent", "auditor", "hi"]);
+                let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let case = format!(
+                    "read_only={profile_read_only} declared {declared}, flags {flag_args:?}"
+                );
+                if !out.status.success() {
+                    failures.push(format!(
+                        "{case}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+                        out.status.code()
+                    ));
+                    continue;
+                }
+                let tools = request_tool_names(&server);
+                let bodies = server.chat_bodies();
+                if bodies.len() != 1 {
+                    failures.push(format!(
+                        "{case}: expected one model call, got {}",
+                        bodies.len()
+                    ));
+                    continue;
+                }
+                let system = bodies[0]["messages"][0]["content"]
+                    .as_str()
+                    .expect("system prompt in the request");
+                match expected_mode {
+                    Some(expected) => {
+                        let marker = format!("- Mode: {}", expected.as_str());
+                        if !system.contains(&marker) {
+                            failures.push(format!(
+                                "{case}: expected the system prompt to say {marker:?}, got: {system}"
+                            ));
+                        }
+                    }
+                    None => {
+                        if system.contains("- Mode: ") || system.contains("\n\nSandbox:\n") {
+                            failures.push(format!(
+                                "{case}: expected no Sandbox section for `none`, got: {system}"
+                            ));
+                        }
                     }
                 }
-                None => {
-                    if system.contains("- Mode: ") || system.contains("\n\nSandbox:\n") {
+                if expected_jail {
+                    if tools != ["find", "grep", "ls", "read", "tree"] {
+                        failures.push(format!("{case}: expected jail tools, got {tools:?}"));
+                    }
+                } else {
+                    if !tools.iter().any(|t| t == "shell") {
                         failures.push(format!(
-                            "{case}: expected no Sandbox section for `none`, got: {system}"
+                            "{case}: expected shell outside jail, got {tools:?}"
                         ));
                     }
+                    let has_write = tools.iter().any(|t| t == "write" || t == "edit");
+                    if has_write == effective_read_only {
+                        failures.push(format!(
+                            "{case}: write tools present={has_write}, expected read_only={effective_read_only}"
+                        ));
+                    }
+                    if tools
+                        .iter()
+                        .any(|t| matches!(t.as_str(), "find" | "grep" | "ls" | "tree"))
+                    {
+                        failures.push(format!("{case}: jail-only tools outside jail: {tools:?}"));
+                    }
                 }
-            }
-            if expected_jail {
-                if tools != ["find", "grep", "ls", "read", "tree"] {
-                    failures.push(format!("{case}: expected jail tools, got {tools:?}"));
-                }
-            } else {
-                if !tools.iter().any(|t| t == "shell") {
-                    failures.push(format!("{case}: expected no jail, shell kept: {tools:?}"));
-                }
-                if tools.iter().any(|t| t == "write" || t == "edit") {
-                    failures.push(format!("{case}: the profile stays read-only: {tools:?}"));
-                }
-                if tools
-                    .iter()
-                    .any(|t| matches!(t.as_str(), "find" | "grep" | "ls" | "tree"))
-                {
-                    failures.push(format!("{case}: jail-only tools dropped: {tools:?}"));
+                // Flag notice wording: when a flag was given and differs from the
+                // declaration and governs the chosen mode, it names the flag.
+                if let Some(flag) = flag_mode {
+                    if chosen.as_str() != declared {
+                        let expected_clause = format!(
+                            "it declares `{declared}`, but the command-line sandbox flag sets `{flag}`"
+                        );
+                        if !stderr.contains(&expected_clause) {
+                            failures
+                                .push(format!("{case}: expected {expected_clause:?} in {stderr}"));
+                        }
+                    }
+                    if chosen.as_str() == declared && stderr.contains("it declares") {
+                        failures.push(format!(
+                            "{case}: declaration matching the flag should print no declaration notice: {stderr}"
+                        ));
+                    }
                 }
             }
         }
     }
+
+    // No-flag config/env `jail` still beats a declared `none` (it is NOT a flag),
+    // and `--yolo` does beat config/env `jail`.
+    for (label, extra_config, env, flags, expect_jail) in [
+        (
+            "config jail",
+            "sandbox = \"jail\"\n",
+            &[][..],
+            &[][..],
+            true,
+        ),
+        (
+            "env jail",
+            "",
+            &[("HRDR_SANDBOX", "jail")][..],
+            &[][..],
+            true,
+        ),
+        (
+            "yolo over config jail",
+            "sandbox = \"jail\"\n",
+            &[][..],
+            &["--yolo"][..],
+            false,
+        ),
+        (
+            "write over env jail",
+            "",
+            &[("HRDR_SANDBOX", "jail")][..],
+            &["--sandbox", "write"][..],
+            false,
+        ),
+    ] {
+        let server = MockServer::start(vec![text_turn("ok")]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config_with(home.path(), &server.base_url(), extra_config);
+        write_agent_profile(home.path(), "loose", "read_only: false\nsandbox: none\n");
+        let project = tempfile::tempdir().expect("temp project");
+        let mut args = vec!["run", "--trust"];
+        args.extend_from_slice(flags);
+        args.extend_from_slice(&["--agent", "loose", "hi"]);
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, env);
+        assert!(
+            out.status.success(),
+            "{label}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let tools = request_tool_names(&server);
+        assert_eq!(
+            tools == ["find", "grep", "ls", "read", "tree"],
+            expect_jail,
+            "{label}: jail={expect_jail}, tools={tools:?}"
+        );
+    }
+
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -740,8 +850,10 @@ fn default_read_only_agents_print_no_sandbox_notice() {
 }
 
 /// A write-capable profile's declared mode meets the session's mode and source:
-/// `jail` wins for every agent (from config or environment too), `read` without
-/// `read_only` floors at `write`, and the notice names each applied step.
+/// a command-line flag beats both the declaration and config/env `jail`; without
+/// a flag `jail` from config/env holds over the declaration (naming the flag that
+/// would replace it, for the main agent), `read` without `read_only` floors at
+/// `write`, and the notice names each applied step.
 #[test]
 fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
     for (label, declared, extra_config, env, flag, expect_jail, contains, absent) in [
@@ -753,7 +865,11 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
             None,
             true,
             &["declares `jail`", "runs under `jail`"][..],
-            &["needs a read-only agent", "runs under `write`"][..],
+            &[
+                "needs a read-only agent",
+                "runs under `write`",
+                "command-line sandbox flag",
+            ][..],
         ),
         (
             "profile declares read",
@@ -779,10 +895,15 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
             Some("jail"),
             true,
             &[
-                "declares `write`, but the session's `jail` was kept",
+                "declares `write`, but the command-line sandbox flag sets `jail`",
                 "runs under `jail`",
             ][..],
-            &["needs a read-only agent", "overriding the session"][..],
+            &[
+                "needs a read-only agent",
+                "overriding the session",
+                "was kept",
+                "to replace it",
+            ][..],
         ),
         (
             "flag read over write",
@@ -792,13 +913,13 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
             Some("read"),
             false,
             &[
-                "declares `write`, but the session's `read` was kept",
+                "declares `write`, but the command-line sandbox flag sets `read`",
                 "runs under `write`",
                 "`read` needs a read-only agent",
                 "floors at `write`",
                 "--agent explorer",
             ][..],
-            &["overriding the session", "prisoner"][..],
+            &["overriding the session", "prisoner", "was kept"][..],
         ),
         (
             "config read matches read",
@@ -847,7 +968,11 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `jail`",
                 "--sandbox write",
             ][..],
-            &["needs a read-only agent", "overriding the session"][..],
+            &[
+                "needs a read-only agent",
+                "overriding the session",
+                "command-line sandbox flag sets",
+            ][..],
         ),
         (
             "config jail over none",
@@ -861,7 +986,11 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `jail`",
                 "--no-sandbox",
             ][..],
-            &["needs a read-only agent", "overriding the session"][..],
+            &[
+                "needs a read-only agent",
+                "overriding the session",
+                "command-line sandbox flag sets",
+            ][..],
         ),
         (
             "environment jail over write",
@@ -875,7 +1004,11 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `jail`",
                 "--sandbox write",
             ][..],
-            &["needs a read-only agent", "overriding the session"][..],
+            &[
+                "needs a read-only agent",
+                "overriding the session",
+                "command-line sandbox flag sets",
+            ][..],
         ),
         (
             "environment jail over none",
@@ -889,7 +1022,25 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
                 "runs under `jail`",
                 "--no-sandbox",
             ][..],
-            &["needs a read-only agent", "overriding the session"][..],
+            &[
+                "needs a read-only agent",
+                "overriding the session",
+                "command-line sandbox flag sets",
+            ][..],
+        ),
+        // Flag beats config/env jail too when a declaration meets it.
+        (
+            "flag write over config jail",
+            "none",
+            "sandbox = \"jail\"\n",
+            &[][..],
+            Some("write"),
+            false,
+            &[
+                "declares `none`, but the command-line sandbox flag sets `write`",
+                "runs under `write`",
+            ][..],
+            &["to replace it", "was kept", "overriding the session"][..],
         ),
     ] {
         let server = MockServer::start(vec![text_turn("ok")]);
@@ -938,14 +1089,18 @@ fn the_sandbox_notice_and_mode_follow_the_declaration_and_session_source() {
     }
 }
 
-/// A read-only profile declaring `write` or `none` runs under `read` because
-/// it is read-only — never because "the more confined" mode won.
+/// A read-only profile declaring `write` or `none` runs under `read` when the
+/// chosen mode is `write` because it is read-only — never because "the more
+/// confined" mode won. Under `--yolo` / `--sandbox none` the chosen mode is
+/// `none`, which never lowers, so a read-only agent runs under `none` (with no
+/// write/edit tools).
 #[test]
 fn a_read_only_profile_declaring_loose_modes_is_told_read_only_lowered_it() {
-    for (label, extra_config, flags, env) in [
-        ("--yolo", "", &["--yolo"][..], &[][..]),
-        ("--sandbox write", "", &["--sandbox", "write"][..], &[][..]),
-        ("config none", "sandbox = \"none\"\n", &[][..], &[][..]),
+    for (label, extra_config, flags, expect_read) in [
+        ("--yolo", "", &["--yolo"][..], false),
+        ("--sandbox none", "", &["--sandbox", "none"][..], false),
+        ("--sandbox write", "", &["--sandbox", "write"][..], true),
+        ("config write", "sandbox = \"write\"\n", &[][..], true),
     ] {
         let server = MockServer::start(vec![text_turn("ok")]);
         let home = tempfile::tempdir().expect("temp home");
@@ -955,7 +1110,7 @@ fn a_read_only_profile_declaring_loose_modes_is_told_read_only_lowered_it() {
         let mut args = vec!["run", "--trust"];
         args.extend_from_slice(flags);
         args.extend_from_slice(&["--agent", "auditor", "hi"]);
-        let out = spawn_hrdr_raw(home.path(), project.path(), &args, env);
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -963,22 +1118,40 @@ fn a_read_only_profile_declaring_loose_modes_is_told_read_only_lowered_it() {
             "{label}: exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
             out.status.code()
         );
+        let tools = request_tool_names(&server);
         assert!(
-            stderr.contains("runs under `read`"),
-            "{label}: the notice names the read mode: {stderr}"
+            !tools.iter().any(|t| t == "write" || t == "edit"),
+            "{label}: a read-only profile never gains write tools: {tools:?}"
         );
         assert!(
-            stderr.contains("it is read-only (`read_only: true`), which lowers `write` to `read`"),
-            "{label}: read_only lowered the mode: {stderr}"
+            tools.iter().any(|t| t == "shell"),
+            "{label}: has shell: {tools:?}"
         );
-        assert!(
-            !stderr.contains("more confined"),
-            "{label}: the notice does not blame a more-confined comparison: {stderr}"
-        );
+        if expect_read {
+            assert!(
+                stderr.contains("runs under `read`")
+                    && stderr.contains(
+                        "it is read-only (`read_only: true`), which lowers `write` to `read`"
+                    ),
+                "{label}: read_only lowered `write` to `read`: {stderr}"
+            );
+        } else {
+            let bodies = server.chat_bodies();
+            let system = bodies[0]["messages"][0]["content"].as_str().unwrap_or("");
+            assert!(
+                !system.contains("- Mode: ") && !system.contains("\n\nSandbox:\n"),
+                "{label}: `none` has no Sandbox section: {system}"
+            );
+            assert!(
+                !stderr.contains("lowers `write` to `read`"),
+                "{label}: `none` is not lowered: {stderr}"
+            );
+        }
     }
 
-    // Declaring `none` under `--sandbox write`: the session's `write` was kept
-    // over the declaration, then the read-only agent lowered `write` to `read`.
+    // Under `--sandbox write` a profile declaring `none` is overridden by the
+    // flag: the notice says the command-line sandbox flag sets `write`, then
+    // that `read_only` lowers `write` to `read`.
     let server = MockServer::start(vec![text_turn("ok")]);
     let home = tempfile::tempdir().expect("temp home");
     write_config(home.path(), &server.base_url());
@@ -1001,14 +1174,147 @@ fn a_read_only_profile_declaring_loose_modes_is_told_read_only_lowered_it() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "stderr: {stderr}");
     assert!(
-        stderr.contains("it declares `none`, but the session's `write` was kept"),
+        stderr.contains("it declares `none`, but the command-line sandbox flag sets `write`"),
         "the flag won over the declaration: {stderr}"
     );
     assert!(
         stderr.contains("it is read-only (`read_only: true`), which lowers `write` to `read`"),
-        "read_only lowered the kept write mode: {stderr}"
+        "read_only lowered the flag's write mode: {stderr}"
     );
     assert!(!stderr.contains("more confined"), "{stderr}");
+}
+
+/// A real headless `hrdr run` that delegates via the `agent` tool: the
+/// command-line sandbox flag sets the delegated sub-agent's mode too, in both
+/// directions — a custom profile declaring `sandbox: jail` runs `none` under
+/// `--yolo`, one declaring `none` runs `write` under `--sandbox write`, and
+/// built-in `prisoner` stays jailed under `--yolo`.
+#[test]
+fn a_sandbox_flag_sets_the_mode_of_delegated_subagents_in_both_directions() {
+    let turn =
+        |id: &str, reply: &str| vec![text_chunk(id, reply), stop_chunk(id), "[DONE]".to_string()];
+    for (name, declared, flags, expect_sub_jail, expect_sub_mode) in [
+        (
+            "warden",
+            "sandbox: jail\nread_only: true\n",
+            &["--yolo"][..],
+            false,
+            None,
+        ),
+        (
+            "warden",
+            "sandbox: jail\nread_only: false\n",
+            &["--sandbox", "write"][..],
+            false,
+            Some("read"),
+        ),
+        (
+            "warden",
+            "sandbox: none\nread_only: false\n",
+            &["--sandbox", "write"][..],
+            false,
+            Some("write"),
+        ),
+        ("prisoner", "", &["--yolo"][..], true, Some("jail")),
+    ] {
+        let sub_marker = format!("SUBAGENT_TASK_{name}");
+        let agent_args = serde_json::json!({
+            "agent": name,
+            "description": "worker",
+            "prompt": sub_marker.clone(),
+            "cwd": ".",
+        })
+        .to_string();
+        let sub_needle = format!("\"content\":\"{sub_marker}\"");
+        let server = MockServer::start(vec![
+            Chat::When {
+                matches: Box::new(move |body: &str| body.contains(&sub_needle)),
+                lines: turn("s1", "sub done"),
+            },
+            Chat::When {
+                matches: Box::new(|body: &str| body.contains("Started background task")),
+                lines: turn("m1", "delegated"),
+            },
+            Chat::Sse(vec![
+                tool_start_chunk("m0", "call_agent", "agent"),
+                tool_args_chunk("m0", &agent_args),
+                tool_calls_stop_chunk("m0"),
+                "[DONE]".to_string(),
+            ]),
+        ]);
+        let home = tempfile::tempdir().expect("temp home");
+        write_config(home.path(), &server.base_url());
+        if name != "prisoner" {
+            let fm: String = declared.lines().map(|l| format!("{l}\n")).collect();
+            let agents_dir = home.path().join("hrdr").join("agents");
+            std::fs::create_dir_all(&agents_dir).unwrap();
+            std::fs::write(
+                agents_dir.join(format!("{name}.md")),
+                format!("---\nname: {name}\n{fm}---\nPERSONA_OF_{name}\n"),
+            )
+            .unwrap();
+        }
+        let project = tempfile::tempdir().expect("temp project");
+        let mut args = vec!["run", "--trust", "--max-steps", "4"];
+        args.extend_from_slice(flags);
+        args.push("delegate please");
+        let out = spawn_hrdr_raw(home.path(), project.path(), &args, &[]);
+        assert!(
+            out.status.success(),
+            "{name} {flags:?}: exit {:?}\nstdout: {}\nstderr: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Find the request from the sub-agent (its opening user prompt has the marker).
+        let bodies = server.chat_bodies();
+        let sub_body = bodies
+            .iter()
+            .find(|b| {
+                b["messages"][0]["role"] == "system" && {
+                    let s = b["messages"][0]["content"].as_str().unwrap_or("");
+                    if name == "prisoner" {
+                        s.contains("You are a PRISONER sub-agent")
+                    } else {
+                        s.contains(&format!("PERSONA_OF_{name}"))
+                    }
+                }
+            })
+            .unwrap_or_else(|| panic!("{name}: no sub-agent model request among {bodies:?}"));
+        let tools: Vec<&str> = sub_body["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        let has_jail_tools = tools.contains(&"find") || tools.contains(&"grep");
+        assert_eq!(
+            has_jail_tools, expect_sub_jail,
+            "{name} {flags:?}: sub-agent jail tools={has_jail_tools}, tools={tools:?}"
+        );
+        if expect_sub_jail {
+            assert!(
+                !tools.contains(&"shell"),
+                "{name}: jailed sub has no shell: {tools:?}"
+            );
+        } else {
+            assert!(
+                tools.contains(&"shell"),
+                "{name}: non-jailed sub has shell: {tools:?}"
+            );
+        }
+        let system = sub_body["messages"][0]["content"].as_str().unwrap_or("");
+        match expect_sub_mode {
+            Some(m) => assert!(
+                system.contains(&format!("- Mode: {m}")),
+                "{name}: expected mode {m} in system prompt: {system}"
+            ),
+            None => assert!(
+                !system.contains("\n\nSandbox:\n"),
+                "{name}: expected `none` (no Sandbox section): {system}"
+            ),
+        }
+    }
 }
 
 /// The explicit `jail` session mode counts from config and environment too.

@@ -1106,6 +1106,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         read_only: true,
         allowed_tools: Some(vec!["read".to_string()]),
         sandbox: hrdr_tools::SandboxMode::Read,
+        builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
     };

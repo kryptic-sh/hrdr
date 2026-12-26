@@ -308,21 +308,31 @@ pub fn config_for_agent_profile(
     }
     // Persona + tool scope: an explicit `tools` list wins; otherwise `read_only`
     // (resolved to the read-only tool set in `Agent::new`, which has the registry).
-    // A profile declaring `jail` is read-only whatever its `read_only` says; a
-    // profile declaring `read` without `read_only: true` stays write-capable and
-    // floors at `write` (its notice names what `read` resolved to).
+    // `read_only` is `profile.is_read_only()` even when `sandbox: jail` is later
+    // overridden by a command-line flag, so the agent stays read-only (it has the
+    // read-only tools, plus a shell outside `jail`). A profile declaring `read`
+    // without `read_only: true` stays write-capable and floors at `write` (its
+    // notice names what `read` resolved to).
     cfg.agent_prompt = profile.prompt.clone();
     cfg.allowed_tools = profile.tools.clone();
     cfg.read_only = profile.is_read_only();
-    // A declared mode is absolute — see `SubagentProfile::sandbox`. It overrides the
-    // session's, `--yolo` included, because an agent whose identity IS containment
-    // (`prisoner`) must not be uncontained by a session flag aimed at everything
-    // else. Not done quietly: `Agent::new` notices when this overrode the session.
-    if let Some(mode) = profile.sandbox {
-        cfg.session_sandbox = cfg.sandbox;
-        cfg.declared_sandbox = Some(mode);
-        cfg.sandbox = mode;
-    }
+    // Precedence: `docs/sandbox.md`. The built-in `prisoner` is applied here,
+    // above any flag. A delegated child without a flag takes its own declaration
+    // even over a `jail` baseline, so that `task_tool`'s jailed-parent gate
+    // refuses it instead of quietly jailing it.
+    let session = cfg.sandbox;
+    let flag = cfg.sandbox_flag;
+    cfg.declared_sandbox = profile.sandbox;
+    (cfg.sandbox, cfg.session_sandbox) = if profile.keeps_builtin_jail() {
+        (hrdr_tools::SandboxMode::Jail, session)
+    } else {
+        let chosen = if cfg.delegated && flag.is_none() {
+            profile.sandbox.unwrap_or(session)
+        } else {
+            crate::config::session_sandbox_after_profile(session, profile.sandbox, flag)
+        };
+        (chosen, flag.unwrap_or(session))
+    };
     // Per-agent runtime knobs, each inheriting the main agent's when omitted.
     if profile.temperature.is_some() {
         cfg.temperature = profile.temperature;

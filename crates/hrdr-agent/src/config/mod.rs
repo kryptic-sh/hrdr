@@ -676,30 +676,37 @@ pub struct AgentConfig {
     /// Scope this (sub-)agent to the read-only tools (see
     /// [`hrdr_tools::ToolRegistry::read_only_names`]). Ignored when `allowed_tools` is set.
     pub read_only: bool,
-    /// Filesystem confinement for this *session* (`sandbox`, `$HRDR_SANDBOX`,
-    /// `--sandbox`/`--no-sandbox`). This is the session **default**, not the mode
-    /// any one agent runs under: each agent — main or sub — derives its own from
-    /// this plus its [`read_only`](Self::read_only) flag via
-    /// [`effective_sandbox`], once, in `Agent::new`.
+    /// The chosen sandbox mode for this agent before [`effective_sandbox`]
+    /// applies its [`read_only`](Self::read_only) posture in `Agent::new`: a
+    /// command-line sandbox flag when one was given (except the built-in
+    /// `prisoner` and a forced jail), otherwise the profile's declared mode or
+    /// the session's config/environment mode (`sandbox`, `$HRDR_SANDBOX`),
+    /// subject to [`session_sandbox_after_profile`]. `Agent::new` derives the
+    /// mode the agent actually runs under from `sandbox` and `read_only`.
     pub sandbox: SandboxMode,
-    /// The mode this agent's **profile declared**, if it declared one — the
-    /// displaced session mode is in [`session_sandbox`](Self::session_sandbox) —
-    /// kept only so `Agent::new` can say what governed the agent and what the
-    /// declaration met.
+    /// The mode this agent's **profile declared**, if it declared one — kept so
+    /// `Agent::new` can say what governed the agent and what the declaration
+    /// met.
     ///
     /// A pair rather than a bool, because the notice has to name both: "declares
     /// `jail`, overriding the session's `none`" is actionable where "sandbox
     /// overridden" is a puzzle. `None` for every agent that declared nothing;
     /// any profile with a `sandbox:` sets it, not only `prisoner`.
     pub declared_sandbox: Option<SandboxMode>,
-    /// The session's own mode, including a command-line sandbox flag
-    /// (`--sandbox`/`--no-sandbox`/`--yolo`), before a profile's declaration
-    /// displaced it — see [`declared_sandbox`](Self::declared_sandbox).
+    /// The session baseline this agent's mode was chosen against: the
+    /// command-line sandbox flag when one is in force, otherwise
+    /// [`sandbox`](Self::sandbox) before a profile's declaration chose
+    /// `sandbox` (for a delegated child, its parent's chosen mode). Kept for
+    /// the sandbox notice — see [`declared_sandbox`](Self::declared_sandbox).
     pub session_sandbox: SandboxMode,
     /// The effective sandbox mode the config file and environment asked for,
     /// before any command-line flag or profile declaration. Kept so a reload can
     /// tell a change in the file or environment from a launch-only override.
     pub config_sandbox: SandboxMode,
+    /// The mode an explicit command-line sandbox flag asked for. Never read from
+    /// config or `$HRDR_SANDBOX`, which do not outrank a profile's declaration,
+    /// and cleared by [`apply_jail`](Self::apply_jail), which outranks the flag.
+    pub sandbox_flag: Option<SandboxMode>,
     /// Whether the working directory's project agent files may be discovered:
     /// the trust gate's answer. Only `resolve_agent_profiles` reads it; when
     /// `false`, that function reads user-level agent files instead of the
@@ -828,6 +835,7 @@ impl Default for AgentConfig {
             declared_sandbox: None,
             session_sandbox: SandboxMode::Write,
             config_sandbox: SandboxMode::Write,
+            sandbox_flag: None,
             project_trusted: true,
             sandbox_writable_roots: Vec::new(),
             wrap_tool_results: true,
@@ -951,13 +959,15 @@ impl AgentConfig {
 
 impl AgentConfig {
     /// Force this session's sandbox to `jail`, keeping the trust answer: the
-    /// session mode and any profile declaration are replaced by `jail` itself,
-    /// so no notice names an override that did not happen. Used for an
-    /// untrusted directory and to keep a session jailed across a config reload.
+    /// session mode, any profile declaration and any command-line sandbox flag
+    /// are replaced by `jail` itself, so no notice names an override that did
+    /// not happen. Used for an untrusted directory, a trust-gate jail and to
+    /// keep a session jailed across a config reload or `/resume`.
     pub fn apply_jail(&mut self) {
         self.sandbox = SandboxMode::Jail;
         self.session_sandbox = SandboxMode::Jail;
         self.declared_sandbox = None;
+        self.sandbox_flag = None;
     }
 
     /// Apply the untrusted-directory jail to this config: the checkout may not
@@ -1014,19 +1024,23 @@ pub fn effective_sandbox(session: SandboxMode, read_only: bool) -> SandboxMode {
     }
 }
 
-/// The sandbox a profile's declared mode leaves in effect for the main
-/// session; full precedence is in `docs/sandbox.md#jail`.
+/// The mode chosen from the session's `session`, a profile's `declared` and a
+/// command-line `flag`, before [`effective_sandbox`]. A flag is the user's
+/// choice for this run, so it wins in both directions; without one, a config or
+/// environment `jail` holds. The built-in `prisoner` and forced jails are the
+/// callers' to apply. Full rule: `docs/sandbox.md`.
 pub fn session_sandbox_after_profile(
     session: SandboxMode,
     declared: Option<SandboxMode>,
-    flag_given: bool,
+    flag: Option<SandboxMode>,
 ) -> SandboxMode {
-    match (flag_given, declared) {
-        (true, Some(declared)) => session.more_confined(declared),
-        (true, None) => session,
-        (false, Some(_)) if session == SandboxMode::Jail => SandboxMode::Jail,
-        (false, Some(declared)) => declared,
-        (false, None) => session,
+    match flag {
+        Some(flag) => flag,
+        None => match (session, declared) {
+            (SandboxMode::Jail, Some(_)) => SandboxMode::Jail,
+            (_, Some(declared)) => declared,
+            (_, None) => session,
+        },
     }
 }
 

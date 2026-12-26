@@ -125,7 +125,8 @@ impl PersistedBackgroundTask {
 /// `effort`, `max_steps` and `context_window` are deliberately absent: they are
 /// limits and display, not scope. A restored run re-derives them (or runs without
 /// them) — none of them widens what the run may touch, unlike `read_only`,
-/// `allowed_tools` and `sandbox`, which are recorded exactly and must match.
+/// `allowed_tools` and `sandbox`, which are its scope (see
+/// `rebuild_restored_agent`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSubagentRun {
     /// The `task#N` minted from the session's counter at spawn — also the
@@ -157,8 +158,15 @@ pub struct PersistedSubagentRun {
     /// The exact allow-list the run was spawned with, when it had one —
     /// recorded so a resume can rebuild the run's scope or refuse to.
     pub allowed_tools: Option<Vec<String>>,
-    /// The filesystem confinement its tools enforced.
+    /// The filesystem confinement its tools enforced, which a restore without a
+    /// command-line sandbox flag rebuilds.
     pub sandbox: hrdr_tools::SandboxMode,
+    /// Whether this is a run of the unmodified built-in `prisoner`, which stays
+    /// jailed under every sandbox flag. Written at every spawn. Absent means the
+    /// record predates the field, and a jailed one then counts as the built-in
+    /// `prisoner`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_prisoner: Option<bool>,
     /// The path style the run was spawned with, which a rebuilt run renders its
     /// paths in.
     pub unix_style_paths: bool,
@@ -182,6 +190,7 @@ impl Default for PersistedSubagentRun {
             read_only: false,
             allowed_tools: None,
             sandbox: hrdr_tools::SandboxMode::None,
+            builtin_prisoner: None,
             unix_style_paths: true,
             finished_at: None,
         }

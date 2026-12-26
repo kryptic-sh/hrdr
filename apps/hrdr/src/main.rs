@@ -200,9 +200,10 @@ async fn run_main() -> u8 {
 
     // Parse `--sandbox` before the trust decision so a mistyped value's warning
     // precedes a refusal, and `explicit_jail` sees the parsed mode. Its valid
-    // value is applied before `--agent`; a profile's declared mode meets it
-    // after `--agent` by keeping the more confined of the two, while without a
-    // flag `jail` from config or environment holds against the declaration.
+    // value is applied before `--agent` and recorded in `sandbox_flag`: an
+    // explicit sandbox flag overrides a profile's declared mode (for every
+    // profile except built-in `prisoner`), while without a flag `jail` from
+    // config or environment holds against the declaration.
     let cli_sandbox = match cli.sandbox.as_deref() {
         Some(s) => match s.parse::<hrdr_tools::SandboxMode>() {
             Ok(m) => Some(m),
@@ -387,8 +388,8 @@ async fn run_main() -> u8 {
     // A mistyped sandbox mode is never dropped silently: quietly running
     // unconfined is the failure this flag exists to prevent. Parsed before the
     // trust gate so its warning precedes a refusal; the valid mode is applied
-    // here, before `--agent`, and meets a profile's declared mode after
-    // `--agent` by keeping the more confined of the two.
+    // here, before `--agent`, and overrides a profile's declared mode inside
+    // `config_for_agent_profile` (except built-in `prisoner`).
     if let Some(m) = cli_sandbox {
         config.sandbox = m;
     }
@@ -397,11 +398,12 @@ async fn run_main() -> u8 {
     if cli.no_sandbox || cli.yolo {
         config.sandbox = hrdr_tools::SandboxMode::None;
     }
-    // The session mode is settled here — config/environment plus any sandbox
-    // flag — before `--agent`, so `session_sandbox` holds that baseline with or
-    // without a declared mode and the notice can name what a declaration
-    // displaced.
+    // The session baseline and the explicit sandbox flag are settled here,
+    // before `--agent`: `sandbox_flag` is runtime-only (never config or
+    // `HRDR_SANDBOX`) and carries the flag to every delegated and restored
+    // sub-agent as well as the main agent.
     config.session_sandbox = config.sandbox;
+    config.sandbox_flag = sandbox_flag;
     // `--agent NAME`: run the main loop AS that agent — adopt its prompt, tool
     // scope, model/provider, and knobs. Resolved from the same set as the `task`
     // tool (built-ins + discovered files + config), applied onto the main config
@@ -409,27 +411,22 @@ async fn run_main() -> u8 {
     // An `--agent` profile that carries its own model pins the identity just as
     // `--model` does: a deliberate choice, never recovered from.
     let mut agent_pins_model = false;
+    let mut launch_builtin_jail = false;
     if let Some(name) = cli.agent.as_deref() {
         let profile = match hrdr_agent::resolve_main_agent_profile(&config, name) {
             Ok(profile) => profile,
             Err(error) => return setup_failure(error, is_run, run_json),
         };
         agent_pins_model = profile.model.is_some();
+        launch_builtin_jail = profile.keeps_builtin_jail();
         config = match hrdr_agent::config_for_agent_profile(&config, &profile) {
             Ok(config) => config,
             Err(error) => return setup_failure(error, is_run, run_json),
         };
-        // A sandbox flag on the command line meets the declaration by keeping
-        // the more confined; without one, `jail` in config or environment holds
-        // against the declaration and every other mode's declaration stands.
-        config.sandbox = hrdr_agent::session_sandbox_after_profile(
-            config.session_sandbox,
-            config.declared_sandbox,
-            sandbox_flag.is_some(),
-        );
     }
     launch_overrides.sandbox_flag = sandbox_flag;
     launch_overrides.declared_sandbox = config.declared_sandbox;
+    launch_overrides.builtin_jail = launch_builtin_jail;
     launch_overrides.trust_flag = matches!(trust_flag, TrustFlag::Once | TrustFlag::Always);
     if let Some(b) = cli.auto_compact.as_deref() {
         match hrdr_agent::parse_toggle_or_num(b) {
@@ -586,6 +583,7 @@ async fn run_main() -> u8 {
     // an untrusted directory unjailed; keep it here.
     if trust_jail {
         config.apply_untrusted_jail();
+        launch_overrides.sandbox_flag = None;
     }
 
     match cli.command {

@@ -18,6 +18,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             prompt: Some(EXPLORER_PROMPT.to_string()),
             read_only: Some(true),
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -36,6 +37,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             prompt: Some(REVIEWER_PROMPT.to_string()),
             read_only: Some(true),
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             // A careful reviewer default: think harder before flagging.
@@ -55,6 +57,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             prompt: Some(PLANNER_PROMPT.to_string()),
             read_only: Some(true),
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -75,6 +78,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             prompt: Some(CODER_PROMPT.to_string()),
             read_only: Some(false),
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -98,6 +102,9 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             // The one built-in that declares its mode, because for this agent the
             // containment IS the job — see `SubagentProfile::sandbox`.
             sandbox: Some(hrdr_tools::SandboxMode::Jail),
+            // The one built-in-only exemption from command-line sandbox flags:
+            // set here and nowhere else (config/files refuse the key).
+            builtin_only: true,
             tools: None,
             temperature: None,
             // Reading hostile code carefully is the whole task.
@@ -119,6 +126,7 @@ pub fn builtin_subagent_profiles() -> Vec<SubagentProfile> {
             prompt: None,
             read_only: Some(false),
             sandbox: None,
+            builtin_only: false,
             tools: None,
             temperature: None,
             effort: None,
@@ -276,7 +284,7 @@ beyond it.
 /// built-in, user-level file (even one dropped as a duplicate name) or
 /// `[[subagent]]` entry — is never replaced or merged with a project file of
 /// the same name (the project file is ignored with a notice), and a
-/// project-scope profile that would put the main session in jail is refused by
+/// project-scope profile that declares `jail` is refused by
 /// [`resolve_main_agent_profile`].
 ///
 /// One rule covers broken user-level files: a file that could not be read whole
@@ -308,8 +316,8 @@ pub fn resolve_agent_profiles(config: &AgentConfig) -> Result<Vec<SubagentProfil
 }
 
 /// Resolve one `--agent` name for the main session, refusing a project-scope
-/// profile that would put the main session in jail (a checkout's agent file may
-/// not do that, as `--sandbox jail --agent <project profile>` ignores it).
+/// profile that declares `jail`, whatever the sandbox flag: a checkout's agent
+/// file may not put the main session in jail.
 pub fn resolve_main_agent_profile(config: &AgentConfig, name: &str) -> Result<SubagentProfile> {
     let set = resolve_profile_set(config)?;
     let name = name.trim();
@@ -361,6 +369,10 @@ fn resolve_profile_set(config: &AgentConfig) -> Result<ResolvedProfileSet> {
             .find(|p| p.name.eq_ignore_ascii_case(&incoming.name))
         {
             Some(slot) => {
+                // `builtin_only` is never taken from `incoming` (config), so a
+                // `[[subagent]]` entry can never confer the built-in `prisoner`
+                // exemption on itself; `slot`'s marker survives only when
+                // `sandbox` is left alone (and `sandbox: jail` with it).
                 let SubagentProfile {
                     name: _,
                     model,
@@ -368,6 +380,7 @@ fn resolve_profile_set(config: &AgentConfig) -> Result<ResolvedProfileSet> {
                     prompt,
                     read_only,
                     sandbox,
+                    builtin_only: _,
                     tools,
                     temperature,
                     effort,
@@ -388,6 +401,10 @@ fn resolve_profile_set(config: &AgentConfig) -> Result<ResolvedProfileSet> {
                 }
                 if sandbox.is_some() {
                     slot.sandbox = sandbox;
+                    // Replacing the declared `sandbox` drops the built-in
+                    // `prisoner` exemption with it (`builtin_only` belongs to
+                    // the unmodified built-in `sandbox: jail` pair).
+                    slot.builtin_only = false;
                 }
                 if tools.is_some() {
                     slot.tools = tools;

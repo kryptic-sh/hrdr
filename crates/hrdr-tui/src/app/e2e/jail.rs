@@ -602,78 +602,309 @@ async fn a_config_reload_keeps_the_running_sandbox_and_says_restart_once() {
 
 /// A reload keeps the mode a restart would run, advising one only on a
 /// difference; the launch's `read_only` resolves that mode through
-/// `effective_sandbox` like the restart would.
+/// `effective_sandbox` like the restart would, a launch sandbox flag beats
+/// `declared_sandbox` in either direction, and built-in `prisoner`
+/// (`builtin_jail`) stays `jail` under every flag.
 #[tokio::test]
 async fn a_reload_restart_advice_follows_the_mode_a_restart_would_run() {
-    use hrdr_tools::SandboxMode::{Jail, Read, Write};
-    const NONE: &[&str] = &["none"];
-    const JAIL: &[&str] = &["jail"];
-    const JAIL_WRITE: &[&str] = &["jail", "write"];
-    for (label, flag, declared, read_only, steps, expect_restart) in [
-        ("launch flag", Some(Jail), None, false, NONE, false),
-        ("jail profile", None, Some(Jail), false, NONE, false),
-        ("write vs jail", None, Some(Write), false, JAIL, true),
-        ("flag read floors", Some(Read), None, false, JAIL, false),
-        ("read-only profile", None, None, true, JAIL_WRITE, false),
+    use hrdr_tools::SandboxMode::{Jail, None as NoneMode, Read, Write};
+    // Each row runs from a launch whose initial file sandbox is `initial_file`,
+    // then edits the file to `final_file`. `running` is the mode the session
+    // started under; `expected_restart` is `Some(mode)` iff the reload must
+    // advise a restart into `mode`.
+    for (
+        label,
+        flag,
+        declared,
+        builtin_jail,
+        read_only,
+        initial_file,
+        final_file,
+        expected_restart,
+    ) in [
+        (
+            "launch flag jail",
+            Some(Jail),
+            None,
+            false,
+            false,
+            Write,
+            NoneMode,
+            None,
+        ),
+        (
+            "jail profile declared",
+            None,
+            Some(Jail),
+            false,
+            false,
+            Write,
+            NoneMode,
+            None,
+        ),
+        (
+            "declared write vs file jail",
+            None,
+            Some(Write),
+            false,
+            false,
+            Write,
+            Jail,
+            Some(Jail),
+        ),
+        // `read` flag with write-capable launch floors to `write` at restart too.
+        (
+            "flag read floors to write",
+            Some(Read),
+            None,
+            false,
+            false,
+            Write,
+            Jail,
+            None,
+        ),
+        // Read-only launch: file `jail` becomes `jail` on restart (jail wins over
+        // `read_only`); running `read` != restart `jail` -> restart advice `jail`.
+        (
+            "read-only launch vs file jail",
+            None,
+            None,
+            false,
+            true,
+            Write,
+            Jail,
+            Some(Jail),
+        ),
+        // Flag `none` beats declared `jail`: restart runs `none` == running `none`
+        // even when the file changes to `jail` (no restart advice).
+        (
+            "none flag over jail declared",
+            Some(NoneMode),
+            Some(Jail),
+            false,
+            false,
+            Write,
+            Jail,
+            None,
+        ),
+        // Flag `write` beats declared `jail`: restart runs `write` == running `write`.
+        (
+            "write flag over jail declared",
+            Some(Write),
+            Some(Jail),
+            false,
+            false,
+            NoneMode,
+            Jail,
+            None,
+        ),
+        // Flag `jail` beats declared `none`: restart runs `jail` == running `jail`.
+        (
+            "jail flag over none declared",
+            Some(Jail),
+            Some(NoneMode),
+            false,
+            false,
+            Jail,
+            NoneMode,
+            None,
+        ),
+        // No flag: file `jail` beats declared `none` on a restart -> restart `jail`
+        // != running `none` (file was `none` at launch).
+        (
+            "file jail beats declared none at restart",
+            None,
+            Some(NoneMode),
+            false,
+            false,
+            NoneMode,
+            Jail,
+            Some(Jail),
+        ),
+        // Read-only launch, declared `write`: a restart runs `read` again.
+        (
+            "read-only launch over declared write",
+            None,
+            Some(Write),
+            false,
+            true,
+            Write,
+            NoneMode,
+            None,
+        ),
+        // Built-in prisoner (`builtin_jail = true`) under `--yolo` flag: running
+        // `jail` (prisoner stays jailed), file edit to `none` still restarts `jail`.
+        (
+            "prisoner builtin_jail beats none flag",
+            Some(NoneMode),
+            Some(Jail),
+            true,
+            true,
+            Write,
+            NoneMode,
+            None,
+        ),
     ] {
-        let launch_sandbox = flag.or(declared).unwrap_or(Write);
-        let running = hrdr_agent::effective_sandbox(launch_sandbox, read_only);
+        // Launch running mode: a forced jail is not simulated here; main launch
+        // resolution is `builtin_jail ? Jail : flag.unwrap_or(session_after_profile)`.
+        let launch_chosen = if builtin_jail {
+            Jail
+        } else if let Some(f) = flag {
+            f
+        } else {
+            hrdr_agent::session_sandbox_after_profile(initial_file, declared, None)
+        };
+        let running = hrdr_agent::effective_sandbox(launch_chosen, read_only || builtin_jail);
         let _home = isolated_data_home();
         let path = hrdr_agent::config_file_path().unwrap();
         let mut h = Harness::build_from_loaded_config(
             vec![],
             |base_url| {
                 format!(
-                    "sandbox = \"write\"\n\
+                    "sandbox = \"{}\"\n\
                      model = \"mock://mock-model\"\n\
                      [providers.mock]\n\
                      base_url = \"{base_url}\"\n\
-                     context_window = 200000\n"
+                     context_window = 200000\n",
+                    initial_file.as_str()
                 )
             },
             |cfg| {
-                cfg.sandbox = launch_sandbox;
-                cfg.session_sandbox = Write;
+                cfg.sandbox = launch_chosen;
+                cfg.session_sandbox = launch_chosen;
                 cfg.declared_sandbox = declared;
-                cfg.read_only = read_only;
+                cfg.sandbox_flag = flag;
+                cfg.read_only = read_only || builtin_jail;
                 cfg.project_trusted = true;
             },
         )
         .await;
+        // `launch_read_only` is captured by `App::new` from `cfg.read_only` at
+        // startup — set it to `read_only || builtin_jail` through harness cfg.
+        h.app.launch_read_only = read_only || builtin_jail;
         h.app.set_launch_overrides(hrdr_app::LaunchOverrides {
             sandbox_flag: flag,
             declared_sandbox: declared,
+            builtin_jail,
             ..Default::default()
         });
         h.app.sync_panes();
-        assert_eq!(h.app.running_sandbox_mode(), running, "{label}");
-        for (i, after) in steps.iter().enumerate() {
-            std::fs::write(&path, format!("sandbox = \"{after}\"\n")).unwrap();
-            h.app.config_mtime = None;
-            h.app.maybe_reload_config();
-            if i + 1 == steps.len() {
-                if expect_restart {
-                    let toast = h.app.toasts.last_body().unwrap_or_default().to_string();
-                    assert!(
-                        toast.contains("restart")
-                            && toast.contains(&format!("`{}`", running.as_str())),
-                        "{label}: the reload says a restart would change the mode: {toast}"
-                    );
-                } else {
-                    assert_eq!(
-                        h.app.toasts.last_body(),
-                        Some(hrdr_app::reload_hot_message(h.app.cfg.unix_style_paths).as_str()),
-                        "{label}: no restart advice when a restart would run the same mode"
-                    );
-                }
+        assert_eq!(
+            h.app.running_sandbox_mode(),
+            running,
+            "{label}: initial running mode"
+        );
+
+        std::fs::write(&path, format!("sandbox = \"{}\"\n", final_file.as_str())).unwrap();
+        h.app.config_mtime = None;
+        h.app.maybe_reload_config();
+
+        match expected_restart {
+            Some(mode) => {
+                let toast = h.app.toasts.last_body().unwrap_or_default().to_string();
+                assert!(
+                    toast.contains("restart")
+                        && toast.contains(&format!("`{}`", mode.as_str()))
+                        && toast.contains(&format!("`{}`", running.as_str())),
+                    "{label}: expected restart advice into `{}`, got: {toast}",
+                    mode.as_str()
+                );
+            }
+            None => {
                 assert_eq!(
-                    h.app.running_sandbox_mode(),
-                    running,
-                    "{label}: the running mode is unchanged"
+                    h.app.toasts.last_body(),
+                    Some(hrdr_app::reload_hot_message(h.app.cfg.unix_style_paths).as_str()),
+                    "{label}: no restart advice expected"
                 );
             }
         }
+        assert_eq!(
+            h.app.running_sandbox_mode(),
+            running,
+            "{label}: the running mode is unchanged"
+        );
     }
+}
+
+/// `cfg.sandbox_flag` survives a normal reload (re-applied from
+/// `launch_overrides.sandbox_flag`, never from the file or env), and a
+/// forced jail (`force_jail_agent`) clears it both on `cfg` and on
+/// `launch_overrides` so a subsequent reload cannot bring the flag back.
+#[tokio::test]
+async fn sandbox_flag_survives_a_normal_reload_but_not_a_forced_jail() {
+    use hrdr_tools::SandboxMode::None as NoneMode;
+    let _home = isolated_data_home();
+    let path = hrdr_agent::config_file_path().unwrap();
+    let mut h = Harness::build_from_loaded_config(
+        vec![],
+        |base_url| {
+            format!(
+                "sandbox = \"none\"\n\
+                 model = \"mock://mock-model\"\n\
+                 [providers.mock]\n\
+                 base_url = \"{base_url}\"\n\
+                 context_window = 200000\n"
+            )
+        },
+        |cfg| {
+            cfg.sandbox = NoneMode;
+            cfg.session_sandbox = NoneMode;
+            cfg.sandbox_flag = Some(NoneMode);
+            cfg.project_trusted = true;
+        },
+    )
+    .await;
+    h.app.set_launch_overrides(hrdr_app::LaunchOverrides {
+        sandbox_flag: Some(NoneMode),
+        ..Default::default()
+    });
+
+    // 1. Normal reload with a file sandbox = "write": `cfg.sandbox_flag` stays
+    // Some(None), and `sandbox_flag` in the file is refused as an unknown key.
+    std::fs::write(&path, "sandbox = \"write\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(h.app.cfg.sandbox_flag, Some(NoneMode));
+    assert_eq!(h.app.launch_overrides.sandbox_flag, Some(NoneMode));
+
+    std::fs::write(&path, "sandbox_flag = \"write\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.cfg.sandbox_flag,
+        Some(NoneMode),
+        "an invalid file with sandbox_flag is rejected and sandbox_flag is unchanged"
+    );
+    assert!(
+        h.app
+            .toasts
+            .last_body()
+            .unwrap_or("")
+            .contains("sandbox_flag"),
+        "invalid reload names the refused sandbox_flag key: {:?}",
+        h.app.toasts.last_body()
+    );
+
+    // 2. `force_jail_agent` clears `sandbox_flag` on both `cfg` and
+    //    `launch_overrides`; a later reload of `sandbox = "none"` keeps jail
+    //    and never revives the flag.
+    h.app.force_jail_agent().expect("force jail succeeds");
+    assert_eq!(
+        h.app.cfg.sandbox_flag, None,
+        "forced jail cleared cfg.sandbox_flag"
+    );
+    assert_eq!(
+        h.app.launch_overrides.sandbox_flag, None,
+        "forced jail cleared launch flag"
+    );
+    assert_eq!(h.app.cfg.sandbox, hrdr_tools::SandboxMode::Jail);
+
+    std::fs::write(&path, "sandbox = \"none\"\n").unwrap();
+    h.app.config_mtime = None;
+    h.app.maybe_reload_config();
+    assert_eq!(h.app.cfg.sandbox_flag, None);
+    assert_eq!(h.app.cfg.sandbox, hrdr_tools::SandboxMode::Jail);
+    assert_eq!(h.app.running_sandbox_mode(), hrdr_tools::SandboxMode::Jail);
 }
 
 /// A jailed session with hooks configured says so once in its startup

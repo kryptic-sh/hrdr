@@ -56,7 +56,8 @@ words are the prompt, `--sandbox jail` included. An explicit `jail` sandbox
 (`--sandbox jail`, `sandbox = "jail"`, or `HRDR_SANDBOX=jail`) is the documented
 way to audit code you do not trust: while the directory is untrusted, `hrdr run`
 proceeds jailed instead of refusing. `jail` applies to every agent; see
-[docs/sandbox.md](sandbox.md#jail).
+[docs/sandbox.md](sandbox.md#jail). A sandbox flag also overrides the mode a
+profile declares: see [precedence](sandbox.md#precedence).
 
 For debugging harness ⇄ server disagreements, `HRDR_LOG_REQUESTS=<path>` appends
 every chat request body, raw SSE line, and non-2xx response to the file as

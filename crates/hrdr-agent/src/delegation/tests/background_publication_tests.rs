@@ -261,6 +261,7 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
         None,
         cell,
         live.clone(),
+        false,
     )
     .await
     .expect("the spawn acknowledges the task it started");

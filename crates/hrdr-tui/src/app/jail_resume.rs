@@ -17,6 +17,9 @@ impl App {
     pub(super) fn force_jail_agent(&mut self) -> Result<(), String> {
         let mut cfg = self.cfg.clone();
         cfg.apply_jail();
+        // A forced jail outranks any launch sandbox flag, including across a
+        // later config reload and `/resume` out-of-jail prompt.
+        self.launch_overrides.sandbox_flag = None;
         cfg.cwd = self.dir_cwd.clone();
         let mut agent = match Agent::new(cfg.clone()) {
             Ok(agent) => agent,

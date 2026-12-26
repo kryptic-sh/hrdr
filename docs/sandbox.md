@@ -332,21 +332,38 @@ only), `reading_a_fifo_does_not_block_and_is_refused`,
 `read_reads_a_zero_length_procfs_file` (Linux only), and
 `windows_device_namespace_paths_are_recognised`.
 
-### Precedence (most confined first)
+### Precedence
 
-- A command-line sandbox flag meets a profile's declared mode by keeping the
-  more confined (`jail`, `read`, `write`, `none`), and an untrusted directory's
-  forced jail comes last.
-- Without a flag, `jail` from config or environment holds against any
-  declaration (the profile runs jailed, with one notice saying why and naming
-  the replacing flag); otherwise any other session mode's declaration beats
-  config and environment.
+The first rule that applies decides an agent's mode:
 
-A profile declaring `jail` runs jailed read-only without `read_only: true`; a
-write-capable profile declaring `read` without it still floors at `write` (the
-notice names the mode in effect). A delegated sub-agent has no flag to meet, so
-outside a jailed session its declared mode applies as it is: `sandbox: none`
-runs unconfined even under a `--sandbox write` session.
+1. **A forced jail.** An untrusted directory, a `jail` answer to the trust
+   question and a jailed conversation that `/resume` keeps jailed override every
+   flag and profile.
+2. **The built-in `prisoner`** stays jailed under every flag, as `--agent`,
+   delegated or restored. No config entry or agent file can claim this, and a
+   `[[subagent]]` entry that sets its `sandbox` gives it up.
+3. **A command-line flag** (`--sandbox <mode>`, `--no-sandbox`, `--yolo`) sets
+   the mode of the main agent and of every delegated, revived and restored one,
+   stricter or looser.
+4. **Without a flag**, `jail` from config or environment holds; otherwise the
+   profile's declared `sandbox:` applies; otherwise the agent takes the
+   session's mode, or its parent's when delegated.
+
+Config `sandbox` and `$HRDR_SANDBOX` are not flags. A profile declaring `jail`
+is read-only without `read_only: true`, and stays so when a flag replaces the
+jail. Under rule 3 no flag gives a read-only agent write tools:
+
+| Flag                        | Read-only agent                    | Write-capable agent |
+| --------------------------- | ---------------------------------- | ------------------- |
+| `--yolo`, `--sandbox none`  | `none`, so its shell is unconfined | `none`              |
+| `--sandbox write` or `read` | `read`                             | `write`             |
+| `--sandbox jail`            | `jail`                             | `jail`              |
+
+A restored sub-agent run comes back in the flag's mode, or without a flag in the
+mode it ran under, and then not at all if the session is more confined. It stays
+read-only if it was. A `prisoner` run stays jailed, as does a jailed run whose
+record does not say which profile it ran. A jailed session ignores a non-jail
+flag, and neither it nor a read-only session restores a write-capable run.
 
 ### Profiles and project files
 
@@ -363,15 +380,15 @@ notice names each blocking file and its reason and says the project's agents are
 back once fixed, printed only when the project has agent files. An unreadable
 directory at either scope warns and contributes no profiles; at the user level
 it blocks project profiles like a file that could not be read whole. A
-project-scope profile that would put the main session in jail is refused, and
-the `agent` tool uses the same resolution.
+project-scope profile that declares `jail` is refused for `--agent`, whatever
+the flag; the `agent` tool resolves profiles the same way.
 
 A jailed session starts only jailed read-only sub-agents: a profile needing
 write capability or a looser sandbox is refused, naming the cause, and so is a
 restored write-capable sub-agent. Jail survives a config reload and `/new`; a
 reload that changes the configured sandbox such that a restart would run a
 different mode says it needs a restart, taking any launch flag, the launch's
-`read_only` and the `--agent` declaration into account.
+`read_only`, the `--agent` declaration and built-in `prisoner` into account.
 
 A jailed agent starts neither a language server nor an MCP server, refuses an
 ACP provider, runs no hook and probes no shell, whatever the config says: when

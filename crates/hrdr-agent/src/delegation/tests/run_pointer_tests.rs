@@ -62,6 +62,7 @@ async fn a_spawn_records_the_transcript_it_opened() {
         None,
         cell,
         live.clone(),
+        false,
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -172,6 +173,7 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
         None,
         cell,
         live.clone(),
+        false,
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -244,6 +246,7 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
         None,
         cell,
         live.clone(),
+        false,
     )
     .await
     .expect("the spawn returns its acknowledgement");

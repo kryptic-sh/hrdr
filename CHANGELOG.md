@@ -37,6 +37,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `repeating_command` (`crates/hrdr-agent`).
 - **`hrdr_editor::EditorEngine`** has a new required method,
   `chars_after_cursor` (`crates/hrdr-editor`).
+- **Sandbox precedence API:** `AgentConfig::sandbox_flag`,
+  `SubagentProfile::builtin_only`, `PersistedSubagentRun::builtin_prisoner` and
+  `hrdr_app::LaunchOverrides::builtin_jail` are new public fields, and
+  `session_sandbox_after_profile` takes the flag's mode as `Option<SandboxMode>`
+  where it took `flag_given: bool`; `SandboxMode::more_confined` is gone
+  (`crates/hrdr-agent`, `crates/hrdr-app`, `crates/hrdr-tools`).
 
 ### Added
 
@@ -86,6 +92,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reports a turn, and a sub-agent is not woken and is told to use the foreground
   with a larger `timeout_secs` — instead of promising an idle wake to a
   sub-agent (`crates/hrdr-tools`).
+- **A command-line sandbox flag now overrides a profile's `sandbox:`, stricter
+  or looser, for the main, delegated and restored agents.** Only a forced jail
+  and the built-in `prisoner` win over it. A jailed run saved by an earlier
+  version stays jailed (`crates/hrdr-agent`, `crates/hrdr-tui`, `apps/hrdr`).
 
 ### Fixed
 
