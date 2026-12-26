@@ -3,6 +3,7 @@ name = "hrdr-app"
 description = "hrdr shared application core — UI-agnostic logic (slash-command registry, aliases, quit detection) shared by the TUI and headless runner frontends."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true

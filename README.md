@@ -33,7 +33,7 @@ and Windows ship with every
 `.rpm`, and Alpine `.apk` packages.
 
 ```bash
-# cargo (any platform with Rust)
+# cargo (any platform with Rust 1.99 or newer)
 cargo install hrdr
 
 # Homebrew (macOS)

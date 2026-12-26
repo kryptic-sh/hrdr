@@ -16,6 +16,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.35.0"
 edition = "2024"
+rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/kryptic-sh/hrdr"
 homepage = "https://www.kryptic.sh/projects/hrdr/"
