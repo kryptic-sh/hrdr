@@ -949,6 +949,9 @@ mod unix_tests {
         let (tx, mut rx) = mpsc::channel(4);
         let mut line = StatusLine::new(Some("sleep 30; printf late".to_string()), 0);
         line.refresh("{}".to_string(), false, &tx);
+        // The run has a sender of its own: without this one, a run that posts
+        // nothing ends the wait.
+        drop(tx);
         let Some(TurnMsg::StatusLine(_, result)) = rx.recv().await else {
             panic!("the run posts its result");
         };
@@ -1024,8 +1027,11 @@ mod unix_tests {
     /// rather than blocking on a full pipe until the timeout has passed.
     #[tokio::test]
     async fn flooded_output_is_reported_rather_than_read_until_the_timeout() {
-        // `yes` never stops writing: past the cap the run has to end on its own.
-        let error = run("yes", "{}")
+        // Far past the cap, and then still running: the run has to end on its own.
+        // The flood is finite, so that a broken cap costs a megabyte and not all
+        // memory.
+        let command = "yes | head -c 1000000; sleep 30";
+        let error = run_in(command, "{}", None, Duration::from_secs(10))
             .await
             .expect_err("a command that floods its output");
         assert_eq!(error, "output too large");
