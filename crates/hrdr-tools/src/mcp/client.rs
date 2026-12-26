@@ -754,7 +754,7 @@ mod tests {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("still-alive");
+        let grandchild = crate::test_env::Grandchild::new(dir.path());
 
         // A minimal MCP server in shell that first backgrounds a long-lived
         // grandchild (the thing that used to leak), then answers just enough
@@ -774,7 +774,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-                grandchild = crate::test_env::backgrounded_grandchild(shell, &marker),
+                grandchild = grandchild.fragment(shell),
             ),
             crate::Shell::PowerShell => format!(
                 r#"
@@ -790,11 +790,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {{
   }}
 }}
 "#,
-                grandchild = crate::test_env::backgrounded_grandchild(shell, &marker),
+                grandchild = grandchild.fragment(shell),
             ),
         };
 
-        let started = std::time::Instant::now();
         let args: Vec<String> = shell
             .invoke_args()
             .iter()
@@ -806,12 +805,13 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {{
             .expect("handshake against the shell mock server");
         assert!(tools.is_empty(), "the mock advertises no tools");
 
+        grandchild.wait_running().await;
         // Teardown: dropping the client drops the `StdioTransport`, whose
         // `_group` guard's `Drop` kills the server's whole tree.
         drop(client);
 
         assert!(
-            !crate::test_env::grandchild_finished(&marker, started).await,
+            !grandchild.is_alive().await,
             "the grandchild survived the MCP stdio transport being dropped — \
              teardown reaped only the leader"
         );
