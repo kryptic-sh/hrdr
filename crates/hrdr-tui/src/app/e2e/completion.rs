@@ -348,9 +348,12 @@ async fn enter_completes_a_name_that_is_the_id_of_a_renamed_session() {
     let named = save_hub_test_session("http://127.0.0.1:1/v1", &cwd, "api old");
     assert_ne!(named, renamed);
 
+    // The folder that counts is the agent's, as for the command itself.
+    let shown = std::mem::replace(&mut h.app.dir_cwd, std::env::temp_dir());
     h.type_str("/resume api old");
     h.press(KeyCode::Enter);
     assert_eq!(h.app.editor.content(), format!("/resume {named} "));
+    h.app.dir_cwd = shown;
     h.press(KeyCode::Enter);
     assert_eq!(h.app.state().id, Some(named));
 }

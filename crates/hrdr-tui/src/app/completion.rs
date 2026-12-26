@@ -220,7 +220,7 @@ impl super::App {
                     one.is_some_and(|one| {
                         other.is_none()
                             && hrdr_app::resolve_session(
-                                &self.dir_cwd.display().to_string(),
+                                &self.current_cwd(),
                                 typed,
                                 self.unix_style_paths(),
                             )
