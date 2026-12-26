@@ -50,17 +50,22 @@ server as `mcp__hrdr__session_start`). Successful results are `tools/call` →
 JSON-RPC errors are for malformed requests and unknown methods only. JSON
 schemas are documented in `docs/mcp-server.md`.
 
-| Tool             | Parameters                                                                                                                                       | Result (JSON in text)                                                                                                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session_start`  | `cwd` (absolute), `name?`, `model?` (any model configured in hrdr), `read_only?` (narrow-only), `agent?` (narrow-only profile, trusted cwd only) | `{ session_id, cwd, model: "provider://model", status: "idle", policy, trusted: true, max_cost_usd }`                                                                                                          |
-| `session_send`   | `session_id`, `text`                                                                                                                             | `{ accepted: true, turn: "started"\|"queued", queued }`                                                                                                                                                        |
-| `session_wait`   | `session_id`, `after_cursor?` (default current head), `timeout_ms?` (default 20000, cap 30000)                                                   | `{ events: [{ cursor, agent, record }], next_cursor, has_more, timed_out, turn_ended, snapshot }`; pages capped at ~16 KiB of text; returns as soon as one event exists, the turn ends, or the timeout fires   |
-| `session_status` | `session_id`                                                                                                                                     | `SessionSnapshot` JSON: status, queued, last_turn_end, usage, `cost_usd`, `cost_partial`, `max_cost_usd`, `model`, `cwd`, `policy`, `subagents`, `last_error`                                                  |
-| `session_report` | `session_id`, `from_cursor?`                                                                                                                     | `{ final_text, from_cursor, turn_end, usage, cost_usd, cost_partial, error? }` — carries a failed tool or guardrail message so the client's model can ask its own user and send the answer with `session_send` |
-| `session_cancel` | `session_id`                                                                                                                                     | `{ cancelled: bool, restored: [text…], status }`; idempotent; settles open tools and returns the queued texts it removed                                                                                       |
-| `session_list`   | `cwd?`, `include_saved?` (default true)                                                                                                          | `{ sessions: [{ session_id, cwd, name, live, status, updated_at_ms, model }] }`                                                                                                                                |
-| `session_resume` | `session_id`, `cwd`, `model?`, `agent?` (narrow-only profile, trusted cwd only)                                                                  | `{ session_id, cwd, model, status, trusted, policy }`; loads from disk, re-applying the narrow-only profile it is given; refuses untrusted cwd and a lock held by another frontend                             |
-| `session_close`  | `session_id`                                                                                                                                     | `{ closed: true }`; cancels if running, saves, releases `SessionLock`, stops the owner                                                                                                                         |
+| Tool             | Parameters                                                                                                                                       | Result (JSON in text)                                                                                                                                                                                                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_start`  | `cwd` (absolute), `name?`, `model?` (any model configured in hrdr), `read_only?` (narrow-only), `agent?` (narrow-only profile, trusted cwd only) | `{ session_id, cwd, model: "provider://model", status: "idle", policy, trusted: true, max_cost_usd }`                                                                                                                                                                                       |
+| `session_send`   | `session_id`, `text`                                                                                                                             | `{ accepted: true, turn: "started"\|"queued", queued }`                                                                                                                                                                                                                                     |
+| `session_wait`   | `session_id`, `after_cursor?` (default current head), `timeout_ms?` (default 20000, cap 30000)                                                   | `{ events: [{ cursor, agent, record }], next_cursor, has_more, timed_out, turn_ended, snapshot }`; pages capped at ~16 KiB of text; returns as soon as one event exists, the turn ends, or the timeout fires                                                                                |
+| `session_status` | `session_id`                                                                                                                                     | `SessionSnapshot` JSON as of hrdr-mcp slice 2: status, queued, last_turn_end, usage, `cost_usd`, `cost_partial`, `max_cost_usd`, `model`, `cwd`, `policy`, `last_error`; later fields arrive in their slices (`subagents` with [agent-seam](agent-seam.md) slice 4.3)                       |
+| `session_report` | `session_id`, `from_cursor?`                                                                                                                     | `SessionReport`: `{ final_text, from_cursor, turn_end, usage, cost_usd, cost_partial, error? }` — carries a failed tool or guardrail message so the client's model can ask its own user and send the answer with `session_send`                                                             |
+| `session_cancel` | `session_id`                                                                                                                                     | `{ cancelled: bool, restored: [text…], status }`; idempotent; settles open tools and returns the queued texts it removed                                                                                                                                                                    |
+| `session_list`   | `cwd?`, `include_saved?` (default true)                                                                                                          | `{ sessions: [{ session_id, cwd, name, live, status, updated_at_ms, model }] }`                                                                                                                                                                                                             |
+| `session_resume` | `session_id`, `cwd`, `model?`, `read_only?` (adds only), `agent?` (narrow-only profile, trusted cwd only)                                        | `{ session_id, cwd, model, status, trusted, policy }`; loads from disk, re-applying the narrow-only profile it is given; a session saved `read_only` stays so, and the parameter may add it but never lift it (`false` does not); refuses untrusted cwd and a lock held by another frontend |
+| `session_close`  | `session_id`                                                                                                                                     | `{ closed: true }`; cancels if running, saves, releases `SessionLock`, stops the owner                                                                                                                                                                                                      |
+
+`agent` sets `SessionSpec.profile` to the profile's name; `read_only: true` sets
+`Narrowing.read_only`. Both apply from hrdr-mcp slice 2, which persists
+`read_only` in `SessionState` beside `profile`: a resume keeps it, and may add
+it but never lift it.
 
 `notifications/cancelled` cancels only the in-flight request — `session_wait`
 returns its current state; it never stops the run (`session_cancel` does).
@@ -158,7 +163,8 @@ build them as decided, not as recommendations.
    wire tests stay green. Can start beside [agent-seam](agent-seam.md) slices
    1–2.
 2. **`hrdr mcp` stdio server and the nine tools (in-process owner).**
-   `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`, new
+   `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`,
+   `crates/hrdr-agent/src/session/state.rs`, new
    `apps/hrdr/tests/mcp_server.rs`, `docs/mcp-server.md`. **Done:** `initialize`
    negotiates, `tools/list` lists nine tools, stdout is JSON-RPC only; untrusted
    cwd refused; `session_send` → `session_wait` pages with `next_cursor` and
@@ -167,8 +173,10 @@ build them as decided, not as recommendations.
    slice 3, killing `hrdr mcp` ends the running turn — the resumed session loads
    from disk with no replayed live turn); oversized events paginate; tool errors
    are `isError: true`; `--max-cost` caps a session; progress notification
-   arrives with a token. Real process tests use the mock provider and
-   `with_test_env` (never the real profile).
+   arrives with a token; a session started `read_only` cannot write after
+   `session_resume`, with the parameter left out or `false`, and
+   `read_only: true` on resume confines one that was not. Real process tests use
+   the mock provider and `with_test_env` (never the real profile).
 3. **Detached session owner and reattach.** `apps/hrdr/src/session_cli.rs`
    (`__session serve`), `cli.rs`/`main.rs`,
    `session_host/{owner,ipc,detach}.rs`, `mcp_cli.rs`. **Done:** kill `hrdr mcp`

@@ -79,6 +79,7 @@ already reaches the model at the earliest point it can.
    **Done:** classification is recorded beside every command and enforced by the
    walking test; execution and queued commands run in `hrdr-agent`;
    `CommandHost` is UI-only; `QueuedCommand::Compact` carries an `AgentRef`.
+   **Depends:** [transcript-core](transcript-core.md) slice 2b (`AgentRef`).
    Prerequisite for [agent-seam](agent-seam.md) slice 4.4, which only wires the
    commands through `SessionCommand`.
 2. **Turn reservation folded into the seam.** `submit` reserves and launches the

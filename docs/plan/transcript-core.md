@@ -1,14 +1,13 @@
 # Shared transcript core (Rust native + WebAssembly)
 
 Status: **in progress** — design, measurements and decisions are in
-[transcript-core.md](../transcript-core.md); the one owner call still open is
-the TUI download path in
-[transcript-core-open-decisions](../backlog/transcript-core-open-decisions.md).
-Slice 1 and 2a-1 (2026-12-21) created `hrdr-transcript` and moved the entry
-model, reducer and transcript queries into it with a wasm32 check in CI; 2a-2
-(next) moves `Record` and its fold. Remaining slices and their order are below;
-Display Slice A (one wrapper definition with one cleaner) is being written now
-and is not a prerequisite for [agent-seam](agent-seam.md) slice 1.
+[transcript-core.md](../transcript-core.md). Opening a hub-stored session in the
+TUI is [hub-tui-parity](hub-tui-parity.md) Slice 9b. Slice 1 and 2a-1
+(2026-12-21) created `hrdr-transcript` and moved the entry model, reducer and
+transcript queries into it with a wasm32 check in CI; 2a-2 (next) moves `Record`
+and its fold. Remaining slices and their order are below; Display Slice A (one
+wrapper definition with one cleaner) is being written now and is not a
+prerequisite for [agent-seam](agent-seam.md) slice 1.
 [agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
 slice 2 adds the durable record fields (2d); its hub slices need the storage
 seam (Slice 2 below).
@@ -23,8 +22,8 @@ seam (Slice 2 below).
   `transcript.rs`, a moved record/fold module); add `serde_json` to
   `hrdr-transcript`. Re-export from `hrdr-agent` so callers do not churn. Keep
   `TranscriptLog` and byte I/O in `hrdr-agent`.
-- No field, format or behaviour changes: existing golden/fold tests and fixtures
-  pass unchanged; native and wasm32 builds pass.
+- **Done:** no field, format or behaviour changes: existing golden/fold tests
+  and fixtures pass unchanged; native and wasm32 builds pass.
 - **Needed by:** [agent-seam](agent-seam.md) slice 1, stamped slices below,
   display Slice A.
 
@@ -198,39 +197,25 @@ reproducible embedded artifact and explicit failure semantics.
 
 ### Slice 5 — Hub durable transcripts use the shared TUI session format
 
-**Format owner.** This slice owns the node-partitioned durable format contract;
-[agent-seam](agent-seam.md) slice 5.2 implements it against it, and
-[hub-tui-parity](hub-tui-parity.md) Slice 7 keeps only what is its own (hub-only
-state, retention, permissions) — one Done, here.
+**Format owner.** This slice owns the node-partitioned durable format contract
+and its tests. [agent-seam](agent-seam.md) slice 5.2 implements the store
+against it, and [hub-tui-parity](hub-tui-parity.md) Slice 7 keeps only hub-only
+state, retention numbers and permissions.
 
-- Implement hub durable storage (`--state-dir`,
-  [hub-tui-parity](hub-tui-parity.md) Slice 7) through the shared storage seam
-  from Slice 2, laid out per node as
-  `<state-dir>/nodes/<node-fingerprint>/sessions/…` with hub-only state under
-  `<state-dir>/hub/`
-  ([hub state directory](../transcript-core.md#hub-state-directory)): write the
-  same session directory tree and file names, session `.json` snapshots and
-  append-only `.jsonl` transcript records (including child/sub-agent transcript
-  placement, stable ids, timing metadata, owner-only permissions,
-  atomic/torn-line handling, compression and retention) that regular TUI
-  sessions use. Do not introduce a hub-only durable JSON/JSONL schema or file
-  layout.
-- Keep the hub protocol strictly synchronization/network transport for live
-  events, commands and history pages; it reads/writes durable state through the
-  shared core/storage API. Proactively read existing TUI-written session files
-  where configured and write files that a TUI/app can read back without loss,
-  preserving a clear root/config mapping for the hub's state directory and any
-  hub-only metadata kept outside session files.
-- Remove/replace any parallel hub event-log persistence proposed in
-  [hub-tui-parity](hub-tui-parity.md) Slice 7 with this seam, updating
-  [hub-tui-parity](hub-tui-parity.md) and tests accordingly. Cover hub
-  restart/reload, PWA history, TUI/hub interchange (same session opened by
-  either side), identity collisions/merges, torn-tail recovery, compression/
-  retention, concurrent read/write and permission failures.
+- The layout is per node, `<state-dir>/nodes/<node-fingerprint>/sessions/…`,
+  with hub-only state under `<state-dir>/hub/`
+  ([hub state directory](../transcript-core.md#hub-state-directory)): the same
+  session directory tree and file names, session `.json` snapshots and
+  append-only `.jsonl` transcript records as regular TUI sessions use, including
+  sub-agent transcript placement, stable ids, timing metadata and compression.
+  No hub-only durable JSON/JSONL schema or file layout; the hub wire stays
+  synchronization and network transport only.
+- Tests, through the storage seam from Slice 2: TUI/hub interchange (the same
+  session opened by either side), identity collisions, torn-tail recovery and
+  compression.
 
-**Done when** hub durable sessions and TUI sessions share the same seam, file
-structure, JSON state and JSONL transcript records, and files written by one can
-be read/restored by the other; the hub wire remains only sync/network transport.
+**Done when** the contract's tests show that files written by one side are read
+and restored by the other.
 
 ### Slice 6 — PWA consumes the shared core view model
 

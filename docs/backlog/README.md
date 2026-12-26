@@ -35,6 +35,7 @@
 - [`hrdr run` output hides why a call failed and joins messages](headless-run-output-gaps.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
 - [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
+- [Starting the TUI without a terminal exits 0 and says nothing](tui-without-terminal-exits-silently.md)
 
 ## Commands and skills
 
@@ -53,12 +54,11 @@
 - [Hub server CLI config-file loading](hub-cli-config-loading.md)
 - [The hub client's outbox evicts tool events behind streamed deltas](hub-client-outbox-evicts-tool-events.md)
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
-- [A status for disconnected nodes](hub-disconnected-node-status.md)
+- [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
-- [Open a session stored by the hub in the TUI](transcript-core-open-decisions.md)
 
 ## Messaging and transcript
 
@@ -80,7 +80,7 @@
 
 ## Providers and usage
 
-- [Provider error hints: the expired login says only 401, and a MediaError names the wrong source](provider-error-hints.md)
+- [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
 - [Detect an ACP agent's billing when `billing` is unset, and label Command Code's cost](acp-billing-detection.md)
 - [Enforce `max_cost` on a metered ACP agent: refuse one that reports no cost, and stop a turn at the cap](acp-metered-cap.md)
@@ -110,6 +110,8 @@
 
 - [`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under `--sandbox write`](cargo-audit-advisory-db-writable-root.md)
 - [Jail: load skills and read the git history](jail-scope.md)
+- [A read-only `hrdr run` cannot build or test the project](read-only-run-cannot-run-checks.md)
+- [A read-only run's scratch folder can fill RAM](scratch-folder-uses-ram.md)
 - [`/trust` and `/trust revoke`; no way to answer the trust question mid-session](trust-commands-and-modal.md)
 - [Owner-only DACL on Windows credential and session files](windows-owner-only-dacl.md)
 
@@ -121,7 +123,6 @@
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [Session search is missing](session-search-missing.md)
-- [Switching sessions leaves background sub-agents running](session-switch-leaves-subagents-running.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
 
 ## TUI and editor

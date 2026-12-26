@@ -22,9 +22,8 @@ coder sent back with review findings.
   second write-capable session in one folder is refused; an optional total cost
   cap over all sessions exists beside the one per session.
 
-Three of [agent-seam](../plan/agent-seam.md)'s four owner calls (2026-12-26)
-concern `hrdr mcp` and are now decided — see
-[agent-seam](../plan/agent-seam.md)'s decided list; the fourth is cron removal.
+The owner calls that concern `hrdr mcp` are decided (2026-12-26); see
+[agent-seam](../plan/agent-seam.md)'s decided list.
 
 **What it takes:** the five slices in [hrdr-mcp](../plan/hrdr-mcp.md), starting
 with the shared MCP protocol module (including `hrdr __peer mcp`), then the

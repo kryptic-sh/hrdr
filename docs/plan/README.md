@@ -117,7 +117,8 @@ features. The backlog's Next list is the work queue.
   5.1), sub-agent transcripts (6a-2 TUI forwarding replaced by the seam),
   durable hub store, history API and on-demand backfill, PWA offline/rendering
   parity, remote slash/`!` commands through `SessionCommand`, authorization
-  policy; the owner decisions are in the plan
+  policy, opening a hub-stored session in the TUI, attachment uploads; the owner
+  decisions are in the plan
 - Text-to-speech — parked for owner discussion 2026-12-20; design and licensing
   research in [speech.md](../speech.md); owner decision in the backlog
 - Speech-to-text — parked for owner discussion 2026-12-20; shared speech seam,
@@ -129,8 +130,8 @@ features. The backlog's Next list is the work queue.
   `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); next 2a-2
   moves `Record` and its fold, then stamped `Event`/`StampSource`/durable
   continuation and display Slice A (being written now), the storage seam,
-  durable hub format, WASM/PWA consumption and parity guard; owner calls in the
-  backlog
+  durable hub format, WASM/PWA consumption and parity guard; its owner calls are
+  decided
 - One session id space and the todo tools — shipped 2026-12-21 — one persisted
   `SessionIds` counter for every id the model or user refers to, seeded on
   resume; one id parser (`parse_id` / `id_arg`); `todo_list` / `todo_create` /
@@ -148,8 +149,8 @@ features. The backlog's Next list is the work queue.
   progress (in the backlog's Next list) — one `hrdr-agent` queue for messages
   and model/transcript slash commands in submission order; messages go through
   `InputQueue`, commands are left; slice 1 moves classification and execution
-  into `hrdr-agent` with `AgentRef`, turn reservation lands in
-  [agent-seam](agent-seam.md) slice 1
+  into `hrdr-agent` with `AgentRef` (after [transcript-core](transcript-core.md)
+  slice 2b), turn reservation lands in [agent-seam](agent-seam.md) slice 1
 - [One session seam](agent-seam.md) — planned (in the backlog's Next list) — one
   `SessionService`/`SessionHost`/`SessionHandle` seam for `hrdr run`,
   `hrdr mcp`, `hrdr acp`, the TUI and the hub; `hrdr run` is ephemeral,
@@ -202,11 +203,11 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    function over `InputQueue` inside the host), then save, lock, list, resume,
    fork, close. [messaging-router](messaging-router.md) slice 1 (`MessageRouter`
    with `Steer` and admission) and [input-queue](input-queue.md) slice 1
-   (command audit in `hrdr-agent`) can land before or after
-   [agent-seam](agent-seam.md) slice 1 where disjoint;
-   [agent-seam](agent-seam.md) slice 1's submit function calls
-   `MessageRouter::send` once [messaging-router](messaging-router.md) slice 1
-   has landed.
+   (command audit in `hrdr-agent`, after [transcript-core](transcript-core.md)
+   slice 2b for `AgentRef`) can land before or after [agent-seam](agent-seam.md)
+   slice 1 where disjoint; [agent-seam](agent-seam.md) slice 1's submit function
+   calls `MessageRouter::send` once [messaging-router](messaging-router.md)
+   slice 1 has landed.
 3. [hrdr-mcp](hrdr-mcp.md): `hrdr mcp`, starting with the shared MCP protocol
    module before slice 2.
 4. [agent-seam](agent-seam.md) slices 4.1–4.4 (TUI), then slices 5.1–5.4 (hub)
@@ -215,6 +216,7 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    [transcript-core](transcript-core.md)'s storage seam and implements the hub
    store ([transcript-core](transcript-core.md) Slice 5 owns the format,
    [hub-tui-parity](hub-tui-parity.md) Slice 7 keeps hub-only state, retention
-   and permissions).
-5. [hrdr-acp](hrdr-acp.md): `hrdr acp` starts after `hrdr mcp` and can run
-   beside [agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands.
+   numbers and permissions).
+5. [hrdr-acp](hrdr-acp.md): `hrdr acp` waits for [agent-seam](agent-seam.md)
+   slice 2 only and can run beside its slices 4 and 5; its cross-load test waits
+   for hrdr-mcp slice 2.

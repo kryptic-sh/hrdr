@@ -13,5 +13,4 @@ worktree copies for concurrent writers, the user-set cap beside it, and the
 prompt's conditional `gatr` mention. Built on
 [agent-seam](../plan/agent-seam.md)'s session host.
 
-**Evidence:** [agent-seam](../plan/agent-seam.md) states the same decision; this
-item is its home.
+**Evidence:** owner decision, 2026-12-26.

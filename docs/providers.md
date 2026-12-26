@@ -267,9 +267,11 @@ expected cost was stated (about $0.01 in all):
   of the smoke-test item is done; the item keeps the rest.
 - **OpenAI through the ChatGPT login failed: 401**
   (`chat endpoint returned 401 Unauthorized: {"detail":"Unauthorized"}`); the
-  saved login is no longer accepted here, so image and PDF there stay open until
-  the owner logs in again. The two finds this surfaced are in
+  saved login was no longer accepted. The two finds this surfaced are in
   [provider-error-hints](backlog/provider-error-hints.md).
+- **OpenAI through the ChatGPT login passed after a new login**, later the same
+  day: `openai://gpt-5.6-luna` read an image correctly, and fixed and re-ran a
+  small program with tools.
 - **Anthropic (image, PDF, head-only summarization) and the PDF over
   chat-completions** need keys that are not on this machine; still open in
   [live-provider-smoke-tests](backlog/live-provider-smoke-tests.md).

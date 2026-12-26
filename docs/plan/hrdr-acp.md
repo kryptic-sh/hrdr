@@ -63,16 +63,17 @@ parent/child ACP sessions.
 
 ## Slices in build order
 
-Depends on [hrdr-mcp](hrdr-mcp.md) (`hrdr mcp`) and [agent-seam](agent-seam.md)
-slice 2; its other prerequisites are listed in
-[agent-seam](agent-seam.md#prerequisites). It starts after `hrdr mcp` and runs
-beside [agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands; its
-tool-policy gate in `hrdr-agent` should land before or with slice 4.4. A session
-started by `hrdr mcp` (with its narrow-only `agent` profile) is closed before
-`hrdr acp` loads it: `SessionSpec.profile` is persisted in `SessionState`
+Depends on [agent-seam](agent-seam.md) slice 2 only; its other prerequisites are
+listed in [agent-seam](agent-seam.md#prerequisites). It may run beside
+[agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands; only its
+cross-load test (slice 4) waits for hrdr-mcp slice 2. Its tool-policy gate in
+`hrdr-agent` should land before or with slice 4.4. A session started by
+`hrdr mcp` (with its narrow-only `agent` profile) is closed before `hrdr acp`
+loads it: `SessionSpec.profile` is persisted in `SessionState`
 ([agent-seam](agent-seam.md) slice 2 adds the field, [hrdr-mcp](hrdr-mcp.md)
 slice 2 writes it), and `SessionService::resume` re-applies a persisted profile
-only when narrower, so no load can widen what `hrdr mcp` started.
+only when narrower and keeps a persisted `read_only`, so no load can widen what
+`hrdr mcp` started.
 
 1. **Shared ACP v1 wire and transport (refactor, no behaviour change).**
    `crates/hrdr-agent/src/acp/protocol.rs` (split into `acp/protocol/` if
@@ -92,7 +93,7 @@ only when narrower, so no load can widen what `hrdr mcp` started.
    against a mock provider and `with_test_env` asserts version, capabilities,
    streamed text/thought, clean display text, cancel, bad/untrusted cwd refusal,
    and stdout containing only JSON-RPC. **Depends:** slice 1 and
-   [hrdr-mcp](hrdr-mcp.md) slices 1–2.
+   [agent-seam](agent-seam.md) slice 2.
 3. **Tools, plans, usage, guardrail permissions, budget and policy gate.**
    `acp/server/{translate,permission}.rs`, the ACP `Narrowing` policy gate in
    `hrdr-agent`'s `ToolContext`, `AskQueue` bridge. **Done:**
@@ -109,8 +110,8 @@ only when narrower, so no load can widen what `hrdr mcp` started.
    create/prompt/close, then second process `session/list` and `load` replays
    history without re-running tools; `resume` sends no updates; close cancels an
    active turn; corrupt transcript handled. Advertise `loadSession`, `list`,
-   `close`, `resume` only here. **Depends:** slice 2 and
-   [agent-seam](agent-seam.md) slice 2.
+   `close`, `resume` only here. **Depends:** slice 2; the cross-load test also
+   needs [hrdr-mcp](hrdr-mcp.md) slice 2.
 5. **Capability-gated child sessions, notices and typed compaction.**
    `acp/server/translate.rs`, `AskKind::Question` elicitation. **Done:**
    `subagent_update` before child updates with durable `SubagentId` when

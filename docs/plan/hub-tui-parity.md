@@ -18,7 +18,7 @@ Slices 3–5 (projection echoes, live state, stamps), 6a-2 TUI forwarding, most 
 Slice 9 TUI backfill and Slice 12 TUI command forwarding are replaced by the
 seam, host commands and the node client. Slice 16 is resolved: `hrdr run` is
 ephemeral and unregistered; hub visibility comes from host processes running a
-hub node client. Keep 6a-3, 10, 11, 13 (auth), 14, 15, 17.
+hub node client. Keep 6a-3, 9b, 10, 11, 13 (auth), 14, 15, 17.
 
 The shipped hub work (recorded in [hub.md](../hub.md)) made `hrdr hub`
 deployable: collision-free `hub_session_id` identities, fail-closed node
@@ -166,39 +166,23 @@ main transcript.
 The hub must retain transcripts when the PWA was closed and across hub restarts.
 
 **Scope (owner, 2026-12-26):** the node-partitioned format is owned by
-[transcript-core](transcript-core.md) Slice 5, and the store itself is built in
-[agent-seam](agent-seam.md) slice 5.2. This slice keeps only what is its own:
-hub-only state, retention and permissions. One Done, there (5.2's).
+[transcript-core](transcript-core.md) Slice 5, and the store is built, with its
+behaviour and Done, in [agent-seam](agent-seam.md) slice 5.2. This slice keeps
+only what is its own:
 
-- Add explicit hub state storage configured by `--state-dir` (and the
-  environment/config key chosen per naming rules, e.g. `HRDR_HUB_STATE_DIR`),
-  with validated paths, owner-only permissions where the platform supports them
-  (state the Windows coverage gap if ACLs are not implemented), and a documented
-  default location. Wire it through `HubServerConfig` and the CLI.
-- Keep hub-only state under `<state-dir>/hub/` (anything the hub needs that is
-  not a session file), never inside the node-partitioned session tree.
-- Load persisted sessions on startup (lists and history available before/without
-  a node reconnecting), retain bounded offline sessions beyond the current
-  in-memory eviction, and enforce retention bounds (entries/bytes/age/sessions)
-  with visible cleanup and metrics. Never persist secrets or raw credentials;
-  keep logs/access logs free of prompt/tool content where they are today.
-- Bound memory and disk: store/load lazily or page, cap per-session/per-hub
-  storage, handle concurrent ingest/history reads, and do not let a failing disk
-  take down live streaming (report/surface storage errors).
-- Tests: hub restart preserves list/history and resumes SSE without duplicate
-  replay; closed-PWA then reopen reads history; retention eviction and bounds;
-  concurrent writers/readers; invalid/read-only state dir; CLI parse/validation
-  and permissions. Torn/corrupt line recovery is tested with the shared seam
-  ([transcript-core](transcript-core.md) Slice 2's round-trip suite).
+- Hub-only state under `<state-dir>/hub/` (anything the hub needs that is not a
+  session file), never inside the node-partitioned session tree. Never persist
+  secrets or raw credentials; keep logs and access logs free of prompt and tool
+  content.
+- Retention numbers: per-session and total bounds (entries, bytes, age,
+  sessions), page size and pruning, with visible cleanup and metrics. This slice
+  chooses them and names them in its tests.
+- Owner-only permissions where the platform supports them (state the Windows
+  coverage gap if ACLs are not implemented).
+- Tests: retention eviction and each bound; permissions.
 
-**Done when** `hrdr hub` has a documented state dir with owner-only permissions,
-hub-only state, retention bounds and CLI validation are tested, and no hub-only
-durable schema duplicates the session tree. **Decided (owner, 2026-12-21):** the
-store is the TUI's own session tree and files per node,
-`<state-dir>/nodes/<node-fingerprint>/sessions/…`, with hub-only state under
-`<state-dir>/hub/`, written through the shared storage seam
-([transcript-core](transcript-core.md) Slice 5). The default root is decided
-(owner, 2026-12-26): XDG data dir with JSONL files.
+**Done when** hub-only state, the retention numbers and the permissions are
+documented and tested.
 
 ### Slice 8 — History/state HTTP API and durable SSE catch-up
 
@@ -264,6 +248,26 @@ under the chosen identity policy without orphans or duplicates.
 
 **Decided (owner, 2026-12-26):** history moves with a renamed session (decision
 3); this slice's identity tests are written against it.
+
+### Slice 9b — Open a hub-stored session in the TUI
+
+**Decided (owner, 2026-12-26):** a TUI opens a session that the hub stores by
+downloading it.
+
+**Scope:** the TUI lists the hub's stored sessions, downloads the chosen one's
+records, sub-agent transcripts included, in bounded pages through the history
+API, and opens them as a local session.
+
+**Rule:** the host's own copy is authoritative while that host has it, the hub's
+copy otherwise. A downloaded copy is a new session that names its source.
+
+**Depends:** Slices 8 and 9, [agent-seam](agent-seam.md) slice 4.2 and slice
+5.2.
+
+**Done when** a TUI on another machine opens a hub-stored session and continues
+it as a new session that names its source; tests cover a source host that still
+has the session (its copy is what arrives) and one that does not (the hub's
+copy).
 
 ### Slice 10 — PWA history, dedupe, and offline cold read
 
@@ -352,9 +356,9 @@ classification policy.
 - Define and enforce the remote authorization model on the hub (not just the
   TUI): who may connect/read history/send prompts/cancel/run shell commands/
   change models or sessions. At minimum, keep the existing documented
-  shell-equivalence of bearer/Tailscale admin control; decide whether read-only
-  scopes, per-session permissions, or confirmation are needed (see Open
-  decisions). Enforce capabilities and auth server-side before dispatch.
+  shell-equivalence of bearer/Tailscale admin control; the remote model is admin
+  only, with confirmation and an audit log (decision 2). Enforce capabilities
+  and auth server-side before dispatch.
 - Add confirmation semantics for destructive/session-changing/shell commands
   (for example explicit confirmation request/ack or a configured policy), with
   clear refusal when confirmation is unavailable; audit-log command kind/result
@@ -399,35 +403,23 @@ live state without polling lag, and have covering tests.
 real-browser Playwright headless-Chromium coverage is required for this slice
 via the existing PWA steps of the `linux` CI job.
 
-### Slice 15 — Attachments/images decision and implementation
+### Slice 15 — Attachments from the PWA
 
-Decide whether the hub/PWA supports attachments and images end-to-end (see Open
-decisions). [images](images.md) (`docs/plan/images.md`) defines TUI attachment
-input; the remote side is not designed yet. **Owner requirement (2026-12-20):
-when hrdr's file-attachment support lands ([images](images.md) or a broader
-implementation), the hub/PWA must also support image and document attachments
-end-to-end — not remain text-only.**
+**Decided:** the hub and PWA support image and document attachments end to end
+(owner requirement, 2026-12-20), with no reading of files on the hub's machine
+(owner, 2026-12-26; decision 5). [images](images.md) defines TUI attachment
+input; this slice designs the remote side.
 
-- If supported: design an authenticated upload/add flow from the PWA, bounded by
-  media type and size, stored through the existing content-addressed attachment
-  store (never raw bytes in transcript JSON/SSE), metadata on the entry and
-  delivery to the model with the same modality/size checks as the TUI. Render
-  thumbnails/links/attachment labels in the PWA, and expose them read-only in
-  history. Cover upload auth, size/type limits, storage cleanup, resume/restore,
-  and transcript rendering. Do not allow the PWA to read arbitrary hub-machine
-  filesystem paths.
-- If deferred: explicitly scope the hub/PWA as text-only for now, show a clear
-  refusal/notice when a prompt would need an attachment, document the limitation
-  in `docs/remote-control.md`/`docs/hub.md`, and keep local file paths private.
-  Record the decision in the backlog rather than half-implementing uploads.
-- Tests follow the chosen path (upload/auth/limits/render/restore tests, or
-  refusal/UX/docs tests).
+- Bounded uploads from the PWA through the attachment store: authenticated,
+  limited by media type and size, stored through the existing content-addressed
+  store (never raw bytes in transcript JSON or SSE), with metadata on the entry
+  and delivery to the model under the same modality and size checks as the TUI.
+- The PWA renders thumbnails, links or attachment labels, read-only in history.
+- Tests: upload auth, size and type limits, storage cleanup, resume/restore,
+  transcript rendering, and no hub-machine path accepted.
 
-**Done when** the attachment decision is recorded and either the bounded
-end-to-end path or the explicit text-only scope is implemented and tested.
-
-**Decided (owner, 2026-12-26):** no reading of arbitrary files on the hub's
-machine (decision 5).
+**Done when** an image and a document uploaded from the PWA reach the model and
+show in history, within the bounds, and are tested.
 
 ### Slice 16 — Resolved: `hrdr run` is ephemeral and unregistered
 
@@ -468,17 +460,17 @@ settled; none waits on the owner any more.
 
 Each decision names the slice that carries it.
 
-1. **Durable store root (Slice 7):** XDG data dir with `--state-dir`/
-   `HRDR_HUB_STATE_DIR` override and JSONL files. Bounds are chosen per decision
-   in the closed item.
+1. **Durable store root ([agent-seam](agent-seam.md) slice 5.2):** XDG data dir
+   with `--state-dir`/ `HRDR_HUB_STATE_DIR` override and JSONL files. Slice 7
+   chooses the retention bounds.
 2. **Remote auth and confirmation (Slice 13):** admin only, with confirmation
    and an audit log.
 3. **History across identity changes (Slice 9):** history moves with a renamed
    session.
 4. **Reasoning stats (Slice 11):** provider reasoning tokens plus measured
    duration.
-5. **Attachments and images (Slice 15):** no reading of arbitrary files on the
-   hub's machine.
+5. **Attachments and images (Slice 15):** bounded uploads from the PWA through
+   the attachment store; no reading of files on the hub's machine.
 6. **PWA offline cache (Slice 10):** IndexedDB with a size cap, cleared when the
    identity changes.
 7. **Session-list stream and offline signalling (Slice 8):** one hub-wide SSE
@@ -495,7 +487,7 @@ Sub-agent control (Slice 6) was resolved 2026-12-20 as view-only; the headless
   the embedded-asset/build layout chosen in Slice 1.
 - **Rewriting the hub transport beyond the next protocol bump** (HTTP/TLS
   termination, reverse-proxy auth redesign, alternative transports) is out of
-  scope unless an open decision above requires it; Slice 13 may still add
+  scope unless a decision above requires it; Slice 13 may still add
   authorization and confirmation policy within the existing Noise/HTTP
   architecture (decided: admin only, with confirmation and an audit log).
 - **Server-side Markdown rendering** is not planned: the PWA renders with an
