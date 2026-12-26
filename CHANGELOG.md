@@ -17,6 +17,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A completion row picked with the arrows is forgotten when the text
   changes.** It used to stay picked for the next popup, so that `Enter` or `Tab`
   could fill in a row nobody chose there (`crates/hrdr-tui`).
+- **`Enter` fills in a command picked with the arrows** also when the typed text
+  is a command by itself. `/clear` with `/goal` picked cleared the conversation
+  (`crates/hrdr-tui`).
 - **`/resume <name>` typed in full resumes that session,** if no other session
   has that id or name. `Enter` replaced the name by the popup's first row, which
   could be another session whose id begins the same (`crates/hrdr-tui`).
