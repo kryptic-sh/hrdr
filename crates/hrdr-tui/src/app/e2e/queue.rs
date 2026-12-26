@@ -38,7 +38,7 @@ async fn a_mid_turn_submit_waits_when_the_model_just_answers() {
     assert_eq!(h.app.editor.content(), "", "the draft was taken");
 
     // The turn ends: the queued message becomes a turn of its own.
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
     assert!(
         h.app.running(),
         "a fresh turn was spawned for the queued message"
@@ -105,7 +105,7 @@ async fn a_queued_message_rides_in_with_the_tool_results() {
     assert!(h.app.pending().is_empty(), "no longer pending");
 
     // The turn continues; nothing is re-sent when it ends.
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
     assert_eq!(user_entries(&h), ["actually, use ripgrep"], "sent once");
     assert!(!h.app.running(), "no follow-up turn was spawned");
 }
@@ -497,7 +497,7 @@ async fn queued_messages_merge_and_come_back_together() {
     assert_eq!(h.app.pending(), ["one\ntwo"]);
 
     // The turn ends: a fresh turn is spawned to drain the queue.
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
     assert!(
         h.app.running(),
         "a fresh turn was spawned to drain the queue"
@@ -1192,4 +1192,119 @@ async fn request_quit_without_restore_drains_idle_queue_and_preserves_composer()
     assert!(h.app.pending().is_empty(), "idle queue drained");
     assert_eq!(h.app.editor.content().trim(), "keep draft");
     assert_eq!(h.app.pending_attachments.len(), 1);
+}
+
+/// Run a turn on `message` up to the moment where the agent is idle and the TUI has
+/// not handled the end of its turn yet. Returns that end.
+async fn turn_with_its_end_unhandled(h: &mut Harness, message: &str) -> hrdr_agent::TurnOutcome {
+    h.render();
+    h.type_str(message);
+    h.press(KeyCode::Enter);
+    let done = loop {
+        match h.rx.recv().await.expect("turn channel closed") {
+            TurnMsg::Done(outcome) => break outcome,
+            msg => h.app.on_turn_msg(msg),
+        }
+    };
+    // `RunGuard` clears the flag right after the message is sent.
+    while h.app.running() {
+        tokio::task::yield_now().await;
+    }
+    done
+}
+
+/// The agent is idle a moment before the TUI hears that its turn is over. A
+/// message submitted in that moment starts the next turn, which the first turn's
+/// late `Done` must not end.
+#[tokio::test]
+async fn a_late_done_does_not_end_the_turn_that_followed() {
+    let mut h = Harness::new(vec![
+        MockReply::Text("first answer".to_string()),
+        MockReply::Text("second answer".to_string()),
+    ])
+    .await;
+    let done = turn_with_its_end_unhandled(&mut h, "first question").await;
+    // A report that lands now waits for `Done` instead of starting a turn.
+    push_background_command(&mut h, 7, "shell: make", "built");
+    h.app.background_tasks.lock().unwrap()[0].done = true;
+    h.app.background_tasks.lock().unwrap()[0].result = Some("built".to_string());
+    h.app.maybe_deliver_background();
+    assert!(!h.app.running(), "no turn under the old handle");
+
+    h.type_str("second question");
+    h.press(KeyCode::Enter);
+    // Once it has taken its message, nothing is queued that could start another.
+    while !h.app.pending().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let second = h.app.registry.turn_generation(hrdr_agent::MAIN_KEY);
+    h.app.on_turn_msg(TurnMsg::Done(done));
+    assert!(h.app.running(), "the second turn still runs");
+    assert_eq!(
+        h.app.registry.turn_generation(hrdr_agent::MAIN_KEY),
+        second,
+        "and no third one replaced it"
+    );
+    assert!(h.app.turn_handle.is_some(), "and can still be cancelled");
+    h.pump().await;
+    assert_eq!(user_entries(&h), ["first question", "second question"]);
+    assert!(h.app.turn_handle.is_none());
+}
+
+/// The failure belongs to the session it happened in, which is still open.
+#[tokio::test]
+async fn a_resume_waits_until_the_end_of_the_turn_is_handled() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("hi".to_string())]).await;
+    let done = turn_with_its_end_unhandled(&mut h, "first question").await;
+    let id = h.app.state().id.clone();
+    assert!(id.is_some());
+    let other = hrdr_app::SessionState {
+        messages: vec![hrdr_agent::Message::user("another question")],
+        ..Default::default()
+    };
+    h.app
+        .apply_session("other".to_string(), hrdr_app::Session::new(other.clone()));
+    assert_eq!(h.app.state().id, id, "refused by the picker's path");
+    h.type_str("/resume other");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.state().id, id, "and by the command");
+    assert!(
+        h.app
+            .toasts
+            .history()
+            .any(|toast| toast.body.contains("before /resume")),
+        "which says why"
+    );
+
+    h.app.on_turn_msg(TurnMsg::Done(done));
+    h.app
+        .apply_session("other".to_string(), hrdr_app::Session::new(other));
+    assert_eq!(h.app.state().id.as_deref(), Some("other"));
+}
+
+/// Started at once, it would take the agent over, and the end of the turn would be
+/// taken for that of an earlier one.
+#[tokio::test]
+async fn a_compact_waits_until_the_end_of_the_turn_is_handled() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![
+        MockReply::Text("hi".to_string()),
+        MockReply::Text("a summary".to_string()),
+    ])
+    .await;
+    let done = turn_with_its_end_unhandled(&mut h, "first question").await;
+    h.type_str("/compact");
+    h.press(KeyCode::Enter);
+    assert_eq!(h.app.queued_commands(), 1);
+    assert_eq!(
+        done.generation,
+        h.app.registry.turn_generation(hrdr_agent::MAIN_KEY)
+    );
+    h.app.on_turn_msg(TurnMsg::Done(done));
+    assert!(h.app.turn_handle_is_compaction, "it runs then");
+    h.wait_for("the compaction", |msg| {
+        matches!(msg, TurnMsg::Compacted(..))
+    })
+    .await;
 }

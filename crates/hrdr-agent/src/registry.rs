@@ -46,7 +46,7 @@ pub use queue::PromptDelivery;
 pub(crate) use queue::pending_display;
 pub(crate) use record::{flush_transcript_events, record_event_on_entry};
 pub use retention::{DeclineReason, ReleaseOutcome, Retention, TurnEnd};
-pub use turns::RunGuard;
+pub use turns::{RunGuard, TurnOutcome};
 
 use crate::{AgentHandle, Mailbox};
 

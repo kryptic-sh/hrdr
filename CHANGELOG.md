@@ -45,6 +45,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A message sent in the moment a turn ends starts a turn that keeps running.**
+  The end of the first turn could mark the new one idle, so that `Esc` no longer
+  stopped it (`crates/hrdr-tui`).
 - **A foreground `shell` command killed at its deadline suggests the
   background** when it may have been waiting on a lock or a queue:
   `background: true` with a `timeout_secs` that covers the wait; in a sub-agent

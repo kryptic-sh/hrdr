@@ -721,7 +721,7 @@ async fn a_peer_message_arriving_before_done_is_run_after_it() {
     );
     assert!(!h.app.running(), "no turn is started under the old handle");
 
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
     assert!(
         h.app.running(),
         "Done relaunches for the queued peer message"

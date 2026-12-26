@@ -60,7 +60,7 @@ impl App {
                             return;
                         }
                     }
-                    let _ = tx.send(TurnMsg::Done(outcome.error)).await;
+                    let _ = tx.send(TurnMsg::Done(outcome)).await;
                 });
         self.turn_handle_is_compaction = false;
         if self.turn_handle.is_none() {
@@ -172,7 +172,9 @@ impl App {
         if !self.user_command_running() {
             self.user_shell = None;
         }
-        if self.running() || self.compacting() {
+        // The handle outlives `running` until the turn's `Done` is handled, which
+        // comes back here.
+        if self.running() || self.compacting() || self.turn_handle.is_some() {
             return;
         }
         let ready = self

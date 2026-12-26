@@ -1153,7 +1153,7 @@ impl super::App {
     /// Why a resume is refused right now — the same condition the typed
     /// `/resume` command's `is_busy` applies: a running turn or a compaction.
     pub(super) fn resume_refusal(&self) -> Option<String> {
-        if self.running() {
+        if self.turn_unsettled() {
             Some(hrdr_app::RESUME_BUSY_MSG.to_string())
         } else if self.compacting() {
             Some(hrdr_app::busy_generic())

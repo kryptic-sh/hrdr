@@ -76,7 +76,7 @@ pub(crate) use registry::TurnEnd;
 pub use registry::{
     AgentEntry, AgentRegistry, CrossSessionPeerContext, DeclineReason, EventLog, MAIN_KEY,
     PromptDelivery, ReleaseOutcome, RemotePeerContext, RestoredRun, Retention, RunGuard,
-    SiblingPeer, age_completed_todos, event_log,
+    SiblingPeer, TurnOutcome, age_completed_todos, event_log,
 };
 mod transcript;
 mod transcript_log;

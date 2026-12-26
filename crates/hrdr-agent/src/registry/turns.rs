@@ -18,6 +18,9 @@ pub struct TurnOutcome {
     /// the terminal with the panic hook needs to know: the hook has already left
     /// the alt screen, so the display must be restored before drawing again.
     pub panicked: bool,
+    /// Which turn this was: [`AgentRegistry::turn_generation`] names another once
+    /// a later turn has taken the agent over.
+    pub generation: u64,
 }
 
 /// Best-effort text of a caught panic payload, for turning a crashed turn into a
@@ -69,7 +72,7 @@ impl Drop for RunGuard {
         // A cancelled turn's guard can run long after `abort()`, by which point
         // a replacement turn may already own the agent. Only the turn that still
         // owns it may declare it finished.
-        if self.live.turn_gen(self.key) != self.generation {
+        if self.live.turn_generation(self.key) != self.generation {
             return;
         }
         self.live.update(self.key, |e| {
@@ -83,8 +86,9 @@ impl Drop for RunGuard {
 }
 
 impl AgentRegistry {
-    /// The generation of the turn that currently owns agent `key`.
-    fn turn_gen(&self, key: u64) -> u64 {
+    /// The generation of the turn that currently owns agent `key`, or that owned
+    /// it last. 0 before its first.
+    pub fn turn_generation(&self, key: u64) -> u64 {
         let g = self.turns.lock().unwrap_or_else(|p| p.into_inner());
         g.get(&key).copied().unwrap_or(0)
     }
@@ -245,14 +249,19 @@ impl AgentRegistry {
                 a.run(mailbox, &mut on_event).await
             };
             let outcome = match std::panic::AssertUnwindSafe(run).catch_unwind().await {
-                Ok(Ok(())) => TurnOutcome::default(),
+                Ok(Ok(())) => TurnOutcome {
+                    generation,
+                    ..TurnOutcome::default()
+                },
                 Ok(Err(e)) => TurnOutcome {
                     error: Some(format!("{e:#}")),
                     panicked: false,
+                    generation,
                 },
                 Err(payload) => TurnOutcome {
                     error: Some(format!("turn crashed: {}", panic_message(&*payload))),
                     panicked: true,
+                    generation,
                 },
             };
             if let Some(error) = &outcome.error {

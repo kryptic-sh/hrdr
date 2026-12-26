@@ -820,7 +820,7 @@ async fn done_reasserts_the_durable_session_id_after_a_busy_refresh() {
         hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("continue")),
     );
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
 
     assert_eq!(
         h.app.agent.lock().await.session_id(),

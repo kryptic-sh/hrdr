@@ -154,7 +154,7 @@ async fn a_note_left_when_the_turn_ends_without_another_round_opens_the_next_tur
     h.press(KeyCode::Enter);
     assert_eq!(h._mock.request_count(), 0, "nothing reached the model yet");
 
-    h.app.on_turn_msg(TurnMsg::Done(None));
+    h.finish_turn();
     assert!(h.app.running(), "the note opened the next turn");
     h.pump().await;
     let bodies = h._mock.bodies();
