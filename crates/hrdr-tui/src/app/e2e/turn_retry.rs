@@ -505,6 +505,26 @@ async fn a_new_session_during_a_save_leaves_no_next_try_in_the_old_file() {
     );
 }
 
+/// Our own lock is no other window.
+#[tokio::test]
+async fn resuming_the_session_just_left_says_that_it_is_still_being_saved() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    h.save_drain().await;
+    let id = h.app.state().id.clone().expect("saved");
+    let path = hrdr_app::session_file_path(&h.app.state().cwd, &id);
+    h.app.enqueue_save();
+    h.app.clear_all();
+    h.app.resume_locked_path(id.clone(), &path);
+    let said = h.app.toasts.last_body().unwrap_or_default();
+    assert!(said.contains("is still being saved"), "{said}");
+    assert!(h.app.pending_fork.is_none(), "no copy is offered");
+
+    h.app.await_saves().await.expect("both saves land");
+    h.app.resume_locked_path(id.clone(), &path);
+    assert_eq!(h.app.state().id, Some(id));
+}
+
 /// What a switch reports, without the network a real one may need.
 fn finish_switch(h: &mut Harness, pane: hrdr_app::PaneId, succeeded: bool) {
     h.app.on_turn_msg(TurnMsg::SwitchComplete(

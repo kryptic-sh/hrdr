@@ -434,6 +434,21 @@ impl super::App {
                     }
                 }
             }
+            // Our own save of a session that `/new` has just left ([`LeftSave`]).
+            Err(hrdr_app::OpenError::Busy { pid, .. })
+                if pid == std::process::id()
+                    && self.save_in_flight
+                    && self.state().id.as_deref() != Some(id.as_str()) =>
+            {
+                let message = format!("session {id} is still being saved — try again in a moment");
+                if from_hub {
+                    self.run_deferred_startup_work();
+                    return Err(message);
+                }
+                self.system(message);
+                self.run_deferred_startup_work();
+                Ok(())
+            }
             Err(hrdr_app::OpenError::Busy { pid, .. }) => {
                 let message = format!(
                     "session {id} is open in another hrdr window (pid {pid}) — \
