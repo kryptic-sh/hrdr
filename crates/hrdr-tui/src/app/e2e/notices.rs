@@ -85,7 +85,7 @@ async fn a_jailed_resumed_session_shows_the_hooks_notice_once_after_the_resumed_
     // The connection's notice lands while auto-resume is still pending, so it
     // is held for the resumed transcript rather than shown now.
     h.wait_for("the hooks notice", |msg| {
-        matches!(msg, TurnMsg::McpConnected(_))
+        matches!(msg, TurnMsg::McpConnected(..))
     })
     .await;
     assert!(
@@ -331,7 +331,7 @@ async fn a_prompt_submitted_while_an_adoption_switch_runs_sends_the_mcp_tool() {
     h.app.adoption_switch = Some(7);
     h.app.spawn_connect_mcp();
     h.wait_for("mcp connected", |msg| {
-        matches!(msg, TurnMsg::McpConnected(_))
+        matches!(msg, TurnMsg::McpConnected(..))
     })
     .await;
     assert!(
@@ -361,7 +361,7 @@ async fn a_notice_during_an_adoption_switch_is_shown_once_after_it() {
     h.app.adoption_switch = Some(7);
     h.app.spawn_connect_mcp();
     h.wait_for("the hooks notice", |msg| {
-        matches!(msg, TurnMsg::McpConnected(_))
+        matches!(msg, TurnMsg::McpConnected(..))
     })
     .await;
     assert!(
@@ -403,7 +403,7 @@ async fn new_while_notices_are_held_shows_them_once() {
     let mut h = deferred_harness(mock, tmp, config, true);
     h.app.spawn_connect_mcp();
     h.wait_for("the hooks notice", |msg| {
-        matches!(msg, TurnMsg::McpConnected(_))
+        matches!(msg, TurnMsg::McpConnected(..))
     })
     .await;
     assert!(

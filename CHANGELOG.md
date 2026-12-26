@@ -34,14 +34,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **API:** `end_all_process_groups`, `process_groups_ended`,
-  `end_groups_on_shutdown`, `Shutdown`, `ShutdownSignals`,
-  `AgentHandle::prune_stale_restored_runs`, `BackgroundGate::advance` and
-  `BackgroundGate::current` are new, and `spawn_group_best_effort` is public
-  (`crates/hrdr-agent`, `crates/hrdr-tools`).
+- **API:** `AgentHandle::retire` stops everything a replaced agent keeps
+  running; `AgentHandle::prune_stale_restored_runs`, `McpClient::shutdown`,
+  `LspRegistry::shutdown`, `BackgroundGate::advance`, `BackgroundGate::current`,
+  `end_all_process_groups`, `process_groups_ended`, `end_groups_on_shutdown`,
+  `Shutdown` and `ShutdownSignals` are new, and `spawn_group_best_effort` is
+  public (`crates/hrdr-agent`, `crates/hrdr-tools`).
 
 ### Fixed
 
+- **Resuming a conversation in jail also shuts down the earlier agent's servers
+  and hooks.** Its MCP servers, with a connect still in progress, its language
+  servers, those a request still waits on included, its ACP agent, the tool
+  bridge offered to that agent and any `session_start` hook still running are
+  stopped, none of them starts again, and notes about the earlier agent are not
+  shown (`crates/hrdr-tui`, `crates/hrdr-agent`, `crates/hrdr-tools`).
 - **An ACP agent ends with everything it started.** When hrdr closes it, what
   its command started, such as the agent behind an `npx` or script launcher, is
   stopped too (`crates/hrdr-agent`).

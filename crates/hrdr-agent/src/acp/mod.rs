@@ -152,8 +152,8 @@ impl AcpClient {
     ///
     /// `stderr` is redirected to null so a verbose child never blocks on a full
     /// pipe buffer. The subprocess gets a process group (a job on Windows) of
-    /// its own, ended with everything it started when the client is shut down or
-    /// dropped.
+    /// its own, ended with everything it started when the client is shut down,
+    /// killed or dropped.
     pub fn spawn(
         spec: &AcpServerSpec,
         cwd: &Path,
@@ -514,6 +514,32 @@ impl AcpClient {
             "params": params,
         });
         write_json_line_shared(&self.writer, &frame).await
+    }
+
+    /// Stop the client for good without waiting: kill the spawned agent and
+    /// what it started, and fail every pending and later request.
+    pub(crate) fn kill(&self) {
+        self.abort_reader();
+        {
+            let mut state = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let reason = state
+                .closed
+                .get_or_insert_with(|| ClosedReason::Io("the ACP agent was stopped".to_string()))
+                .clone();
+            state.quota_requests.clear();
+            for (_, waiter) in state.waiters.drain() {
+                let _ = waiter.send(Err(reason.to_error()));
+            }
+        }
+        // A prompt in flight stops listening for updates.
+        *self
+            .event_sink
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        drop(self.end_process());
     }
 
     fn abort_reader(&self) {
@@ -1127,6 +1153,31 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.to_string().contains("was not found on PATH"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_killed_client_fails_its_pending_and_later_requests() {
+        let limit = Duration::from_secs(30);
+        let (client, mut server_in, _server_out) = make_duplex_pair();
+        let pending = client.initialize();
+        tokio::pin!(pending);
+        tokio::select! {
+            _ = &mut pending => panic!("nothing answers"),
+            request = read_json_line(&mut server_in) => assert!(request.is_some()),
+        }
+
+        client.kill();
+
+        let error = timeout(limit, pending)
+            .await
+            .expect("the pending request ends")
+            .expect_err("it fails");
+        assert!(matches!(error, AcpError::TransportClosed(_)), "{error}");
+        let error = timeout(limit, client.initialize())
+            .await
+            .expect("a later request ends")
+            .expect_err("it fails");
+        assert!(matches!(error, AcpError::TransportClosed(_)), "{error}");
     }
 
     /// A model probe in jail returns the same refusal without attempting a

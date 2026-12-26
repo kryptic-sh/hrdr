@@ -276,6 +276,7 @@ impl super::App {
         let mode_id = mode_id.to_string();
         let agent = self.agent.clone();
         let tx = self.tx.clone();
+        let agent_generation = self.agent_generation;
         let generation = agent.conversation();
         tokio::spawn(async move {
             let result = {
@@ -293,7 +294,7 @@ impl super::App {
                 Ok(()) => format!("ACP mode set to `{mode_id}`"),
                 Err(err) => format!("failed to set ACP mode `{mode_id}`: {err}"),
             };
-            let _ = tx.send(TurnMsg::System(msg)).await;
+            let _ = tx.send(TurnMsg::AgentNote(agent_generation, msg)).await;
         });
         Ok(())
     }
@@ -443,6 +444,7 @@ impl super::App {
         let session_name = self.session_name.clone();
         let queued_name = self.session_name.clone();
         let queued_tx = self.tx.clone();
+        let agent_generation = self.agent_generation;
         let reloaded = self
             .agent
             .clear_or_queue(
@@ -476,7 +478,8 @@ impl super::App {
                     {
                         handle.spawn(async move {
                             let _ = queued_tx
-                                .send(TurnMsg::System(
+                                .send(TurnMsg::AgentNote(
+                                    agent_generation,
                                     hrdr_app::PROJECT_DOCS_RELOADED_MSG.to_string(),
                                 ))
                                 .await;

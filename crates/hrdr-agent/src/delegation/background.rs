@@ -258,7 +258,7 @@ pub(crate) struct BackgroundStop {
     tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     gate: hrdr_tools::BackgroundGate,
     failures: Arc<Mutex<std::collections::HashSet<u64>>>,
-    registry: AgentRegistry,
+    pub(crate) registry: AgentRegistry,
 }
 
 impl BackgroundStop {

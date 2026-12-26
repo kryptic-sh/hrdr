@@ -203,6 +203,18 @@ impl AgentRegistry {
         self.background_gate.current()
     }
 
+    /// Let go of the session agent's handle, which this registry keeps and the
+    /// agent in turn holds, so a replaced agent can be dropped.
+    pub(crate) fn release_session_agent(&self) {
+        let released = self.with(|v| {
+            v.iter_mut()
+                .find(|e| e.key == MAIN_KEY)
+                .and_then(|e| e.agent.take())
+        });
+        // Outside the registry's lock: dropping it can drop the agent.
+        drop(released);
+    }
+
     /// Keep a sub-agent's background-task list within reach of a stop.
     pub(crate) fn hold_delegated_background(&self, (tasks, gate): DelegatedBackground) {
         let mut held = self

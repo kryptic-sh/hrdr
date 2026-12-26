@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use reqwest::header::HeaderMap;
@@ -14,6 +14,9 @@ pub struct McpClient {
     pub(crate) server: String,
     pub(crate) next_id: AtomicU64,
     pub(crate) transport: Transport,
+    /// Set by [`McpClient::shutdown`]: no request that starts after the
+    /// shutdown is sent.
+    pub(crate) closed: AtomicBool,
 }
 
 pub(crate) enum Transport {
@@ -23,11 +26,17 @@ pub(crate) enum Transport {
 }
 
 /// stdio transport: a spawned child + a writer channel + the id→response map.
-/// Dropping it kills the child (`kill_on_drop`) *and* every descendant it
-/// forked (the [`ProcessGroup`](crate::proc::ProcessGroup) guard's `Drop`).
+/// Dropping it, or taking `process` out, kills the server.
 pub(crate) struct StdioTransport {
     pub(crate) stdin_tx: tokio::sync::mpsc::Sender<String>,
     pub(crate) pending: Pending,
+    pub(crate) process: StdMutex<Option<ServerProcess>>,
+}
+
+/// A stdio server's process. Dropping it kills the child (`kill_on_drop`) *and*
+/// every descendant it forked (the [`ProcessGroup`](crate::proc::ProcessGroup)
+/// guard's `Drop`).
+pub(crate) struct ServerProcess {
     pub(crate) _child: Child,
     /// Owns the process group / job object `_child` was placed in. Declared
     /// after `_child` so it drops after it. `kill_on_drop` only reaps the
@@ -57,6 +66,16 @@ pub(crate) struct SseTransport {
     /// POST endpoint from the `endpoint` SSE event (`None` until received).
     pub(crate) post_url: watch::Receiver<Option<String>>,
     pub(crate) pending: Pending,
+    pub(crate) reader: ReaderTask,
+}
+
+/// The task reading an SSE stream, which ends with its owner.
+pub(crate) struct ReaderTask(pub(crate) tokio::task::AbortHandle);
+
+impl Drop for ReaderTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// A tool advertised by an MCP server's `tools/list`.

@@ -1,6 +1,6 @@
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -18,8 +18,8 @@ use crate::Tool;
 use super::McpClient;
 use super::{
     CALL_TIMEOUT, Discovered, HANDSHAKE_TIMEOUT, HttpTransport, McpOp, McpTool, PROTOCOL_VERSION,
-    Pending, SseTransport, StdioTransport, Transport, build_headers, http_request, http_send,
-    sse_request, stdio_request,
+    Pending, ReaderTask, ServerProcess, SseTransport, StdioTransport, Transport, build_headers,
+    http_request, http_send, sse_request, stdio_request,
 };
 use super::{extract_content_text, response_id, rpc_error_message, sanitize_tool_name};
 
@@ -171,11 +171,14 @@ impl McpClient {
         let client = Arc::new(Self {
             server: server.to_string(),
             next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             transport: Transport::Stdio(StdioTransport {
                 stdin_tx,
                 pending,
-                _child: child,
-                _group: group,
+                process: std::sync::Mutex::new(Some(ServerProcess {
+                    _child: child,
+                    _group: group,
+                })),
             }),
         });
         let tools = client.clone().handshake_and_list().await?;
@@ -219,6 +222,7 @@ impl McpClient {
         let client = Arc::new(Self {
             server: server.to_string(),
             next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             transport: Transport::Http(HttpTransport {
                 http,
                 url: url.to_string(),
@@ -253,9 +257,9 @@ impl McpClient {
 
         let pending: Pending = Arc::new(Mutex::new(std::collections::HashMap::new()));
         let (ep_tx, ep_rx) = watch::channel::<Option<String>>(None);
-        {
+        let reader = {
             let pending = pending.clone();
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let mut stream = resp.bytes_stream();
                 // Use the shared SseDecoder for byte-safe incremental parsing:
                 // raw bytes are fed directly (no lossy UTF-8 conversion), and
@@ -320,7 +324,8 @@ impl McpClient {
                 }
                 pending.lock().await.clear();
             });
-        }
+            ReaderTask(task.abort_handle())
+        };
 
         // Wait for the server to announce its POST endpoint.
         let mut ready = ep_rx.clone();
@@ -332,11 +337,13 @@ impl McpClient {
         let client = Arc::new(Self {
             server: server.to_string(),
             next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             transport: Transport::Sse(SseTransport {
                 http,
                 headers: map,
                 post_url: ep_rx,
                 pending,
+                reader,
             }),
         });
         let tools = client.clone().handshake_and_list().await?;
@@ -419,6 +426,31 @@ impl McpClient {
         Ok(tools)
     }
 
+    /// Disconnect for good: kill a stdio server, close an SSE stream, and
+    /// refuse every later request.
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        match &self.transport {
+            Transport::Stdio(t) => {
+                let process = t
+                    .process
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                // Killed with the lock released.
+                drop(process);
+            }
+            Transport::Sse(t) => {
+                t.reader.0.abort();
+                // Fails what is waiting on the stream. A busy map times out.
+                if let Ok(mut pending) = t.pending.try_lock() {
+                    pending.clear();
+                }
+            }
+            Transport::Http(_) => {}
+        }
+    }
+
     /// Send a JSON-RPC request over whichever transport, and extract its result.
     pub(crate) async fn request(
         &self,
@@ -426,6 +458,9 @@ impl McpClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value> {
+        if self.closed.load(Ordering::SeqCst) {
+            bail!("MCP '{}' is shut down", self.server);
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let msg = match &self.transport {
@@ -449,6 +484,9 @@ impl McpClient {
     /// channel capacity and errors out if the child is gone, so it needs no
     /// timeout).
     pub(crate) async fn notify(&self, method: &str, params: Value) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
         let msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
         match &self.transport {
             Transport::Stdio(t) => {
@@ -721,6 +759,7 @@ mod tests {
         let client = McpClient {
             server: "hung".to_string(),
             next_id: AtomicU64::new(1),
+            closed: AtomicBool::new(false),
             transport: Transport::Http(HttpTransport {
                 http,
                 url: format!("http://{addr}/mcp"),

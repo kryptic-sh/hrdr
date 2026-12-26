@@ -1496,8 +1496,13 @@ impl super::App {
     /// catalog), else a probe of its endpoint, else `saved` — and hand the answer
     /// to the pane and the agent as a [`TurnMsg::ContextWindow`] about `reference`,
     /// which both drop if they have moved on by then.
-    fn spawn_restored_window_probe(&self, reference: hrdr_agent::ModelRef, saved: Option<u32>) {
+    pub(super) fn spawn_restored_window_probe(
+        &self,
+        reference: hrdr_agent::ModelRef,
+        saved: Option<u32>,
+    ) {
         let agent = self.agent.clone();
+        let generation = self.agent_generation;
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let window = {
@@ -1513,6 +1518,7 @@ impl super::App {
             if let Some(window) = window {
                 let _ = tx
                     .send(TurnMsg::ContextWindow(
+                        generation,
                         hrdr_app::PaneId::MAIN,
                         reference,
                         window,

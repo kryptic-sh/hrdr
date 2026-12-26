@@ -55,6 +55,10 @@ pub(crate) enum TurnMsg {
     },
     /// Out-of-band system line (e.g. async `/models` result).
     System(String),
+    /// A [`Self::System`] line about the session's agent: the number is
+    /// `App::agent_generation` when the work behind it started, and the line is
+    /// dropped once another agent has replaced that one.
+    AgentNote(u64, String),
     /// A slash command's data output (`/status`, `/usage`, `/help`, …) from a
     /// spawned line task — shown in an Esc-dismissible popup.
     Popup(String),
@@ -79,7 +83,9 @@ pub(crate) enum TurnMsg {
     /// asked: the answer describes that model only, so it is dropped if the agent
     /// has moved to another one (a startup auto-resume swapping a saved session
     /// in) by the time it lands.
-    ContextWindow(hrdr_app::PaneId, hrdr_agent::ModelRef, u32),
+    ///
+    /// The number is `App::agent_generation` when the probe started.
+    ContextWindow(u64, hrdr_app::PaneId, hrdr_agent::ModelRef, u32),
     /// A `/model` switch was ACCEPTED by the agent: adopt the identity it actually
     /// took — and the endpoint/window that moved with it — onto that pane's chrome.
     /// Sent by the switch task, never by the keystroke: settling a switch can need a
@@ -140,7 +146,8 @@ pub(crate) enum TurnMsg {
     },
     /// Startup MCP server connection finished; each string is a human-readable
     /// status line from [`hrdr_agent::Agent::connect_mcp`].
-    McpConnected(Vec<String>),
+    /// The number is `App::agent_generation` when the connect started.
+    McpConnected(u64, Vec<String>),
     /// Background command and skill discovery finished for `generation`;
     /// ignored if a newer discovery, `/cwd`, or `/reload` has superseded it.
     ExtensionsDiscovered {

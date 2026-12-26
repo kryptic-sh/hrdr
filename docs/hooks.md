@@ -65,4 +65,6 @@ lifecycle hooks run when the effective sandbox mode is `jail`: they run outside
 the sandbox with the open folder as their working directory, so a jailed agent
 registers none, one notice when hooks are configured says so (for the session's
 agent at the start, and a jailed sub-agent in its own transcript), and a
-`pre_tool` or `user_prompt` guard neither runs nor blocks.
+`pre_tool` or `user_prompt` guard neither runs nor blocks. A resume into jail
+replaces the agent: a `session_start` hook still running then is killed, and
+those after it do not run.

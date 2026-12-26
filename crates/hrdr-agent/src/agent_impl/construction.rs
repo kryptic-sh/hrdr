@@ -363,6 +363,7 @@ impl Agent {
         ctx.background_gate = registry.background_gate();
         ctx.unix_style_paths = config.unix_style_paths;
         ctx.lsp = lsp;
+        let own_lsp = ctx.lsp.clone();
         // Every jailed agent gets its own isolated scratch and tool-output roots,
         // so one jailed agent cannot read a parent's or sibling's saved output or
         // scratch. Outside jail the process-wide roots stay in use.
@@ -729,7 +730,8 @@ impl Agent {
             project_docs_changed,
             mcp_configs: config.mcp,
             mcp_connected: false,
-            mcp_clients: Vec::new(),
+            servers: Default::default(),
+            own_lsp,
             agent_prompt: config.agent_prompt,
             memory_enabled: config.memory && sandbox_mode != hrdr_tools::SandboxMode::Jail,
             memory_dir: config.memory_dir,

@@ -947,7 +947,7 @@ async fn a_jailed_agent_builds_no_language_server_and_connects_no_mcp() {
             "{mode:?}: one notice says configured MCP servers are off in jail"
         );
         assert!(
-            jailed.mcp_clients.is_empty(),
+            !jailed.servers.has_mcp(),
             "{mode:?}: no MCP client was connected"
         );
         assert!(

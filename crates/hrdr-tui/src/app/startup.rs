@@ -387,6 +387,7 @@ impl App {
             hub_synced_registration: None,
             deferred_hub_connect: false,
             deferred_mcp_notices: Vec::new(),
+            agent_generation: 0,
             should_quit: false,
             terminal_lost: Arc::new(AtomicBool::new(false)),
         };
@@ -503,10 +504,11 @@ impl App {
     /// model. Stays silent on success so it doesn't clutter the transcript.
     pub(crate) fn spawn_health_check(&self) {
         let agent = self.agent.clone();
+        let generation = self.agent_generation;
         let tx = self.tx.clone();
         tokio::spawn(async move {
             if let Some(warning) = hrdr_app::endpoint_health_warning(agent).await {
-                let _ = tx.send(TurnMsg::System(warning)).await;
+                let _ = tx.send(TurnMsg::AgentNote(generation, warning)).await;
             }
         });
     }
@@ -523,6 +525,7 @@ impl App {
             return;
         }
         let agent = self.agent.clone();
+        let generation = self.agent_generation;
         let tx = self.tx.clone();
         tokio::spawn(async move {
             // Name the model under the same lock as the probe, so the answer says
@@ -535,7 +538,12 @@ impl App {
             if let Some((model, w)) = probed {
                 // The startup probe is the *session* agent's, whatever is on screen.
                 let _ = tx
-                    .send(TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, model, w))
+                    .send(TurnMsg::ContextWindow(
+                        generation,
+                        hrdr_app::PaneId::MAIN,
+                        model,
+                        w,
+                    ))
                     .await;
             }
         });
@@ -545,6 +553,7 @@ impl App {
     /// failures surface as system lines. A no-op without configured hooks.
     pub(crate) fn spawn_session_start_hooks(&self) {
         let agent = self.agent.clone();
+        let generation = self.agent_generation;
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let notes = agent
@@ -553,7 +562,7 @@ impl App {
                 .run_session_hooks(hrdr_tools::HookEvent::SessionStart)
                 .await;
             for note in notes {
-                let _ = tx.send(TurnMsg::System(note)).await;
+                let _ = tx.send(TurnMsg::AgentNote(generation, note)).await;
             }
         });
     }
@@ -585,11 +594,12 @@ impl App {
             return;
         }
         let agent = self.agent.clone();
+        let generation = self.agent_generation;
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let notices = agent.lock().await.connect_mcp().await;
             if !notices.is_empty() {
-                let _ = tx.send(TurnMsg::McpConnected(notices)).await;
+                let _ = tx.send(TurnMsg::McpConnected(generation, notices)).await;
             }
         });
     }

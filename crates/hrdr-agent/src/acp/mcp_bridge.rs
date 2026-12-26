@@ -13,10 +13,11 @@ use rand::RngExt as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use super::{jsonrpc_error, jsonrpc_result};
 use crate::McpServerConfig;
+use crate::servers::Servers;
 
 /// Allowlisted `hrdr` orchestration tools bridged to ACP servers over loopback
 /// HTTP MCP. Built-in file/shell/search tools stay excluded so the ACP server's
@@ -40,10 +41,13 @@ struct BridgeState {
     tools: HashMap<&'static str, Arc<dyn Tool>>,
     tool_order: Vec<&'static str>,
     ctx: ToolContext,
+    /// The offering agent's: no tool runs once it is retired.
+    servers: Servers,
 }
 
 /// Live in-process loopback HTTP MCP server exposing allowlisted `hrdr` tools
-/// to a single [`super::session::AcpSession`]. Aborts its accept loop on drop.
+/// to a single [`super::session::AcpSession`]. Aborts its accept loop, and the
+/// requests in progress with it, on drop.
 pub(crate) struct AcpMcpBridge {
     addr: SocketAddr,
     token: String,
@@ -54,7 +58,11 @@ pub(crate) struct AcpMcpBridge {
 impl AcpMcpBridge {
     /// Start a loopback HTTP MCP bridge for any [`BRIDGED_HRDR_TOOLS`] present
     /// in `tools`. Returns `Ok(None)` when none of those tools are registered.
-    pub(crate) async fn start(tools: &ToolRegistry, ctx: ToolContext) -> io::Result<Option<Self>> {
+    pub(crate) async fn start(
+        tools: &ToolRegistry,
+        ctx: ToolContext,
+        servers: Servers,
+    ) -> io::Result<Option<Self>> {
         let mut bridged = HashMap::new();
         let mut tool_names = Vec::new();
         for &name in BRIDGED_HRDR_TOOLS {
@@ -75,6 +83,7 @@ impl AcpMcpBridge {
             tools: bridged,
             tool_order: tool_names.clone(),
             ctx,
+            servers,
         });
         let accept_task = tokio::spawn(accept_loop(listener, state));
 
@@ -84,6 +93,12 @@ impl AcpMcpBridge {
             tool_names,
             accept_task,
         }))
+    }
+
+    /// Stops the listener when aborted, for a stop that cannot reach the
+    /// bridge itself.
+    pub(crate) fn accept_handle(&self) -> tokio::task::AbortHandle {
+        self.accept_task.abort_handle()
     }
 
     /// ACP `mcpServers` entry pointing the server at this bridge with its
@@ -217,14 +232,21 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 }
 
 async fn accept_loop(listener: TcpListener, state: Arc<BridgeState>) {
+    // Owned here, so aborting this task ends the requests in progress too.
+    let mut connections = JoinSet::new();
     loop {
-        let Ok((stream, _peer)) = listener.accept().await else {
-            continue;
-        };
-        let state = Arc::clone(&state);
-        tokio::spawn(async move {
-            let _ = handle_connection(stream, state).await;
-        });
+        tokio::select! {
+            accepted = listener.accept() => {
+                let Ok((stream, _peer)) = accepted else {
+                    continue;
+                };
+                let state = Arc::clone(&state);
+                connections.spawn(async move {
+                    let _ = handle_connection(stream, state).await;
+                });
+            }
+            Some(_) = connections.join_next() => {}
+        }
     }
 }
 
@@ -402,6 +424,10 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<BridgeState>) -> io
                 .and_then(|p| p.get("arguments"))
                 .cloned()
                 .unwrap_or_else(|| json!({}));
+            // A retired agent's tools run no more, and its caller gets nothing.
+            if state.servers.is_retired() {
+                return Ok(());
+            }
             // Checked against the schema `tools/list` advertised: plain
             // `parameters()`, with no `timeout_secs`, since no deadline is
             // applied here.
@@ -458,6 +484,37 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
 
+    /// Dropping the bridge closes its listener.
+    #[tokio::test]
+    async fn a_dropped_bridge_stops_listening() {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(FakeTool {
+            name: "session_list",
+            description: "lists",
+            response: "none",
+        }));
+        let bridge = AcpMcpBridge::start(
+            &tools,
+            ToolContext::new(std::path::PathBuf::from(".")),
+            Default::default(),
+        )
+        .await
+        .unwrap()
+        .expect("a bridged tool is registered");
+        let addr = bridge.addr;
+        TcpStream::connect(addr).await.expect("it listens");
+
+        drop(bridge);
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while TcpStream::connect(addr).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the listener is closed");
+    }
+
     struct FakeTool {
         name: &'static str,
         description: &'static str,
@@ -489,6 +546,119 @@ mod tests {
         }
     }
 
+    /// Says when it starts, then waits to be let finish.
+    #[derive(Default)]
+    struct HeldTool {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl Tool for HeldTool {
+        fn name(&self) -> &'static str {
+            "session_list"
+        }
+
+        fn description(&self) -> &'static str {
+            "held"
+        }
+
+        fn parameters(&self) -> Value {
+            json!({ "type": "object", "properties": {} })
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> anyhow::Result<String> {
+            self.started.notify_one();
+            self.release.notified().await;
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok("done".to_string())
+        }
+    }
+
+    /// Bounds a wait that only a failure reaches.
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A bridge offering `tool`, and a `tools/call` request for it.
+    async fn held_bridge(tool: HeldTool, servers: Servers) -> (AcpMcpBridge, String) {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(tool));
+        let bridge = AcpMcpBridge::start(&tools, ToolContext::new("."), servers)
+            .await
+            .unwrap()
+            .expect("a bridged tool is registered");
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "session_list", "arguments": {} },
+        })
+        .to_string();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
+            bridge.token,
+            body.len()
+        );
+        (bridge, request)
+    }
+
+    /// All the bridge sends before it closes the connection.
+    async fn reply(mut stream: TcpStream) -> Vec<u8> {
+        let mut reply = Vec::new();
+        // A connection dropped with unread bytes is reset rather than closed.
+        let _ = tokio::time::timeout(HANG_GUARD, stream.read_to_end(&mut reply))
+            .await
+            .expect("the connection stays open");
+        reply
+    }
+
+    /// The retirement ends a tool already running for a request.
+    #[tokio::test]
+    async fn a_request_running_at_the_retirement_gets_no_result() {
+        let tool = HeldTool::default();
+        let (started, release, finished) = (
+            tool.started.clone(),
+            tool.release.clone(),
+            tool.finished.clone(),
+        );
+        let servers = Servers::default();
+        let (bridge, request) = held_bridge(tool, servers.clone()).await;
+        let mut stream = TcpStream::connect(bridge.addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        tokio::time::timeout(HANG_GUARD, started.notified())
+            .await
+            .expect("the tool runs");
+        servers.hold_bridge(bridge.accept_handle());
+
+        servers.shut_down();
+
+        release.notify_one();
+        assert_eq!(String::from_utf8_lossy(&reply(stream).await), "");
+        assert!(!finished.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A request still arriving as the agent is retired runs no tool.
+    #[tokio::test]
+    async fn a_request_that_arrives_after_the_retirement_runs_no_tool() {
+        let tool = HeldTool::default();
+        let started = tool.started.clone();
+        // Would let a tool that ran finish.
+        tool.release.notify_one();
+        let servers = Servers::default();
+        let (bridge, request) = held_bridge(tool, servers.clone()).await;
+        let mut stream = TcpStream::connect(bridge.addr).await.unwrap();
+        let (head, rest) = request.split_at(request.len() - 1);
+        stream.write_all(head.as_bytes()).await.unwrap();
+
+        servers.shut_down();
+
+        stream.write_all(rest.as_bytes()).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&reply(stream).await), "");
+        let ran = tokio::time::timeout(std::time::Duration::ZERO, started.notified()).await;
+        assert!(ran.is_err(), "the tool ran");
+    }
+
     fn http_client() -> reqwest::Client {
         reqwest::Client::builder()
             .no_proxy()
@@ -506,10 +676,11 @@ mod tests {
             response: "sessions",
         }));
 
-        let bridge = AcpMcpBridge::start(&registry, ToolContext::new(dir.path()))
-            .await
-            .expect("start bridge")
-            .expect("bridge created");
+        let bridge =
+            AcpMcpBridge::start(&registry, ToolContext::new(dir.path()), Default::default())
+                .await
+                .expect("start bridge")
+                .expect("bridge created");
         let entry = bridge.acp_server_entry();
         let url = entry["url"].as_str().expect("bridge url").to_string();
         let client = http_client();
@@ -564,10 +735,11 @@ mod tests {
             response: "secret",
         }));
 
-        let bridge = AcpMcpBridge::start(&registry, ToolContext::new(dir.path()))
-            .await
-            .expect("start bridge")
-            .expect("bridge created");
+        let bridge =
+            AcpMcpBridge::start(&registry, ToolContext::new(dir.path()), Default::default())
+                .await
+                .expect("start bridge")
+                .expect("bridge created");
         assert_eq!(bridge.tool_names(), &["session_list"]);
 
         let entry = bridge.acp_server_entry();
@@ -846,10 +1018,11 @@ mod tests {
             response: "sessions",
         }));
 
-        let bridge = AcpMcpBridge::start(&registry, ToolContext::new(dir.path()))
-            .await
-            .expect("start bridge")
-            .expect("bridge created");
+        let bridge =
+            AcpMcpBridge::start(&registry, ToolContext::new(dir.path()), Default::default())
+                .await
+                .expect("start bridge")
+                .expect("bridge created");
 
         let chunked_req = format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",

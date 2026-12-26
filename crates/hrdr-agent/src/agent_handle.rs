@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::{Mutex as TokioMutex, MutexGuard};
 
 use crate::delegation::BackgroundStop;
+use crate::servers::Servers;
 use crate::{Agent, Message, PersistedAcpSession};
 
 /// A resume's handover to the agent: the pieces that must land together before
@@ -159,6 +160,10 @@ struct HandleInner {
     /// Kept beside the mutex too: a replaced agent's background work must stop
     /// at once, whatever holds the agent.
     background: BackgroundStop,
+    /// And for the same reason, what the agent keeps running beside its turns.
+    servers: Servers,
+    /// [`Agent`]'s own language servers, never ones it borrows.
+    lsp: Option<Arc<hrdr_tools::LspRegistry>>,
 }
 
 impl AgentHandle {
@@ -166,6 +171,8 @@ impl AgentHandle {
         let sandbox = agent.sandbox_policy();
         let cwd = agent.cwd();
         let background = agent.background_stop();
+        let servers = agent.servers.clone();
+        let lsp = agent.own_lsp.clone();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
@@ -173,12 +180,15 @@ impl AgentHandle {
                 sandbox: Mutex::new(sandbox),
                 cwd: Mutex::new(cwd),
                 background,
+                servers,
+                lsp,
             }),
         }
     }
 
-    /// Stop every piece of background work of an agent that is being replaced,
-    /// without waiting for its lock, and let nothing more be added to it.
+    /// Stop every piece of background work of an agent that is being replaced
+    /// or taken away, without waiting for its lock, and let nothing more be
+    /// added to it.
     pub fn retire_background_work(&self) {
         self.inner.background.retire();
     }
@@ -187,6 +197,23 @@ impl AgentHandle {
     /// lock.
     pub fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
         self.inner.background.prune_stale_restored_runs(incoming);
+    }
+
+    /// Retire the session's agent, which another one replaces: stop its
+    /// background work, shut down its MCP servers, ACP agent and the language
+    /// servers it started, and let none of these start again. The hooks run for
+    /// a session or a turn's end (`session_start`, `session_end`, `turn_end`)
+    /// stop too; `user_prompt` and tool hooks stop with the turn that runs
+    /// them. Waits for nothing, the agent's lock included. The registry lets go
+    /// of the agent, which is dropped with its last handle.
+    pub fn retire(&self) {
+        // First: what is starting up on the agent gives up at this.
+        self.inner.servers.shut_down();
+        if let Some(lsp) = &self.inner.lsp {
+            lsp.shutdown();
+        }
+        self.retire_background_work();
+        self.inner.background.registry.release_session_agent();
     }
 
     /// The agent's confinement policy, readable without taking the agent lock.
@@ -531,6 +558,24 @@ impl Drop for AgentGuard<'_> {
 mod tests {
     use super::*;
     use crate::AgentConfig;
+
+    /// A delegated agent borrows its parent's language servers, so retiring it
+    /// must not reach them.
+    #[test]
+    fn a_handle_owns_only_the_language_servers_its_agent_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = |lsp| AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            lsp,
+            ..AgentConfig::default()
+        };
+        let parent = Agent::new(config(crate::LspMode::On)).unwrap();
+        let mut delegated = Agent::new(config(crate::LspMode::Off)).unwrap();
+        delegated.ctx.lsp = parent.ctx.lsp.clone();
+
+        assert!(AgentHandle::new(delegated).inner.lsp.is_none());
+        assert!(AgentHandle::new(parent).inner.lsp.is_some());
+    }
 
     fn handle() -> AgentHandle {
         AgentHandle::new(Agent::new(AgentConfig::default()).unwrap())

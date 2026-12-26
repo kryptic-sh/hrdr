@@ -4,6 +4,14 @@ use super::*;
 use crate::acp;
 
 impl Agent {
+    /// Refuse to start anything more for a retired agent.
+    fn ensure_not_retired(&self) -> Result<()> {
+        if self.servers.is_retired() {
+            anyhow::bail!("the agent was replaced: no ACP session is started for it");
+        }
+        Ok(())
+    }
+
     /// Lazily spawn (or reuse) the live ACP session for `spec` and `self.ctx.cwd`.
     /// When only the requested model ID changed on the same ACP provider, calls
     /// `session/set_model` on the existing session instead of recreating it.
@@ -18,6 +26,11 @@ impl Agent {
     where
         F: FnMut(AgentEvent),
     {
+        if self.servers.is_retired() {
+            // The session kept from before goes, its tool bridge with it.
+            self.acp_session = None;
+        }
+        self.ensure_not_retired()?;
         let requested_model = self.resolved.reference().model().to_string();
         if let Some(session) = self.acp_session.as_mut()
             && session.spec == *spec
@@ -50,14 +63,22 @@ impl Agent {
                 self.sandbox_mode,
             )?),
         };
+        self.servers.hold_acp(&client);
         let init = client.initialize().await?;
         // The reply lands in the connection's quota snapshot; the session does
         // not wait for it. Sent only when the agent advertised `quota`.
         client.request_quota_status().await?;
 
         let mut mcp_servers = Vec::new();
+        self.ensure_not_retired()?;
         let mcp_bridge = if init.supports_http_mcp() {
-            match acp::mcp_bridge::AcpMcpBridge::start(&self.tools, self.ctx.clone()).await {
+            match acp::mcp_bridge::AcpMcpBridge::start(
+                &self.tools,
+                self.ctx.clone(),
+                self.servers.clone(),
+            )
+            .await
+            {
                 Ok(Some(bridge)) => {
                     mcp_servers.push(bridge.acp_server_entry());
                     Some(bridge)
@@ -73,6 +94,9 @@ impl Agent {
         } else {
             None
         };
+        if let Some(bridge) = &mcp_bridge {
+            self.servers.hold_bridge(bridge.accept_handle());
+        }
         for entry in acp::mcp_bridge::forward_user_mcp_servers(
             &self.mcp_configs,
             init.supports_http_mcp(),
@@ -99,6 +123,7 @@ impl Agent {
             None
         };
 
+        self.ensure_not_retired()?;
         let resumed = match self.pending_acp_resume.take() {
             Some(saved) if saved.provider == spec.name => {
                 if init.supports_resume_session() {
@@ -170,6 +195,7 @@ impl Agent {
             Some(_) | None => None,
         };
 
+        self.ensure_not_retired()?;
         // A reattached session counts on from the cost saved with its binding.
         let (session_id, models, modes, tier, reported_cost) = match resumed {
             Some(resumed) => resumed,
