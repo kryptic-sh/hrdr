@@ -8,12 +8,15 @@ use tokio::task::JoinHandle;
 use super::MAIN_KEY;
 use super::record::close_reasoning_stream;
 use super::{AgentEntry, AgentRegistry};
+use crate::TurnFailure;
 
 /// How a turn ended, for whoever asked for it.
 #[derive(Debug, Default)]
 pub struct TurnOutcome {
     /// What went wrong, rendered for the user. `None` when the turn completed.
     pub error: Option<String>,
+    /// What has to change before the turn can succeed, when `error` is set.
+    pub failure: TurnFailure,
     /// The turn **panicked** rather than failing cleanly. A frontend that shares
     /// the terminal with the panic hook needs to know: the hook has already left
     /// the alt screen, so the display must be restored before drawing again.
@@ -246,20 +249,32 @@ impl AgentRegistry {
             // and the guard above is what ends the turn on that path.)
             let run = async {
                 let mut a = agent.lock().await;
-                a.run(mailbox, &mut on_event).await
+                let result = a.run(mailbox, &mut on_event).await;
+                result.map_err(|e| {
+                    // An ACP agent keeps the conversation itself: sending the last
+                    // message again could say it twice.
+                    let failure = if a.resolved.acp().is_some() {
+                        TurnFailure::Other
+                    } else {
+                        TurnFailure::of(&e)
+                    };
+                    (failure, e)
+                })
             };
             let outcome = match std::panic::AssertUnwindSafe(run).catch_unwind().await {
                 Ok(Ok(())) => TurnOutcome {
                     generation,
                     ..TurnOutcome::default()
                 },
-                Ok(Err(e)) => TurnOutcome {
+                Ok(Err((failure, e))) => TurnOutcome {
                     error: Some(format!("{e:#}")),
+                    failure,
                     panicked: false,
                     generation,
                 },
                 Err(payload) => TurnOutcome {
                     error: Some(format!("turn crashed: {}", panic_message(&*payload))),
+                    failure: TurnFailure::Other,
                     panicked: true,
                     generation,
                 },

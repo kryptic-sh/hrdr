@@ -52,6 +52,56 @@ async fn mid_stream_rate_limit_error_is_transient() {
     assert_eq!(chat_err.kind, ChatErrorKind::Transient);
 }
 
+/// A gateway reports a refusal inside a 200. Its number says what the refusal was
+/// as a response's status would; a vendor's own number does not.
+#[tokio::test]
+async fn a_mid_stream_errors_http_code_is_its_status() {
+    for (error, status, kind) in [
+        (
+            r#"{"code":402,"message":"add credits"}"#,
+            Some(402),
+            ChatErrorKind::Other,
+        ),
+        (
+            r#"{"status":401,"message":"no key"}"#,
+            Some(401),
+            ChatErrorKind::Other,
+        ),
+        (
+            r#"{"code":503,"message":"busy"}"#,
+            Some(503),
+            ChatErrorKind::Transient,
+        ),
+        (
+            r#"{"code":1302,"message":"busy"}"#,
+            None,
+            ChatErrorKind::Other,
+        ),
+        (
+            r#"{"code":1302,"status":402,"message":"add credits"}"#,
+            Some(402),
+            ChatErrorKind::Other,
+        ),
+        // 65536 + 402: cut to 16 bits it would read as a 402.
+        (
+            r#"{"code":65938,"message":"odd"}"#,
+            None,
+            ChatErrorKind::Other,
+        ),
+    ] {
+        let base_url = serve_once(format!("data: {{\"error\":{error}}}\n\n")).await;
+        let client = Client::new(base_url, None, "test-model");
+        let mut stream = client.chat_stream(&[], &[]).await.unwrap();
+        let failure = stream
+            .next()
+            .await
+            .expect("stream must yield the error")
+            .expect_err("an error object must surface as Err");
+        let failure = failure.downcast_ref::<ChatError>().expect("typed");
+        assert_eq!((failure.status, failure.kind), (status, kind), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn explicit_null_error_field_does_not_abort_the_stream() {
     // Some proxies emit `"error": null` on healthy chunks. That must not be

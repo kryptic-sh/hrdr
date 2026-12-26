@@ -61,7 +61,8 @@ pub enum ChatErrorKind {
 /// only as mid-stream bodies and never go through this path).
 #[derive(Debug)]
 pub struct ChatError {
-    /// HTTP status code, if this was an HTTP-level error.
+    /// HTTP status code: the response's, or the one an error object inside a 200
+    /// stream names.
     pub status: Option<u16>,
     /// Server-requested retry delay parsed from the `Retry-After` header, if
     /// present (only meaningful for 429 responses). Clamped to 60 s upstream.

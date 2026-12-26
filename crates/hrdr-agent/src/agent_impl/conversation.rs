@@ -4,6 +4,17 @@
 use super::*;
 
 impl Agent {
+    /// Whether a turn that brings no message has something to answer. An ACP agent
+    /// is sent only the last message, and only if it is a user message: after a tool
+    /// round such a turn sends nothing and ends as if it had succeeded.
+    pub fn answers_without_a_message(&self) -> bool {
+        self.resolved.acp().is_none()
+            || self
+                .messages
+                .last()
+                .is_some_and(|message| message.role == Role::User)
+    }
+
     pub fn messages(&self) -> &[ChatMessage] {
         &self.messages
     }
