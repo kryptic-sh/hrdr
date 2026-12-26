@@ -12,6 +12,17 @@ reads/writes use the client's `fs/*`, how the sandbox and `max_cost` apply, how
 sub-agents surface) are in
 [docs/architecture.md#acp-agent-mode](../architecture.md#acp-agent-mode).
 
+**First use (owner, 2026-12-26):** resuming the coder and reviewer of a slice.
+Each `hrdr run` starts from nothing, so a coder sent back with findings, or a
+reviewer checking the fixes, has to read everything again. Over ACP a caller
+keeps the session id and comes back to the same session in a later process. The
+plan must therefore cover, as a must and not an extra:
+
+- sessions that are saved and can be loaded or resumed after the process ended,
+  with their agent profile, model, sandbox mode and working directory;
+- a caller without an ACP client of its own (a shell, another harness): what
+  drives a session from a command line and prints the reply and the session id.
+
 **What it takes:** settle the design points in a plan, then implement it.
 
 **Recommendation (not an answer):** hrdr reads and writes files itself, inside
