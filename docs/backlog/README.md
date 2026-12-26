@@ -124,6 +124,7 @@
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [Session search is missing](session-search-missing.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
+- [The turn retry has no place in the session seam](turn-retry-in-agent-seam.md)
 
 ## TUI and editor
 
