@@ -752,13 +752,27 @@ pub fn mkfifo(path: &Path) {
 /// way passes it on through cargo and the test, and `kill -INT` does nothing.
 #[cfg(unix)]
 pub fn with_default_sigint(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    with_sigint(cmd, libc::SIG_DFL)
+}
+
+/// Start `cmd` with `SIGINT` ignored, as a shell starts a command behind `&`.
+#[cfg(unix)]
+pub fn with_ignored_sigint(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    with_sigint(cmd, libc::SIG_IGN)
+}
+
+#[cfg(unix)]
+fn with_sigint(
+    cmd: &mut std::process::Command,
+    disposition: libc::sighandler_t,
+) -> &mut std::process::Command {
     use std::os::unix::process::CommandExt as _;
 
     // SAFETY: the closure runs between fork and exec. It only calls `signal` and
     // reads `errno`, both async-signal-safe, and touches no memory of the parent.
     unsafe {
-        cmd.pre_exec(|| {
-            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+        cmd.pre_exec(move || {
+            if libc::signal(libc::SIGINT, disposition) == libc::SIG_ERR {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

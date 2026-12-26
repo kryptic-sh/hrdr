@@ -31,8 +31,8 @@ mod vt_input;
 
 use std::collections::HashSet;
 use std::io::{Stdout, stdout};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, TryLockError};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -118,21 +118,81 @@ mod color_gate {
     }
 }
 
+/// Whether the terminal is taken, so that the drop of the guard and a signal's
+/// restore write to it only then. The lock orders them against taking it.
+struct TerminalLease(std::sync::Mutex<bool>);
+
+/// How long a restore waits for a take still under way, which a terminal that
+/// reads nothing never finishes.
+const TERMINAL_LEASE_TIMEOUT: Duration = Duration::from_millis(500);
+
+static TERMINAL: TerminalLease = TerminalLease(std::sync::Mutex::new(false));
+
+impl TerminalLease {
+    /// Run `enter` to take the terminal, or answer `None` once a signal is
+    /// `ending` the process.
+    fn take<T>(&self, ending: fn() -> bool, enter: impl FnOnce() -> T) -> Option<T> {
+        let mut taken = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if ending() {
+            return None;
+        }
+        // Before it, so a failed take is restored too.
+        *taken = true;
+        Some(enter())
+    }
+
+    /// Run `restore` if the terminal is taken, or if the take has not finished
+    /// within [`TERMINAL_LEASE_TIMEOUT`].
+    fn give_back(&self, restore: impl FnOnce()) {
+        let start = std::time::Instant::now();
+        let taken = loop {
+            match self.0.try_lock() {
+                Ok(taken) => break Some(taken),
+                Err(TryLockError::Poisoned(taken)) => break Some(taken.into_inner()),
+                Err(TryLockError::WouldBlock) if start.elapsed() < TERMINAL_LEASE_TIMEOUT => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => break None,
+            }
+        };
+        match taken {
+            Some(mut taken) if *taken => {
+                *taken = false;
+                restore();
+            }
+            Some(_) => {}
+            None => restore(),
+        }
+    }
+}
+
 /// Restores the terminal to a sane state on drop, even on panic.
 struct TerminalGuard;
 
 impl TerminalGuard {
-    fn enter() -> Result<Self> {
-        enable_raw_mode()?;
-        let mut out = stdout();
-        execute!(
-            out,
-            EnterAlternateScreen,
-            EnableBracketedPaste,
-            EnableMouseCapture,
-        )?;
-        push_keyboard_enhancement(&mut out);
-        Ok(Self)
+    /// `None` once a signal is ending the process.
+    fn enter() -> Result<Option<Self>> {
+        let entered = TERMINAL.take(hrdr_tools::process_groups_ended, || -> Result<()> {
+            enable_raw_mode()?;
+            let mut out = stdout();
+            execute!(
+                out,
+                EnterAlternateScreen,
+                EnableBracketedPaste,
+                EnableMouseCapture,
+            )?;
+            push_keyboard_enhancement(&mut out);
+            Ok(())
+        });
+        match entered {
+            Some(Ok(())) => Ok(Some(Self)),
+            Some(Err(error)) => {
+                // Raw mode may be on already.
+                TERMINAL.give_back(leave_stdout);
+                Err(error)
+            }
+            None => Ok(None),
+        }
     }
 }
 
@@ -174,10 +234,14 @@ fn restore_terminal_state(out: &mut impl std::io::Write) -> std::io::Result<()> 
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let mut out = stdout();
-        let _ = restore_terminal_state(&mut out);
-        let _ = disable_raw_mode();
+        TERMINAL.give_back(leave_stdout);
     }
+}
+
+fn leave_stdout() {
+    let mut out = stdout();
+    let _ = restore_terminal_state(&mut out);
+    let _ = disable_raw_mode();
 }
 
 type Tui = Terminal<cursor_backend::CursorBackend<CrosstermBackend<Stdout>>>;
@@ -201,14 +265,35 @@ pub struct RefusedDefault {
 /// Leave the TUI screen so an external program (e.g. `$EDITOR`) can use the
 /// terminal: drop raw mode, the alt screen, and the keyboard enhancements.
 pub(crate) fn suspend_terminal(terminal: &mut Tui) -> Result<()> {
+    let mut left = Ok(());
+    TERMINAL.give_back(|| {
+        left = leave_screen(terminal);
+        if left.is_err() {
+            // The terminal is no longer marked taken, so no later restore runs.
+            leave_stdout();
+        }
+    });
+    left
+}
+
+fn leave_screen(terminal: &mut Tui) -> Result<()> {
     disable_raw_mode()?;
     restore_terminal_state(terminal.backend_mut())?;
     terminal.show_cursor()?;
     Ok(())
 }
 
-/// Re-enter the TUI screen after [`suspend_terminal`].
-pub(crate) fn resume_terminal(terminal: &mut Tui) -> Result<()> {
+/// Re-enter the TUI screen after [`suspend_terminal`], or after a caught
+/// panic. Never returns once a signal is ending the process: the shutdown thread
+/// ends it, and nothing more is to be drawn.
+pub(crate) async fn resume_terminal(terminal: &mut Tui) -> Result<()> {
+    match TERMINAL.take(hrdr_tools::process_groups_ended, || enter_screen(terminal)) {
+        Some(entered) => entered,
+        None => std::future::pending().await,
+    }
+}
+
+fn enter_screen(terminal: &mut Tui) -> Result<()> {
     enable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
@@ -269,7 +354,27 @@ pub async fn run(
         prev_hook(info);
     }));
 
-    let _guard = TerminalGuard::enter()?;
+    // Before the terminal is taken, so no signal leaves it that way. Ctrl+C is
+    // a key here. A SIGTERM or a hangup takes what hrdr started with it, and
+    // hands the terminal back.
+    hrdr_tools::end_groups_on_shutdown(
+        &[
+            hrdr_tools::Shutdown::Terminate,
+            hrdr_tools::Shutdown::Hangup,
+        ],
+        || {
+            TERMINAL.give_back(|| {
+                // Raw mode first: writing to a terminal that reads nothing
+                // blocks.
+                let _ = disable_raw_mode();
+                let _ = restore_terminal_state(&mut stdout());
+            });
+        },
+    )?;
+    let Some(_guard) = TerminalGuard::enter()? else {
+        // The shutdown thread ends the process.
+        return std::future::pending().await;
+    };
     let backend = cursor_backend::CursorBackend::new(CrosstermBackend::new(stdout()));
     let mut terminal: Tui = Terminal::new(backend)?;
 
@@ -1188,5 +1293,101 @@ mod retention_tests {
             ],
             "a held run's transcript is kept; a pass with nothing held keeps nothing"
         );
+    }
+}
+
+#[cfg(test)]
+mod terminal_lease_tests {
+    use super::*;
+
+    fn lease() -> TerminalLease {
+        TerminalLease(std::sync::Mutex::new(false))
+    }
+
+    /// Whether `give_back` ran its restore.
+    fn restores(lease: &TerminalLease) -> bool {
+        let mut restored = false;
+        lease.give_back(|| restored = true);
+        restored
+    }
+
+    #[test]
+    fn a_terminal_is_restored_once_and_only_when_taken() {
+        let lease = lease();
+        assert!(!restores(&lease), "never taken");
+
+        assert_eq!(lease.take(|| false, || 1), Some(1));
+
+        assert!(restores(&lease));
+        assert!(!restores(&lease), "already given back");
+    }
+
+    #[test]
+    fn nothing_is_taken_once_a_signal_is_ending_the_process() {
+        let lease = lease();
+
+        let entered = lease.take(|| true, || panic!("entered"));
+
+        assert_eq!(entered, None::<()>);
+        assert!(!restores(&lease));
+    }
+
+    /// As `$EDITOR` leaves the screen and hrdr takes it again.
+    #[test]
+    fn a_restore_while_suspended_writes_nothing() {
+        let lease = lease();
+        lease.take(|| false, || ());
+        assert!(restores(&lease), "suspending");
+
+        assert!(!restores(&lease), "restored while suspended");
+    }
+
+    #[test]
+    fn a_resume_after_ending_takes_nothing() {
+        let lease = lease();
+        lease.take(|| false, || ());
+        assert!(restores(&lease), "suspending");
+
+        let resumed = lease.take(|| true, || panic!("resumed"));
+
+        assert_eq!(resumed, None::<()>);
+        assert!(!restores(&lease));
+    }
+
+    /// The panic hook leaves the screen without telling the lease.
+    #[test]
+    fn a_terminal_still_marked_taken_is_taken_again() {
+        let lease = lease();
+        lease.take(|| false, || ());
+
+        assert_eq!(lease.take(|| false, || 1), Some(1));
+    }
+
+    /// A take stuck in a write does not keep the restore for good.
+    #[test]
+    fn a_take_that_never_finishes_is_restored_over() {
+        let lease = lease();
+        let (taking, taken) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let lease_taken = &lease;
+            scope.spawn(move || {
+                lease_taken.take(
+                    || false,
+                    || {
+                        taking.send(()).expect("send");
+                        // Ends on the send below, or when a failure drops it.
+                        let _ = released.recv_timeout(Duration::from_secs(30));
+                    },
+                )
+            });
+            taken.recv().expect("the take is under way");
+            let start = std::time::Instant::now();
+
+            assert!(restores(&lease));
+
+            assert!(start.elapsed() < Duration::from_secs(10));
+            release.send(()).expect("release");
+        });
     }
 }

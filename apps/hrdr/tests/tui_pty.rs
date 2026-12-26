@@ -918,6 +918,225 @@ fn resize_is_survived_and_a_quit_exits_cleanly() -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the pty's line discipline reads by the line, as it does outside raw
+/// mode.
+#[cfg(unix)]
+fn cooked_mode(master: &dyn portable_pty::MasterPty) -> bool {
+    let termios = master.get_termios().expect("the terminal's settings");
+    format!("{:?}", termios.local_flags).contains("ICANON")
+}
+
+/// Run a command in the TUI that leaves a `sleep` running, and return its pid.
+#[cfg(unix)]
+fn start_sleeper(s: &Session) -> u32 {
+    let pid_file = s._project.path().join("started.pid");
+    s.send("!sleep 120 & echo $! > started.pid; wait\r");
+    let start = Instant::now();
+    loop {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n')?.parse().ok())
+        {
+            return pid;
+        }
+        assert!(
+            start.elapsed() < EXIT,
+            "no command. Screen:\n{}",
+            s.snapshot()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+fn signal(signal: &str, pid: u32) {
+    let sent = std::process::Command::new("kill")
+        .arg(format!("-{signal}"))
+        .arg(pid.to_string())
+        .status()
+        .expect("run kill");
+    assert!(sent.success(), "kill -{signal} {pid}");
+}
+
+#[cfg(unix)]
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < EXIT, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A SIGTERM takes what the TUI started with it, hands the terminal back and
+/// ends the process by that signal.
+#[cfg(unix)]
+#[test]
+fn a_terminated_tui_takes_its_command_and_restores_the_terminal() -> Result<(), String> {
+    if skip_for_want_of_a_pty() {
+        return Ok(());
+    }
+    let server = MockServer::start(vec![]);
+    let mut s = Session::spawn(&server.base_url());
+    s.wait_for("mock-model", BOOT);
+    let started = start_sleeper(&s);
+    assert!(!cooked_mode(&*s.master), "the TUI is in raw mode");
+
+    signal("TERM", s.child.process_id().expect("a running child"));
+
+    let status = s.wait_exit(EXIT);
+    assert!(
+        format!("{status:?}").contains("Terminated"),
+        "ended by SIGTERM: {status:?}"
+    );
+    wait_until("the command to end", || !hrdr_tools::process_alive(started));
+    wait_until("the alternate screen to be left", || {
+        grab(&s.screen).contains("\x1b[?1049l")
+    });
+    assert!(cooked_mode(&*s.master), "raw mode was left on");
+    Ok(())
+}
+
+/// A TUI blocked in a write to a terminal nobody reads, with a command running.
+#[cfg(target_os = "linux")]
+struct Stalled {
+    session: Session,
+    command: u32,
+    hrdr: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl Stalled {
+    fn new(base_url: &str) -> Stalled {
+        let (child, master, mut reader, writer, home, project, runtime) = spawn_pty(base_url, &[]);
+        let writer = Arc::new(Mutex::new(writer));
+        let screen = Arc::new(Mutex::new(String::new()));
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sink, stopped, answer) =
+            (Arc::clone(&screen), Arc::clone(&stall), Arc::clone(&writer));
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                if stopped.load(std::sync::atomic::Ordering::SeqCst) {
+                    // Holds the pty's read end open, unread.
+                    std::thread::park();
+                    continue;
+                }
+                let Ok(n @ 1..) = reader.read(&mut buf) else {
+                    break;
+                };
+                if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                    let mut w = grab_writer(&answer);
+                    let _ = w.write_all(b"\x1b[1;1R");
+                    let _ = w.flush();
+                }
+                grab(&sink).push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+        let mut session = Session {
+            child,
+            master,
+            writer,
+            screen,
+            _home: home,
+            _project: project,
+            _runtime: runtime,
+        };
+        session.wait_for("mock-model", BOOT);
+        let command = start_sleeper(&session);
+        let hrdr = session.child.process_id().expect("a running child");
+        stall.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Each new size repaints the whole screen, until the pty takes no more.
+        // Where the kernel hides what a thread waits in, enough of them are sent
+        // to fill any pty buffer.
+        let mut resizes = 0;
+        wait_until("a write to block", || {
+            resizes += 1;
+            session.resize(400, 100 + resizes % 2);
+            std::thread::sleep(Duration::from_millis(100));
+            blocked_in_a_terminal_write(hrdr).unwrap_or(resizes >= HIDDEN_STALL_RESIZES)
+        });
+        Stalled {
+            session,
+            command,
+            hrdr,
+        }
+    }
+}
+
+/// Repaints that fill a pty whatever its buffer.
+#[cfg(target_os = "linux")]
+const HIDDEN_STALL_RESIZES: u16 = 50;
+
+/// Whether a thread of `pid` sleeps in the pty's write, or `None` where the
+/// kernel or the container does not say what its threads wait in.
+#[cfg(target_os = "linux")]
+fn blocked_in_a_terminal_write(pid: u32) -> Option<bool> {
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    let waits: Vec<String> = tasks
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("wchan")).ok())
+        .filter(|wchan| wchan != "0")
+        .collect();
+    (!waits.is_empty()).then(|| {
+        waits
+            .iter()
+            .any(|wchan| wchan.contains("n_tty_write") || wchan.contains("wait_woken"))
+    })
+}
+
+/// A terminal that has stopped reading does not keep a signalled TUI alive.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminated_tui_ends_though_its_terminal_reads_nothing() -> Result<(), String> {
+    if skip_for_want_of_a_pty() {
+        return Ok(());
+    }
+    let server = MockServer::start(vec![]);
+    let mut stalled = Stalled::new(&server.base_url());
+
+    signal("TERM", stalled.hrdr);
+
+    let status = stalled.session.wait_exit(EXIT);
+    assert!(
+        format!("{status:?}").contains("Terminated"),
+        "ended by SIGTERM: {status:?}"
+    );
+    wait_until("the command to end", || {
+        !hrdr_tools::process_alive(stalled.command)
+    });
+    assert!(
+        cooked_mode(&*stalled.session.master),
+        "raw mode was left on"
+    );
+    Ok(())
+}
+
+/// A second signal ends the process at once, while the first still waits on the
+/// terminal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_signal_ends_a_tui_waiting_on_its_terminal() -> Result<(), String> {
+    if skip_for_want_of_a_pty() {
+        return Ok(());
+    }
+    let server = MockServer::start(vec![]);
+    let mut stalled = Stalled::new(&server.base_url());
+
+    signal("TERM", stalled.hrdr);
+    // The groups are killed before the terminal is restored.
+    wait_until("the command to end", || {
+        !hrdr_tools::process_alive(stalled.command)
+    });
+    signal("HUP", stalled.hrdr);
+
+    let status = stalled.session.wait_exit(EXIT);
+    assert!(
+        format!("{status:?}").contains("Hangup"),
+        "ended by the second signal: {status:?}"
+    );
+    Ok(())
+}
+
 /// 10. A mouse drag across the transcript selects text and copies it on release.
 ///
 /// The app captures the mouse, so the terminal's own select-to-copy never

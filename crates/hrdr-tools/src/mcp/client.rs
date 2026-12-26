@@ -91,14 +91,12 @@ impl McpClient {
         // drop, and `kill_on_drop` reaps just the leader pid — the `ProcessGroup`
         // guard stored on `StdioTransport` covers the rest of the tree on both
         // platforms (unix `kill(-pgid)`, Windows job-handle close).
-        crate::proc::configure(&mut cmd);
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let mut child = cmd
-            .spawn()
+        let (mut child, group) = crate::proc::spawn_attached(&mut cmd)
             .with_context(|| format!("spawning MCP server '{server}' ({command})"))?;
-        let group = crate::proc::ProcessGroup::attach(&child).ok();
+        let group = group.ok();
         let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin pipe"))?;
         let stdout = child
             .stdout

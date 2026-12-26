@@ -63,6 +63,14 @@ fn chrome_fragment(colour: crossterm::style::Color, text: &str) {
     let _ = err.flush();
 }
 
+/// Never returns once a signal is ending the process: the commands it killed
+/// make the run fail, and the run has no ending of its own to report.
+async fn leave_the_end_to_the_signal() {
+    if hrdr_tools::process_groups_ended() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Headless single-turn run. Default: reply text on stdout, tool/usage chrome
 /// (including periodic `[waiting …]` heartbeats while waiting on background
 /// work) on stderr. `--json`: newline-delimited JSON events on stdout
@@ -86,6 +94,19 @@ pub(crate) async fn run_headless(
     {
         let error = anyhow::Error::new(hrdr_agent::acp::jail_refusal(&spec.name));
         return Err(headless_failure(json, RunExitClass::Config, error));
+    }
+    // Before anything is spawned: a run ended from outside takes what it
+    // started with it.
+    if let Err(error) = hrdr_tools::end_groups_on_shutdown(
+        &[
+            hrdr_tools::Shutdown::Interrupt,
+            hrdr_tools::Shutdown::Terminate,
+            hrdr_tools::Shutdown::Hangup,
+        ],
+        || {},
+    ) {
+        let error = anyhow::Error::new(error).context("installing the signal handlers");
+        return Err(headless_failure(json, RunExitClass::Provider, error));
     }
     // The endpoint's advertised context window (drives the auto-compaction
     // threshold) is probed here, before the turn — but ONLY when the catalog
@@ -161,14 +182,17 @@ pub(crate) async fn run_headless(
     // Connect any configured MCP servers before the turn (their tools join the
     // set); surface the per-server status (and the jail notices with it) as
     // `notice` events under `--json`, or on stderr otherwise unless quiet.
-    for notice in agent.connect_mcp().await {
+    let connected = agent.connect_mcp().await;
+    leave_the_end_to_the_signal().await;
+    for notice in connected {
         emit_startup_notice(&notice, json, quiet);
     }
     // A headless run is a one-turn session: session hooks bracket the turn.
-    for note in agent
+    let started = agent
         .run_session_hooks(hrdr_tools::HookEvent::SessionStart)
-        .await
-    {
+        .await;
+    leave_the_end_to_the_signal().await;
+    for note in started {
         emit_startup_notice(&note, json, quiet);
     }
     // Headless runs have no interactive steering: enqueue the prompt as the
@@ -235,6 +259,11 @@ pub(crate) async fn run_headless(
     let mut first_input = true;
     let saw_turn_done = std::cell::Cell::new(false);
     let mut on_event = |ev| {
+        // Nothing is reported once a signal is ending the run: what the killed
+        // commands would answer is not part of it.
+        if hrdr_tools::process_groups_ended() {
+            return;
+        }
         if matches!(ev, AgentEvent::PeerDelivered { .. }) {
             // An accepted message's `PeerRelayed` notice is recorded before the
             // turn delivers it, so emit it before the `PeerDelivered` event
@@ -334,6 +363,7 @@ pub(crate) async fn run_headless(
     // live while background work runs.
     let mut hit_max_steps = false;
     let mut result = agent.run(mailbox.clone(), &mut on_event).await;
+    leave_the_end_to_the_signal().await;
     note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
     idle_nudge.reset();
     let mut messaging_closed = false;
@@ -345,12 +375,13 @@ pub(crate) async fn run_headless(
         if !messaging_closed {
             if let Some(messaging) = &messaging {
                 let _ = messaging.next_turn(&mailbox).await;
+                leave_the_end_to_the_signal().await;
             }
             messaging_closed = true;
         }
         if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
             let snapshot = || agent.idle_nudge_snapshot();
-            if let Some(notice) = headless_messaging::wait_for_main_work(
+            let notice = headless_messaging::wait_for_main_work(
                 &mailbox,
                 &registry,
                 &background_tasks,
@@ -359,10 +390,17 @@ pub(crate) async fn run_headless(
                 &mut idle_nudge,
                 idle_nudge_timeout_secs,
                 Duration::from_secs(headless_messaging::HEADLESS_WAIT_HEARTBEAT_SECS),
-                |line| emit_headless_heartbeat(line, json, quiet),
-            )
-            .await
-            {
+                |line| {
+                    // A run that a signal is ending says no more.
+                    if !hrdr_tools::process_groups_ended() {
+                        emit_headless_heartbeat(line, json, quiet);
+                    }
+                },
+            );
+            let notice = notice.await;
+            // A command the signal killed reports too, which ends the wait.
+            leave_the_end_to_the_signal().await;
+            if let Some(notice) = notice {
                 emit_startup_notice(&notice, json, quiet);
             }
             drain_headless_notices(&main_notices, json, quiet);
@@ -371,12 +409,16 @@ pub(crate) async fn run_headless(
             break;
         }
         result = agent.run(mailbox.clone(), &mut on_event).await;
+        leave_the_end_to_the_signal().await;
         note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
         idle_nudge.reset();
     }
+    // Also a signal that landed while the run waited for background work.
+    leave_the_end_to_the_signal().await;
     drain_headless_notices(&main_notices, json, quiet);
     if let Some(messaging) = messaging {
         let undelivered = messaging.finish().await;
+        leave_the_end_to_the_signal().await;
         if undelivered > 0 && !quiet {
             chrome_line(
                 crossterm::style::Color::DarkGrey,
@@ -385,10 +427,11 @@ pub(crate) async fn run_headless(
             );
         }
     }
-    for note in agent
+    let ended = agent
         .run_session_hooks(hrdr_tools::HookEvent::SessionEnd)
-        .await
-    {
+        .await;
+    leave_the_end_to_the_signal().await;
+    for note in ended {
         if !quiet {
             chrome_line(crossterm::style::Color::DarkGrey, &format!("[{note}]"), "");
         }

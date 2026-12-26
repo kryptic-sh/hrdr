@@ -614,11 +614,9 @@ impl LspClient {
         // signals `kill(-pgid)`, Windows closes the job handle
         // (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) — so a forked worker isn't leaked
         // when the session ends.
-        crate::proc::configure(&mut cmd);
-        let mut child = cmd
-            .spawn()
+        let (mut child, group) = crate::proc::spawn_attached(&mut cmd)
             .with_context(|| format!("spawning {}", config.command))?;
-        let group = crate::proc::ProcessGroup::attach(&child).ok();
+        let group = group.ok();
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let client = Arc::new(Self {

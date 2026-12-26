@@ -366,6 +366,23 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   cannot see when another program takes its lock. When the prompt names `gatr`
   is part of the [sub-agent limits item](backlog/subagent-count-limits.md).
 
+## Commands end with hrdr
+
+- **A command, hook, MCP server or language server hrdr starts has a group of
+  its own** (a job on Windows, which a hook has only when attaching one works),
+  so a signal sent to hrdr's group does not reach it. The groups still running
+  are listed (`end_all_process_groups` in `crates/hrdr-tools`), and `hrdr run`
+  on SIGINT, SIGTERM, SIGHUP, Ctrl+C or a console close, and the TUI on SIGTERM
+  and SIGHUP, kill them all before ending as the signal would have ended them. A
+  signal hrdr was started with ignored stays ignored.
+- **The exceptions get no group of their own.** The system opener
+  (`open_system_handler` in `crates/hrdr-app`) starts a browser or file manager,
+  to outlive hrdr. `$EDITOR` shares hrdr's own group, because it needs the
+  terminal's foreground. `codex queue`, which passes a message to a Codex
+  session (`forward_to_codex_with_kind` in `crates/hrdr-agent`), has a time
+  limit of its own.
+- **SIGKILL cannot be handled** and is outside this.
+
 ## Background watches
 
 - **The cron tools are gone** (removed 2026-12-26) and the repeating watch is
