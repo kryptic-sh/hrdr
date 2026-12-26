@@ -50,6 +50,12 @@ pub enum BackgroundKind {
     /// [`BackgroundKind::Task`], is not counted as a running command, and does
     /// not appear in the command panel.
     Tool,
+    /// The report of one finished run of the repeating watch `watch`, whose own
+    /// [`BackgroundKind::Command`] row stays running. It is pushed finished,
+    /// wakes the model like any owed report, and is pruned once delivered.
+    WatchRun {
+        watch: u64,
+    },
 }
 
 /// A detached background sub-agent (every `task` runs detached), background
@@ -70,8 +76,8 @@ pub struct BackgroundTask {
     /// Stable id for the run — shown to the model and used for delivery matching.
     pub id: u64,
     /// Which producer this entry belongs to ([`BackgroundKind::Task`],
-    /// [`BackgroundKind::Cron`], [`BackgroundKind::Command`], or
-    /// [`BackgroundKind::Tool`]); `task_cancel`
+    /// [`BackgroundKind::Cron`], [`BackgroundKind::Command`],
+    /// [`BackgroundKind::Tool`], or [`BackgroundKind::WatchRun`]); `task_cancel`
     /// reads it to describe what cancelling means for that kind. Defaults to
     /// `Task` so legacy constructions (tests) keep meaning "a sub-agent".
     pub kind: BackgroundKind,
@@ -79,6 +85,12 @@ pub struct BackgroundTask {
     /// `watch`, or `verify`); defaults to [`ShellCommandType::Normal`] for
     /// other kinds.
     pub command_type: ShellCommandType,
+    /// The whole command of a repeating watch (`repeat: true`), `None` for
+    /// everything else. The command starts again after every run that exits 0:
+    /// the row stays running between runs, and each run's output is delivered
+    /// as its own [`BackgroundKind::WatchRun`]. The text is kept because the
+    /// label is cut short, and a resumed session is told what stopped.
+    pub repeating_command: Option<String>,
     /// Id of the `task` tool call that spawned it, matching its transcript
     /// entry. `None` when the spawn had no call context (tests, `/task`).
     pub tool_id: Option<String>,
@@ -114,6 +126,11 @@ pub struct BackgroundTask {
     /// detached [`BackgroundKind::Command`] and a [`BackgroundKind::Tool`] call
     /// moved out of its turn. `None` for every other kind.
     pub started_at: Option<std::time::Instant>,
+    /// Set on a [`BackgroundKind::WatchRun`] while its report is unread: a cancel
+    /// drops the sender, and otherwise it goes with the row. The watch learns by
+    /// it that the report was delivered, discarded or cleared, and starts its
+    /// next run only then. Nothing is ever sent on it.
+    pub on_removed: Option<Arc<tokio::sync::oneshot::Sender<()>>>,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the
@@ -212,6 +229,11 @@ pub enum CancelOutcome {
 /// says the row had already ended ([`CancelledBackground::finished_on_its_own`])
 /// so a caller can describe a discarded result rather than a stopped process.
 ///
+/// Cancelling a repeating watch also discards the report of its last run when
+/// nobody has read it, under the same lock, so a run that finishes at that
+/// moment either finds the watch cancelled and reports nothing, or has its
+/// report discarded here. Cancelling that report alone lets the watch go on.
+///
 /// Returns `None` when no such entry exists (it was already pruned). The caller
 /// decides what cancelling means for that kind.
 pub fn cancel_background_task(
@@ -245,7 +267,40 @@ pub fn cancel_background_task(
     if let Some(notify) = entry.cancel_notify.clone() {
         notify.notify_waiters();
     }
+    // A watch waiting for this report to be read goes on now, not at the next
+    // drain, which an idle session may be long in reaching.
+    entry.on_removed = None;
+    if entry.repeating_command.is_some() {
+        for run in v
+            .iter_mut()
+            .filter(|t| t.kind == BackgroundKind::WatchRun { watch: id } && report_is_owed(t))
+        {
+            run.cancelled = true;
+            run.on_removed = None;
+        }
+    }
     Some(CancelOutcome::Cancelled(outcome))
+}
+
+/// End every repeating watch in `tasks` and drop its rows, an unread report
+/// included, for a frontend that leaves the session they belong to: its events
+/// must not wake the next one, and a watch must not outlive the sandbox it was
+/// started under. Other background work is left alone.
+///
+/// The session that is left still names the watch in its saved
+/// `active_background_tasks`, so its next resume says that it stopped.
+pub fn stop_repeating_watches(tasks: &Mutex<Vec<BackgroundTask>>) {
+    let mut v = tasks
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    v.retain(|t| {
+        if t.repeating_command.is_some()
+            && let Some(notify) = &t.cancel_notify
+        {
+            notify.notify_waiters();
+        }
+        t.repeating_command.is_none() && !matches!(t.kind, BackgroundKind::WatchRun { .. })
+    });
 }
 
 impl BackgroundStatus {

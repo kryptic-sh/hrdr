@@ -324,21 +324,115 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   (`HRDR_IDLE_NUDGE_TIMEOUT_SECS`, default 30 minutes / `1800` seconds, `0`
   disables) drives an idle-wait nudge in the TUI and headless drivers: when the
   main agent has no turn running, background work (a running background command,
-  tool call, or active sub-agent) is still running, and an unfinished TODO or
-  active goal remains, a timed system note names the running `#id`s and asks the
-  agent to check whether the work is stuck — leaving it running if it is still
-  making progress, or cancelling with `agent_cancel` / steering with
-  `session_message`. It re-arms for another full interval after each fire or
-  change in state, never fires without running background work, the TUI reads
-  the setting live on each poll while headless `hrdr run` reads it once at
-  startup, applies it only while waiting on active sub-agent work, and does not
-  idle-nudge delegated sub-agents directly. Independently of this timer,
-  headless `hrdr run` emits a progress heartbeat every 30 s while waiting on
-  active background sub-agents: `[waiting …]` on stderr by default, a `notice`
-  event under `--json` (which takes precedence over `--quiet`), and nothing
-  under `--quiet` without `--json`.
+  tool call, or active sub-agent, but not a repeating watch) is still running,
+  and an unfinished TODO or active goal remains, a timed system note names the
+  running `#id`s and asks the agent to check whether the work is stuck — leaving
+  it running if it is still making progress, or cancelling with `agent_cancel` /
+  steering with `session_message`. It re-arms for another full interval after
+  each fire or change in state, never fires without running background work, the
+  TUI reads the setting live on each poll while headless `hrdr run` reads it
+  once at startup, applies it only while waiting on active sub-agent work, and
+  does not idle-nudge delegated sub-agents directly. Independently of this
+  timer, headless `hrdr run` emits a progress heartbeat every 30 s while waiting
+  on active background sub-agents: `[waiting …]` on stderr by default, a
+  `notice` event under `--json` (which takes precedence over `--quiet`), and
+  nothing under `--quiet` without `--json`.
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
+
+## Shell timeouts and lock waits
+
+- **Time spent waiting for a lock counts against `timeout_secs`.** A foreground
+  build behind a machine-wide lock was killed at the default 300 s (2026-12-21),
+  and a background chain of three commands that each waited for the same lock
+  was killed at 3600 s before the third had started (2026-12-26). So the timeout
+  message of a foreground command suggests `background: true` with a
+  `timeout_secs` that covers the wait, and the prompt asks for one background
+  command per lock wait. A background command's message does not suggest it, and
+  a sub-agent or `hrdr run` is told to give the foreground command a larger
+  `timeout_secs`: `hrdr run` exits without waiting for background commands.
+- **Not chosen** (decided 2026-12-26): a longer default timeout for commands
+  that start with `gatr`, and starting the timeout when the lock is taken. hrdr
+  cannot see when another program takes its lock.
+
+## Background watches
+
+- **A repeating watch restarts itself** (decided 2026-12-26). `shell` with
+  `background: true`, `type: "watch"` and `repeat: true` starts its command
+  again after every run that exits 0. Before it, a session had to start its
+  mailbox listener by hand after every wake: it did so 46 times in two days,
+  forgot once, and twelve messages waited unread for more than ten minutes. Not
+  chosen: a nudge at the end of a turn when a watch started before is no longer
+  running, since it leaves the step in the model's hands.
+- **Only where a report wakes the agent.** `ToolContext::wakes_when_idle` is
+  true for the main agent of a TUI session alone, and `repeat: true` is refused
+  elsewhere. Nothing touches a sub-agent's own rows when it is released,
+  cancelled, expires or its parent clears, and a settled sub-agent is not woken
+  by them, so its watch would run unread until hrdr exits. `hrdr run` takes
+  another turn for any report it is owed, so a watch that fires during each turn
+  would never let it end. The signal is not derived from `ask`, which a user can
+  turn off.
+- **One row for the watch, one per report.** The watch's `Command` row stays
+  running, so its id, the panel and `agent_cancel` hold for its whole life. Each
+  successful run is pushed as a finished row of its own
+  (`BackgroundKind::WatchRun`), which wakes the model, is delivered once and is
+  pruned at delivery, not kept for the command retention window.
+- **One unread report at a time.** The next run starts only when the last run's
+  report was delivered, discarded or cleared: the supervisor waits for the row
+  to go (`BackgroundTask::on_removed`). During a long foreground call, a
+  compaction or an open `ask`, events wait at their source instead of piling up
+  as reports of up to 24 kB each. The minimum interval applies as well.
+- **It never ends silently.** A non-zero exit, a timeout or a failure to start
+  ends the watch, and its last report says that it is no longer listening. A
+  one-shot watch's report says the same. `timeout_secs` applies to each run, so
+  a quiet spell longer than it ends the watch.
+- **It does not outlive its session.** `/clear` and `/new`, a session switch and
+  the resume into jail that replaces the agent stop repeating watches first
+  (`stop_repeating_watches`), so one session's events never wake another and no
+  watch runs on under an older sandbox. The saved session keeps the watch
+  through a clean exit too (`PersistedBackgroundTask::repeating_command`), and
+  its next resume tells the model that it stopped and what its command was,
+  because the history still says that it listens. A report not delivered by then
+  is lost and its event was already taken, so the model is also told to check
+  the source for what it missed.
+- **A fork is told too.** `Session::fork` keeps its source's repeating watches
+  in the saved list, so the copy hears that they do not listen in it, though the
+  source may still run them.
+- **An idle session ticks once a second for it.** The tick is what notices a
+  report, but a spinner frame every 120 ms would redraw an idle terminal for
+  days, so a listening watch alone ticks every `LISTENING_TICK`. Anything else
+  that needs a tick, an unread report included, keeps the spinner's rate.
+- **It keeps its last `WATCH_KEPT_OUTPUTS` saved outputs** and deletes its own
+  older ones, never another command's. A report with a saved output says so.
+- **A cancel takes the unread report too.** `cancel_background_task` marks it
+  under the lock that a finishing run checks the watch and pushes its report
+  under, so no report arrives after the cancel.
+- **Two starts are at least `WATCH_REPEAT_MIN_INTERVAL` apart**; its doc says
+  why.
+- **A TODO cannot wait on it.** `waits_on` a repeating watch is refused: the
+  watch does not finish by itself, so the item would stay blocked.
+- **What a run leaves in the background survives it.** As with any successful
+  `shell` command, a child that a run started with its output redirected away
+  goes on after the run. A repeating watch leaves one set per run, and
+  `agent_cancel` ends only the run in progress, not those.
+- **It keeps its first directory and sandbox.** Every run is built from what the
+  call had, so a later directory change does not move it.
+- **The retention sweep does not wait for it.** It would wait for as long as the
+  watch listens. The sweep touches only the sessions directory and skips a
+  session whose open-lock is held, so it reaches neither the watch's directory
+  nor its saved output.
+- **One guardrail approval covers every run**: the question says so, and the
+  option is "Allow every run" instead of "Allow once".
+- **A running watch counts as background work**, so the turn-end goal nudge
+  stays quiet for as long as a repeating watch listens. That is meant: a session
+  with a goal that waits for messages is rightly idle, and a nudge at every turn
+  end would push it to act without an event.
+- **The idle nudge does not count it.** That nudge asks whether background work
+  is stuck, and for a watch, running for hours says nothing about that. Beside
+  other running work the note leaves the watch out, so it never suggests
+  cancelling one (`IdleNudgeSnapshot::from_state`). Known limit: every turn
+  restarts that timer, so a watch that reports more often than the interval
+  keeps the nudge from coming up for stuck work beside it.
 
 ## Cron
 

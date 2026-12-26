@@ -251,18 +251,19 @@ impl Agent {
         // afterward; no stale result can be recreated. Nothing on disk needs
         // tearing down: a sub-agent's edits went into the working dir as it made
         // them, and a reset of the conversation must not touch those.
-        let notifies: Vec<Arc<tokio::sync::Notify>> = {
+        {
             let mut v = self
                 .ctx
                 .background_tasks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let notifies = v.iter().filter_map(|t| t.cancel_notify.clone()).collect();
+            // Notified before the rows go: dropping the unread report of a
+            // repeating watch releases the watch, which would start one more run
+            // and take an event nobody hears of.
+            for notify in v.iter().filter_map(|t| t.cancel_notify.as_ref()) {
+                notify.notify_waiters();
+            }
             v.clear();
-            notifies
-        };
-        for notify in notifies {
-            notify.notify_waiters();
         }
         self.ctx
             .background_shell_failures

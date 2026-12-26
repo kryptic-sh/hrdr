@@ -460,6 +460,7 @@ mod roundtrip_audit {
                 label: "ci".into(),
                 command_type: Some("watch".into()),
                 last_log: Some("make: *** [test] Error 1".into()),
+                repeating_command: None,
             }],
             clean_shutdown: true,
             // The durable pointer of a finished run: what a resume finds its
@@ -571,6 +572,7 @@ mod roundtrip_audit {
                 label: "ci".into(),
                 command_type: None,
                 last_log: None,
+                repeating_command: None,
             }],
             ..Default::default()
         };
@@ -1202,6 +1204,7 @@ mod migration_tests {
                     label: "ci run".to_string(),
                     command_type: None,
                     last_log: None,
+                    repeating_command: None,
                 },
                 PersistedBackgroundTask {
                     id: 2,
@@ -1209,6 +1212,7 @@ mod migration_tests {
                     label: "code review".to_string(),
                     command_type: None,
                     last_log: None,
+                    repeating_command: None,
                 },
             ],
             ..Default::default()
@@ -1265,6 +1269,7 @@ mod migration_tests {
                 label: "ci build".to_string(),
                 command_type: Some("watch".to_string()),
                 last_log: Some("make: *** [all] Error 1".to_string()),
+                repeating_command: None,
             }],
             clean_shutdown: true,
             ..Default::default()
@@ -1295,6 +1300,44 @@ mod migration_tests {
             "the model is not told about a restart that did not happen"
         );
         assert_eq!(restored.messages.len(), 1);
+    }
+
+    /// The history says that the watch is still listening and must not be started
+    /// again, so a resume corrects it after a clean exit as well as after a crash.
+    #[test]
+    fn a_stopped_repeating_watch_is_reported_however_the_session_ended() {
+        for clean_shutdown in [true, false] {
+            let state = SessionState {
+                messages: vec![Message::user("listen for messages")],
+                active_background_tasks: vec![PersistedBackgroundTask {
+                    id: 5,
+                    kind: "command".to_string(),
+                    label: "watch: mail listen".to_string(),
+                    command_type: Some("watch".to_string()),
+                    last_log: None,
+                    repeating_command: Some("mail listen --box main".to_string()),
+                }],
+                clean_shutdown,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&state).unwrap();
+            let restored = serde_json::from_str::<SessionState>(&json)
+                .unwrap()
+                .restored();
+            assert!(restored.active_background_tasks.is_empty());
+            assert_eq!(restored.messages.len(), 2, "one notice");
+            let told = restored.messages[1].content.as_deref().unwrap_or_default();
+            assert!(
+                told.contains("not listening in this session")
+                    && told.contains("#5 `mail listen --box main`")
+                    && told.contains("check the source for what you missed"),
+                "clean_shutdown={clean_shutdown}: {told}"
+            );
+            assert!(
+                !told.contains("Harness restarted"),
+                "nothing else died: {told}"
+            );
+        }
     }
 
     /// The mid-turn "previous turn was interrupted" branch is gated by the same
@@ -1346,6 +1389,7 @@ mod migration_tests {
                 label: "ci build".to_string(),
                 command_type: Some("watch".to_string()),
                 last_log: Some("make: *** [all] Error 1".to_string()),
+                repeating_command: None,
             }],
             ..Default::default()
         };
@@ -1522,6 +1566,7 @@ mod migration_tests {
                 label: "deploy".to_string(),
                 command_type: None,
                 last_log: None,
+                repeating_command: None,
             }],
             ..Default::default()
         };
@@ -1561,6 +1606,7 @@ mod migration_tests {
                 label: "deploy pipeline".to_string(),
                 command_type: None,
                 last_log: None,
+                repeating_command: None,
             }],
             ..Default::default()
         };
@@ -1689,6 +1735,7 @@ mod migration_tests {
                     label: "sub".into(),
                     command_type: None,
                     last_log: None,
+                    repeating_command: None,
                 }],
                 ..Default::default()
             },

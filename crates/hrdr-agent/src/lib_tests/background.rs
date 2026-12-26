@@ -521,6 +521,150 @@ async fn a_finished_watch_delivers_once_and_is_retained_until_it_expires() {
     );
 }
 
+/// A repeating watch and one report of it, as the shell tool leaves them. The
+/// receiver resolves when the report's row goes.
+fn push_watch_with_a_report(agent: &Agent) -> tokio::sync::oneshot::Receiver<()> {
+    let (on_removed, removed) = tokio::sync::oneshot::channel();
+    let tasks = agent.background_tasks();
+    let mut v = tasks.lock().unwrap();
+    v.push(hrdr_tools::BackgroundTask {
+        id: 81,
+        kind: hrdr_tools::BackgroundKind::Command,
+        command_type: hrdr_tools::ShellCommandType::Watch,
+        repeating_command: Some("listen".to_string()),
+        label: "watch: listen".to_string(),
+        ..Default::default()
+    });
+    v.push(hrdr_tools::BackgroundTask {
+        id: 82,
+        kind: hrdr_tools::BackgroundKind::WatchRun { watch: 81 },
+        label: "watch #81 run 1: listen".to_string(),
+        done: true,
+        result: Some("a message arrived".to_string()),
+        finished_at: Some(std::time::SystemTime::now()),
+        on_removed: Some(Arc::new(on_removed)),
+        ..Default::default()
+    });
+    removed
+}
+
+/// The report's row goes at delivery: kept for the command retention window, a
+/// busy watch would fill the registry with reports already in the conversation.
+#[tokio::test]
+async fn a_watch_run_is_delivered_once_and_pruned_while_its_watch_runs_on() {
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
+    let mut removed = push_watch_with_a_report(&agent);
+    assert_eq!(
+        removed.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
+    let before = agent.message_count();
+    agent.drain_background(&mut |_| {}).await;
+    assert_eq!(agent.message_count(), before + 1, "one delivery");
+    assert!(
+        agent
+            .messages()
+            .last()
+            .and_then(|m| m.content.as_deref())
+            .unwrap_or_default()
+            .contains("a message arrived")
+    );
+    assert_eq!(background_ids(&agent), vec![81], "only the watch is left");
+    assert!(agent.has_running_background_work(), "and it still runs");
+    assert_eq!(
+        removed.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Closed),
+        "the delivery lets the watch start its next run"
+    );
+    agent.drain_background(&mut |_| {}).await;
+    assert_eq!(agent.message_count(), before + 1, "delivered once");
+}
+
+#[tokio::test]
+async fn cancelling_a_repeating_watch_ends_it_and_its_unread_report() {
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
+    let _removed = push_watch_with_a_report(&agent);
+    let tool = TaskCancelTool {
+        bg_handles: bg_handles(),
+        live: agent.registry(),
+    };
+    let out = tool
+        .execute(serde_json::json!({"id": 81}), &agent.ctx)
+        .await
+        .unwrap();
+    assert!(out.contains("Cancelled repeating watch #81"), "{out}");
+    let before = agent.message_count();
+    agent.drain_background(&mut |_| {}).await;
+    assert_eq!(agent.message_count(), before, "nothing is delivered");
+    assert!(!agent.has_running_background_work());
+}
+
+#[tokio::test]
+async fn cancelling_one_report_names_the_watch_that_goes_on() {
+    let agent = Agent::new(AgentConfig::default()).unwrap();
+    let _removed = push_watch_with_a_report(&agent);
+    let tool = TaskCancelTool {
+        bg_handles: bg_handles(),
+        live: agent.registry(),
+    };
+    let out = tool
+        .execute(serde_json::json!({"id": 82}), &agent.ctx)
+        .await
+        .unwrap();
+    assert!(out.contains("`agent_cancel 81`"), "{out}");
+    assert!(agent.has_running_background_work(), "the watch runs on");
+}
+
+/// Records under its name when it is woken.
+struct WakeLog {
+    name: &'static str,
+    woken: Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl std::task::Wake for WakeLog {
+    fn wake(self: Arc<Self>) {
+        self.woken.lock().unwrap().push(self.name);
+    }
+}
+
+/// Released first, the watch could start one more run on another thread before
+/// the cancel reached it. Both signals wake synchronously, so their order is
+/// read off the wakers.
+#[tokio::test]
+async fn an_abort_cancels_a_repeating_watch_before_it_releases_it() {
+    use std::future::Future as _;
+    use std::task::{Context, Waker};
+
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
+    let mut removed = push_watch_with_a_report(&agent);
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    agent.background_tasks().lock().unwrap()[0].cancel_notify = Some(Arc::clone(&cancel));
+
+    let woken = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let waker = |name| {
+        Waker::from(Arc::new(WakeLog {
+            name,
+            woken: Arc::clone(&woken),
+        }))
+    };
+    let (on_cancel, on_release) = (waker("cancelled"), waker("released"));
+    let mut cancelled = std::pin::pin!(cancel.notified());
+    assert!(
+        cancelled
+            .as_mut()
+            .poll(&mut Context::from_waker(&on_cancel))
+            .is_pending()
+    );
+    assert!(
+        std::pin::Pin::new(&mut removed)
+            .poll(&mut Context::from_waker(&on_release))
+            .is_pending()
+    );
+
+    agent.abort_background_tasks();
+    assert_eq!(*woken.lock().unwrap(), ["cancelled", "released"]);
+}
+
 /// Push a finished, already-delivered command row — the shape
 /// `drain_background` prunes by the command retention window and nothing
 /// else, so a test can age it without sleeping.

@@ -180,3 +180,5 @@ Releasing — "cut a release" / "cut" / "ship it" / "tag a release":
   jobs, so one red check does not fail loudly — it SKIPS the publish steps and
   leaves you a green-looking push, a tag on the remote, and nothing released.
   "Tagged and pushed" is not "released", and only one of them is what was asked.
+  In `hrdr run`, which nothing wakes, run the watch command in the foreground
+  instead, with a `timeout_secs` that covers it.

@@ -868,10 +868,11 @@ asks it to check that work in case it is stuck. The nudge names the running
 `#id`s and tells the agent to leave work that is still making progress running,
 or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
 It repeats after another full interval while the same work runs, and does not
-fire when nothing is running in the background. The TUI reads the setting live
-on each idle poll, so config reloads apply (unlike mid-turn goal reminders,
-which are fixed at agent construction). Headless `hrdr run` applies it only
-while waiting on active sub-agent work; delegated sub-agents are not idle-nudged
+fire when nothing is running in the background. A repeating watch does not
+count, since listening for hours is its job. The TUI reads the setting live on
+each idle poll, so config reloads apply (unlike mid-turn goal reminders, which
+are fixed at agent construction). Headless `hrdr run` applies it only while
+waiting on active sub-agent work; delegated sub-agents are not idle-nudged
 directly.
 
 ```toml
@@ -1590,10 +1591,11 @@ Remote command semantics:
   `{"option": <0-based index>}`, `{"chat_about_it": true}`, or neither to
   cancel; sending both `option` and `chat_about_it: true` returns `400`.
   Guardrail approvals arrive as ordinary ask prompts with options
-  `["Deny", "Allow once"]` and are answered through this same route, not a
-  separate approval endpoint. The TUI validates the open request id, option
-  bounds, and the not-both rule before changing state; invalid replies leave the
-  ask untouched and acknowledge failure.
+  `["Deny", "Allow once"]`, or `["Deny", "Allow every run"]` for a repeating
+  watch, and are answered through this same route, not a separate approval
+  endpoint. The TUI validates the open request id, option bounds, and the
+  not-both rule before changing state; invalid replies leave the ask untouched
+  and acknowledge failure.
 - **Acknowledgements and capabilities:** a command acknowledgement means the
   session accepted and handled the command (or its local UI action, for
   recognized slash commands); a failed ack becomes `409` with the error message.

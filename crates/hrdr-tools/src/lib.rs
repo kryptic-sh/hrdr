@@ -50,7 +50,7 @@ pub use attach::{ATTACH_DIR_MAX_ENTRIES, read_attach_dir, read_attach_file, read
 pub use background::{
     BackgroundKind, BackgroundStatus, BackgroundTask, CancelOutcome, CancelledBackground,
     FinishedBackground, ParkIntent, ParkWaitOuts, ShellCommandType, cancel_background_task,
-    report_is_owed,
+    report_is_owed, stop_repeating_watches,
 };
 pub(crate) use file_read::list_open_dir;
 pub use file_read::{
@@ -115,10 +115,11 @@ pub use tools::{
     AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
     CommandRun as ShellCommandRun, DEFAULT_MAX_ASK_OPTIONS, DEFAULT_TOOL_TIMEOUT_SECS, EditTool,
     FindTool, GoalClearTool, GoalPauseTool, GoalResumeTool, GoalSetTool, GoalShowTool, GrepTool,
-    LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, ReplaceTool, Shell, ShellTool,
-    StartedBackgroundCommand, TodoCreateTool, TodoListTool, TodoUpdateTool, TreeTool, WriteTool,
-    available_shell_tools, redact_secret_diffs, start_background_command, start_user_command,
-    todo_is_blocked, unified_diff, waits_on_running_watch, watch_dependents_note,
+    LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, RepeatingWatch, ReplaceTool, Shell,
+    ShellTool, StartedBackgroundCommand, TodoCreateTool, TodoListTool, TodoUpdateTool, TreeTool,
+    WriteTool, available_shell_tools, redact_secret_diffs, start_background_command,
+    start_user_command, todo_is_blocked, unified_diff, waits_on_running_watch,
+    watch_dependents_note,
 };
 pub use tree_walk::{IGNORE_FILE_MAX_BYTES, TreeWalkBuilder};
 pub use verification::{CheckKind, Scope, VerificationLedger};
@@ -318,6 +319,12 @@ pub struct ToolContext {
     /// immediately with a "no interactive user" error; only an interactive
     /// frontend attaches one via `Agent::set_ask_queue`.
     pub ask: Option<AskQueue>,
+    /// Whether a background report that arrives while this agent is idle starts
+    /// a turn for it. True only for the main agent of an interactive session,
+    /// whose frontend sets it (`Agent::set_wakes_when_idle`); false for
+    /// sub-agents, headless runs and by default. `shell` refuses a repeating
+    /// watch, and never advises the background, where it is false.
+    pub wakes_when_idle: bool,
     /// Per-agent scratch dir override (jailed agents get their own isolated
     /// root). `None` uses the process-wide [`session_scratch_dir`].
     pub scratch_dir: Option<PathBuf>,
@@ -363,6 +370,7 @@ impl ToolContext {
             shell_failure: Default::default(),
             background_shell_failures: Default::default(),
             ask: None,
+            wakes_when_idle: false,
             scratch_dir: None,
             output_dir: None,
             enforce_timeout_floor: true,
@@ -1004,6 +1012,7 @@ mod tests {
             output: "shell output".to_string(),
             passed: true,
             exit_code: Some(0),
+            saved_output: None,
         };
         let alias: ShellCommandRun = run;
         assert!(alias.passed);

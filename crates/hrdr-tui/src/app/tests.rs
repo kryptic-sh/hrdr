@@ -247,6 +247,60 @@ async fn spinner_live_covers_running_and_undelivered_background_work() {
     assert!(!app.spinner_live(), "a cancelled sub-agent arms nothing");
 }
 
+/// A repeating watch listens for as long as the session is open, so on its own it
+/// ticks slowly; anything else that needs a tick keeps the rate it had.
+#[tokio::test]
+async fn a_listening_watch_alone_ticks_slowly() {
+    use super::TickRate;
+    let (app, _key, _tmp) = app_viewing_a_sub_agent();
+    assert_eq!(app.tick_rate(), TickRate::Off);
+
+    let (watch, _cancel) = repeating_watch_row(1);
+    app.background_tasks.lock().unwrap().push(watch);
+    assert_eq!(app.tick_rate(), TickRate::Listening);
+
+    let others = [
+        hrdr_tools::BackgroundTask {
+            id: 2,
+            kind: hrdr_tools::BackgroundKind::WatchRun { watch: 1 },
+            done: true,
+            result: Some("a message".to_string()),
+            ..Default::default()
+        },
+        hrdr_tools::BackgroundTask {
+            id: 3,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "shell: cargo test".to_string(),
+            ..Default::default()
+        },
+    ];
+    for other in others {
+        app.background_tasks.lock().unwrap().push(other);
+        assert_eq!(app.tick_rate(), TickRate::Animated);
+        app.background_tasks.lock().unwrap().pop();
+    }
+    assert_eq!(app.tick_rate(), TickRate::Listening);
+}
+
+/// The ticker is not polled while the session is idle, and must not draw every
+/// frame it missed once something is animated again.
+#[tokio::test]
+async fn an_unpolled_ticker_does_not_catch_up() {
+    let frame = std::time::Duration::from_millis(crate::ui::SPINNER_FRAME_MS);
+    let mut ticker = crate::tui::animation_ticker();
+    ticker.tick().await;
+    tokio::time::sleep(frame * 5).await;
+    let resumed = std::time::Instant::now();
+    for _ in 0..3 {
+        ticker.tick().await;
+    }
+    assert!(
+        resumed.elapsed() >= frame,
+        "three ticks took only {:?}",
+        resumed.elapsed()
+    );
+}
+
 #[tokio::test]
 async fn runtime_reload_restyles_warm_theme_picker_and_completion() {
     use hrdr_app::CommandHost;
@@ -1423,6 +1477,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
                 label: "ci build".to_string(),
                 command_type: Some("watch".to_string()),
                 last_log: Some("make: *** [all] Error 1".to_string()),
+                repeating_command: None,
             },
             hrdr_agent::PersistedBackgroundTask {
                 id: 12,
@@ -1430,6 +1485,7 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
                 label: "reviewer".to_string(),
                 command_type: None,
                 last_log: None,
+                repeating_command: None,
             },
         ]
     );
@@ -1579,6 +1635,156 @@ async fn graceful_exit_writes_the_clean_shutdown_marker_to_disk() {
             .messages
             .iter()
             .all(|m| m.origin != hrdr_agent::MessageOrigin::Nudge)
+    );
+}
+
+/// A running repeating watch as the shell tool registers it, and the signal that
+/// stops it.
+fn repeating_watch_row(
+    id: u64,
+) -> (
+    hrdr_tools::BackgroundTask,
+    std::sync::Arc<tokio::sync::Notify>,
+) {
+    let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+    let row = hrdr_tools::BackgroundTask {
+        id,
+        kind: hrdr_tools::BackgroundKind::Command,
+        command_type: hrdr_tools::ShellCommandType::Watch,
+        label: "watch: mail listen".to_string(),
+        repeating_command: Some("mail listen --box main".to_string()),
+        cancel_notify: Some(std::sync::Arc::clone(&cancel)),
+        ..Default::default()
+    };
+    (row, cancel)
+}
+
+/// What the model of the session in `path` is told when it is resumed.
+fn told_on_resume(path: &std::path::Path) -> Vec<String> {
+    hrdr_app::Session::load_path(path, true)
+        .expect("the session is on disk")
+        .state
+        .restored()
+        .messages
+        .into_iter()
+        .filter(|m| m.origin == hrdr_agent::MessageOrigin::Nudge)
+        .filter_map(|m| m.content)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_repeating_watch_stopped_by_a_clean_exit_is_reported_on_resume() {
+    let _data_home = super::e2e::isolated_data_home();
+    let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+    let (watch, _cancel) = repeating_watch_row(21);
+    app.background_tasks.lock().unwrap().push(watch);
+    app.persist_mid_turn(&[hrdr_agent::Message::user("listen for messages")]);
+    app.save_on_graceful_exit()
+        .await
+        .expect("graceful exit save should succeed");
+
+    assert!(app.background_tasks.lock().unwrap().is_empty());
+    let id = app.state().id.clone().expect("the session was saved");
+    let told = told_on_resume(&hrdr_app::session_file_path(&app.current_cwd(), &id));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("not listening in this session")
+            && told[0].contains("`mail listen --box main`"),
+        "{told:?}"
+    );
+}
+
+/// Its events would wake the session switched to, which knows nothing of it.
+#[tokio::test]
+async fn switching_sessions_stops_the_repeating_watches_of_the_one_left() {
+    let _data_home = super::e2e::isolated_data_home();
+    let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+    let (watch, cancel) = repeating_watch_row(21);
+    app.background_tasks.lock().unwrap().extend([
+        watch,
+        hrdr_tools::BackgroundTask {
+            id: 22,
+            kind: hrdr_tools::BackgroundKind::WatchRun { watch: 21 },
+            done: true,
+            result: Some("a message for the session left".to_string()),
+            ..Default::default()
+        },
+        hrdr_tools::BackgroundTask {
+            id: 23,
+            kind: hrdr_tools::BackgroundKind::Command,
+            label: "shell: cargo build".to_string(),
+            ..Default::default()
+        },
+    ]);
+    app.persist_mid_turn(&[hrdr_agent::Message::user("listen for messages")]);
+    app.await_saves().await.expect("the session is saved");
+    let left = app.state().id.clone().expect("the session was saved");
+
+    let stopped = cancel.notified();
+    tokio::pin!(stopped);
+    stopped.as_mut().enable();
+    let next = hrdr_app::SessionState {
+        messages: vec![hrdr_agent::Message::user("another conversation")],
+        ..Default::default()
+    };
+    app.adopt_state_inner(next, Some("next".to_string()), false, false, None);
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), stopped)
+        .await
+        .expect("the watch is told to stop");
+    let ids: Vec<u64> = app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ids, [23], "other work is not touched");
+    let told = told_on_resume(&hrdr_app::session_file_path(&app.current_cwd(), &left));
+    assert!(
+        told.iter()
+            .any(|t| t.contains("not listening in this session")),
+        "{told:?}"
+    );
+}
+
+/// While the aborted turn still holds the agent, `Agent::clear` waits, and a
+/// report left in the registry would open a turn on the emptied session.
+#[tokio::test]
+async fn clearing_stops_repeating_watches_while_the_agent_is_still_held() {
+    let _data_home = super::e2e::isolated_data_home();
+    let (mut app, _key, _tmp) = app_viewing_a_sub_agent();
+    let (watch, _cancel) = repeating_watch_row(21);
+    app.background_tasks.lock().unwrap().extend([
+        watch,
+        hrdr_tools::BackgroundTask {
+            id: 22,
+            kind: hrdr_tools::BackgroundKind::WatchRun { watch: 21 },
+            done: true,
+            result: Some("a message for the old conversation".to_string()),
+            ..Default::default()
+        },
+    ]);
+    app.persist_mid_turn(&[hrdr_agent::Message::user("listen for messages")]);
+    app.await_saves().await.expect("the session is saved");
+    let left = app.state().id.clone().expect("the session was saved");
+
+    let agent = app.agent.clone();
+    let held = agent.lock().await;
+    app.clear_all();
+    assert!(
+        app.background_tasks.lock().unwrap().is_empty(),
+        "the watch and its report do not wait for the agent"
+    );
+    app.maybe_deliver_background();
+    assert!(!app.running(), "nothing opens a turn on the new session");
+    drop(held);
+
+    let told = told_on_resume(&hrdr_app::session_file_path(&app.current_cwd(), &left));
+    assert!(
+        told.iter()
+            .any(|t| t.contains("not listening in this session")),
+        "{told:?}"
     );
 }
 
@@ -1810,6 +2016,7 @@ async fn a_resumed_session_mints_ids_above_every_persisted_id() {
             label: "ci".to_string(),
             command_type: None,
             last_log: None,
+            repeating_command: None,
         }],
         ..Default::default()
     };
@@ -1862,6 +2069,7 @@ async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record(
             label: "ci".to_string(),
             command_type: None,
             last_log: None,
+            repeating_command: None,
         }],
         ..Default::default()
     };

@@ -418,6 +418,11 @@ impl super::App {
         } else {
             0
         };
+        // The aborted turn may hold the agent a moment longer, which defers
+        // `Agent::clear`: until then a watch's unread report would open a turn on
+        // the emptied session. The file of the session left still names the
+        // watch, so its next resume reports it.
+        hrdr_tools::stop_repeating_watches(&self.background_tasks);
         // `Agent::clear` re-reads `AGENTS.md` from disk: a *new* conversation starts
         // from what the project says now. (A *running* one is not re-seeded by a
         // turn's own bookkeeping — the agent that edited the file already has the

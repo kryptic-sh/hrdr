@@ -44,6 +44,11 @@ pub struct PersistedBackgroundTask {
     /// logged nothing yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_log: Option<String>,
+    /// The whole command of a repeating watch, `None` for everything else. Such
+    /// an entry is kept through a clean exit and always reported on resume: the
+    /// conversation says that the watch is still listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeating_command: Option<String>,
 }
 
 impl PersistedBackgroundTask {
@@ -57,6 +62,7 @@ impl PersistedBackgroundTask {
                 BackgroundKind::Cron => "cron",
                 BackgroundKind::Command => "command",
                 BackgroundKind::Tool => "tool",
+                BackgroundKind::WatchRun { .. } => "watch_run",
             }
             .to_string(),
             label: task.label.clone(),
@@ -68,6 +74,7 @@ impl PersistedBackgroundTask {
                 .rev()
                 .find(|line| !line.trim().is_empty())
                 .map(|line| hrdr_tools::truncate_inline(line.trim(), LAST_LOG_MAX_CHARS)),
+            repeating_command: task.repeating_command.clone(),
         }
     }
 }
@@ -348,9 +355,11 @@ pub struct SessionState {
     /// `false` means the process died without saying so — a crash, a kill — and
     /// only then is the dead background work worth a restart notice: a clean
     /// exit stopped that work on purpose, so telling the agent it "died" would
-    /// be false. Cleared at start-up (see [`Self::restored`]) and on every live
-    /// save, so a crash always leaves `false` behind; a file written before the
-    /// field existed reads as `false`, i.e. as a crash.
+    /// be false. A repeating watch is the exception, reported either way
+    /// ([`PersistedBackgroundTask::repeating_command`]). Cleared at start-up
+    /// (see [`Self::restored`]) and on every live save, so a crash always leaves
+    /// `false` behind; a file written before the field existed reads as `false`,
+    /// i.e. as a crash.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clean_shutdown: bool,
     /// The delegated runs this session has spawned, each with the pointer that
@@ -721,13 +730,17 @@ impl SessionState {
     /// (in `transcript`) and the model (in `messages`) — **unless** the previous
     /// process recorded a clean shutdown ([`SessionState::clean_shutdown`]): it
     /// stopped that work on purpose, so there is no "restart" to report, and the
-    /// dead task list is dropped silently.
+    /// dead task list is dropped silently. Only a repeating watch is reported
+    /// after a clean exit too, since the history says that it still listens.
     pub fn restored(mut self) -> Self {
         let was_in_progress = std::mem::take(&mut self.turn_in_progress);
         // Taking the marker also clears it for this process: a resumed session
         // is live again, so its next save must not claim a clean shutdown.
         let clean_shutdown = std::mem::take(&mut self.clean_shutdown);
-        let dead_tasks = std::mem::take(&mut self.active_background_tasks);
+        let (watches, dead_tasks): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.active_background_tasks)
+                .into_iter()
+                .partition(|t| t.repeating_command.is_some());
 
         let repaired_tools = if was_in_progress {
             let repaired = crate::turn_loop::repair_dangling_tool_calls_with_reason(
@@ -779,7 +792,7 @@ impl SessionState {
         } else {
             None
         };
-        if let Some(summary) = notice {
+        for summary in notice.into_iter().chain(stopped_watches_notice(&watches)) {
             self.transcript.push(Entry::notice(summary.clone()));
             self.messages.push(Message {
                 origin: crate::MessageOrigin::Nudge,
@@ -802,6 +815,28 @@ impl SessionState {
         }
         self
     }
+}
+
+/// What a resumed session is told about the repeating watches it had, whether
+/// hrdr exited, crashed or moved to another session. A fork is told the same,
+/// though its source may still run them in another process: what counts is that
+/// nothing listens here. `None` when it had none.
+fn stopped_watches_notice(watches: &[PersistedBackgroundTask]) -> Option<String> {
+    let items: Vec<String> = watches
+        .iter()
+        .filter_map(|t| {
+            let command = t.repeating_command.as_deref()?;
+            Some(format!("#{} `{command}`", t.id))
+        })
+        .collect();
+    (!items.is_empty()).then(|| {
+        format!(
+            "These repeating watches are not listening in this session, whatever an earlier \
+             message says: {}. The report of a last run may not have reached you, so check the \
+             source for what you missed. Start a watch again if you still need it.",
+            items.join("; ")
+        )
+    })
 }
 
 /// One dead background task as the restart notice names it: its id, kind, the

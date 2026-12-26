@@ -68,6 +68,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
                 hrdr_tools::BackgroundKind::Command => "background shell command",
                 hrdr_tools::BackgroundKind::Tool => "background tool call",
                 hrdr_tools::BackgroundKind::Cron => "scheduled cron run",
+                hrdr_tools::BackgroundKind::WatchRun { .. } => "background watch's run report",
                 hrdr_tools::BackgroundKind::Task => "sub-agent",
             };
             anyhow::bail!(

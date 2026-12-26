@@ -143,6 +143,35 @@ pub(super) async fn read_line_capped<R: AsyncBufRead + Unpin>(
     }
 }
 
+/// Who started a run and who waits for it, which decides what hrdr's notes on its
+/// output can advise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunPlace {
+    Foreground,
+    Background,
+    /// One run of a repeating watch, started by hrdr rather than by a call.
+    RepeatingWatch,
+}
+
+impl RunPlace {
+    /// What the timeout message adds for a command that waited rather than
+    /// worked: hrdr cannot see another program's lock, so it can only say "if".
+    /// The background is advised only to an agent that is woken by its report.
+    fn timeout_advice(self, wakes_when_idle: bool) -> &'static str {
+        match self {
+            Self::Foreground if wakes_when_idle => {
+                "; if it may have been waiting on a lock or a queue, run it with \
+                 `background: true` and a timeout_secs that covers the wait"
+            }
+            Self::Foreground => {
+                "; if it may have been waiting on a lock or a queue, give it a timeout_secs \
+                 that covers the wait"
+            }
+            Self::Background | Self::RepeatingWatch => "",
+        }
+    }
+}
+
 /// Spawn a configured command, streaming its stdout/stderr line-by-line to the
 /// UI sink while accumulating a length-bounded view of the output. Full output
 /// is written incrementally to an overflow file so the model can read/grep it
@@ -156,11 +185,18 @@ pub(crate) async fn run_streamed_command(
     command: &str,
     timeout: Duration,
     keep_ansi: bool,
+    place: RunPlace,
     ctx: &ToolContext,
 ) -> Result<CommandRun> {
     // Looked up *before* the run, so this run's own spool (recorded at the end)
     // can't answer for itself: the note is about output the model already had.
-    let prior_spool = ctx.spooled_output_for(command);
+    // A repeating watch gets no such note: the model did not re-run it, and the
+    // earlier output is about another event.
+    let prior_spool = if place == RunPlace::RepeatingWatch {
+        None
+    } else {
+        ctx.spooled_output_for(command)
+    };
     if !keep_ansi {
         // Ask first, strip second. Most tools honour these, and output that was
         // never coloured costs nothing to clean — but `rustfmt --check` colours its
@@ -470,8 +506,9 @@ pub(crate) async fn run_streamed_command(
             close_cleaners!();
             let mut msg = format!(
                 "[command timed out after {}s; process killed — raise timeout_secs or \
-                 run a narrower command]",
-                timeout.as_secs()
+                 run a narrower command{}]",
+                timeout.as_secs(),
+                place.timeout_advice(ctx.wakes_when_idle)
             );
             msg.push('\n');
             ingest_line!(msg);
@@ -636,7 +673,11 @@ pub(crate) async fn run_streamed_command(
         total_bytes,
         ctx.unix_style_paths,
     );
-    finish(format!("{body}{notes}"), timed_out, passed, exit_code)
+    let run = finish(format!("{body}{notes}"), timed_out, passed, exit_code)?;
+    Ok(CommandRun {
+        saved_output: overflow_path,
+        ..run
+    })
 }
 
 /// What a finished command produced.
@@ -651,6 +692,8 @@ pub struct CommandRun {
     pub output: String,
     pub passed: bool,
     pub exit_code: Option<i32>,
+    /// The file that holds the whole output, when it was over the display cap.
+    pub saved_output: Option<std::path::PathBuf>,
 }
 
 /// The tool result for a finished run: `Ok` normally, `Err` when the deadline
@@ -679,6 +722,7 @@ fn finish(
         output: body,
         passed,
         exit_code,
+        saved_output: None,
     })
 }
 

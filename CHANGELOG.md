@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`hrdr_tools` background API:** `BackgroundCommand` has a new required field
+  `repeat`, `BackgroundKind` a new variant `WatchRun`, and `ToolContext` a new
+  public field `wakes_when_idle`. `BackgroundTask` has the new public fields
+  `repeating_command` and `on_removed`, `CommandRun` the new public field
+  `saved_output` (`crates/hrdr-tools`), and `PersistedBackgroundTask` the new
+  public field `repeating_command` (`crates/hrdr-agent`).
+
 ### Added
 
 - **Every line of a session's or sub-agent's `.jsonl` event log carries
@@ -13,6 +22,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   lock waits, and late wakes can be read from the file. A line that joins
   several streamed deltas has the time of the first. Logs without it still load
   and read as before (`crates/hrdr-agent`).
+- **`shell` has a `repeat` argument that keeps a background watch listening.**
+  With `background: true` and `type: "watch"`, `repeat: true` starts the command
+  again after every run that exits 0, at most once every 10 seconds and only
+  once the last run's report was delivered, and wakes the model with each run's
+  output. A non-zero exit, a timeout (`timeout_secs` applies to each run) or a
+  failure to start ends the watch, and its last report says so. `agent_cancel`
+  stops it and discards its unread report. It also stops on exit, on `/new` and
+  on a switch to another session, and the next resume of its session tells the
+  model so. A TODO's `waits_on` cannot name it, and the idle nudge does not take
+  it for stuck work. Only the main agent of an interactive session can start
+  one: a sub-agent or `hrdr run`, which no report wakes, is refused
+  (`crates/hrdr-tools`, `crates/hrdr-agent`, `crates/hrdr-tui`).
+
+### Changed
+
+- **A finished one-shot watch says that it has ended** and is no longer
+  listening, and that `repeat: true` keeps one listening (`crates/hrdr-tools`).
+- **The start message and the `background` description of a `shell` command say
+  where nothing wakes the agent** (a sub-agent, `hrdr run`) instead of promising
+  a wake there (`crates/hrdr-tools`).
+
+### Fixed
+
+- **A foreground `shell` command killed at its deadline suggests the
+  background** when it may have been waiting on a lock or a queue:
+  `background: true` with a `timeout_secs` that covers the wait; in a sub-agent
+  or `hrdr run` it suggests a larger foreground `timeout_secs` instead. The
+  prompt asks for one background command per lock wait instead of a chain under
+  one timeout (`crates/hrdr-tools`, `crates/hrdr-agent`).
 
 ## [0.35.0] - 2026-12-26
 

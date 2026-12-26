@@ -51,6 +51,7 @@ mod user_shell;
 mod util;
 mod workspace;
 
+pub(crate) use activity::{LISTENING_TICK, TickRate};
 #[cfg(test)]
 pub(crate) use alerts::ERROR_TOAST_COOLDOWN;
 use file_watch::track_watched_tool_event;

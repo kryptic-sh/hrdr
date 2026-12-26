@@ -59,8 +59,10 @@ change nothing.
    flake, never a fix. Commit, push (the repo's normal ownership rules apply),
    find the new run for the new tip, and watch it to completion using `shell`
    with `background: true` and `type: "watch"` (e.g. `gh run watch <id>`), then
-   confirm every workflow's conclusion is `success`. A rerun of an unchanged
-   commit that turns green is a flake: say so and move on, don't chase it.
+   confirm every workflow's conclusion is `success`. In a sub-agent or
+   `hrdr run`, which nothing wakes, run the watch command in the foreground
+   instead, with a `timeout_secs` that covers it. A rerun of an unchanged commit
+   that turns green is a flake: say so and move on, don't chase it.
 
 7. **Report.** The run(s) you looked at; what was failing (job, step, and the
    error that named it); what you changed and why; the local gate result; and

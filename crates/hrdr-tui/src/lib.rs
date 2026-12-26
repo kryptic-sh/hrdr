@@ -1114,6 +1114,18 @@ mod retention_tests {
         assert!(app.is_retention_busy());
         app.background_tasks.lock().unwrap()[0].done = true;
         assert!(!app.is_retention_busy());
+
+        // A repeating watch listens all session long, so it is not work to wait for.
+        app.background_tasks
+            .lock()
+            .unwrap()
+            .push(hrdr_tools::BackgroundTask {
+                id: 2,
+                kind: hrdr_tools::BackgroundKind::Command,
+                repeating_command: Some("listen".to_string()),
+                ..Default::default()
+            });
+        assert!(!app.is_retention_busy());
     }
 
     /// The pass the worker runs hands the sweep the transcripts a live run still

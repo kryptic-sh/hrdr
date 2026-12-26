@@ -12,6 +12,10 @@ summarization's charge on the adopted counter. Covers runs started in this
 process; restored runs are already dropped (`prune_stale_restored_runs`). Read
 from code, not observed.
 
+Background commands run on too (repeating watches are stopped). Since the idle
+nudge, the adopted session can also be asked whether a command of the session
+left is stuck, when it has an unfinished TODO or an active goal.
+
 **What it takes:** a decision, then the matching lifecycle change (session
 switch, background task ownership, transcript/counting).
 

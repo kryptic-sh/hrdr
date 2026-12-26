@@ -59,6 +59,181 @@ async fn a_running_background_command_shows_a_panel_row_and_status_count() {
     );
 }
 
+/// `App::maybe_deliver_background` wakes the main agent, and nobody wakes a
+/// sub-agent for a background report of its own.
+#[tokio::test]
+async fn only_the_main_agent_is_marked_as_woken_by_reports() {
+    let h = Harness::native().await;
+    assert!(h.app.agent.lock().await.wakes_when_idle());
+    let other = hrdr_agent::Agent::new(hrdr_agent::AgentConfig::default()).unwrap();
+    assert!(
+        !other.wakes_when_idle(),
+        "an agent no frontend claims is not woken"
+    );
+}
+
+/// A repeating watch reports each run on a row of its own: that wakes the idle
+/// session, and the panel still counts one running command.
+#[tokio::test]
+async fn a_repeating_watch_run_wakes_an_idle_session_and_adds_no_command() {
+    let mut h = Harness::native().await;
+    push_background_command(&mut h, 41, "watch: listen", "a message\n");
+    h.app.maybe_deliver_background();
+    assert!(!h.app.running(), "a running watch alone wakes nobody");
+
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 42,
+            kind: hrdr_tools::BackgroundKind::WatchRun { watch: 41 },
+            label: "watch #41 run 1: listen".to_string(),
+            done: true,
+            result: Some("a message".to_string()),
+            ..Default::default()
+        });
+    let screen = h.render_h(50);
+    assert!(screen.contains(" bg 1 "), "one running command: {screen}");
+    assert!(
+        !screen.contains("#42"),
+        "a report has no panel row: {screen}"
+    );
+    h.app.maybe_deliver_background();
+    assert!(h.app.running(), "the report wakes the model");
+}
+
+/// The slow tick is what notices a report in an idle session: it wakes the event
+/// wait with no input, message or animated frame.
+#[tokio::test]
+async fn a_report_that_arrives_during_the_slow_tick_is_delivered() {
+    let mut h = Harness::native().await;
+    h.app
+        .background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 41,
+            kind: hrdr_tools::BackgroundKind::Command,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            label: "watch: listen".to_string(),
+            repeating_command: Some("listen".to_string()),
+            ..Default::default()
+        });
+    let mut events = futures_util::stream::pending();
+    let mut ticker = crate::tui::animation_ticker();
+    let tasks = Arc::clone(&h.app.background_tasks);
+    let wait = crate::tui::wait_for_event(&h.app, &mut events, &mut h.rx, &mut ticker);
+    let report = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tasks.lock().unwrap().push(hrdr_tools::BackgroundTask {
+            id: 42,
+            kind: hrdr_tools::BackgroundKind::WatchRun { watch: 41 },
+            label: "watch #41 run 1: listen".to_string(),
+            done: true,
+            result: Some("a message".to_string()),
+            ..Default::default()
+        });
+    };
+    let started = std::time::Instant::now();
+    let (wake, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(wait, report)
+    })
+    .await
+    .expect("the slow tick wakes the wait");
+    assert!(matches!(wake, crate::tui::Wake::Animation));
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(900),
+        "a listening watch does not tick at the spinner's rate: {:?}",
+        started.elapsed()
+    );
+    h.app.maybe_deliver_background();
+    assert!(h.app.running(), "the report wakes the model");
+}
+
+/// The whole way: a process exits, its report wakes the idle session, and the
+/// delivery lets the watch start again and wake it a second time.
+#[tokio::test]
+async fn a_real_repeating_watch_wakes_an_idle_session_twice() {
+    let Some(shell) = hrdr_tools::Shell::detect() else {
+        return;
+    };
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![
+        MockReply::Text("first".to_string()),
+        MockReply::Text("second".to_string()),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = hrdr_tools::ToolContext::new(dir.path());
+    ctx.background_tasks = std::sync::Arc::clone(&h.app.background_tasks);
+    ctx.ids = h.app.registry.ids();
+    // The second event happens only once the first turn is over, or that turn
+    // could take both reports.
+    let event = dir.path().join("event");
+    let quoted = shell.quote(&event.to_string_lossy());
+    let second = if shell.is_powershell() {
+        format!(
+            "while (-not (Test-Path {quoted})) {{ Start-Sleep -Milliseconds 50 }}; \
+             Remove-Item {quoted}; Write-Output event-2"
+        )
+    } else {
+        format!("until [ -e {quoted} ]; do sleep 0.05; done; rm {quoted}; echo event-2")
+    };
+    let watch = hrdr_tools::start_background_command(
+        &ctx,
+        hrdr_tools::BackgroundCommand {
+            cmd: shell.command("echo event-1"),
+            command: "listen".to_string(),
+            timeout: std::time::Duration::from_secs(60),
+            raised_from: None,
+            keep_ansi: false,
+            command_type: hrdr_tools::ShellCommandType::Watch,
+            repeat: Some(hrdr_tools::RepeatingWatch {
+                next_command: Box::new(move || shell.command(&second)),
+                min_interval: std::time::Duration::ZERO,
+            }),
+            tool_id: None,
+        },
+    )
+    .id;
+
+    for text in ["event-1", "event-2"] {
+        assert!(!h.app.running(), "the session is idle before {text}");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !h
+            .app
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(hrdr_tools::report_is_owed)
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{text} was never reported"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        h.app.maybe_deliver_background();
+        assert!(h.app.running(), "{text} wakes the session");
+        h.pump().await;
+        let messages = h.app.agent.lock().await.messages_owned();
+        let told = messages
+            .iter()
+            .filter_map(|m| m.content.as_deref())
+            .filter(|c| c.contains(text) && c.contains("is still listening"))
+            .count();
+        assert_eq!(told, 1, "{text} is delivered once: {messages:?}");
+        std::fs::write(&event, "").unwrap();
+    }
+    hrdr_tools::cancel_background_task(
+        &h.app.background_tasks,
+        watch,
+        std::time::SystemTime::now(),
+    );
+}
+
 /// Clicking the panel row opens that command's detail popup with its log; the
 /// status-bar count opens the snapshot list.
 #[tokio::test]

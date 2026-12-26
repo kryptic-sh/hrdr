@@ -224,6 +224,18 @@ impl Agent {
         self.ctx.ask = queue;
     }
 
+    /// Say whether a background report that arrives while this agent is idle
+    /// starts a turn for it ([`hrdr_tools::ToolContext::wakes_when_idle`]).
+    /// Only a frontend that does so for its main agent sets it.
+    pub fn set_wakes_when_idle(&mut self, wakes: bool) {
+        self.ctx.wakes_when_idle = wakes;
+    }
+
+    /// See [`Self::set_wakes_when_idle`].
+    pub fn wakes_when_idle(&self) -> bool {
+        self.ctx.wakes_when_idle
+    }
+
     /// Set how long a completed TODO lingers before ageing out (a frontend may
     /// carry the user's preference for this).
     pub fn set_todo_ttl(&mut self, ttl: u64) {
