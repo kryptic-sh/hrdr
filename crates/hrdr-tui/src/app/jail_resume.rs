@@ -49,6 +49,9 @@ impl App {
         let sandbox = agent.sandbox_policy();
         self.agent = hrdr_agent::AgentHandle::new(agent);
         self.registry = registry;
+        // The session stays until the resume adopts its own: so do its runs.
+        self.registry
+            .set_subagent_runs(self.state().subagent_runs.clone());
         if let Some(handle) = self.main_wake_task.take() {
             handle.abort();
         }

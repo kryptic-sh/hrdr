@@ -2852,3 +2852,77 @@ fn sibling_peers_excludes_main_caller_and_view_only_restored_rows() {
         }]
     );
 }
+
+fn run_pointer(stem: &str, spawn_bg_id: u64) -> crate::PersistedSubagentRun {
+    crate::PersistedSubagentRun {
+        spawn_bg_id,
+        label: stem.to_string(),
+        transcript_dir: "runs".into(),
+        transcript_stem: stem.to_string(),
+        snapshot: None,
+        model: "local://model".parse().unwrap(),
+        base_url: String::new(),
+        cwd: "work".into(),
+        read_only: true,
+        allowed_tools: None,
+        sandbox: hrdr_tools::SandboxMode::Read,
+        builtin_prisoner: None,
+        unix_style_paths: true,
+        finished_at: None,
+    }
+}
+
+/// A taken-back run leaves no turn count, pointer or claim of having been
+/// spawned here, whether or not its entry is still there.
+#[test]
+fn a_discarded_run_leaves_nothing_behind() {
+    let registry = AgentRegistry::new();
+    let identity = (std::path::PathBuf::from("runs"), "gone".to_string());
+    registry.record_subagent_run(run_pointer("gone", 7));
+    registry.record_subagent_run(run_pointer("kept", 7));
+    registry.begin_turn(7);
+
+    registry.discard_spawned_run(7, Some(&identity));
+
+    assert!(registry.turns.lock().unwrap().is_empty());
+    let stems: Vec<String> = registry
+        .subagent_runs()
+        .into_iter()
+        .map(|r| r.transcript_stem)
+        .collect();
+    assert_eq!(stems, ["kept"]);
+    // Adopted again, the run is not one spawned here: nothing stamps it.
+    registry.set_subagent_runs(vec![run_pointer("gone", 7)]);
+    registry.finish_subagent_run(7, std::time::SystemTime::now());
+    assert_eq!(registry.subagent_runs()[0].finished_at, None);
+}
+
+/// A clear drops the pointers this process recorded.
+#[test]
+fn discarding_recorded_runs_leaves_none() {
+    let registry = AgentRegistry::new();
+    registry.record_subagent_run(run_pointer("old", 1));
+
+    registry.discard_recorded_runs();
+
+    assert!(registry.subagent_runs().is_empty());
+}
+
+/// A list adopted since a run was recorded stays whole: a clear still waiting
+/// for the agent takes only what was recorded after it.
+#[test]
+fn discarding_recorded_runs_keeps_an_adopted_list() {
+    let registry = AgentRegistry::new();
+    registry.record_subagent_run(run_pointer("adopted", 1));
+    registry.set_subagent_runs(vec![run_pointer("adopted", 1)]);
+    registry.record_subagent_run(run_pointer("late", 2));
+
+    registry.discard_recorded_runs();
+
+    let stems: Vec<String> = registry
+        .subagent_runs()
+        .into_iter()
+        .map(|r| r.transcript_stem)
+        .collect();
+    assert_eq!(stems, ["adopted"]);
+}

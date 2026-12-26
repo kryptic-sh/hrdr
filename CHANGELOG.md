@@ -35,7 +35,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **API:** `end_all_process_groups`, `process_groups_ended`,
-  `end_groups_on_shutdown`, `Shutdown` and `ShutdownSignals` are new, and
+  `end_groups_on_shutdown`, `Shutdown`, `ShutdownSignals`,
+  `BackgroundGate::advance` and `BackgroundGate::current` are new, and
   `spawn_group_best_effort` is public (`crates/hrdr-tools`).
 
 ### Fixed
@@ -43,6 +44,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An ACP agent ends with everything it started.** When hrdr closes it, what
   its command started, such as the agent behind an `npx` or script launcher, is
   stopped too (`crates/hrdr-agent`).
+- **A tool call of a turn that `/clear` or `/new` stopped starts nothing in the
+  new conversation:** no background command, sub-agent or detached call, and the
+  new session records no sub-agent run of the old one (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
 - **The commands, hooks, MCP and language servers and ACP agent of `hrdr run`
   and the TUI end with them.** On SIGINT, SIGTERM or SIGHUP, and on Ctrl+C or a
   console close on Windows, `hrdr run` stops them and then ends by that signal;

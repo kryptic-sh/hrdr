@@ -22,55 +22,153 @@ fn the_file_id_counter_walks_past_the_runs_already_on_disk() {
     assert_eq!(id, 8, "the run's id is its transcript number");
 }
 
-/// An `agent` call can finish spawning after its agent was replaced: the run it
-/// publishes then is aborted, as nothing could stop it later.
-#[tokio::test]
-async fn a_spawn_by_a_replaced_agent_keeps_no_worker() {
-    let dir = tempfile::tempdir().unwrap();
-    let live = AgentRegistry::new();
-    let handles = bg_handles();
-    let slots = Arc::new(SubagentSlots::default());
-    let slot = slots.acquire(false, 1).expect("a free read-only slot");
-    live.background_gate().close();
-    // Accepts and never answers: a worker that goes on stays in its request.
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+/// What a spawn call shares with its test.
+struct SpawnCall {
+    dir: tempfile::TempDir,
+    live: AgentRegistry,
+    handles: BgHandles,
+    slots: Arc<SubagentSlots>,
+    rows: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
+    /// Accepts and never answers: a worker that started would connect.
+    silent: std::net::TcpListener,
+}
 
-    spawn_background(
+impl SpawnCall {
+    fn new() -> Self {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        silent.set_nonblocking(true).unwrap();
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            live: AgentRegistry::new(),
+            handles: bg_handles(),
+            slots: Arc::new(SubagentSlots::default()),
+            rows: Default::default(),
+            silent,
+        }
+    }
+
+    fn config(&self) -> AgentConfig {
         AgentConfig {
-            cwd: dir.path().to_path_buf(),
-            base_url: format!("http://{}/v1", silent.local_addr().unwrap()),
+            cwd: self.dir.path().to_path_buf(),
+            base_url: format!("http://{}/v1", self.silent.local_addr().unwrap()),
             read_only: true,
             sandbox: hrdr_tools::SandboxMode::Read,
             ..Default::default()
-        },
-        "look".to_string(),
-        Vec::new(),
-        "sub-task".to_string(),
-        None,
-        slot,
-        Arc::clone(&slots),
-        1,
-        &Default::default(),
-        &handles,
-        Arc::new(std::sync::Mutex::new(0.0)),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        None,
-        None,
-        live,
-        false,
-    )
-    .await
-    .expect("the spawn returns its acknowledgement");
-
-    assert!(handles.lock().unwrap().is_empty());
-    // An aborted worker drops its slot; a detached one would keep it.
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        while slots.live(false) > 0 {
-            tokio::task::yield_now().await;
         }
-    })
-    .await
-    .expect("the worker is aborted");
+    }
+
+    fn spawn(
+        &self,
+        cfg: AgentConfig,
+        gate: hrdr_tools::BackgroundGate,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send + 'static + use<> {
+        let slot = self.slots.acquire(false, 1).expect("a free read-only slot");
+        // The run has a transcript, so it has a pointer to take back.
+        let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
+            self.dir.path().join("subagents"),
+        ))));
+        let (slots, rows) = (Arc::clone(&self.slots), Arc::clone(&self.rows));
+        let (handles, live) = (Arc::clone(&self.handles), self.live.clone());
+        async move {
+            spawn_background(
+                cfg,
+                "look".to_string(),
+                Vec::new(),
+                "sub-task".to_string(),
+                None,
+                slot,
+                slots,
+                1,
+                &rows,
+                &handles,
+                Arc::new(std::sync::Mutex::new(0.0)),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                None,
+                cell,
+                live,
+                false,
+                gate,
+            )
+            .await
+        }
+    }
+
+    fn assert_nothing_started(&self, refused: anyhow::Result<String>) {
+        let error = refused.expect_err("the call is refused");
+        assert_eq!(error.to_string(), SPAWN_REFUSED);
+        assert!(self.handles.lock().unwrap().is_empty());
+        assert!(self.rows.lock().unwrap().is_empty());
+        assert!(self.live.is_empty());
+        assert!(self.live.subagent_runs().is_empty());
+        assert_eq!(self.slots.live(false), 0);
+        let transcripts = std::fs::read_dir(self.dir.path().join("subagents"))
+            .map(Iterator::count)
+            .unwrap_or(0);
+        assert_eq!(transcripts, 0);
+        let connected = self.silent.accept().map(|_| ());
+        assert_eq!(
+            connected.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::WouldBlock)
+        );
+    }
+}
+
+/// A gate its conversation's clear has moved on from.
+fn cleared_gate() -> hrdr_tools::BackgroundGate {
+    let gate = hrdr_tools::BackgroundGate::default();
+    gate.advance();
+    gate
+}
+
+/// The `agent` call of a cleared conversation builds nothing: not even the
+/// config that cannot build is looked at, and no id is minted.
+#[tokio::test]
+async fn a_spawn_from_before_a_clear_starts_nothing() {
+    let call = SpawnCall::new();
+    let mut unbuildable = call.config();
+    unbuildable.max_cost = Some(-1.0);
+    let refused = call.spawn(unbuildable, cleared_gate()).await;
+    call.assert_nothing_started(refused);
+
+    let next = call.live.next_id();
+    let refused = call.spawn(call.config(), cleared_gate()).await;
+    call.assert_nothing_started(refused);
+    assert_eq!(call.live.next_id(), next + 1);
+}
+
+/// A clear that lands as the sub-agent is being set up is seen where its row
+/// would go in: no worker starts, and what was set up is taken back.
+#[test]
+fn a_spawn_overtaken_by_a_clear_starts_no_worker() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let call = SpawnCall::new();
+    let gate = hrdr_tools::BackgroundGate::default();
+    // Held as a stop holds it: the spawn waits here to put its row in.
+    let rows = call.rows.lock().unwrap();
+    let spawning = runtime.spawn(call.spawn(call.config(), gate.clone()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let sub_agent = loop {
+        if let Some(sub_agent) = call.live.delegated_background().pop() {
+            break sub_agent;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sub-agent is built"
+        );
+        std::thread::yield_now();
+    };
+    gate.advance();
+    drop(rows);
+
+    let refused = runtime.block_on(spawning).unwrap();
+
+    call.assert_nothing_started(refused);
+    let (_tasks, sub_gate) = sub_agent;
+    assert!(sub_gate.is_closed(), "the sub-agent is retired");
 }
 
 /// A background spawn records the run it just started, naming the very
@@ -114,6 +212,7 @@ async fn a_spawn_records_the_transcript_it_opened() {
         cell,
         live.clone(),
         false,
+        Default::default(),
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -225,6 +324,7 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
         cell,
         live.clone(),
         false,
+        Default::default(),
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -298,6 +398,7 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
         cell,
         live.clone(),
         false,
+        Default::default(),
     )
     .await
     .expect("the spawn returns its acknowledgement");

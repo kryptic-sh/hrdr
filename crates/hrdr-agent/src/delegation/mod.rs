@@ -67,6 +67,8 @@ pub(crate) use task_config::{
 pub(crate) use task_tool::SubagentTool;
 #[cfg(test)]
 use task_tool::resolve_subagent_cwd;
+#[cfg(test)]
+use worker::SPAWN_REFUSED;
 use worker::{RunSnapshot, WorkerStart, spawn_background, spawn_retained_worker};
 #[cfg(test)]
 pub(crate) use workspace_map::WORKSPACE_MAP_MAX;

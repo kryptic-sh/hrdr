@@ -262,7 +262,8 @@ pub struct ToolContext {
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
-    /// Closed once [`Self::background_tasks`] has been stopped for good.
+    /// Refuses new rows once [`Self::background_tasks`] was stopped after this
+    /// context was taken.
     pub background_gate: BackgroundGate,
     /// The session's id counter ([`SessionIds`]) every background entry's `id`
     /// is minted from. `Agent::new` and `Agent::attach_live` point it at the

@@ -22,6 +22,8 @@ impl Agent {
     /// notices are cleared, so a skipped file is announced to it again.
     pub fn clear(&mut self) {
         self.abort_background_tasks();
+        // A run spawned while this clear waited for the agent left a pointer.
+        self.registry.discard_recorded_runs();
         Arc::make_mut(&mut self.messages).clear();
         self.reset_session_cost();
         self.announced_notices.clear();

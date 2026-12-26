@@ -197,6 +197,47 @@ impl AgentRegistry {
         bg_ids
     }
 
+    /// Take back a run whose spawn outlived the conversation that asked for it:
+    /// its entry, its turn count and, `identity` being its transcript's dir and
+    /// stem, its durable pointer. Each goes whether or not a stop already took
+    /// the others.
+    pub(crate) fn discard_spawned_run(
+        &self,
+        bg_id: u64,
+        identity: Option<&(std::path::PathBuf, String)>,
+    ) {
+        self.with(|v| v.retain(|e| e.bg_id != Some(bg_id)));
+        // A spawned run's registry key is its id.
+        self.turns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&bg_id);
+        let Some(identity) = identity else {
+            return;
+        };
+        for set in [&self.spawned_runs, &self.recorded_runs] {
+            set.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(identity);
+        }
+        self.runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|r| !(r.transcript_dir == identity.0 && r.transcript_stem == identity.1));
+    }
+
+    /// Drop the pointers recorded since the run list was last replaced: a
+    /// conversation clear's, whose runs are gone with it. A list adopted since
+    /// stays whole.
+    pub(crate) fn discard_recorded_runs(&self) {
+        let recorded =
+            std::mem::take(&mut *self.recorded_runs.lock().unwrap_or_else(|p| p.into_inner()));
+        self.runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|r| !recorded.contains(&(r.transcript_dir.clone(), r.transcript_stem.clone())));
+    }
+
     /// Record the durable pointer of a run this process spawned.
     ///
     /// Keyed by `(transcript_dir, transcript_stem)`, the run's identity on disk:
@@ -204,10 +245,11 @@ impl AgentRegistry {
     /// a dir of its own. The pair is also remembered as spawned here, which is
     /// what lets [`Self::finish_subagent_run`] stamp it.
     pub fn record_subagent_run(&self, run: crate::PersistedSubagentRun) {
-        self.spawned_runs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert((run.transcript_dir.clone(), run.transcript_stem.clone()));
+        for set in [&self.spawned_runs, &self.recorded_runs] {
+            set.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert((run.transcript_dir.clone(), run.transcript_stem.clone()));
+        }
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         match runs.iter_mut().find(|r| Self::same_run(r, &run)) {
             Some(slot) => *slot = run,
@@ -219,6 +261,10 @@ impl AgentRegistry {
     /// pointers of the session just left are dropped rather than merged into the
     /// adopted one's file.
     pub fn set_subagent_runs(&self, runs: Vec<crate::PersistedSubagentRun>) {
+        self.recorded_runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         *self.runs.lock().unwrap_or_else(|p| p.into_inner()) = runs;
     }
 

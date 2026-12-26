@@ -1,25 +1,56 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(doc)]
 use crate::{Tool, ToolContext};
 
 /// Whether a background-task list still takes new rows. It sits beside the list
-/// in a [`ToolContext`], and a stop that leaves the list without an owner closes
-/// it under the list's lock. Commands and parked calls read it under that lock;
-/// a sub-agent spawn checks it after publishing and aborts its worker. A
-/// `!command` has a gate of its own.
+/// in a [`ToolContext`], and each holder, a tool call's context among them,
+/// keeps the round it was taken in. A stop moves the round on under the list's
+/// lock, so the calls made before it add nothing more, and [`Self::close`]
+/// refuses every holder for good. Commands and parked calls read it under that
+/// lock. A sub-agent spawn reads it as it starts, after it builds the agent and
+/// under the lock, and once more after publishing, when it takes the run back.
+/// A `!command` has a gate of its own.
 #[derive(Debug, Clone, Default)]
-pub struct BackgroundGate(Arc<AtomicBool>);
+pub struct BackgroundGate {
+    round: Arc<AtomicU64>,
+    taken: u64,
+}
+
+/// The round of a gate closed for good.
+const CLOSED_ROUND: u64 = u64::MAX;
 
 impl BackgroundGate {
-    /// Refuse every later row. Call with the list's lock held.
+    /// Refuse every later row, whoever asks. Call with the list's lock held.
     pub fn close(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.round.store(CLOSED_ROUND, Ordering::SeqCst);
     }
 
+    /// Refuse the rows of the holders taken so far; [`Self::current`] gives one
+    /// that is accepted again. Call with the list's lock held.
+    pub fn advance(&self) {
+        // One update, so a close is never overwritten; `CLOSED_ROUND` is the
+        // highest round, where the count stays.
+        self.round
+            .update(Ordering::SeqCst, Ordering::SeqCst, |round| {
+                round.saturating_add(1)
+            });
+    }
+
+    /// The same gate, taken now.
+    pub fn current(&self) -> Self {
+        Self {
+            round: Arc::clone(&self.round),
+            taken: self.round.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Whether this holder's rows are refused: by a close, or by an advance
+    /// since it was taken.
     pub fn is_closed(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        let round = self.round.load(Ordering::SeqCst);
+        round == CLOSED_ROUND || round != self.taken
     }
 }
 
@@ -445,6 +476,23 @@ impl ParkWaitOuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An advance refuses the holders taken before it and no later one; a close
+    /// refuses every one, later ones included.
+    #[test]
+    fn a_gate_refuses_earlier_holders_on_an_advance_and_all_on_a_close() {
+        let first = BackgroundGate::default();
+        let held = first.clone();
+        first.advance();
+        assert!(held.is_closed());
+        let second = held.current();
+        assert!(!second.is_closed());
+
+        second.close();
+        assert!(second.is_closed());
+        first.advance();
+        assert!(first.current().is_closed());
+    }
 
     /// A cancel takes away what is still there: a running process, or a report
     /// nobody has read. An entry that finished with nothing owed has neither, so

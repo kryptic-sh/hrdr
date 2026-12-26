@@ -418,9 +418,10 @@ impl Agent {
         }
 
         let header = format!("↳ task#{id} ({}): {}", record.model.model(), record.label);
-        let publication = register_background_task(
+        let Some(publication) = register_background_task(
             &self.ctx.background_tasks,
             &self.bg_handles,
+            &self.ctx.background_gate,
             hrdr_tools::BackgroundTask {
                 id,
                 kind: hrdr_tools::BackgroundKind::Task,
@@ -434,7 +435,10 @@ impl Agent {
                 finished_at: Some(settled_at),
                 ..Default::default()
             },
-        );
+        ) else {
+            self.registry.discard_spawned_run(id, None);
+            return Err("the agent was replaced during the restore".to_string());
+        };
         let snapshot = RunSnapshot {
             path: Some(write_dir.join(format!("{}.json", record.transcript_stem))),
             name: record.label.clone(),

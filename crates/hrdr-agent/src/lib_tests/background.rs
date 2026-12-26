@@ -1579,6 +1579,49 @@ async fn a_command_registered_after_its_sub_agent_was_stopped_never_starts() {
     assert_no_command_starts(&ctx, python).await;
 }
 
+/// A clear keeps the agent: what a call made before it registers afterwards
+/// does not start, and a later call starts as usual.
+#[tokio::test]
+async fn a_command_registered_by_a_call_from_before_a_clear_never_starts() {
+    let Some(python) = hrdr_test_support::probe_python() else {
+        return;
+    };
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
+    let call = agent.ctx.clone();
+
+    agent.clear();
+
+    assert_no_command_starts(&call, python).await;
+    // A call made after the clear starts its own, and so does one that takes
+    // its gate from the registry.
+    assert!(!agent.registry().background_gate().is_closed());
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ran");
+    let mut cmd = tokio::process::Command::new(python);
+    cmd.args(["-c", "import sys; open(sys.argv[1], 'w')"])
+        .arg(&marker);
+    hrdr_tools::start_background_command(
+        &agent.ctx,
+        hrdr_tools::BackgroundCommand {
+            cmd,
+            command: "later".to_string(),
+            timeout: std::time::Duration::from_secs(30),
+            raised_from: None,
+            keep_ansi: false,
+            command_type: hrdr_tools::ShellCommandType::Normal,
+            repeat: None,
+            tool_id: None,
+        },
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !marker.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the later command runs");
+}
+
 /// The same for the session agent's own list, once that agent is replaced.
 #[tokio::test]
 async fn a_command_registered_after_its_agent_was_retired_never_starts() {
