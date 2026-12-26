@@ -138,7 +138,6 @@
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
 - [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
-- [Vim mode: accepting a completion row clears the undo history](vim-accepted-row-clears-undo.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode: no cursor when a line exactly fills the box](vim-cursor-hidden-at-full-width.md)
 - [Vim mode — proper support](vim-mode-ux.md)

@@ -50,12 +50,13 @@ of the default plain input. It starts in Normal mode, and:
 - `/` and `?` search the draft, with the prompt on the box's bottom row and its
   matches lit while it is open.
 - Long lines wrap; the box grows to fit.
-- `u` undoes a history recall or a stash pop, bringing the draft back.
+- `u` undoes a history recall, a stash pop or an accepted completion row,
+  bringing back what was typed.
 - Every yank and delete goes to the OS clipboard; a failed write raises a toast.
-- hrdr keeps some keys in every mode: `Up`/`Down` (history), `Ctrl+C`, `Ctrl+S`,
-  `Ctrl+Enter` (send now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and
-  `Ctrl+]` as in the table above. `Ctrl+U`/`Ctrl+D` scroll the transcript from
-  idle Normal mode.
+- hrdr keeps some keys in every mode: `Up`/`Down` (history, or the selection
+  while the completion popup is open), `Ctrl+C`, `Ctrl+S`, `Ctrl+Enter` (send
+  now, in Insert too), `Ctrl+G`, `Ctrl+L`, `Ctrl+Q` and `Ctrl+]` as in the table
+  above. `Ctrl+U`/`Ctrl+D` scroll the transcript from idle Normal mode.
 - There is no `:` command line. hrdr's `/name` and `:name` commands are typed as
   text, in Insert mode.
 

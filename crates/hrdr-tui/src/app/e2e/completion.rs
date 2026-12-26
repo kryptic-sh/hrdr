@@ -659,6 +659,26 @@ async fn a_picked_row_is_forgotten_when_the_text_changes() {
     }
 }
 
+/// An accepted row is one undo step in vim: `u` brings back what was typed.
+#[tokio::test]
+async fn an_accepted_row_is_undone_in_vim() {
+    for accept in [KeyCode::Tab, KeyCode::Enter] {
+        for typed in ["/statusba", "/theme dra"] {
+            let mut h = Harness::new(vec![]).await;
+            h.vim_insert();
+            h.type_str(typed);
+            h.press(accept);
+            assert_ne!(h.app.editor.content(), typed, "accepted");
+            h.type_str("x");
+            h.press(KeyCode::Esc);
+            h.press(KeyCode::Char('u'));
+            assert_eq!(h.app.editor.content(), typed, "{accept:?}, then u");
+            h.press(KeyCode::Char('u'));
+            assert_eq!(h.app.editor.content(), "", "{accept:?}, then uu");
+        }
+    }
+}
+
 /// In vim the popup belongs to Insert mode. In Normal mode Enter sends and the
 /// arrows are the history's, also with a command in the box.
 #[tokio::test]

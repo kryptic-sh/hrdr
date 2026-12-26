@@ -139,18 +139,18 @@ impl super::App {
         match comp.kind {
             CompletionKind::Slash | CompletionKind::Command => {
                 if trailing_space {
-                    self.editor.set_content(&format!("{chosen} "));
+                    self.editor.replace_content(&format!("{chosen} "));
                 } else {
-                    self.editor.set_content(chosen);
+                    self.editor.replace_content(chosen);
                 }
             }
             CompletionKind::Arg { token_start } => {
                 let content = self.editor.content();
                 let prefix = content.get(..token_start).unwrap_or("");
                 if trailing_space {
-                    self.editor.set_content(&format!("{prefix}{chosen} "));
+                    self.editor.replace_content(&format!("{prefix}{chosen} "));
                 } else {
-                    self.editor.set_content(&format!("{prefix}{chosen}"));
+                    self.editor.replace_content(&format!("{prefix}{chosen}"));
                 }
             }
             CompletionKind::Mention { token_start } => {
@@ -162,7 +162,8 @@ impl super::App {
                 // attaches the listing), but the common next move is to keep typing
                 // to descend into it, and a space would end the token instead.
                 let sep = if chosen.ends_with('/') { "" } else { " " };
-                self.editor.set_content(&format!("{prefix}@{chosen}{sep}"));
+                self.editor
+                    .replace_content(&format!("{prefix}@{chosen}{sep}"));
             }
         }
     }
