@@ -18,16 +18,39 @@ impl super::App {
     /// keystroke. The cached value is cloned (it is small) and recomputed only
     /// when the content or a completion input (`commands`, `skills`, sub-agent
     /// names, `file_index`) changed.
+    ///
+    /// Only where text is typed: in vim's other modes the keys that the popup takes
+    /// are vim's and the history's, and Enter sends. And only with the cursor in
+    /// what gets completed, behind its first character, or at the end of the text:
+    /// Enter before it, as in an upper line, is not about it.
     pub(crate) fn active_completions(&mut self) -> Option<Completions> {
-        if self.suppress_completions {
+        if self.suppress_completions || !self.editor.is_insert() {
             return None;
         }
         let content = self.editor.content();
+        let after = self.editor.chars_after_cursor();
+        let comp = self.completions_of(content.clone())?;
+        let token = content.get(comp.token_start()..).unwrap_or("");
+        (after == 0 || after < token.chars().count()).then_some(comp)
+    }
+
+    /// The completions of this input, from the memo when nothing changed.
+    fn completions_of(&mut self, content: String) -> Option<Completions> {
         if let Some((cached_content, cached_gen, cached)) = &self.completion_cache
             && *cached_content == content
             && *cached_gen == self.completion_generation
         {
             return cached.clone();
+        }
+        // The picked row belongs to the text it was picked for. Rows that change
+        // under the same text, as when the file index or the commands land, leave
+        // it alone.
+        if self
+            .completion_cache
+            .as_ref()
+            .is_none_or(|(cached_content, ..)| *cached_content != content)
+        {
+            self.completion_idx = 0;
         }
         let result = self.compute_completions(&content);
         self.completion_cache = Some((content, self.completion_generation, result.clone()));
@@ -150,23 +173,62 @@ impl super::App {
     pub(super) fn completion_is_exact(&self, comp: &Completions, idx: usize) -> bool {
         let chosen = comp.items[idx].insertion.as_str();
         let content = self.editor.content();
+        // The quit words are in no list of commands. They give way to a row picked
+        // below the first, as a session is not ended by accident.
+        let quits = idx == 0 && hrdr_app::is_quit_command(&content);
         match comp.kind {
             // A `/…` or `:…` command is "already typed in full" when it dispatches
             // as-is — NOT merely when it equals the highlighted suggestion. `/clear`
             // is a real command even though the popup surfaces its canonical `/new`,
             // so comparing against the suggestion would wrongly treat it as partial.
-            CompletionKind::Slash => hrdr_app::is_known_command(content.trim()),
+            CompletionKind::Slash => {
+                quits
+                    || hrdr_app::is_known_command(content.trim())
+                    || self.is_acp_available_command(content.trim())
+            }
             CompletionKind::Command => {
                 let name = content.trim().trim_start_matches(':');
                 let key = command_match_key(name);
-                !name.is_empty()
-                    && self
-                        .commands
-                        .iter()
-                        .any(|c| command_match_key(&c.name) == key)
+                let skills = self.skills.skills.iter().map(|s| &s.name);
+                quits
+                    || !name.is_empty()
+                        && self
+                            .commands
+                            .iter()
+                            .map(|c| &c.name)
+                            .chain(skills)
+                            .any(|name| command_match_key(name) == key)
             }
             CompletionKind::Arg { token_start } => {
-                content.get(token_start..).map(str::trim) == Some(chosen)
+                let typed = content.get(token_start..).unwrap_or("").trim();
+                let command = content.split_whitespace().next().unwrap_or("");
+                let resumes = resolve_alias(command.trim_start_matches('/')) == "resume";
+                if typed == chosen {
+                    true
+                } else if idx != 0 || typed.is_empty() {
+                    false
+                } else if resumes {
+                    // An id or a name, which sessions of one folder share. As typed
+                    // only when one session can be meant and `/resume` takes the
+                    // text for that one: it makes an id of it first, which can be
+                    // that of a session renamed since.
+                    let mut meant = comp.items.iter().filter(|item| {
+                        item.insertion.eq_ignore_ascii_case(typed)
+                            || item.description.eq_ignore_ascii_case(typed)
+                    });
+                    let (one, other) = (meant.next(), meant.next());
+                    one.is_some_and(|one| {
+                        other.is_none()
+                            && hrdr_app::resolve_session(
+                                &self.current_cwd(),
+                                typed,
+                                self.unix_style_paths(),
+                            )
+                            .is_some_and(|(id, _)| id == one.insertion)
+                    })
+                } else {
+                    comp.items.iter().any(|item| item.insertion == typed)
+                }
             }
             // Mentions never reach this (Enter always accepts them), but keep the
             // arm total: the `@…` token minus its sigil, already fully typed.
@@ -335,6 +397,18 @@ pub(crate) struct Completions {
     /// starts — the popup is anchored above this column of the input.
     pub(crate) anchor_col: usize,
     pub(crate) items: Vec<CompletionItem>,
+}
+
+impl Completions {
+    /// The byte offset in the input where the completed token starts.
+    fn token_start(&self) -> usize {
+        match self.kind {
+            CompletionKind::Slash | CompletionKind::Command => 0,
+            CompletionKind::Arg { token_start } | CompletionKind::Mention { token_start } => {
+                token_start
+            }
+        }
+    }
 }
 
 /// Raw completion identity, kept separate from its render-time label.

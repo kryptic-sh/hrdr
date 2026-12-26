@@ -13,7 +13,9 @@ use crossterm::execute;
 use crossterm::terminal::SetTitle;
 use futures_util::StreamExt;
 
-use crate::app::{Action, App, LISTENING_TICK, TickRate, draft_from_editor, run_editor};
+use crate::app::{
+    Action, App, LISTENING_TICK, TickRate, draft_for_editor, draft_from_editor, run_editor,
+};
 use crate::{Tui, resume_terminal, suspend_terminal, ui};
 
 /// Tell the terminal what the cursor should look like, when it changes.
@@ -516,7 +518,7 @@ fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
         .tempfile()?;
     // Write the draft through the already-open fd before the editor opens it.
     use std::io::Write as _;
-    named.write_all(app.editor.content().as_bytes())?;
+    named.write_all(draft_for_editor(&app.editor.content()).as_bytes())?;
     named.flush()?;
     let path = named.path().to_path_buf();
 

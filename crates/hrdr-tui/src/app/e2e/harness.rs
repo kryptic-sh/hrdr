@@ -229,6 +229,31 @@ impl Harness {
         self.app.interrupt_and_flush().await;
     }
 
+    /// A session with each editor, ready to be typed into: what is typed means the
+    /// same in both.
+    pub(super) async fn in_both_editors() -> [Self; 2] {
+        let plain = Self::new(vec![]).await;
+        let mut vim = Self::new(vec![]).await;
+        vim.vim_insert();
+        [plain, vim]
+    }
+
+    /// Swap in the vim editor, in Insert mode, where text is typed.
+    pub(super) fn vim_insert(&mut self) {
+        self.app.editor = Box::new(hrdr_editor::VimEngine::new());
+        self.press(KeyCode::Char('i'));
+        assert!(self.app.editor.is_insert());
+    }
+
+    /// Send the input. Enter does in the plain editor; in vim's Insert mode it is
+    /// a newline, so Esc comes first.
+    pub(super) fn send_typed(&mut self) {
+        if self.app.editor.mode_label() == "INSERT" {
+            self.press(KeyCode::Esc);
+        }
+        self.press(KeyCode::Enter);
+    }
+
     pub(super) fn type_str(&mut self, s: &str) {
         for c in s.chars() {
             self.press(KeyCode::Char(c));

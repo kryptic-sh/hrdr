@@ -21,7 +21,6 @@ impl App {
         self.extensions_generation = self.extensions_generation.wrapping_add(1);
         self.commands = hrdr_app::discover_commands(cwd, self.project_instructions);
         self.skills = hrdr_app::discover_skills(cwd, self.project_instructions);
-        self.completion_cache = None;
         self.bump_completion_generation();
     }
 
@@ -55,7 +54,6 @@ impl App {
         } else {
             self.commands = hrdr_app::discover_commands(&cwd, project_instructions);
             self.skills = hrdr_app::discover_skills(&cwd, project_instructions);
-            self.completion_cache = None;
             self.bump_completion_generation();
         }
     }

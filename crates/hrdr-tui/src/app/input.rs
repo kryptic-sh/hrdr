@@ -295,8 +295,8 @@ impl App {
     /// every key that acts on "the draft" has to give one answer to that or one
     /// of them drops an image another kept.
     ///
-    /// `trim()` rather than `is_empty()`: the vim engine's `content()` always
-    /// carries a trailing newline, even in a buffer nothing was ever typed into.
+    /// `trim()` rather than `is_empty()`: spaces and newlines alone are no message,
+    /// and are not sent either.
     pub(crate) fn composer_is_empty(&self) -> bool {
         self.editor.content().trim().is_empty() && self.pending_attachments.is_empty()
     }
