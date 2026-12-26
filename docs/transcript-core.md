@@ -347,6 +347,13 @@ Owner, 2026-12-21:
   arrives in **one breaking protocol version** (owner, 2026-12-26), which
   replaces the `HubEvent` projection with the records, each with its event's
   sequence and time; those two fields are not added to the projection first.
+- **The hub fetches a node's saved sessions on demand** (owner, 2026-12-26): no
+  bulk upload when a node connects. Accepted cost: history the hub does not hold
+  yet needs the node to be reachable.
+- **A node the hub lost contact with is shown as disconnected** (owner,
+  2026-12-26), a status of its own. The hub writes no end for a turn that was
+  open at that moment; the node settles it when it is back, as a TUI does after
+  a restart.
 - **The hub's `--state-dir` is partitioned by node**, with hub-only state kept
   apart ([hub state directory](#hub-state-directory)), and **sub-agent run
   locations are stored relative to the session directory**:
