@@ -3,7 +3,7 @@
 Status: **in progress** — in the [backlog's Next list](../backlog/README.md).
 Messages and a queued `/compact` go through `InputQueue` in `hrdr-agent` (see
 [messaging.md](../messaging.md), "Send Paths and Their Checks"); the other
-queued commands are left. Slice list to be confirmed against the seam review.
+queued commands are left. Slice list confirmed against the seam review.
 Direction recorded 2026-12-18 and 2026-12-20.
 
 **Direction (owner):** every user message and every slash command that interacts
@@ -40,6 +40,10 @@ already reaches the model at the earliest point it can.
 
 ## Design
 
+- **`QueuedCommand::Compact` carries a registry `u64` key today**
+  (`Compact { agent: u64, instructions }` in
+  `crates/hrdr-agent/src/input_queue.rs`); slice 1 changes it to `AgentRef`.
+
 - **`InputQueue`** in `hrdr-agent`: ordered items, each a message (with its
   attachments; the TUI still marks inlined `@file` paths read itself, when the
   queue takes the message) or a queued command (`/compact`, a `/model` switch,
@@ -61,15 +65,28 @@ already reaches the model at the earliest point it can.
 
 ## Slice order
 
-1. **The command audit and the rest of the queued commands** (`/model` switches,
-   `/new`, `/clear`, `/resume`, `/init`, `/goal`, `/rename`, startup held
-   input), retiring the ad-hoc busy refusals; the classification test. Each
-   becomes a `QueuedCommand` variant, run from `App::run_due_input`.
-2. **The hub uses the same queue** through the agent seam. `submit` answers
-   `StartTurn` without reserving the turn: the caller's `begin_turn` runs later,
-   under a separate lock, which is safe only while one single-threaded frontend
-   submits. A second caller needs `submit` to reserve the turn itself, so two
-   idle submits cannot both start one.
+1. **The command audit and the rest of the queued commands in `hrdr-agent`.**
+   This slice owns the move: command execution and queued commands (`/model`
+   switches, `/new`, `/clear`, `/resume`, `/init`, `/goal`, `/rename`, startup
+   held input) move from `hrdr-app`/TUI into `hrdr-agent`, and classification —
+   instant or queued, recorded beside every `SLASH_COMMANDS`/`HELP_GROUPS` entry
+   and checked by a registry-walking test — moves with it; `CommandHost` shrinks
+   to UI-only here; `QueuedCommand` takes `AgentRef`; cancellation returns
+   restored items; ad-hoc busy refusals go. Drafts split by line (`/`, `!`, `:!`
+   items) in `Mailbox`/`InputQueue` and the TUI, with tests pinning the owner's
+   four-item example and the round-trip, and the provisional notes in
+   [messaging.md](../messaging.md#send-paths-and-their-checks) are updated.
+   **Done:** classification is recorded beside every command and enforced by the
+   walking test; execution and queued commands run in `hrdr-agent`;
+   `CommandHost` is UI-only; `QueuedCommand::Compact` carries an `AgentRef`.
+   Prerequisite for [plan 28](28-agent-seam.md) slice 4.4, which only wires the
+   commands through `SessionCommand`.
+2. **Turn reservation folded into the seam.** `submit` reserves and launches the
+   turn atomically under the host's registry lock so two idle submits cannot
+   both start one; no caller invokes `begin_turn`. This replaces this slice's
+   separate "hub uses the same queue" work and lands in
+   [plan 28](28-agent-seam.md) slice 1. Per-pane cancellation and queued-command
+   work are absorbed by the host's per-agent turns (plan 28 slice 4.3).
 
 ## Open decisions
 

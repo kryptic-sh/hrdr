@@ -18,3 +18,9 @@ Raised 2026-08-02.
 
 **Evidence:** `crates/hrdr-agent/src/trust.rs`,
 `docs/security.md#trust-gate-decisions`.
+
+**What it takes:** trust store removal function, slash commands and tests; plus
+the TUI modal. Trust mode lives on `SessionServiceConfig.trust` and the resume
+re-check in [plan 28](../plan/28-agent-seam.md) slices 1–2;
+`hrdr mcp`/`hrdr acp` trust gate decisions are in
+[plan 33](../plan/33-hrdr-mcp.md) and [plan 34](../plan/34-hrdr-acp.md).

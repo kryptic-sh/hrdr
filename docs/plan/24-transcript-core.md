@@ -1,27 +1,138 @@
 # 24 — Shared transcript core (Rust native + WebAssembly)
 
 Status: **in progress** — design, measurements and decisions are in
-[transcript-core.md](../transcript-core.md); open owner calls are in
+[transcript-core.md](../transcript-core.md); the one owner call still open is
+the TUI download path in
 [transcript-core-open-decisions](../backlog/transcript-core-open-decisions.md).
 Slice 1 and 2a-1 (2026-12-21) created `hrdr-transcript` and moved the entry
 model, reducer and transcript queries into it with a wasm32 check in CI; 2a-2
-(next) moves `Record` and its fold. The core still reads `Timestamp::now()`
-(`Entry::now`, the reducer's `ToolStart` arm and `finish_open_reasoning_at`): it
-builds for wasm32 but would trap at runtime there until the injected-time step
-lands. Remaining build slices are below and tracked in
-[shared-transcript-core](../backlog/shared-transcript-core.md).
+(next) moves `Record` and its fold. Remaining slices and their order are below;
+Display Slice A (one wrapper definition with one cleaner) is being written now
+and is not a prerequisite for plan 28 slice 1. [Plan 28](28-agent-seam.md)'s
+slice 1 depends on 2a-2, slices 2b, 2c and 2e; its slice 2 adds the durable
+record fields (2d); its hub slices need the storage seam (Slice 2 below).
 
 ## Slice order
 
-### Slice 2 — Extract the pure Rust transcript core and durable format seam
+### Slice 2a-2 — Move `Record` and its fold (move only)
 
-- Create the core as a new workspace crate (`hrdr-transcript`, name provisional)
-  with only pure dependencies, published at the workspace version, building
-  natively and for `wasm32-unknown-unknown`; `hrdr-agent` and `hrdr-app`
-  re-export what they export today. Move/share `Entry`, `EntryKind`, the event
-  reducer, canonical stable identity/ordering, activity grouping, summary
-  computation, view projection and canonical transcript serialization out of
-  UI-specific code.
+- Move `Record`, `EndStatus`, `TranscriptCost` (except `apply_to`),
+  `Record::from_event`/`as_event`/`timestamp`, `Line`, `merge`, `delta_len`,
+  `fold_lines` and the read/fold helpers into `hrdr-transcript` (`event.rs`,
+  `transcript.rs`, a moved record/fold module); add `serde_json` to
+  `hrdr-transcript`. Re-export from `hrdr-agent` so callers do not churn. Keep
+  `TranscriptLog` and byte I/O in `hrdr-agent`.
+- No field, format or behaviour changes: existing golden/fold tests and fixtures
+  pass unchanged; native and wasm32 builds pass.
+- **Needed by:** [plan 28](28-agent-seam.md) slice 1, stamped slices below,
+  display Slice A.
+
+### Slice 2b — Stamped core `Event`
+
+- In `hrdr-transcript`: `Event { seq: u64, at_ms: i64, body }` — the one stamped
+  canonical event [plan 28](28-agent-seam.md) carries unchanged; live events
+  always carry `seq` and `at_ms`, while legacy unstamped lines parse without a
+  stamp (no placeholder) — plus `AgentRef { Main, Sub(SubagentId) }` and
+  `EntryKey { agent, seq }`. Add `seq` and `first_at_ms` to `Entry` and set
+  `Entry.time` from the stamp when present.
+- Remove `Timestamp::now()` from the event reducer and
+  `finish_open_reasoning_at`; compute thinking time from the next canonical
+  event's `at_ms`: `took_ms = (next.at_ms - thought.first_at_ms).max(0)`. Legacy
+  unstamped events get no duration (no placeholder). Coalescers keep the first
+  stamp.
+- **Done:** live and restored folds give the same `took_ms`; zero or backward
+  wall-clock is clamped; opening entries receive keys from their opening
+  sequence; no clock read in the reducer.
+- **Needed by:** [plan 28](28-agent-seam.md) slices 1–2, display Slice B,
+  [plan 33](33-hrdr-mcp.md) and [plan 34](34-hrdr-acp.md).
+
+### Slice 2c — Per-agent `StampSource` and producers
+
+- New `crates/hrdr-agent/src/stamp.rs` with `StampSource` and `StampedEvent`;
+  `Agent::run` wraps its callback once for main and sub-agents alike (`seq`
+  advances only for canonical transcript events). `AgentEntry` holds the same
+  `Arc<StampSource>` so out-of-band records (`record_live_notice`,
+  `record_parked_tool_end`, `open_tool_ends`/`end_open_tools`,
+  `Router::deliver`'s `PeerRelayed`, switch/idle/compaction direct records)
+  share the counter. Keep `recorded_at: Instant` for file watching separate from
+  the wall-clock stamp.
+- **Done:** main, delegated worker and headless turns produce increasing
+  sequences; out-of-band events share the agent's counter; coalescing retains
+  the first stamp; held asides keep their production time; no canonical event
+  reaches a log, pane or frontend callback unstamped.
+- **Needed by:** plan 28 slices 1–2.
+
+### Slice 2d — Durable record fields, log coalescing and continuation
+
+- Remove the log-invented `Line::at_ms`; serialize the canonical event stamp on
+  event lines (first stamp for coalesced lines) and keep framing records
+  (`Start`/`Error`/`End`/`Cost`) readable. `TranscriptLog` does not stamp
+  canonical events.
+- Scan all readable lines for the highest sequence when opening, attaching,
+  resuming, forking or restoring, and seed `StampSource` before new events.
+  Compaction keeps the same agent and log; `Session::fork` copies the jsonl and
+  seeds above its highest sequence; a restored sub-agent keeps its durable
+  identity and transcript; legacy unstamped lines stay parseable with no timing;
+  torn or missing lines leave gaps without breaking the fold.
+- **Done:** resume, fork and restored sub-agent all continue without key
+  collisions; old files and torn tails survive; tests fail before the change
+  because the writer ignores stamped events.
+- **Needed by:** [plan 28](28-agent-seam.md) slice 2 (save and resume); not plan
+  28 slice 1.
+
+### Display Slice A — one wrapper definition with one cleaner
+
+- New pure `crates/hrdr-transcript/src/wrapper.rs` owns the grammar constants,
+  writers, shared source sanitizer,
+  `strip_for_display(text: &str) -> Cow<'_, str>` and streaming
+  `DisplayFilter { push(chunk), finish() }`. It has no `hrdr-tools` dependency
+  and generates no nonces. `hrdr-tools/src/lib.rs`
+  `wrap_untrusted`/`wrap_verified_peer` become thin nonce-generating wrappers
+  calling the shared builders; `hrdr-agent/src/compaction/continuation.rs` uses
+  the shared `<session_lists>` constants. No production wrapper literals outside
+  `wrapper.rs`.
+- A wrapper is removed only when the exact opening line, matching close at line
+  boundary, exact note string with the same nonce, and no occurrence of the
+  nonce in the body all match; failure is visible. Only the framing lines are
+  removed, never the body; nested and multiple wrappers are handled
+  independently.
+- **Done:** writer→cleaner round-trips for hostile bodies, all split points of
+  `DisplayFilter` equal whole-string stripping, no production wrapper literals
+  elsewhere, existing writer output byte-identical. This slice is being written
+  now; it changes no user-visible output.
+- **Needed by:** display Slice B/C and ACP; not plan 28 slice 1.
+
+### Slice 2e — `hrdr run --json` stamps
+
+- `event_json` in `apps/hrdr/src/headless.rs` carries `seq` and `at_ms` on every
+  canonical event line, including `prompt`/`steer` and peer events; `TurnDone`
+  keeps the existing done emitter without inventing a canonical sequence.
+  `event_json` keeps its own documented schema (the one remaining separate event
+  shape), and slice 1 of [plan 28](28-agent-seam.md) makes the module a
+  rendering layer over `SessionEvent`/`Record` rather than an independent
+  `AgentEvent` match. **Needed by:** [plan 28](28-agent-seam.md) slice 1.
+
+### Display Slices B/C
+
+- **Display Slice B:** `Entry::display()` / `DisplayEntry` returns cleaned text
+  for every variant; TUI `ui/assembly.rs` cached-body closures,
+  `DynamicBody::Reasoning`, `find_hits` and `transcript_to_text` use the
+  projection. Stored `.json`, `.jsonl` and model messages remain raw; Slice E
+  seals raw text behind the core after plan 24's view model lands. **Needed
+  by:** plan 24 Slices 3 and 6 and [plan 34](34-hrdr-acp.md) slice 2; not plan
+  28 slice 1.
+- **Display Slice C:** `/export` (`conversation_to_markdown`/
+  `conversation_to_json`) and person-facing `hrdr run` strings clean through
+  `strip_for_display` before truncation; `hrdr run --json` stays raw for machine
+  consumers, documented explicitly. **Needed by:** [plan 28](28-agent-seam.md)
+  slice 4.4 (`/export`) and `hrdr run`'s person-facing output; not plan 28
+  slice 1.
+
+### Slice 2 — Durable format and storage seam
+
+The core crate exists (Slice 1 and 2a-1); what is left of this slice is the
+storage seam:
+
 - Put the durable session JSON/JSONL schema and writer/reader/fold contract
   (session directory naming/layout, record framing, atomic append, torn-line
   recovery, compression, tail/prefix reading, owner-only permissions, sub-agent
@@ -32,24 +143,15 @@ lands. Remaining build slices are below and tracked in
   API takes a root (`sessions_dir()` takes none today), and
   `PersistedSubagentRun`'s `transcript_dir` and `cwd` are stored relative to the
   session directory (a format change, no migration).
-- Keep compatibility re-exports where existing callers need them; move code in
-  one step and change behavior in another: stamping each canonical event with
-  its per-agent sequence and unix-millisecond time where it is produced,
-  persisting both on every record line (the first event's when deltas coalesce),
-  keying entries by (agent, opening sequence) and computing thinking time from
-  event times are a later step than the move (log lines already carry the time,
-  stamped at the log: [state](../transcript-core.md#stable-identity-and-time)).
-  Add native Rust tests for every entry kind, group boundary (including thinking
-  followed by repeated thinking/tool calls and closing on assistant text),
-  timing aggregation, tool/file counts, streaming snapshots, truncation,
-  restored state and durable JSON/JSONL round-trips/migrations.
-- Add a `cargo check --target wasm32-unknown-unknown` gate for the pure core
-  crate (and the `wasm-bindgen` bridge crate when it exists).
+- Files: `crates/hrdr-agent/src/session/*`, `transcript_log.rs`,
+  `attachment_store.rs` and `paths.rs`, with round-trip, torn-line and migration
+  tests beside them.
 
-**Done when** the pure core builds natively and for WASM, owns the canonical
-transcript behavior/structure, and TUI and hub share one durable session
-JSON/JSONL format and storage API with no UI/platform dependency in the pure
-core.
+**Done when** TUI and hub read and write one durable session layout through one
+API that takes a root, `PersistedSubagentRun` paths are relative to their
+session directory, and the golden files prove byte-compatible records. **Needed
+by:** [plan 28](28-agent-seam.md) slices 5.2 (hub store and history) and
+[plan 21](21-hub-tui-parity.md) Slice 7; not plan 28 slice 2.
 
 ### Slice 3 — TUI consumes the shared core
 
@@ -91,6 +193,11 @@ its rendered transcript behavior is driven by the shared core.
 reproducible embedded artifact and explicit failure semantics.
 
 ### Slice 5 — Hub durable transcripts use the shared TUI session format
+
+**Format owner.** This slice owns the node-partitioned durable format contract;
+[plan 28](28-agent-seam.md) slice 5.2 implements it against it, and
+[plan 21](21-hub-tui-parity.md) Slice 7 keeps only what is its own (hub-only
+state, retention, permissions) — one Done, here.
 
 - Implement hub durable storage (`--state-dir`, plan 21 Slice 7) through the
   shared storage seam from Slice 2, laid out per node as

@@ -10,5 +10,5 @@ backfill and its status for a lost node among them, are in
 downloading it, which works across machines.
 
 **What it takes:** the hub's durable store first. A download is a second copy,
-so it needs the rule for which side is authoritative
-([hub parity decision](hub-parity-open-decisions.md) 3).
+so it needs the rule for which side is authoritative (history moves with a
+renamed session, [plan 21](../plan/21-hub-tui-parity.md)).

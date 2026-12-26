@@ -148,9 +148,9 @@ their own retry/cursor handling.
   replay rings only; history pages, backfill, restart recovery and `--state-dir`
   are open work in plan 21 Slices 7–10 and the
   [durable history item](backlog/hub-durable-history.md).
-- **Headless sessions do not connect to the hub.** Only TUI sessions register;
-  the decision is tracked in
-  [headless-hub-client-decision.md](backlog/headless-hub-client-decision.md).
+- **Headless `hrdr run` sessions do not connect to the hub.** `hrdr run` stays
+  ephemeral and unregistered; hub visibility comes from host processes running a
+  hub node client ([plan 28](plan/28-agent-seam.md)).
 - **Hub server CLI has no config-file loading** for its own listen/token options
   (flags/env only; paired peers still load from the agent config); see
   [hub-cli-config-loading.md](backlog/hub-cli-config-loading.md).

@@ -16,6 +16,5 @@ same change once hrdr file attachments land: plan 21 Slice 15 must also support
 hub/PWA image and document attachments end-to-end — file picker/drag/paste,
 bounded authenticated upload through the content-addressed store, provider
 modality/size gates, transcript and history rendering, storage cleanup and tests
-— not a text-only hub. Keep arbitrary hub-machine paths private; plan 21 open
-decision 6, restated as item 5 in
-[hub-parity-open-decisions](hub-parity-open-decisions.md).
+— not a text-only hub. Keep arbitrary hub-machine paths private (plan 21
+decision 5, owner 2026-12-26).

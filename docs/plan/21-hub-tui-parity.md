@@ -4,42 +4,40 @@ Status: **in progress** — Slice 1 (Svelte 5/Vite PWA migration, embedded build
 service worker, Vitest and Playwright E2E, CI freshness gate) and Slice 2
 (sanitized GFM Markdown, per-entry cache, quiet streaming parses, windowed
 transcripts, bounded retention and benchmark) shipped 2026-12-20 and are
-recorded in [hub.md](../hub.md). Slice 6 is partially implemented (6a-1
-view-only child wire/server/client shipped; 6a-2 TUI forwarding and 6a-3 PWA UI
-remain, with durable restored child history needing Slices 7/8/9). Remaining
-slices and open decisions are below; open owner calls are in
-[hub-parity-open-decisions](../backlog/hub-parity-open-decisions.md).
+recorded in [hub.md](../hub.md). Slice 6a-1 (minimal view-only child wire)
+shipped 2026-12-20; 6a-2 TUI forwarding is deleted by plan 28 slice 5.1.
+Remaining slices are below; the owner decisions are at the end of the plan.
 
-**Re-plan on the seams first (owner, 2026-12-20).** Once the session and
-transcript seams are refactored — the shared transcript core with
-backend-agnostic storage ([plan 24](24-transcript-core.md)) and the
-transport-agnostic agent seam ([plan 28](28-agent-seam.md)) — the hub is one
-more client of the same agent interface and transcript core, so most remaining
-parity here should come for free: durable history, backfill on connect, every
-event kind, sub-agent transcripts and remote commands follow from the seams
-rather than from per-event TUI forwarding. No new forwarding-based slice (6a-2
-TUI forwarding, the event-kind gaps in Slices 3–5) starts before those plans;
-when they land, re-plan this file's remaining slices on top of them and drop
-what they made redundant.
+**Hub on the session seam (owner, 2026-12-26).** [Plan 28](28-agent-seam.md)
+replaces TUI forwarding with one `SessionService`/`SessionHandle` seam:
+canonical stamped records with `AgentRef`, coalesced `State`, `Ask`/`AskClosed`
+and `Disconnected`, carried in one breaking hub protocol bump (after v5). The
+hub is a network stack and a `SessionClient`; it never hosts agent sessions.
+Slices 3–5 (projection echoes, live state, stamps), 6a-2 TUI forwarding, most of
+Slice 9 TUI backfill and Slice 12 TUI command forwarding are replaced by the
+seam, host commands and the node client. Slice 16 is resolved: `hrdr run` is
+ephemeral and unregistered; hub visibility comes from host processes running a
+hub node client. Keep 6a-3, 10, 11, 13 (auth), 14, 15, 17.
 
 The shipped hub work (recorded in [hub.md](../hub.md)) made `hrdr hub`
 deployable: collision-free `hub_session_id` identities, fail-closed node
-allowlists, hardened HTTP auth, a streaming PWA, protocol v3, replay/gap
-handling and graceful shutdown. This plan closes the remaining gap between what
-the TUI shows/does and what the hub/PWA can show/do: durable transcript storage,
-backfill, complete entry rendering, Markdown, sub-agent transcripts, remote
-command execution and the live defects recorded in the backlog
+allowlists, hardened HTTP auth, a streaming PWA, protocol v5 (with minimal child
+wire), replay/gap handling and graceful shutdown. This plan closes the remaining
+gap between what the TUI shows/does and what the hub/PWA can show/do: durable
+transcript storage, backfill, complete entry rendering, Markdown, sub-agent
+transcripts, remote command execution and the live defects recorded in the
+backlog
 ([hub restart or `Reset` duplicates events](../backlog/hub-restart-reset-duplicate-events.md),
 [hub transcript not backfilled](../backlog/hub-durable-history.md)).
 
-The tree at this plan’s writing (protocol v3, `HUB_PROTOCOL_VERSION = 3`,
-prologue `hrdr-hub-v3`, command domain `hrdr-hub-command-v3`):
+The tree at this plan's writing (protocol v5, `HUB_PROTOCOL_VERSION = 5`,
+prologue `hrdr-hub-v5`, command domain `hrdr-hub-command-v5`):
 
 - `HubEvent` has `TextDelta`, `ReasoningDelta`, `ToolStart`, `ToolOutput`,
   `ToolEnd`, `Notice`, `StatusUpdate`, `AskPrompt`, `TurnStart`, `TurnEnd`,
   `Usage`. `HubCommand` has `Prompt`, `Steer`, `Cancel`, `AskReply`. Serde uses
   `deny_unknown_fields`, so adding variants or fields is a wire break and needs
-  protocol v4.
+  the next protocol version bump (v6).
 - `HubServer` keeps a per-session memory-only replay ring (default 500 events /
   8 MiB, `DEFAULT_HUB_REPLAY_CAPACITY`, `DEFAULT_HUB_REPLAY_MAX_BYTES`), evicts
   offline records past `HUB_MAX_OFFLINE_SESSIONS`, mints a new `stream_epoch`
@@ -83,200 +81,33 @@ prologue `hrdr-hub-v3`, command domain `hrdr-hub-command-v3`):
 
 Every slice confirms its findings on the tree before coding and lands with
 tests; the coder–reviewer loop and full verification gate apply to each slice.
-The open decisions at the end are marked where a slice cannot be finalized
-without the owner’s call.
 
 ## Slice order
 
-### Slice 3 — Protocol v4: transcript entries, live state and caps
+### Slice 3 — Superseded by the seam's hub protocol bump
 
-Protocol v3 cannot be extended in place because of `deny_unknown_fields`. Bump
-`HUB_PROTOCOL_VERSION` to 4, the Noise prologue to `hrdr-hub-v4` and the command
-signing domain to `hrdr-hub-command-v4` (following the v1→v3 clean break
-precedent), updating node, hub, PWA and tests in the same slice.
+**Replaced:** protocol v4's canonical-entry events, per-field chunking and
+`HubEvent` projection are gone. One breaking bump after v5 carries canonical
+stamped `hrdr_transcript::Record` frames with `AgentRef`/child ids, coalesced
+`State`, `Ask`/`AskClosed` and `Disconnected`, with large tool payloads split
+into continuation records; hub `EventCursor` stays separate from `Event.seq`.
+Built in [plan 28](28-agent-seam.md) slice 5.1; no separate slice here.
 
-**Early v4 landing (2026-12-20, Slice 6a-1):** the v4 version, Noise prologue
-and command signing domain bump landed early with the minimal view-only
-child-session wire (`HubChildRegistration`, `ChildRegister`/`ChildRetire`,
-`UserMessage`, `HubEventUpload.child_id`). Remaining Slice 3 entry-wire work
-will extend v4 (or a later protocol version bump if decided).
+### Slice 4 — Superseded by the seam's all-agent canonical stream
 
-- Add canonical transcript-entry/live-state events covering every TUI
-  `EntryKind`: header (minimum: session metadata), user, assistant, reasoning
-  (text, `took_ms`, reasoning-token/timing metadata), tool (`id`, `name`,
-  `args`, `result`, `ok`, `done` plus streaming output), system, notice, stats
-  and diff. Give each entry/turn/tool a stable identity and ordering position;
-  include the entries produced by `Steered`, `PeerDelivered`, `PeerRelayed`;
-  carry `TodoUpdated` as live-state/state snapshots and `TurnDone`/usage as
-  live-state/boundary events (not transcript entries), matching Slice 4.
-- Classify entry sources in the protocol: **agent-fold entries** (derived from
-  `AgentEvent` through `transcript_log::Record` and `apply_event`: user,
-  assistant, reasoning, tool, system/notice from Notice/PeerDelivered/
-  PeerRelayed/Error) are durable and backfillable from the TUI JSONL; **frontend
-  display chrome** (`App::push_entry`: welcome/refusal/cancel/error notices,
-  watched-file notices and `Diff`, turn `Stats`, command output added in
-  Slice 12) is live-forwarded but not in the TUI JSONL — `Header` is
-  reconstructed from session metadata, `Stats` is reconstructed from persisted
-  usage/session state where available or carried as a display-only record (the
-  session JSONL carries the session's cost total as `cost` records,
-  `transcript_log::Record::Cost`), and other display chrome is persisted only in
-  the hub store when received live, never fabricated from the JSONL backfill.
-  Note for `Reasoning { took_ms }`: live `took_ms` is a local measurement; the
-  JSONL stores only its text, so restored blocks carry no recovered duration
-  (the existing restored fold uses a placeholder) unless persisted metadata is
-  added.
-- Extend `Usage`/live state with the dropped fields: `decode_ms`,
-  `cached_prompt_tokens`, `cache_creation_tokens`, `reasoning_tokens`,
-  `cost_partial` (plus existing prompt/completion/cost fields) and the live
-  state the PWA needs (run state, ask prompt, todo list, background/queued state
-  where exposed). The live wire's usage/live-state snapshots carry the
-  quota-pool snapshot ([usage.md](../usage.md)) as quota/status data, replacing
-  the `rate_limits: Option<RateLimits>` field; it is explicitly excluded from
-  transcript parity and not persisted as transcript entry content (a live state
-  snapshot may expose the latest reported pools). Remote `/usage` (Slice 12)
-  renders the shared usage report (`render_usage_page` and
-  `render_provider_cards` in `crates/hrdr-agent/src/usage_report.rs`).
-- Define caps and large-payload behaviour: current per-field limits
-  (`HUB_EVENT_TEXT_MAX_BYTES`, `HUB_EVENT_MAX_BYTES`, `HUB_FRAME_MAX_BYTES`)
-  truncate at 16 KiB/256 KiB/2 MiB, which splits tool args/results and long
-  transcripts. Allow bounded chunking/continuation for tool/entry content with a
-  visible truncated marker when the cap is exceeded, so live and history views
-  agree and no poison event wedges reconnect. Add protocol limits/tests for
-  oversized fields, chunks and malformed frames.
-- Advertise/enforce required capabilities consistently (live stream, history,
-  interrupt, ask, attachments if later chosen) and keep command authorization
-  server-side.
-- Tests: serde round-trip for every entry/event kind and usage field; bounds and
-  truncation/chunking tests; v4 handshake/prologue/domain rejection tests; a
-  TUI-to-hub-to-SSE test carrying every kind including a large tool result;
-  durable vs display-only/reconstructed source classification tests.
+**Replaced:** there is no TUI transcript mirror, no `forward_agent_event_to_hub`
+and no entry durability classification. `SessionHost` streams every agent's
+canonical stamped `Record` frames with `AgentRef`; the node client maps them
+onto the hub protocol, and the hub store writes the node's shared session tree
+([plan 24](24-transcript-core.md) Slice 5). Stable ids come from
+`EntryKey { agent, seq }`. Built in [plan 28](28-agent-seam.md) slice 5.1.
 
-**Done when** the v4 wire format round-trips all TUI-visible entries and usage
-state without silent field loss, caps/chunking are deterministic, and v3
-handshakes fail cleanly with the version error.
+### Slice 5 — Superseded by the seam's `State` snapshots
 
-**Decided (owner, 2026-12-21; Open decision 8):** the transcript frames are the
-canonical transcript records (the `.jsonl` lines), folded by the shared core
-([plan 24](24-transcript-core.md)) wherever a renderer runs, with large tool
-payloads split into continuation records rather than truncated per field. That
-replaces this slice's canonical-entry events and per-field chunking; the slice
-is re-planned on it with plan 24.
-
-### Slice 4 — TUI transcript mirror: all sources, stable ids, coalescing
-
-Replace the lossy `forward_agent_event_to_hub` match with a mirror of the TUI’s
-transcript, keeping the two entry sources distinct rather than treating every
-displayed `EntryKind` as durable:
-
-- **Agent-event fold (durable):** records defined by `transcript_log::Record`
-  (`AgentEvent` values plus `Start`/`Error`/`End` framing) folded by
-  `apply_event` — `Text` (assistant), `Reasoning` (text; `took_ms` is an
-  `EntryKind::Reasoning` metadata field computed by the TUI reducer, not an
-  `AgentEvent` drop), `ToolStart`/`ToolOutput`/`ToolEnd`, and entries from
-  `Notice`, `PeerDelivered`, `PeerRelayed`, `Steered`. Forward every
-  transcript-bearing event faithfully, including the actual dropped events
-  (`Steered`, `PeerDelivered`, `PeerRelayed`), reasoning `took_ms` as entry
-  metadata, and the full `Usage`/live-state fields. `History` stays mid-turn
-  durability metadata and is not a transcript entry; `TodoUpdated` is live state
-  (Slice 3/5), not a transcript entry; `TurnDone` is a boundary signal, not an
-  entry. The quota-pool snapshot (replacing `Usage.rate_limits` on the wire) is
-  live-state/quota data, not transcript parity or an entry field.
-- **Frontend display chrome (not in the TUI JSONL):** entries created through
-  `App::push_entry` — `Header`, `Stats`, `Diff`, frontend-originated
-  `System`/`Notice` (welcome/config/refusal, cancel, turn errors, compaction,
-  watched-file changes) and command output from Slice 12. Forward these live at
-  one choke point, tagged with their source/durability per Slice 3.
-  `autosave_writes_the_state_and_it_loads_back_identically` remains the parity
-  constraint: `Header`/`Stats`/`Notice` chrome is never claimed to round-trip
-  from the JSONL. `Header` is reconstructed from session metadata, `Stats` from
-  persisted usage/session state where available (otherwise display-only; the
-  session cost total is in the JSONL's `cost` records), and other display chrome
-  is hub-stored only when received live.
-- **Stable identity:** assign stable ids to agent-fold entries when created and
-  persist/derive them through the durable transcript log (extend record/entry
-  metadata or use a deterministic session/turn/ordinal identity — never the
-  process-local `EntryId` or the 500-entry display window). Frontend chrome gets
-  a stable session-scoped id at `push_entry` (synthetic metadata key for
-  `Header`, turn-boundary key for `Stats`, creation id for `Diff`/notices/
-  command output). Backfill only replays durable agent-fold ids; display-only
-  entries are idempotent if re-sent live and never fabricated from the JSONL.
-- Coalesce streamed deltas (reasoning/text/tool output) before the outbox under
-  a bounded flush policy while preserving final content and ordering; handle
-  outbox overflow/backpressure explicitly through chunking/truncation metadata
-  rather than silently dropping a start or end. Ensure reconnect drains the
-  outbox and rejoins live events without gaps or duplicate application (hub-side
-  producer dedupe + entry ids).
-- Tests: unit mapping tests asserting every agent-fold `AgentEvent` variant is
-  handled deliberately (no catch-all drop) and separately that each frontend
-  `push_entry` chrome kind is forwarded live with source/durability tags;
-  coalescing preserves concatenated content and final `took_ms`/tool state;
-  outbox overflow produces a visible truncated/continuation marker; e2e
-  TUI→hub→SSE covers agent-fold entries (user, assistant, reasoning, tool,
-  system/peer, notice) and live display chrome (header, stats, diff, frontend
-  notice) while confirming JSONL round-trip still excludes chrome; backfill
-  tests assert durable fold restoration and no fabricated display chrome.
-
-**Done when** every transcript-bearing agent event and every frontend
-display-chrome entry has an explicit live forwarding path tagged by source and
-durability with a stable id; the durable JSONL remains agent-fold only; live
-streaming/reconnect loses and duplicates nothing; and backfill never claims to
-restore display-only chrome.
-
-**Decided (owner, 2026-12-21; Open decision 8):** the mirror forwards the
-canonical transcript records the TUI writes, not entries; see Slice 3.
-
-### Slice 5 — TUI live-state snapshots and registration completeness
-
-Registration and `StatusUpdate` publishing for the core transitions is already
-shipped; this slice does not re-plan or re-test it. Existing e2e coverage in
-`crates/hrdr-tui/src/app/e2e/hub.rs` pins
-`hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end`,
-`hub_local_cancel_publishes_idle_status_and_turn_end`,
-`hub_metadata_changes_publish_registration_and_status_update_without_duplicates`
-(rename/model/provider/cwd),
-`hub_clear_new_and_resume_publish_provisional_and_adopted_identity`,
-`hub_compaction_publishes_running_then_idle_registration`,
-`hub_cancelling_compaction_syncs_idle_without_unmatched_turn_end`,
-`hub_quit_and_clear_settle_pending_turn_handle_without_running_flag`,
-`hub_resume_to_different_cwd_syncs_new_cwd_without_stale_registration` and
-`synchronous_auto_resume_connects_hub_with_resumed_session_immediately`; ask
-transitions call `sync_hub_registration` from `crates/hrdr-tui/src/app/ask.rs`.
-Keep that coverage green rather than duplicating tests.
-
-- Audit state owners for live state that still has no published snapshot:
-  background tasks and `!`/`:!` command state (running/finished, task
-  count/ids), queued-prompt state, user-shell cancellation and any other state
-  the v4 live-state payload needs beyond the shipped metadata and run-state
-  fields. Currently `HubSessionRegistration` carries only session metadata/run
-  state/capabilities; background/`!`/queued state is not in the protocol or
-  registration yet. Emit snapshots from the state owners (using
-  `sync_hub_registration`/the new live-state path) without duplicating an
-  unchanged Register/StatusUpdate.
-- Ensure session-specific capability accuracy: `build_hub_registration`
-  currently advertises `live_stream`, `interrupt` and `ask` unconditionally;
-  derive capabilities from what this session actually supports and have the hub
-  enforce them per command/route (server-side checks exist for interrupt/ask
-  today; extend/check coverage for every advertised capability, including
-  history/live-state and command support as v4 adds them).
-- This slice publishes the lifecycle/registration snapshot for whatever identity
-  is current; hub-side record aliasing/merging/orphan cleanup for provisional
-  `new-<pid>` → real id and other identity changes is **Slice 9’s
-  responsibility**, not re-implemented here.
-- Tests: add coverage only for the remaining gaps — background/`!` command and
-  queued-state publication (live + reconnect snapshots), capability accuracy and
-  server-side enforcement per capability/command, and any unaudited state
-  transition found by the audit. Existing registration/identity/compaction/
-  resume tests stay as the regression base.
-
-**Done when** the remaining background/`!`/queued live state and accurate
-capabilities are published and enforced, existing registration snapshots and
-tests remain green, and the only identity-change work left is Slice 9’s
-alias/merge (tracked explicitly there).
-
-**Open decision:** identity-change alias/merge/orphan policy is Open decision 3
-and is owned by Slice 9 (which depends on Slice 5’s snapshot correctness); the
-new live-state field shape also depends on the Slice 3/Open decision 8 wire
-shape.
+**Replaced:** `SessionHost` emits coalesced `SessionSnapshot` (`State`) frames
+on change; the node client derives registration and capabilities from them.
+Hub-side authorization and capability enforcement stay hub-side
+([plan 28](28-agent-seam.md) slice 5.1, with the list push stream in slice 5.4).
 
 ### Slice 6 — Sub-agent transcripts and identity
 
@@ -294,25 +125,25 @@ Slices 7/8/9. The implementation is split:
   `register_child`/`retire_child`/`send_child_event` with reconnect ordering,
   session-switch clearing and shared outbox bounds. Tested in
   `crates/hrdr-agent/src/hub/{protocol,server,client}.rs`; README/changelog
-  updated. The v4 bump landed under 6a-1 ahead of Slice 3's full entry wire.
-- **6a-2 (pending):** TUI forwarding of sub-agent registration/events/retire to
-  the hub.
+  updated. The v4 bump landed under 6a-1 ahead of Slice 3's full entry wire; the
+  tree is now at v5.
+- **6a-2 (deleted, 2026-12-26):** TUI forwarding is replaced by the host's
+  all-agent `Record` stream with `AgentRef` and durable `SubagentId`
+  ([plan 28](28-agent-seam.md) slice 5.1). Child register/retire is driven by
+  host `SessionSnapshot.subagents`, not `task#N` registry keys.
 - **6a-3 (pending):** PWA sub-agent transcript/child selector UI.
 
-Full Slice 6 remains open: restored/finished durable child history and backfill
-still require Slices 7/8/9.
+Restored/finished durable child history still requires Slices 7/8/9. The seam's
+host streams every agent's records, so child events no longer need registry
+forwarding.
 
-Sub-agent events are recorded on their own registry/pane transcripts but never
-forwarded to the hub today.
-
-- Model sub-agents as child transcripts under their owning hub session (for
-  example an `agent_key`/child `hub_session_id` with a parent pointer and
-  display label, stable across restore via the persisted run identity and
-  transcript stem). Include sub-agent entries and live state in the protocol and
-  durable store.
-- Forward sub-agent events from where the registry records them, not only from
-  the main `App::apply_event`, including restored/finished retained runs and
-  their durable transcripts; preserve parent/child ownership and retention.
+- Model sub-agents as child transcripts under their owning hub session with the
+  durable `SubagentId`, parent pointer and display label. Include sub-agent
+  entries and live state in the protocol and durable store.
+- Derive child register/retire and events from the host's
+  `SessionSnapshot.subagents` and `Record` frames; include restored/finished
+  retained runs and their durable transcripts, preserving parent/child ownership
+  and retention.
 - Expose sub-agent sessions/transcripts in `/api/sessions` (or a child list on
   the parent), history and SSE; PWA displays sub-agent transcripts and state
   (pane/sub-agent selector) without mixing them into the main transcript.
@@ -325,26 +156,26 @@ forwarded to the hub today.
 identity, parent linkage and retention, and appears in the PWA alongside the
 main transcript.
 
-**Open decisions:** remote prompt/cancel control of sub-agents is deferred (Open
-decision 4 resolved 2026-12-20 as view-only); restored/finished child history
-and backfill remain in Slices 7/8/9.
+**Open decision:** restored/finished child history and backfill remain in Slices
+7/8/9 (remote sub-agent prompt/cancel control stays deferred, view-only since
+2026-12-20).
 
 ### Slice 7 — Durable hub store (`hrdr hub --state-dir`)
 
 The hub must retain transcripts when the PWA was closed and across hub restarts.
+
+**Scope (owner, 2026-12-26):** the node-partitioned format is owned by
+[plan 24](24-transcript-core.md) Slice 5, and the store itself is built in
+[plan 28](28-agent-seam.md) slice 5.2. This slice keeps only what is its own:
+hub-only state, retention and permissions. One Done, there (5.2's).
 
 - Add explicit hub state storage configured by `--state-dir` (and the
   environment/config key chosen per naming rules, e.g. `HRDR_HUB_STATE_DIR`),
   with validated paths, owner-only permissions where the platform supports them
   (state the Windows coverage gap if ACLs are not implemented), and a documented
   default location. Wire it through `HubServerConfig` and the CLI.
-- Persist accepted canonical entries/revisions and session metadata per hub
-  session in an append-only, line-atomic format (JSONL matches the project’s
-  `transcript_log` pattern; alternatively a database if chosen below). Use
-  atomic create/update and crash-safe append; tolerate torn trailing lines and
-  skip/repair damaged records instead of losing the whole file. Persist stream
-  identity/epoch semantics so history and cursors survive a restart without
-  duplicating already-shown entries.
+- Keep hub-only state under `<state-dir>/hub/` (anything the hub needs that is
+  not a session file), never inside the node-partitioned session tree.
 - Load persisted sessions on startup (lists and history available before/without
   a node reconnecting), retain bounded offline sessions beyond the current
   in-memory eviction, and enforce retention bounds (entries/bytes/age/sessions)
@@ -354,18 +185,19 @@ The hub must retain transcripts when the PWA was closed and across hub restarts.
   storage, handle concurrent ingest/history reads, and do not let a failing disk
   take down live streaming (report/surface storage errors).
 - Tests: hub restart preserves list/history and resumes SSE without duplicate
-  replay; closed-PWA then reopen reads history; torn/corrupt line recovery;
-  retention eviction and bounds; concurrent writers/readers; invalid/read-only
-  state dir; CLI parse/validation and permissions.
+  replay; closed-PWA then reopen reads history; retention eviction and bounds;
+  concurrent writers/readers; invalid/read-only state dir; CLI parse/validation
+  and permissions. Torn/corrupt line recovery is tested with the shared seam
+  (plan 24 Slice 2's round-trip suite).
 
-**Done when** transcripts survive hub restart and closed UIs, storage is
-durable, bounded, crash-tolerant and tested, and `hrdr hub` has a documented
-state dir. **Decided (owner, 2026-12-21):** the store is the TUI's own session
-tree and files per node, `<state-dir>/nodes/<node-fingerprint>/sessions/…`, with
-hub-only state under `<state-dir>/hub/`, written through the shared storage seam
-([plan 24](24-transcript-core.md) Slice 5), which replaces this slice's
-canonical-entry log. **Open decision:** the default root and exact
-bounds/retention (see Open decisions).
+**Done when** `hrdr hub` has a documented state dir with owner-only permissions,
+hub-only state, retention bounds and CLI validation are tested, and no hub-only
+durable schema duplicates the session tree. **Decided (owner, 2026-12-21):** the
+store is the TUI's own session tree and files per node,
+`<state-dir>/nodes/<node-fingerprint>/sessions/…`, with hub-only state under
+`<state-dir>/hub/`, written through the shared storage seam
+([plan 24](24-transcript-core.md) Slice 5). The default root is decided (owner,
+2026-12-26): XDG data dir with JSONL files.
 
 ### Slice 8 — History/state HTTP API and durable SSE catch-up
 
@@ -394,61 +226,42 @@ without duplicates across restarts, offline/non-PWA semantics are explicit and
 tested, and the PWA can read history and receive list updates without polling as
 its primary mechanism.
 
-**Open decisions:** session-list/state streams and offline streaming semantics
-(the rest of Open decision 8).
+**Decided (owner, 2026-12-26):** one hub-wide SSE stream for the session list
+and an explicit online/offline frame for open streams (decision 7).
 
-### Slice 9 — TUI backfill on connect/reconnect, idempotent and ordered
+### Slice 9 — Host history and hub fetch on demand
 
-Backfill restores only what the TUI durably has — the agent-fold transcript in
-the append-only JSONL (`transcript_log::Record`) — with stable ids and order.
-Frontend display chrome is not in that JSONL: `Header` is reconstructed from
-session metadata, `Stats` from persisted usage/session state where available,
-and `Diff`/frontend notices/command output cannot be recreated from TUI history
-(never fabricate them). Display-only entries are retained in the hub store when
-received live; a fresh hub connecting to a TUI with existing history receives
-durable fold entries plus reconstructible header/stats, while pre-existing
-display chrome is absent just as it is after a TUI restart.
+**Re-scoped (owner, 2026-12-26):** plan 24 Slice 5's node-partitioned shared
+session tree replaces the TUI backfill path. `SessionHandle::history` reads
+durable records and the hub fetches node sessions on demand (plan 28 slice 5.2),
+rather than the TUI pushing a transcript mirror.
 
-- On connect and every reconnect, reconcile the TUI’s durable agent-fold
-  transcript with the hub’s stored history using stable entry ids/sequence
-  positions: backfill missing prior entries in bounded chunks, and merge without
-  duplicating live events that raced the snapshot. Preserve exact ordering and
-  final entry state (reasoning text, tool args/result/ok, notice/peer entries).
-  Display-only entries already held by the hub store are preserved and deduped
-  by their live ids; never emit them from JSONL fold.
-- Handle provisional `new-<pid>` → real session id and resume/fork identity
-  changes here (depends on Slice 5’s registration snapshots): apply the owner’s
-  alias/merge policy so the hub does not end up with two transcripts, an orphan
-  provisional record, or lost entries; define which side is fresher and what
-  happens to hub-only display chrome across the merge (Open decision 3).
-- Carry the session's cost into the hub's history: the JSONL's last `cost`
-  record (`transcript_log::Record::Cost`, the session total in micro-dollars and
-  its floor mark, `transcript_log::TranscriptCost`) is the total, so a history
-  read after a hub restart shows what the session cost, `≥ $X` when it is a
-  floor, and rebuilt `Stats` take their cost from it. Test: a hub restarted
-  after a priced session shows that session's cost from history.
+- On connect and reconnect, the node client reconciles the host's event cursor
+  with the hub's stored history using `EntryKey { agent, seq }`: fetch missing
+  prior records in bounded chunks, map live `SessionEvent` frames onto the hub
+  cursor/epoch, and merge without duplicates or reordering.
+- Carry the session's cost into the hub's history from the JSONL's `cost`
+  records (`transcript_log::Record::Cost`, `TranscriptCost`), so a history read
+  after a hub restart shows the session total (`≥ $X` when it is a floor). Test:
+  a hub restarted after a priced session shows that session's cost from history.
+- Apply the rename policy (decision 3, owner 2026-12-26: history moves with a
+  renamed session) for `/new`, resume, fork and rename, with the hub store and
+  host history agreeing on which side is authoritative.
 - Do not send the whole transcript as one frame; respect caps with chunked
   backfill and bounded outbox/retry. Backfill must be idempotent under repeated
   reconnects and hub restarts.
-- Tests: TUI with existing durable transcript connects to an empty hub and the
-  PWA sees the agent-fold entries plus reconstructed header/stats, with no
-  fabricated Diff/notices; live display chrome after connect is forwarded and
-  persisted by the hub store; reconnect after dropped events converges with no
-  duplicates/reordering; hub restart then reconnect resumes cleanly; hub-store
-  display chrome survives restart without being recreated from JSONL; live
-  events during backfill merge correctly; provisional alias/merge per the chosen
-  policy; large transcript chunking and cap tests; existing
-  `autosave_writes_the_state_and_it_loads_back_identically` remains green.
+- Tests: host with existing durable transcript connects to an empty hub and the
+  PWA sees every agent's canonical records; reconnect after dropped events
+  converges with no duplicates/reordering; hub restart then reconnect resumes
+  cleanly; live events during backfill merge correctly; identity alias/merge per
+  the chosen policy; large transcript chunking and cap tests.
 
-**Done when** a newly connected or reconnected TUI restores its durable
-agent-fold transcript via idempotent, ordered backfill, reconstructs only the
-agreed metadata-derived chrome, converges with live events, and applies the
-chosen identity alias/merge policy without orphans or duplicates.
+**Done when** a newly connected or reconnected host restores its durable records
+via idempotent, ordered fetch/on-demand backfill and converges with live events
+under the chosen identity policy without orphans or duplicates.
 
-**Open decision:** history across identity changes and provisional→real alias/
-merge policy (Open decision 3) must be settled before this slice’s identity
-tests are finalized; the slice depends on Slice 5’s registration snapshots and
-the Slice 3 entry durability classification.
+**Decided (owner, 2026-12-26):** history moves with a renamed session (decision
+3); this slice's identity tests are written against it.
 
 ### Slice 10 — PWA history, dedupe, and offline cold read
 
@@ -483,12 +296,12 @@ transcript entries within its size budget with lazy upward loading of older
 history, survives offline cold open and reconnect/restart without duplicate
 entries, and its offline/error behaviour is tested.
 
-**Open decision:** PWA offline cache storage/size/clear policy (see Open
-decisions).
+**Decided (owner, 2026-12-26):** IndexedDB with a size cap, cleared when the
+identity changes (decision 6).
 
 ### Slice 11 — PWA complete entry rendering, reasoning stats and list push
 
-- Render every Slice 3 entry kind with the Slice 2 Markdown renderer: user,
+- Render every canonical `EntryKind` with the Slice 2 Markdown renderer: user,
   assistant, reasoning (text and metadata), tool cards (args, streaming output,
   result, ok/error, expand/collapse or full-height rules), system/peer notices,
   notice, stats, diff (diff coloring), header/session metadata, ask cards. Match
@@ -499,11 +312,10 @@ decisions).
   (`took_ms`/first-to-last reasoning delta) when reasoning deltas exist, or
   present `decode_ms` explicitly as **whole-round generation time** (not
   reasoning duration), or omit duration when the provider reports neither. Never
-  silently invent or estimate a value; whether to hide missing stats or show an
-  explicit “unavailable” label, and whether stats are per-block, per-turn or
-  per-round, is Open decision 5 and must be settled before this slice finalizes.
-  Show the result alongside reasoning text when present and for models that
-  report reasoning without text (for example Claude).
+  silently invent or estimate a value. Decision 4 (owner, 2026-12-26): provider
+  reasoning tokens plus measured duration; show the result alongside reasoning
+  text when present and for models that report reasoning without text (for
+  example Claude).
 - Consume the session-list push stream from Slice 8 (polling remains a fallback)
   so session additions, metadata changes and online/offline transitions update
   promptly.
@@ -515,46 +327,19 @@ decisions).
 provider-supported stats when text is absent, and session-list updates are
 pushed.
 
-**Open decision:** reasoning stats semantics (Open decision 5) must be settled
-before this slice finalizes its no-text cases.
+**Decided (owner, 2026-12-26):** provider reasoning tokens plus measured
+duration (decision 4); this slice's no-text cases are written against it.
 
-### Slice 12 — Remote slash/`!` command execution with captured output and non-interactive forms
+### Slice 12 — Hub commands as `SessionCommand`
 
-`route_hub_prompt` already routes hub prompts through local slash/`!` handling,
-but results are currently local toasts/popups or fire-and-forget background
-delivery, not captured output visible remotely.
-
-- Execute slash commands and `!`/`:!` shell commands received from the hub
-  through the same command semantics, but capture their displayed output/result/
-  error as transcript entries/events (and command-ack information) that reach
-  the hub/PWA, without touching the local composer, history, or pending
-  attachments. Stream `!` output during execution and settle with exit status/
-  final output; preserve the model-delivery semantics separately and explicitly
-  (do not double-deliver or silently drop output).
-- Provide non-interactive forms for commands that would otherwise open a TUI
-  modal/picker/editor: accept arguments where practical (for example
-  `/model <provider://model|model>`, `/rename <name>`, `/new`, `/clear`,
-  `/compact`, `/resume <id>`, `/sessions`, `/usage`, `/export`, `/background`,
-  `/mode`, `/acp`, `/remote-control`), and for genuinely interactive-only
-  commands return a clear structured refusal/usage error that is acknowledged
-  and shown remotely rather than hanging in a local modal. Note `/diff` is not
-  currently registered in `SLASH_COMMANDS` or `hrdr_app` dispatch, so it is not
-  assumed here; watched-file diff entries are rendering work in Slice 11, and a
-  future `/diff` command would need its own registration first.
-- Respect the TUI’s queueing rules for commands that touch the model/transcript
-  (coordinate with the open backlog item on queuing slash commands; remote
-  commands must not bypass it or the local composer’s state).
-- Validate and bound all inputs/outputs; return errors from the command as
-  failed acks/entries with no false success; preserve the existing
-  ack-after-validation-and-execution contract.
-- Tests: TUI hub e2e for remote slash command output captured as entries, remote
-  `!` streaming output/exit status and cancellation, non-interactive argument
-  forms, interactive-only refusal, ack success/error semantics, local editor/
-  history untouched, and large output truncation/streaming bounds.
-
-**Done when** remote slash and `!` commands have parity for execution and
-visible output, interactive-only commands fail clearly in non-interactive form,
-and every accepted/rejected command is acknowledged accurately with tests.
+**Re-scoped (owner, 2026-12-26):** hub prompts and commands are
+`SessionCommand`s sent to the host through the node client; the TUI's
+`route_hub_prompt`, `handle_hub_command` and local slash/`!` forwarding go
+([plan 28](28-agent-seam.md) slices 4.4, 5.1 and 5.4). Host classification and
+execution come from [plan 27](27-input-queue.md) slice 1. Non-interactive
+command forms, captured `!` output/result and server-side authorization and
+confirmation are [plan 28](28-agent-seam.md) slice 5.4 with Slice 13's
+classification policy.
 
 ### Slice 13 — Command classification, authorization policy and confirmation
 
@@ -579,8 +364,8 @@ and every accepted/rejected command is acknowledged accurately with tests.
 **Done when** every remote command has an explicit classification and enforced
 authorization/confirmation policy, with tests and documented semantics.
 
-**Open decision:** remote auth/permission model and confirmation UX (see Open
-decisions).
+**Decided (owner, 2026-12-26):** admin only, with confirmation and an audit log
+(decision 2).
 
 ### Slice 14 — PWA composer and action parity
 
@@ -639,29 +424,15 @@ text-only.**
 **Done when** the attachment decision is recorded and either the bounded
 end-to-end path or the explicit text-only scope is implemented and tested.
 
-**Open decision:** attachments/images support and policy (Open decision 6).
+**Decided (owner, 2026-12-26):** no reading of arbitrary files on the hub's
+machine (decision 5).
 
-### Slice 16 — Headless `hrdr run` hub client decision (former plan 20 item 8)
+### Slice 16 — Resolved: `hrdr run` is ephemeral and unregistered
 
-Decide whether non-interactive `hrdr run` sessions connect to `hrdr hub` (the
-remaining open item in the
-[headless hub client decision](../backlog/headless-hub-client-decision.md)).
-
-- Evaluate options: keep TUI-only and document the scope; publish/read-only
-  headless registration + live events/history; or full headless hub client with
-  command handling (prompt/cancel/ask/slash/`!`) and its own non-interactive
-  semantics. Account for headless having no pane UI/composer, how prompts and
-  confirmations work, auth/config/install-key handling, lifecycle/exit
-  reporting, and whether headless sessions can be shared across machines.
-- Record the decision with rationale and trade-offs, close the headless hub
-  client decision in the backlog, and if implementation is chosen split it into
-  concrete slices with tests; if TUI-only is chosen update the
-  docs/changelog/backlog/plan index so the scope is explicit.
-
-**Done when** the headless decision is recorded and the former plan 20 open item
-is closed either by shipped implementation or by documented, tested scope.
-
-**Open decision:** headless `hrdr run` hub client scope (Open decision 9).
+**Resolved:** `hrdr run` stays ephemeral (`Persistence::Ephemeral`), saves
+nothing and registers no hub client ([plan 28](28-agent-seam.md), design rules 7
+and 21). Hub visibility comes from host processes running a hub node client; the
+hub never hosts agent sessions. No implementation slice here.
 
 ### Slice 17 — Remaining polish, docs, coverage and closeout
 
@@ -688,107 +459,31 @@ is closed either by shipped implementation or by documented, tested scope.
 or recorded, docs/changelog/backlog/plan index are accurate, and plan 21 can be
 closed.
 
-**Open decision:** any open decision left unresolved at closeout must be
-recorded in the backlog; this slice does not silently decide them.
+**Decided (owner, 2026-12-26):** the seven decisions at the end of this plan are
+settled; none waits on the owner any more.
 
-## Open decisions
+## Decided (owner, 2026-12-26)
 
-Each decision names the slice that needs it; options are recorded with the
-trade-off so the owner can answer without re-deriving the research.
+Each decision names the slice that carries it.
 
-1. **Hub durable storage root, format and bounds (Slice 7).** Options: (a) XDG
-   data dir default (for example under `data_dir("hrdr")`/hub) with
-   `--state-dir`/`HRDR_HUB_STATE_DIR` override, append-only JSONL matching
-   `transcript_log` (no new dependency, simple crash recovery, manual
-   indexing/compaction); (b) SQLite/embedded DB (better queries/transactions,
-   new dependency/toolchain and migration burden). Bounds to pick: per-session
-   events/bytes/age, total hub bytes, offline-session retention, backfill/
-   history page size, and whether pruning is automatic or admin-triggered.
-   Trade-off: durability/disk growth vs keeping the hub dependency-light.
-   **Format and layout decided (owner, 2026-12-21):** the TUI's session JSON and
-   JSONL through the shared storage seam, laid out per node under
-   `<state-dir>/nodes/<node-fingerprint>/sessions/…` with hub-only state under
-   `<state-dir>/hub/` ([transcript-core.md](../transcript-core.md#decisions)).
-   The default root and the bounds stay open.
-2. **Remote auth/permission model and confirmation (Slice 13).** Current bearer
-   and Tailscale identities are shell-equivalent admin control (documented;
-   Tailscale cannot revoke/switch identity from the PWA). Options: keep
-   admin-only + explicit confirmation for destructive/shell commands and audit
-   logging; add per-session/read-only scopes and/or separate command tokens;
-   move secrets out of bearer into short-lived sessions/cookies behind TLS.
-   Trade-off: implementation and UX complexity vs least-privilege multi-user
-   safety. Also decide whether destructive commands need interactive
-   confirmation, a typed token, or only a warning.
-3. **History across identity changes (Slice 9; depends on Slice 5).** Options
-   for `/new`, resume, fork, rename, provisional→real id and `session_id`
-   changes: move/alias the durable hub record (preserves history/cursors/
-   selection) vs start a new record and link it as predecessor/fork vs merge by
-   stable entry ids. Decide which side (TUI durable JSONL or hub store) is
-   authoritative when they diverge, what happens to hub-only display chrome
-   across a merge, and whether renamed/forked transcripts stay readable under
-   old links. Slice 5 only publishes registration/lifecycle snapshots; Slice 9
-   owns hub record alias/merge/orphan handling and depends on Slice 5’s
-   snapshots. Trade-off: history continuity vs simple immutable identities.
-4. **Sub-agent control (Slice 6) — resolved 2026-12-20.** Owner chose minimal
-   live **view-only** child sessions now: child sessions/transcripts stream and
-   list under their parent with view-only capabilities and no prompt/cancel (hub
-   command routes return `403 Forbidden`). Sub-agent prompt/cancel control is
-   deferred, as is restored/finished durable child history/backfill (Slices
-   7/8/9). Sub-agents appear as child sessions in the API/PWA (grouped by
-   `parent_hub_session_id`); 6a-1 wire/server/client landed 2026-12-20, with
-   6a-2 TUI forwarding and 6a-3 PWA UI still pending.
-5. **Reasoning stats semantics (Slice 11).** `AgentEvent::Usage.decode_ms` is
-   whole-round generation time from the first streamed byte of any kind to the
-   end of the stream (`crates/hrdr-agent/src/events.rs`), NOT reasoning
-   duration. For models reporting reasoning without text (e.g. Claude), choose
-   how to present: provider `reasoning_tokens`; measured reasoning-block
-   duration (`took_ms`, or first-to-last reasoning delta) when reasoning deltas
-   exist; `decode_ms` explicitly labelled as whole-round generation time; or
-   nothing when the provider reports neither (hide vs explicit “unavailable”
-   label; never silently estimate). Decide per-block, per-turn or per-round
-   aggregation and how missing fields render. Trade-off: informative vs
-   misleading when provider usage is absent or would be mislabelled as thinking
-   time.
-6. **Attachments and images (Slice 15).** Options: text-only hub/PWA with an
-   explicit refusal; upload images and documents/PDFs from the PWA with bounded
-   size/type, auth, content-addressed storage and provider modality gates; or
-   support attachment references/links without upload. **Owner requirement
-   (2026-12-20):** text-only is not the end state — when hrdr file-attachment
-   support lands (plan 18), the hub/PWA must also support image and document
-   attachments end-to-end. Decide cache/cleanup, history rendering and whether
-   files can be read from the hub machine (recommended: no arbitrary filesystem
-   reads). Trade-off: full parity vs attack surface and storage/auth complexity.
-7. **PWA offline cache (Slice 10).** Options: IndexedDB (larger structured
-   history, async, quota/eviction management) vs `localStorage` (small, simple,
-   size-limited); choose max cached sessions/entries/bytes, TTL, eviction, and
-   clear-on-logout/token-change/Tailscale-identity caveat. Decide whether cached
-   history is encrypted or plain on the device and how multi-user/shared-device
-   use is handled. Note Tailscale mode cannot switch/revoke hub identity from
-   the PWA.
-8. **SSE wire shape in protocol v4 (Slice 3/8).** Options: (a) canonical entry
-   events/upserts (`HubEntry` with ids/revisions and per-entry deltas) shared by
-   history API and SSE — one shape, PWA renders entries directly, no TUI-reducer
-   duplication; (b) semantic delta events (text/tool/etc.) plus a separate
-   entry/history model — smaller wire frames but the hub/PWA must keep a reducer
-   in sync with the TUI; (c) hybrid: semantic live events with stable entry ids,
-   canonical entry snapshots in history and on catch-up/reconnect. Also decide
-   whether session-list/state updates ride a hub-wide SSE stream or separate
-   lists stream, and how online/offline transitions are signalled to open
-   streams. Trade-off: consistency and bandwidth vs protocol/reducer simplicity.
-   **Transcript half resolved (owner, 2026-12-21): (b)**, with the shared Rust
-   core ([plan 24](24-transcript-core.md), compiled to WASM through
-   `wasm-bindgen` for the PWA) as the only reducer and the canonical transcript
-   records (the `.jsonl` lines) as the frames on the live stream, in history,
-   backfill and the offline cache; large tool payloads are split into
-   continuation records, not truncated per field. This replaces the per-field
-   chunking and persisted canonical entries described in Slices 3 and 7
-   ([transcript-core.md](../transcript-core.md#decisions)). Still open: the
-   session-list/state stream and the online/offline signalling above.
-9. **Headless hub client scope (Slice 16).** Options: TUI-only (document and
-   close); publish/read-only headless sessions (history/events for monitoring,
-   no remote control); or full headless hub client with non-interactive prompt/
-   cancel/ask/slash/`!` semantics. Trade-off: parity/visibility vs headless
-   UX/security and lifecycle complexity.
+1. **Durable store root (Slice 7):** XDG data dir with `--state-dir`/
+   `HRDR_HUB_STATE_DIR` override and JSONL files. Bounds are chosen per decision
+   in the closed item.
+2. **Remote auth and confirmation (Slice 13):** admin only, with confirmation
+   and an audit log.
+3. **History across identity changes (Slice 9):** history moves with a renamed
+   session.
+4. **Reasoning stats (Slice 11):** provider reasoning tokens plus measured
+   duration.
+5. **Attachments and images (Slice 15):** no reading of arbitrary files on the
+   hub's machine.
+6. **PWA offline cache (Slice 10):** IndexedDB with a size cap, cleared when the
+   identity changes.
+7. **Session-list stream and offline signalling (Slice 8):** one hub-wide SSE
+   stream with an explicit online/offline frame.
+
+Sub-agent control (Slice 6) was resolved 2026-12-20 as view-only; the headless
+`hrdr run` hub client (Slice 16) is resolved as ephemeral and unregistered.
 
 ## Considered and deferred
 
@@ -796,10 +491,11 @@ trade-off so the owner can answer without re-deriving the research.
   do it later”). It is not a slice here; the hub stays in
   `crates/hrdr-agent`/`apps/hrdr` for this plan, and a later split would revisit
   the embedded-asset/build layout chosen in Slice 1.
-- **Rewriting the hub transport beyond protocol v4** (HTTP/TLS termination,
-  reverse-proxy auth redesign, alternative transports) is out of scope unless an
-  open decision above requires it; Slice 13 may still add authorization/
-  confirmation policy within the existing Noise/HTTP architecture.
+- **Rewriting the hub transport beyond the next protocol bump** (HTTP/TLS
+  termination, reverse-proxy auth redesign, alternative transports) is out of
+  scope unless an open decision above requires it; Slice 13 may still add
+  authorization and confirmation policy within the existing Noise/HTTP
+  architecture (decided: admin only, with confirmation and an audit log).
 - **Server-side Markdown rendering** is not planned: the PWA renders with an
   ecosystem parser + sanitizer; the hub stores canonical entry content, not
   rendered HTML.

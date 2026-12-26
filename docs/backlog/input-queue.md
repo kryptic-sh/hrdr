@@ -26,12 +26,13 @@ ordering rules for queued input (2026-12-18/21) are not all implemented.
   (`Mailbox::send` today lets a peer turn run first, and a steady peer stream
   can starve the queued command).
 
-**What it takes:** move every interaction command onto the typed `InputQueue` in
-submission order, with busy handling in `hrdr-agent` behind the agent seam;
-implement the cancel/restore path and line splitting in `Mailbox`/`InputQueue`
-and the TUI; tests pin the owner's four-item example and round-trip; update the
-provisional notes in `docs/messaging.md#send-paths-and-their-checks`. The
-classification test and slice order are in [plan 27](../plan/27-input-queue.md).
+**What it takes:** [plan 27](../plan/27-input-queue.md) slice 1 moves
+classification and command execution into `hrdr-agent` with `AgentRef`, splits
+drafts by line (`/`, `!`, `:!` items) with tests pinning the owner's four-item
+example and the round-trip, and updates the provisional notes in
+[messaging.md](../messaging.md#send-paths-and-their-checks); `CommandHost`
+becomes UI-only at [plan 28](../plan/28-agent-seam.md) slice 4.4; cancellation
+returns restored items at [plan 28](../plan/28-agent-seam.md) slice 1.
 
 **Evidence:** `crates/hrdr-tui/src/app/input.rs`, `interrupt.rs`,
 `crates/hrdr-agent/src/input_queue.rs`, `seam.rs` (`Mailbox`),

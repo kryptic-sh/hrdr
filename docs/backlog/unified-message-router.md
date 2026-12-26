@@ -11,9 +11,15 @@ the sub-agent `session_message` rejects `attachments`, and
 messages too, ending in the agent's `InputQueue`. Still open: whether
 `session_rename`'s cross-session request and `hrdr __peer send` move onto it.
 
-**What it takes:** the four slices in [plan 26](../plan/26-messaging-router.md):
-front over today's internals, inbound through it, in-session attachments, delete
-the old layer.
+**What it takes:** [plan 26](../plan/26-messaging-router.md) slices 1–4 (front
+over today's internals with `Message` carrying `Steer`, local-IPC and network
+inbound through the router, in-session attachments, and deleting
+`Transport`/`InProcess`), [plan 27](../plan/27-input-queue.md) slice 1
+(classification in `hrdr-agent`, needed by plan 28 slice 4.4), and
+[plan 28](../plan/28-agent-seam.md) slice 1 (`SessionCommand::Submit` calls
+`MessageRouter::send`). Still open: whether `session_rename`'s cross-session
+request and `hrdr __peer send` move onto it; hub commands are seam commands, not
+a router transport.
 
 **Evidence:** `crates/hrdr-agent/src/router.rs` (`Router`, `SessionRouter`),
 `crates/hrdr-agent/src/seam.rs` (`Transport`, `InProcess`); decision in

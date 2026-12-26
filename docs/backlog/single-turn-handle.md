@@ -29,11 +29,13 @@ per-pane, which leaves three defects:
   `interrupt.rs`), so with the clock on the sub key they see nothing in flight,
   and `push_entry` is main-scoped.
 
-**What it takes:** per-pane cancellation state and pane-scoped system lines (TUI
-system lines are main-scoped generally; changing that is a wider call); tag
+**What it takes:** per-agent cancellation state and pane-scoped system lines
+(TUI system lines are main-scoped generally; changing that is a wider call); tag
 `Done` with the turn's generation and ignore a stale one, or have `submit` treat
 an unhandled `Done` as busy; give a sub-agent compaction its own handle, or
-count `turn_handle` as busy in both launch paths; tests for each.
+count `turn_handle` as busy in both launch paths; tests for each. Fixed when
+host-owned per-agent turns/cancel and atomic turn reservation land in
+[plan 28](../plan/28-agent-seam.md) slices 1 and 4.3.
 
 **Evidence:** `crates/hrdr-tui/src/app/activity.rs`, `interrupt.rs`,
 `crates/hrdr-agent/src/input_queue.rs`, `App::queue_compaction`,

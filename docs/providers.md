@@ -257,6 +257,23 @@ Bedrock/Google-Cloud number, and hrdr never speaks the Messages API to either).
   and height for the token estimate, but hrdr reports the provider's error
   rather than inventing a refusal nobody has hit.
 
+## Live smoke test (2026-12-26)
+
+Run with the owner's keys, hrdr 0.35.0, as a few small paid requests after the
+expected cost was stated (about $0.01 in all):
+
+- **DeepSeek passed.** A tool-call run that fixed and re-ran a small program,
+  and an image read correctly, both on `deepseek-v4-flash`. The DeepSeek slice
+  of the smoke-test item is done; the item keeps the rest.
+- **OpenAI through the ChatGPT login failed: 401**
+  (`chat endpoint returned 401 Unauthorized: {"detail":"Unauthorized"}`); the
+  saved login is no longer accepted here, so image and PDF there stay open until
+  the owner logs in again. The two finds this surfaced are in
+  [provider-error-hints](backlog/provider-error-hints.md).
+- **Anthropic (image, PDF, head-only summarization) and the PDF over
+  chat-completions** need keys that are not on this machine; still open in
+  [live-provider-smoke-tests](backlog/live-provider-smoke-tests.md).
+
 ## Grok (xAI) support
 
 Requested 2026-12-20; not built.
