@@ -51,7 +51,7 @@ pub(crate) fn status_inputs<'a>(app: &'a App, session: &'a str) -> hrdr_app::Sta
         model: pane.model(),
         session: Some(session),
         sandbox: Some(hrdr_app::sandbox_label(pane.sandbox)),
-        // A count of running detached commands only: sub-agents and crons have
+        // A count of running detached commands only: sub-agents have
         // their own panels, and this one is the way into the command list.
         background_running: app.running_background_commands(),
         // The effort in force: the agent's override, else the provider's

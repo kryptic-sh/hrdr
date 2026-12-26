@@ -155,7 +155,6 @@
 
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
-- [A cron fire is late after a clock jump or a suspend](cron-late-after-clock-jump.md)
 - [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
 - [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)
 - [Image and document input: pasted file paths become `@path` mentions and `read` supports media](image-document-input.md)

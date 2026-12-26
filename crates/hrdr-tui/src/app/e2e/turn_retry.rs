@@ -412,7 +412,7 @@ async fn a_resumed_session_does_not_inherit_the_retry() {
         ..Default::default()
     };
     h.app
-        .adopt_state_inner(resumed, Some("other".to_string()), false, true, None);
+        .adopt_state_inner(resumed, Some("other".to_string()), false, None);
     assert!(!h.app.turn_retry_armed());
     assert!(!h.app.waits_for_provider());
     assert_eq!(failed_turn(&h), None);

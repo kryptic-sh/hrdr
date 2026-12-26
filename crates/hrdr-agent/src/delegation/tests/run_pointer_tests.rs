@@ -139,7 +139,7 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
     let subagents = dir.path().join("subagents");
     std::fs::create_dir_all(&subagents).unwrap();
     let live = AgentRegistry::new();
-    // Ids already spent elsewhere in the session (a command, a cron fire).
+    // Ids already spent elsewhere in the session (a command, a detached call).
     live.next_id();
     live.next_id();
     let tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> = Arc::new(Mutex::new(Vec::new()));

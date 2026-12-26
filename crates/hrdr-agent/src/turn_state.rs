@@ -98,7 +98,7 @@ impl Agent {
          done — a retained agent keeps its context alive.]";
 
     /// Deliver any background report that is owed and unread (`task` with
-    /// `background: true`, crons, detached `shell` commands, and detached tool calls
+    /// `background: true`, detached `shell` commands, and detached tool calls
     /// left running by an interrupted turn) into the conversation as user-role
     /// context messages — so a background result folds in mid-turn (before the
     /// next model request) or at the next turn — pruning the entries that have
@@ -177,7 +177,7 @@ impl Agent {
             // A finished sub-agent is one too: it stays for the configured
             // sub-agent retention window (`retention_subagent_purge_after`) so
             // one more prompt can be steered to the agent that has the context.
-            // A detached tool call is pruned like a cron for now.
+            // A detached tool call is pruned with its report, once delivered.
             let now = std::time::SystemTime::now();
             v.retain(|t| {
                 if t.cancelled {
@@ -198,8 +198,7 @@ impl Agent {
                                 || hrdr_tools::report_is_owed(t)
                                 || !retention_expired(t.finished_at, now, window))
                     }
-                    hrdr_tools::BackgroundKind::Cron
-                    | hrdr_tools::BackgroundKind::Tool
+                    hrdr_tools::BackgroundKind::Tool
                     | hrdr_tools::BackgroundKind::WatchRun { .. } => !(t.delivered || t.cancelled),
                 }
             });

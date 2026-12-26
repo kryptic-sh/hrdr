@@ -580,7 +580,7 @@ async fn resumed_different_unknown_identity_clears_the_outgoing_context_window()
 }
 
 #[tokio::test]
-async fn resumed_session_normalizes_the_goal_and_crons_before_adoption() {
+async fn resumed_session_normalizes_the_goal_before_adoption() {
     let mut h = Harness::new(vec![]).await;
     let saved = hrdr_app::SessionState {
         cwd: h.app.current_cwd(),
@@ -589,18 +589,6 @@ async fn resumed_session_normalizes_the_goal_and_crons_before_adoption() {
             status: hrdr_agent::GoalStatus::Paused,
             content: " \u{1b}finish\r\n\tthe 日本語 audit\u{85} ".to_string(),
         }),
-        crons: vec![
-            hrdr_agent::Cron {
-                id: 9,
-                schedule: "not a cron".to_string(),
-                content: " \u{1b}review\r\n\tthe 日本語 release\u{85} ".to_string(),
-            },
-            hrdr_agent::Cron {
-                id: 10,
-                schedule: "0 0 1 1 *".to_string(),
-                content: "\u{1b}\r\u{1}\u{85}\u{9f}".to_string(),
-            },
-        ],
         ..Default::default()
     };
 
@@ -612,10 +600,6 @@ async fn resumed_session_normalizes_the_goal_and_crons_before_adoption() {
         let goal = state.goal.as_ref().expect("the goal is kept");
         assert_eq!(goal.status, hrdr_agent::GoalStatus::Paused);
         assert_eq!(goal.content, "finish\n\tthe 日本語 audit");
-        assert_eq!(state.crons.len(), 1);
-        assert_eq!(state.crons[0].id, 9);
-        assert_eq!(state.crons[0].schedule, "not a cron");
-        assert_eq!(state.crons[0].content, "review\n\tthe 日本語 release");
     }
 
     let goal = h.app.goal.lock().unwrap().clone();
@@ -624,9 +608,6 @@ async fn resumed_session_normalizes_the_goal_and_crons_before_adoption() {
         Some("finish\n\tthe 日本語 audit"),
         "the normalized goal is shared"
     );
-    let crons = h.app.crons.lock().unwrap();
-    assert_eq!(crons.len(), 1, "only normalized crons are armed/shared");
-    assert_eq!(crons[0].content, "review\n\tthe 日本語 release");
 }
 
 /// A saved goal with nothing left once normalized is dropped on resume rather

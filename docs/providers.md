@@ -125,11 +125,11 @@ vendor-doc facts.
 
 ## Starting a failed turn again
 
-Every wake-up (a background or cron report, a watch event, a peer message, the
-user's prompt) puts its message into the history before the request. When the
-request failed, the message stayed there and nobody answered it until the next
-wake-up. On 2026-12-26 a provider answered 402 for an hour, and a session with
-unread reports looked healthy all the time. So the TUI starts such a turn again
+Every wake-up (a background report, a watch event, a peer message, the user's
+prompt) puts its message into the history before the request. When the request
+failed, the message stayed there and nobody answered it until the next wake-up.
+On 2026-12-26 a provider answered 402 for an hour, and a session with unread
+reports looked healthy all the time. So the TUI starts such a turn again
 (`crates/hrdr-tui/src/app/turn_retry.rs`), with no new message, so nothing is
 said twice and no tool of the failed turn runs again.
 

@@ -17,10 +17,10 @@ refactors already weighed and declined.
   tracking: `shell` (outside `jail`; read-only profiles keep it, under the
   `read` sandbox, OS-confined where a backend exists), `todo_list`,
   `todo_create`, `todo_update`, `goal_set`, `goal_show`, `goal_pause`,
-  `goal_resume`, `goal_clear`, `cron_create`, `cron_cancel`, `cron_list`,
-  `fetch` and `search` (`ToolRegistry::with_defaults_inner` in
-  `crates/hrdr-tools/src/registry.rs`). The agent also registers delegation,
-  session, memory and harness tools (`agent`, `models`, `agent_usage`,
+  `goal_resume`, `goal_clear`, `fetch` and `search`
+  (`ToolRegistry::with_defaults_inner` in `crates/hrdr-tools/src/registry.rs`).
+  The agent also registers delegation, session, memory and harness tools
+  (`agent`, `models`, `agent_usage`,
   `agent_cancel`/`agent_release`/`agent_peer_access`, `memory_*`,
   `session_list`/`session_message`, `ask` when enabled, `command` to load
   reusable procedures — see [Commands](commands-guide.md#commands) — and
@@ -265,9 +265,10 @@ correlation vs MCP's — a subsystem refactor, not a tidy.
 loops in client/stream.rs, anthropic.rs and codex.rs) share a skeleton but
 diverge per dialect (`[DONE]`/mid-stream error objects are OpenAI-only;
 `map_event` shapes differ); the drain is already the shared
-`sse::next_sse_events`. `BackgroundTask` construction (`WatchTool::execute` in
-watch.rs, `deliver` in cron.rs) differs in every field; a 10-arg factory is not
-a win. The todo/goal turn-end nudge blocks (in turn_loop.rs's `Agent::run`, the
+`sse::next_sse_events`. `BackgroundTask` construction
+(`start_background_command` and `deliver_watch_run` in
+`tools/shell/background.rs`) differs in every field; a 10-arg factory is not a
+win. The todo/goal turn-end nudge blocks (in turn_loop.rs's `Agent::run`, the
 ones rendering `render_unfinished_todos` vs `render_pending_goal`) are
 documented sister backstops with divergent messages and the todo watch. The
 session-id threading that mirrors `prompt_cache_key` (`agent_impl/`:

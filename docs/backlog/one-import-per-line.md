@@ -6,9 +6,10 @@ Raised 2026-12-26.
 other kryptic-sh Rust repositories, so that changes and merges touch fewer
 lines. Not started.
 
-**What waits:** `kryptic-sh/actions` v0.11.0, whose `rust-checks` takes a
-`fmt-alias` input (`.github/workflows/ci.yml` uses an older version), and a
-moment with no open branch, since the reformat touches most files.
+**What waits:** a moment with no open branch, since the reformat touches most
+files. `kryptic-sh/actions` v0.11.0 is out; its `rust-checks` takes the input
+`fmt-alias: fmtv` beside `fmt: 'true'`, and `.github/workflows/ci.yml` uses
+v0.8.1.
 
 **What it takes,** in one push:
 
@@ -16,10 +17,12 @@ moment with no open branch, since the reformat touches most files.
    `fmtv = "fmt --all -- --config imports_layout=Vertical"`. `cargo fmtv`
    formats and `cargo fmtv --check` checks. Arguments after the alias go to
    rustfmt, so for `fuzz/`, a workspace of its own, run it from that directory.
-2. The alias in CI's format steps, and in every script and doc that names the
-   format command (`docs/release.md`, `AGENTS.md`).
+2. v0.11.0 with the alias in CI's format steps, and in every script and doc that
+   names the format command (`docs/release.md`, `AGENTS.md`).
 3. The reformat as a commit with nothing else in it, and after it a
    `.git-blame-ignore-revs` that names its hash.
+4. The organisation rules in `AGENTS.md`, synced with the text that names the
+   alias.
 
 The prompt templates that name `cargo fmt` stay: they are for the projects hrdr
 works on.

@@ -824,7 +824,6 @@ pub use hrdr_llm::{CompactionReason, MessageOrigin};
 /// re-exported so a frontend can name it without a direct `hrdr-llm`
 /// dependency, the same way [`RetryPolicy`] is.
 pub use hrdr_llm::{RateLimitBucket, RateLimits};
-pub use hrdr_tools::CronItem as Cron;
 pub use hrdr_tools::TodoItem as Todo;
 pub use hrdr_tools::{
     AskQueue, AskReply, AskRequest, DEFAULT_MAX_ASK_OPTIONS, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS,

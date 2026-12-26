@@ -55,12 +55,6 @@ impl super::App {
             .clone()
     }
 
-    /// The agent's recurring-reminder list, copied under its lock for a session
-    /// write — the crons persist so a resume can re-arm their schedulers.
-    fn crons_snapshot(&self) -> Vec<hrdr_agent::Cron> {
-        self.crons.lock().map(|c| c.clone()).unwrap_or_default()
-    }
-
     /// Whether the main agent's turn is actively in flight right now.
     fn turn_in_progress(&self) -> bool {
         self.turn_handle.is_some() || self.running()
@@ -545,7 +539,7 @@ impl super::App {
     pub(super) fn auto_resume_state(&mut self, state: hrdr_app::SessionState, id: String) {
         let name = state.name.clone();
         let messages = state.messages.len();
-        self.adopt_state_inner(state, Some(id), true, self.explicit_model, None);
+        self.adopt_state_inner(state, Some(id), self.explicit_model, None);
         self.sync_hub_registration();
         self.system(format!(
             "resumed most recent session '{name}' ({messages} messages) — /new to start fresh"
@@ -564,7 +558,6 @@ impl super::App {
     pub(super) fn persist_mid_turn(&mut self, messages: &[hrdr_agent::Message]) {
         let todos = self.todos_snapshot();
         let goal = self.goal_snapshot();
-        let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
@@ -593,7 +586,6 @@ impl super::App {
         }
         state.todos = todos;
         state.goal = goal;
-        state.crons = crons;
         state.cwd = cwd;
         state.jailed |= jailed;
         state.turn_in_progress = turn_in_progress;
@@ -827,7 +819,6 @@ impl super::App {
         }
         let todos = self.todos_snapshot();
         let goal = self.goal_snapshot();
-        let crons = self.crons_snapshot();
         let turn_in_progress = self.turn_in_progress();
         let active_background_tasks = self.active_background_tasks_snapshot();
         let subagent_runs = self.subagent_runs_snapshot();
@@ -835,7 +826,7 @@ impl super::App {
         let naming = self.cfg.session_naming;
         let jailed = self.session_jailed();
         let state = self.state_mut();
-        state.sync_from(messages, todos, goal, crons, cwd, naming, acp_session);
+        state.sync_from(messages, todos, goal, cwd, naming, acp_session);
         state.jailed |= jailed;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
@@ -1189,7 +1180,7 @@ impl super::App {
         if let Some(target) = &plan.new_cwd {
             self.dir_cwd = target.clone();
         }
-        self.adopt_state_inner(session.state, Some(id), true, false, plan.new_cwd.clone());
+        self.adopt_state_inner(session.state, Some(id), false, plan.new_cwd.clone());
         self.scroll_offset = 0;
         // Switch hrdr's tools to the session's working directory (in-process
         // only — the parent shell is untouched). The handover already carries
@@ -1236,7 +1227,6 @@ impl super::App {
         &mut self,
         state: hrdr_app::SessionState,
         id: Option<String>,
-        restore_crons: bool,
         preserve_model: bool,
         new_cwd: Option<std::path::PathBuf>,
     ) {
@@ -1279,20 +1269,9 @@ impl super::App {
         state.usage.cost_usd = cost_usd;
         state.usage.cost_partial = cost_partial;
         state.goal = state.goal.and_then(|mut goal| {
-            goal.content = hrdr_tools::normalize_cron_goal_content(&goal.content);
+            goal.content = hrdr_tools::normalize_goal_content(&goal.content);
             (!goal.content.is_empty()).then_some(goal)
         });
-        state.crons = state
-            .crons
-            .into_iter()
-            .filter_map(|mut cron| {
-                cron.content = hrdr_tools::normalize_cron_goal_content(&cron.content);
-                (!cron.content.is_empty()).then_some(cron)
-            })
-            .collect();
-        if !restore_crons {
-            state.crons.clear();
-        }
         let transcript = std::mem::take(&mut state.transcript);
         let jailed_now = self.session_jailed();
         // `read_only` is a property of the active profile/config and the
@@ -1368,7 +1347,7 @@ impl super::App {
         // the next draw quietly restores the ones we just replaced.
         self.publish_main_agent();
 
-        let (messages, todos, goal, crons, acp_session, session_id) = {
+        let (messages, todos, goal, acp_session, session_id) = {
             let s = self.state();
             let acp_session = s
                 .acp_session
@@ -1378,7 +1357,6 @@ impl super::App {
                 s.messages.clone(),
                 s.todos.clone(),
                 s.goal.clone(),
-                s.crons.clone(),
                 acp_session,
                 s.id.clone(),
             )
@@ -1499,16 +1477,6 @@ impl super::App {
         }
         if let Ok(mut g) = self.goal.lock() {
             *g = goal;
-        }
-        if let Ok(mut c) = self.crons.lock() {
-            *c = crons;
-        }
-        if restore_crons {
-            // A resumed session's crons must keep firing: the scheduler tasks die
-            // with the old process, so re-arm every restored cron. Idempotent — a
-            // cron whose scheduler is already live is skipped. Routed through the
-            // pending handover so a busy lock does not lose the arming.
-            self.agent.patch_arm_crons();
         }
         // A resumed session is a different transcript — every index-based view
         // state (opened thoughts and tools) from the session we left is meaningless here.

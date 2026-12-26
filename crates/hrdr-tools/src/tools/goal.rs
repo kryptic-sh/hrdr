@@ -127,7 +127,7 @@ impl Goal {
     pub fn apply(slot: &mut Option<Goal>, op: GoalOp) -> GoalOutcome {
         match op {
             GoalOp::Set(content) => {
-                let content = crate::normalize_cron_goal_content(&content);
+                let content = crate::normalize_goal_content(&content);
                 if content.is_empty() {
                     return GoalOutcome::EmptyContent;
                 }
@@ -432,7 +432,7 @@ mod tests {
     }
 
     /// Setting a goal mints nothing from the session's id counter: a goal has
-    /// no id, so the next todo or cron gets the id it would have had anyway.
+    /// no id, so the next todo gets the id it would have had anyway.
     #[tokio::test]
     async fn set_mints_no_session_id() {
         let dir = tempfile::tempdir().unwrap();

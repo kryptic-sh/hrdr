@@ -13,7 +13,7 @@ pub fn busy_generic() -> String {
 /// The `/goal` popup body: a heading with the goal's status, then the goal.
 pub fn goal_popup_text(goal: &hrdr_agent::Goal) -> String {
     let mark = if goal.is_paused() { "⏸" } else { "○" };
-    // A goal's text may contain line breaks (`normalize_cron_goal_content`
+    // A goal's text may contain line breaks (`normalize_goal_content`
     // keeps them), so the popup folds them onto one row.
     let content = goal.content.replace(['\n', '\r', '\t'], " ");
     format!("goal — {}\n\n{mark} {content}", goal.status.as_str())
@@ -1153,7 +1153,7 @@ mod goal_helpers_tests {
         );
     }
 
-    /// A goal's text can carry the line breaks `normalize_cron_goal_content`
+    /// A goal's text can carry the line breaks `normalize_goal_content`
     /// keeps; the popup is the only place the text is shown now, so it must not
     /// let one goal masquerade as two.
     #[test]

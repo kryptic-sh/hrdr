@@ -520,9 +520,6 @@ findings below were appended after the section was written.
   back to the single-block shape; the offset is a byte sum of sections
   (`prefix_len_before` in `prompt.rs`), safe to compute.
 
-- **cron scheduling arithmetic.** `next_fire` scans minute-by-minute from
-  from+1, `wait` computed from the same `now`; unreachable-schedule refusal at
-  create time; `id = max + 1` monotonic.
 - **Watch lifecycle.** Entry pushed before the poller spawns, so `task_cancel`
   can always address a fresh watch; poller self-terminates on cancel/absence;
   `finish` never clears `cancelled`, so a cancelled-then-finished watch cannot
@@ -559,21 +556,9 @@ were read only — never compiled or run on this Linux host.
 
 ## Security audit 2026-09-04
 
-- **cron scheduler concurrency / deadlock.** `deliver` and `cancel` share one
-  lock order — `crons` first, then `background_tasks` (nested) — so the
-  existence check and the push are atomic with respect to a cancel and there is
-  no lock-order inversion. `arm_cron` holds `cron_armed` alone.
-- **Double-arm across create/resume (`/clear`-then-recreate).** `cron_armed` is
-  inserted before the spawn; `arm_crons` is idempotent; a second arm is a no-op,
-  so two schedulers cannot race to deliver one fire.
-- **cron schedule arithmetic.** `parse_field` bounds-checks every range
-  (`start`/`end` inside `lo..=hi`, `start <= end`, `step != 0`), `step_by`
-  cannot overflow, the Feb-29 case is bounded by `NEXT_FIRE_HORIZON_DAYS`, and
-  the unreachable-schedule refusal happens at create time. The one recorded
-  mistiming (a late fire after a clock jump) has no security content.
-- **`cron`/`goal` in jail.** `JAIL_TOOLS` is the fixed 5-tool set
-  (`hrdr-tools/src/lib.rs`) — read/grep/find/ls/tree — so neither tool reaches a
-  jailed agent.
+- **`goal` in jail.** `JAIL_TOOLS` is the fixed 5-tool set
+  (`hrdr-tools/src/lib.rs`) — read/grep/find/ls/tree — so `goal` does not reach
+  a jailed agent.
 - **`x-opencode-session` / OpenCode gateway.** The id is CSPRNG-minted
   (`new_prompt_cache_key` in `hrdr-agent/src/lib.rs`, 16 random bytes); the
   header is host-gated (`is_opencode` in `client.rs`, exact host or

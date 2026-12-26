@@ -256,7 +256,6 @@ fn sync_from_refreshes_the_agent_owned_mirrors() {
         vec![Message::user("first line")],
         vec![],
         None,
-        vec![],
         "/tmp/p".into(),
         SessionNaming::Cwd,
         Some(PersistedAcpSession {
@@ -283,7 +282,6 @@ fn sync_from_refreshes_the_agent_owned_mirrors() {
         vec![Message::user("first line")],
         vec![],
         None,
-        vec![],
         "/tmp/p".into(),
         SessionNaming::Msg,
         None,
@@ -299,7 +297,6 @@ fn sync_from_refreshes_the_agent_owned_mirrors() {
         vec![Message::user("other")],
         vec![],
         None,
-        vec![],
         "/tmp/p".into(),
         SessionNaming::Msg,
         None,
@@ -312,7 +309,6 @@ fn sync_from_refreshes_the_agent_owned_mirrors() {
         vec![],
         vec![],
         None,
-        vec![],
         "/tmp/my-proj".into(),
         SessionNaming::Msg,
         None,
@@ -325,22 +321,13 @@ fn sync_from_refreshes_the_agent_owned_mirrors() {
         vec![Message::user("first line")],
         vec![],
         None,
-        vec![],
         "/".into(),
         SessionNaming::Cwd,
         None,
     );
     assert_eq!(st.name, "untitled", "Cwd with no basename");
     let mut st = SessionState::default();
-    st.sync_from(
-        vec![],
-        vec![],
-        None,
-        vec![],
-        "/".into(),
-        SessionNaming::Msg,
-        None,
-    );
+    st.sync_from(vec![], vec![], None, "/".into(), SessionNaming::Msg, None);
     assert_eq!(st.name, "untitled", "Msg with no message and no basename");
 }
 
@@ -412,11 +399,6 @@ mod roundtrip_audit {
                 content: "a goal".into(),
                 status: hrdr_tools::GoalStatus::Paused,
             }),
-            crons: vec![hrdr_tools::CronItem {
-                id: 1,
-                schedule: "*/30 * * * *".into(),
-                content: "check the CI".into(),
-            }],
             transcript: vec![
                 Entry::at(EntryKind::Header, t),
                 Entry::at(EntryKind::User("hi".into()), t),
@@ -525,9 +507,6 @@ mod roundtrip_audit {
             back.goal, state.goal,
             "the one goal round-trips, status and all"
         );
-        assert_eq!(back.crons.len(), 1);
-        assert_eq!(back.crons[0].schedule, "*/30 * * * *");
-        assert_eq!(back.crons[0].content, "check the CI");
         assert_eq!(back.messages.len(), 2);
         // The transcript is deliberately NOT in the `.json` any more — it is
         // written to the sibling jsonl and rebuilt on load. A bare `from_str`
@@ -549,6 +528,29 @@ mod roundtrip_audit {
         assert_eq!(back.goal, None);
     }
 
+    /// A file written before cron was removed carries a `crons` list. It is
+    /// not read: the file still loads, its other fields come through, and the
+    /// next save writes no `crons` key.
+    #[test]
+    fn a_file_with_the_old_crons_list_loads_and_drops_it() {
+        let json = r#"{"version":2,"created":0,"updated":0,"name":"old",
+            "crons":[{"id":1,"schedule":"*/30 * * * *","content":"check the CI"}],
+            "todos":[{"content":"task","id":3,"status":"pending"}]}"#;
+        let loaded = serde_json::from_str::<Session>(json).unwrap();
+        assert_eq!(loaded.state.name, "old", "the rest of the file is read");
+        assert_eq!(
+            loaded.state.todos.len(),
+            1,
+            "a sibling list still loads beside the dropped one"
+        );
+        assert_eq!(loaded.state.todos[0].content, "task");
+        let resaved = serde_json::to_string(&loaded).unwrap();
+        assert!(
+            !resaved.contains("crons"),
+            "the dropped list is not written back: {resaved}"
+        );
+    }
+
     /// A resume seeds the session's id counter from this, so it must see the
     /// highest id of every kind the file carries — whichever kind holds it.
     #[test]
@@ -563,11 +565,6 @@ mod roundtrip_audit {
         let base = || SessionState {
             last_id: 2,
             todos: vec![todo(3)],
-            crons: vec![hrdr_tools::CronItem {
-                id: 5,
-                schedule: "*/30 * * * *".into(),
-                content: "c".into(),
-            }],
             subagent_runs: vec![PersistedSubagentRun {
                 spawn_bg_id: 6,
                 ..Default::default()
@@ -589,9 +586,6 @@ mod roundtrip_audit {
         let mut s = base();
         s.todos.push(todo(91));
         assert_eq!(s.highest_persisted_id(), 91, "a todo's id");
-        let mut s = base();
-        s.crons[0].id = 93;
-        assert_eq!(s.highest_persisted_id(), 93, "a cron's id");
         let mut s = base();
         s.subagent_runs[0].spawn_bg_id = 94;
         assert_eq!(s.highest_persisted_id(), 94, "a sub-agent run's id");

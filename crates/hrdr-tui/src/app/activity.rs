@@ -249,7 +249,7 @@ impl App {
     }
 
     /// How many detached `shell` commands are still running across the whole
-    /// session — what the status bar counts. Sub-agents and crons are not
+    /// session — what the status bar counts. Sub-agents are not
     /// counted: they have rows of their own, and this number is the way into
     /// the command list. The predicate is [`hrdr_app::running_count_across`] so
     /// the count and the panel cannot disagree.

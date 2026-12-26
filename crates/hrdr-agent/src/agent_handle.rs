@@ -36,7 +36,6 @@ pub struct AgentHandover {
     session_id: Option<String>,
     cwd: Option<PathBuf>,
     spend: Option<(f64, bool)>,
-    arm_crons: bool,
 }
 
 impl AgentHandover {
@@ -72,11 +71,6 @@ impl AgentHandover {
         self
     }
 
-    pub fn arming_crons(mut self) -> Self {
-        self.arm_crons = true;
-        self
-    }
-
     fn apply(self, agent: &mut Agent, restore_spend: bool) {
         if let Some(messages) = self.messages {
             agent.set_messages(messages);
@@ -98,9 +92,6 @@ impl AgentHandover {
         // between the resume and the drain.
         if restore_spend && let Some((cost, partial)) = self.spend {
             agent.registry().seed_session_spend(cost, partial);
-        }
-        if self.arm_crons {
-            agent.arm_crons();
         }
     }
 }
@@ -384,12 +375,6 @@ impl AgentHandle {
         self.patch_handover(|handover| handover.session_id = Some(id));
     }
 
-    /// Mark the pending handover (or a fresh one) to arm the session's restored
-    /// crons when it lands.
-    pub fn patch_arm_crons(&self) {
-        self.patch_handover(|handover| handover.arm_crons = true);
-    }
-
     /// `/new`: clear the agent now when the lock is free (discarding any older
     /// pending conversation work, keeping process work), else queue the clear
     /// after the process work already pending — a newer handover queued after
@@ -469,9 +454,9 @@ impl AgentHandle {
     }
 
     /// Make sure pending work lands as soon as the lock is released even if
-    /// nothing else uses the agent — crons need arming, `/new` needs clearing.
-    /// Any lock acquirer applies the same pending queue first, so this task
-    /// racing another one is harmless.
+    /// nothing else uses the agent — `/new` needs clearing. Any lock acquirer
+    /// applies the same pending queue first, so this task racing another one
+    /// is harmless.
     fn apply_pending_soon(&self) {
         if self.pending_guard().ops.is_empty() {
             return;

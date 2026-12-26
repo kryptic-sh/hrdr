@@ -1455,8 +1455,8 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
         });
         tasks.push(hrdr_tools::BackgroundTask {
             id: 14,
-            kind: hrdr_tools::BackgroundKind::Cron,
-            label: "cancelled cron".to_string(),
+            kind: hrdr_tools::BackgroundKind::Tool,
+            label: "cancelled call".to_string(),
             done: false,
             cancelled: true,
             ..Default::default()
@@ -1727,7 +1727,7 @@ async fn switching_sessions_stops_the_repeating_watches_of_the_one_left() {
         messages: vec![hrdr_agent::Message::user("another conversation")],
         ..Default::default()
     };
-    app.adopt_state_inner(next, Some("next".to_string()), false, false, None);
+    app.adopt_state_inner(next, Some("next".to_string()), false, None);
 
     tokio::time::timeout(std::time::Duration::from_secs(5), stopped)
         .await
@@ -1929,7 +1929,7 @@ async fn adopting_a_session_replaces_the_registrys_subagent_runs() {
         subagent_runs: vec![adopted.clone()],
         ..Default::default()
     };
-    app.adopt_state_inner(state, None, false, false, None);
+    app.adopt_state_inner(state, None, false, None);
 
     assert_eq!(
         app.registry.subagent_runs(),
@@ -1961,7 +1961,7 @@ async fn a_resumed_sessions_first_cost_line_counts_on_from_its_own_total() {
         },
         ..Default::default()
     };
-    app.adopt_state_inner(state, Some("resumed-cost".to_string()), false, false, None);
+    app.adopt_state_inner(state, Some("resumed-cost".to_string()), false, None);
 
     // One priced call, accounted the way `Agent::account_usage` does it.
     let total = {
@@ -2020,7 +2020,7 @@ async fn a_resumed_session_mints_ids_above_every_persisted_id() {
         }],
         ..Default::default()
     };
-    app.adopt_state_inner(state, None, false, false, None);
+    app.adopt_state_inner(state, None, false, None);
 
     let next = app.registry.next_id();
     assert!(
@@ -2035,11 +2035,12 @@ async fn a_resumed_session_mints_ids_above_every_persisted_id() {
     );
 }
 
-/// Todos and crons mint from the session's counter, which a resume seeds
-/// above every persisted id, so a new one never takes an id the file
-/// already gave to something else — of its own kind or another.
+/// Todos mint from the session's counter, which a resume seeds above every
+/// persisted id, so a new one never takes an id the file already gave to
+/// something else; a background row minted after the todo shares that counter
+/// and never takes the todo's id.
 #[tokio::test]
-async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record() {
+async fn after_a_resume_a_new_todo_shares_no_id_with_anything_on_record() {
     let (mut app, _key, tmp) = app_viewing_a_sub_agent();
     // Ids of every kind from one session's counter, each list's own highest
     // below the file's highest (a background command's), so minting from
@@ -2058,11 +2059,6 @@ async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record(
             spawn_bg_id: 8,
             ..Default::default()
         }],
-        crons: vec![hrdr_tools::CronItem {
-            id: 7,
-            schedule: "*/30 * * * *".to_string(),
-            content: "check CI".to_string(),
-        }],
         active_background_tasks: vec![hrdr_agent::PersistedBackgroundTask {
             id: 10,
             kind: "command".to_string(),
@@ -2073,17 +2069,14 @@ async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record(
         }],
         ..Default::default()
     };
-    app.adopt_state_inner(state, None, false, false, None);
+    app.adopt_state_inner(state, None, false, None);
 
     // The main agent's own lists, minting from the session's counter as its
     // tools do (`Agent::new` points the agent's context at its registry's).
-    let (todos, crons) = app
-        .with_agent(|a| (a.todos(), a.crons()))
-        .expect("the agent is free");
+    let todos = app.with_agent(|a| a.todos()).expect("the agent is free");
     let ctx = hrdr_tools::ToolContext {
         ids: app.registry.ids(),
         todos,
-        crons,
         ..hrdr_tools::ToolContext::new(tmp.path())
     };
     use hrdr_tools::Tool;
@@ -2097,24 +2090,19 @@ async fn after_a_resume_a_new_todo_or_cron_shares_no_id_with_anything_on_record(
         )
         .await
         .expect("the todo call lands");
-    hrdr_tools::CronCreateTool
-        .execute(
-            serde_json::json!({"schedule": "0 9 * * *", "content": "standup"}),
-            &ctx,
-        )
-        .await
-        .expect("the cron is set");
 
     let todo_ids: Vec<u64> = ctx.todos.lock().unwrap().iter().map(|t| t.id).collect();
     assert_eq!(todo_ids[0], 5, "the resumed todo keeps its id");
-    let fresh = [todo_ids[1], ctx.crons.lock().unwrap().last().unwrap().id];
     assert!(
-        fresh.iter().all(|id| *id > 10),
-        "a new todo and cron each mint above every persisted id: {fresh:?}"
+        todo_ids[1] > 10,
+        "a new todo mints above every persisted id: {todo_ids:?}"
     );
-    assert!(
-        fresh[0] != fresh[1],
-        "and never share one with each other: {fresh:?}"
+    // The next background row mints from the same counter, so it takes the id
+    // after the new todo's rather than the todo's own.
+    let background = app.registry.next_id();
+    assert_ne!(
+        background, todo_ids[1],
+        "a background id and the new todo's name different things: {todo_ids:?}"
     );
 }
 

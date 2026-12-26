@@ -31,7 +31,7 @@ mod shell_failure_note;
 mod steering;
 mod stream_timeouts;
 mod subagents;
-mod todos_and_crons;
+mod todos;
 
 pub(crate) use quota_headers::{codex_quota_response, codex_turn_counters};
 
