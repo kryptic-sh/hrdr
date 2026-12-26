@@ -44,6 +44,7 @@
 
 ## CI and dependencies
 
+- [CI does not check the minimum Rust version](ci-minimum-rust-version.md)
 - [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
 - [Dependency majors waiting for their own change: `windows-sys` 0.61 → 0.101](windows-sys-major-upgrade.md)
 

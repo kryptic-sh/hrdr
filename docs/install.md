@@ -13,7 +13,7 @@ skip those channels and `.apk` (the jobs carry `!contains(github.ref_name, '-')`
 in `.github/workflows/ci.yml`).
 
 ```bash
-# cargo (any platform with Rust)
+# cargo (any platform with Rust 1.99 or newer)
 cargo install hrdr
 
 # Homebrew (macOS)
