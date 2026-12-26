@@ -744,6 +744,27 @@ pub fn mkfifo(path: &Path) {
     );
 }
 
+/// Start `cmd` with `SIGINT` at its default, for a test that sends it one.
+///
+/// A program is started with the signals ignored that its parent ignores. A shell
+/// script does that to a command it puts behind `&`, so a test run started that
+/// way passes it on through cargo and the test, and `kill -INT` does nothing.
+#[cfg(unix)]
+pub fn with_default_sigint(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt as _;
+
+    // SAFETY: the closure runs between fork and exec. It only calls `signal` and
+    // reads `errno`, both async-signal-safe, and touches no memory of the parent.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::signal(libc::SIGINT, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
