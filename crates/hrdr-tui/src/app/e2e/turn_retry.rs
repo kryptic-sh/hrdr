@@ -781,6 +781,49 @@ async fn a_compaction_that_got_its_summary_ends_the_outage() {
     }
 }
 
+/// A harness whose first turn failed and whose `/compact` runs.
+async fn compacting_after_a_failed_turn() -> Harness {
+    let mut h = after_first_turn(vec![
+        MockReply::Refused(402),
+        MockReply::Text("a summary".to_string()),
+    ])
+    .await;
+    h.type_str("/compact");
+    h.press(KeyCode::Enter);
+    assert!(h.app.turn_handle_is_compaction, "the /compact runs");
+    h
+}
+
+#[tokio::test]
+async fn cancelling_a_compaction_leaves_the_retry_waiting() {
+    let _data_home = isolated_data_home();
+    let mut h = compacting_after_a_failed_turn().await;
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.running(), "the compaction is stopped");
+    due_after(&h, 5 * MINUTE);
+    assert!(failed_turn(&h).unwrap().next_try_at_ms.is_some());
+    assert!(h.render().contains("Turn failed · next try "));
+
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.turn_retry_armed(), "the next stop is for the retry");
+}
+
+/// One request from the hub stops all there is, and says so.
+#[tokio::test]
+async fn the_hubs_cancel_during_a_compaction_stops_the_retry_too() {
+    let _data_home = isolated_data_home();
+    let mut h = compacting_after_a_failed_turn().await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+    let request = hub.send(hrdr_agent::hub::HubCommand::Cancel);
+    let (ok, error) = pump_until_hub_ack(&mut h, &mut hub, &request).await;
+    assert!(ok, "{error:?}");
+    assert!(!h.app.turn_retry_armed());
+    assert!(says(&h, "The failed turn is not tried again."));
+}
+
 /// Nobody asked for these, and each sends the history to a provider that failed.
 #[tokio::test]
 async fn hrdr_asks_the_model_nothing_on_its_own_while_the_provider_fails() {

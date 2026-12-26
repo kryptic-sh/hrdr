@@ -159,7 +159,9 @@ said twice and no tool of the failed turn runs again.
 - **A stop is for this turn.** `Esc` twice, `Ctrl+C` on an empty input and the
   hub's cancel request let go of the failed turn, also when it only waits for a
   key, so a later switch does not start it. An event still starts a turn, and if
-  that fails because of the provider the retries begin again.
+  that fails because of the provider the retries begin again. Stopping a running
+  compaction with `Esc` or `Ctrl+C` leaves the failed turn waiting; the hub's
+  cancel request stops both and says so.
 - **Meanwhile hrdr asks the model nothing on its own**: no idle nudge, which
   would add a note to the history every time, and no compaction before the
   prompt cache expires. That holds after a 401 and after the 24 hours as well.
