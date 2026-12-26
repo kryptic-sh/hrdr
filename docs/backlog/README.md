@@ -129,6 +129,7 @@
 
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
+- [The end of a compaction can show up in the next session](compaction-end-after-new.md)
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
