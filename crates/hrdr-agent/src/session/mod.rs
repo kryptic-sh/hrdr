@@ -35,8 +35,8 @@ pub use retention::{
     RetentionPolicy, sweep_sessions, sweep_sessions_with_policy, sweep_sessions_with_policy_keeping,
 };
 pub use state::{
-    LAST_LOG_MAX_CHARS, PersistedAcpSession, PersistedBackgroundTask, PersistedSubagentRun,
-    RESTART_TOOL_RESULT, SessionState, SessionUsage,
+    FailedTurn, LAST_LOG_MAX_CHARS, PersistedAcpSession, PersistedBackgroundTask,
+    PersistedSubagentRun, RESTART_TOOL_RESULT, SessionState, SessionUsage,
 };
 
 use state::persisted_messages;
@@ -880,6 +880,7 @@ impl Session {
         // saving. A repeating watch stays listed: the copied history says that it
         // listens, and the copy is told that it does not listen here.
         state.turn_in_progress = false;
+        state.failed_turn = None;
         state
             .active_background_tasks
             .retain(|t| t.repeating_command.is_some());
