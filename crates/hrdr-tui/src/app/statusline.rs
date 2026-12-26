@@ -28,6 +28,11 @@ use super::{App, StatusBarRenderer, TurnMsg};
 /// How long one run may take before it is killed and its previous line kept.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The limit for a test about anything but the limit: on a loaded machine a
+/// shell can need more than [`TIMEOUT`] just to start.
+#[cfg(test)]
+pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Most stdout bytes one run may produce. A command that floods its output is
 /// reported as a failure — the reader is told, rather than the run sitting on a
 /// full pipe until the timeout — and its child is killed; whatever a line longer
@@ -53,6 +58,8 @@ pub(crate) struct StatusLine {
     /// Minimum spacing between the extra runs made while a turn is in flight;
     /// zero re-runs on events only.
     interval: Duration,
+    /// How long one run may take: [`TIMEOUT`], except where a test raises it.
+    timeout: Duration,
     /// The last good line, parsed from the command's ANSI stdout.
     line: Option<Vec<Span<'static>>>,
     /// Why the last run produced no line, shown as a dim suffix. Kept across
@@ -80,6 +87,7 @@ impl StatusLine {
         Self {
             command,
             interval: Duration::from_secs(interval_secs),
+            timeout: TIMEOUT,
             line: None,
             error: None,
             notified: None,
@@ -101,8 +109,10 @@ impl StatusLine {
             return;
         }
         let generation = self.generation.wrapping_add(1);
+        let timeout = self.timeout;
         *self = Self::new(command, interval_secs);
         self.generation = generation;
+        self.timeout = timeout;
     }
 
     /// Whether a command is configured at all. The cheap answer to "is any of
@@ -119,6 +129,12 @@ impl StatusLine {
     #[cfg(test)]
     pub(crate) fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// Give the command longer than [`TIMEOUT`]. A reload keeps it.
+    #[cfg(test)]
+    pub(super) fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     /// The line to paint, once a run has produced one. `None` means the native
@@ -235,7 +251,14 @@ impl StatusLine {
         self.last_payload = Some(payload.clone());
         self.last_started = Some(Instant::now());
         self.in_flight = true;
-        spawn(generation, command.to_string(), payload, cwd, tx.clone());
+        spawn(
+            generation,
+            command.to_string(),
+            payload,
+            cwd,
+            self.timeout,
+            tx.clone(),
+        );
     }
 }
 
@@ -437,10 +460,11 @@ fn spawn(
     command: String,
     payload: String,
     dir: Option<PathBuf>,
+    timeout: Duration,
     tx: mpsc::Sender<TurnMsg>,
 ) {
     tokio::spawn(async move {
-        let result = caught(run_in(&command, &payload, dir.as_deref())).await;
+        let result = caught(run_in(&command, &payload, dir.as_deref(), timeout)).await;
         let _ = tx.send(TurnMsg::StatusLine(generation, result)).await;
     });
 }
@@ -460,12 +484,27 @@ async fn caught(
 
 /// Feed `payload` to the command's stdin, close it, and read the ANSI line it
 /// prints. Any failure — it would not start, exited non-zero, said nothing,
-/// flooded [`MAX_OUTPUT`], or outlived [`TIMEOUT`] — comes back as the reason
-/// the previous line is kept.
+/// flooded [`MAX_OUTPUT`], or outlived `timeout` — comes back as the reason the
+/// previous line is kept.
 async fn run_in(
     command: &str,
     payload: &str,
     cwd: Option<&Path>,
+    timeout: Duration,
+) -> Result<Vec<Span<'static>>, String> {
+    let expired = async {
+        tokio::time::sleep(timeout).await;
+        format!("timed out after {}s", timeout.as_secs())
+    };
+    run_until(command, payload, cwd, expired).await
+}
+
+/// [`run_in`], cut short when `expired` resolves, with the reason it gives.
+async fn run_until(
+    command: &str,
+    payload: &str,
+    cwd: Option<&Path>,
+    expired: impl Future<Output = String>,
 ) -> Result<Vec<Span<'static>>, String> {
     let (mut child, mut group) = shell(command, cwd)?;
     let exchange = async {
@@ -506,7 +545,15 @@ async fn run_in(
         let status = child.wait().await.map_err(|e| format!("wait: {e}"))?;
         Ok::<_, String>((status, out))
     };
-    let outcome = tokio::time::timeout(TIMEOUT, exchange).await;
+    let outcome = tokio::select! {
+        // A run that finished counts, even when its time is up as well.
+        biased;
+        finished = exchange => finished,
+        // Unconstrained, as in `tokio::time::timeout`: an exchange that always
+        // has something to read uses up the task's budget, and the timer would
+        // then report that it is not due.
+        reason = tokio::task::unconstrained(expired) => Err(reason),
+    };
     // A run cut short (the timeout, flooded output, a stdin error other than a
     // broken pipe, a failed stdout read or wait) takes down the whole tree the
     // command started, not just the shell: a child it backgrounded would
@@ -515,11 +562,10 @@ async fn run_in(
     // group instead, so a child the command detached on purpose (stdout
     // redirected away) survives.
     match outcome {
-        Ok(Ok(_)) => group.release(),
-        _ => group.kill(),
+        Ok(_) => group.release(),
+        Err(_) => group.kill(),
     }
-    let (status, out) =
-        outcome.map_err(|_| format!("timed out after {}s", TIMEOUT.as_secs()))??;
+    let (status, out) = outcome?;
     if !status.success() {
         // `ExitStatus`'s Display is platform prose ("exit status: 3",
         // "exit code: 3"); the row says the number and nothing else.
@@ -688,8 +734,11 @@ mod tests {
         let mut line = StatusLine::new(Some("hudr".to_string()), 1);
         line.on_result(0, Ok(vec![Span::raw("old line")]));
         line.on_result(0, Err("exited with 3".to_string()));
+        assert_eq!(line.timeout, Duration::from_secs(2), "the shipped limit");
+        line.set_timeout(TEST_TIMEOUT);
 
         line.reconfigure(Some("other".to_string()), 1);
+        assert_eq!(line.timeout, TEST_TIMEOUT, "a reload keeps the limit");
         assert!(line.line().is_none(), "the old renderer's line is gone");
         assert_eq!(line.error(), None, "and so is its failure");
         assert!(
@@ -858,7 +907,7 @@ mod unix_tests {
     /// The exchanges below pass no explicit directory, inheriting the test
     /// process's working directory.
     async fn run(command: &str, payload: &str) -> Result<Vec<Span<'static>>, String> {
-        run_in(command, payload, None).await
+        run_in(command, payload, None, TEST_TIMEOUT).await
     }
 
     #[tokio::test]
@@ -893,14 +942,18 @@ mod unix_tests {
         assert_eq!(error, "no output");
     }
 
-    /// A command that does not finish is killed at the timeout instead of
+    /// A command that does not finish is killed at the shipped limit instead of
     /// holding the line hostage forever.
     #[tokio::test]
     async fn a_slow_command_times_out() {
-        let error = run("sleep 5; printf late", "{}")
-            .await
-            .expect_err("a command past the timeout");
-        assert!(error.contains("timed out"), "{error}");
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut line = StatusLine::new(Some("sleep 30; printf late".to_string()), 0);
+        line.refresh("{}".to_string(), false, &tx);
+        let Some(TurnMsg::StatusLine(_, result)) = rx.recv().await else {
+            panic!("the run posts its result");
+        };
+        let error = result.expect_err("a command past the timeout");
+        assert_eq!(error, "timed out after 2s");
     }
 
     /// The timeout kills everything the command started, not just the shell: a
@@ -910,15 +963,24 @@ mod unix_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let pid_file = dir.path().join("pid");
         let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
-        let error = run(&command, "{}")
+        let read_pid = || {
+            let text = std::fs::read_to_string(&pid_file).ok()?;
+            text.strip_suffix('\n')?.parse::<u32>().ok()
+        };
+        // The time is up once the child is known to exist, however long the
+        // shell took to start it.
+        let expired = async {
+            let started = Instant::now();
+            while read_pid().is_none() && started.elapsed() < TEST_TIMEOUT {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            "the time is up".to_string()
+        };
+        let error = run_until(&command, "{}", None, expired)
             .await
             .expect_err("a command past the timeout");
-        assert!(error.contains("timed out"), "{error}");
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .expect("the command wrote its child's pid")
-            .trim()
-            .parse()
-            .expect("a pid");
+        assert_eq!(error, "the time is up");
+        let pid = read_pid().expect("the command wrote its child's pid");
         // The kill is synchronous, but the orphan still has to be reaped, and
         // `kill -0` succeeds on a zombie: wait for it, bounded.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -963,15 +1025,9 @@ mod unix_tests {
     #[tokio::test]
     async fn flooded_output_is_reported_rather_than_read_until_the_timeout() {
         // `yes` never stops writing: past the cap the run has to end on its own.
-        let started = Instant::now();
         let error = run("yes", "{}")
             .await
             .expect_err("a command that floods its output");
         assert_eq!(error, "output too large");
-        assert!(
-            started.elapsed() < TIMEOUT,
-            "the cap ends the run, not the timeout: {:?}",
-            started.elapsed()
-        );
     }
 }
