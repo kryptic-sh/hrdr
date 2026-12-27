@@ -81,6 +81,9 @@
 {:else if item.type === "user"}
   <div class="msg-user">
     <MarkdownText text={item.text} {streaming} entryKey={item.id} />
+    {#if item.commandNote}
+      <div class="command-note">{item.commandNote}</div>
+    {/if}
   </div>
 {:else if item.type === "error"}
   <div class="error-card">

@@ -46,6 +46,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   contrast on every surface it is drawn on, measured as the frame paints it —
   while borders and the scrollbar keep `faint`; the quit banner's text and a
   failed tool's output clear the same line.
+- **The hub page puts sessions waiting for you first** — in one "Waiting for
+  you" group on top of the list, on the Sessions button and as `(2) hrdr hub` in
+  the tab title — adds a `↓ New` button while scrolled up, and notes a prompt
+  the session ran as a command
+  (`Ran in the terminal; its output is not shown here yet.`) under it
+  (`crates/hrdr-agent/web/hub`).
 - **A running turn always shows one working line.** A row below the last
   message, above the todo and agent panels; it scrolls away with them. It is a
   spinner naming the phase — `waiting for <model>`, `writing` or `running tools`

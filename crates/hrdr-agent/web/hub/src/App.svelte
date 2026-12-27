@@ -25,16 +25,29 @@
   } from "./lib/stream-core.js";
   import { createDraftStore } from "./lib/drafts.js";
   import {
+    clearCommandNoteForTurn,
+    clearCommandNotes,
+    commandNoteFor,
+  } from "./lib/command-note.js";
+  import NewMessagesButton from "./lib/NewMessagesButton.svelte";
+  import { createNewBelowState } from "./lib/new-below.svelte.js";
+  import { holdRowFocus } from "./lib/row-focus.js";
+  import {
     createDeferredCorrection,
     createMicrotaskBatcher,
     correctionFor,
   } from "./lib/scroll-correction.js";
   import {
+    applyWaitingTitle,
     formatModel,
     groupSessions,
     machineGroupLabel,
+    mergeSessionOrder,
+    sessionMeta,
     shellDescription,
     statusClass,
+    waitingAnnouncement,
+    waitingSessionCount,
   } from "./lib/presentation.js";
   import {
     WINDOW_ESTIMATE_HEIGHT,
@@ -89,7 +102,8 @@
   let authModeSeq = 0;
   let pollTimer = null;
   let disposed = false;
-  let stickToBottom = true;
+  let stickToBottom = $state(true);
+  const newBelow = createNewBelowState();
   let transcriptResizeObserver = null;
   let detachTranscriptGestures = null;
   let streamAbort = null;
@@ -115,6 +129,9 @@
   // Whether this turn's error is already on the page as a card, so a
   // `turn_end` — or its replay after a reconnect — adds no second one.
   let turnErrorShown = false;
+  // Turns started since the page opened, counted so a send that races its own
+  // `turn_start` (the event arriving before the POST response) can tell.
+  let turnStartCount = 0;
   const toolItemByKey = new Map();
   const streamCursor = { streamEpoch: "", lastSeq: 0, lastEventId: null };
   // One correction per microtask batch of measurements, and the deltas a touch
@@ -132,6 +149,17 @@
   let promptDisabled = $derived(!selectedSession || isOffline);
   let cancelVisible = $derived(Boolean(selectedSession) && isRunning);
   let sessionGroups = $derived(groupSessions(sessions));
+  let sessionListEl = $state(null);
+  $effect.pre(() => {
+    sessionGroups;
+    void tick().then(holdRowFocus(sessionListEl));
+  });
+  let waitingCount = $derived(authVisible ? 0 : waitingSessionCount(sessions));
+
+  // The tab title carries how many sessions wait: "(2) hrdr hub".
+  $effect(() => {
+    applyWaitingTitle(waitingCount);
+  });
   let itemHeights = $derived(
     transcriptItems.map(
       (item) => measuredHeights[item.id] ?? WINDOW_ESTIMATE_HEIGHT,
@@ -224,6 +252,13 @@
       setTranscriptScrollTop(transcriptEl.scrollHeight);
       updateTranscriptMetrics();
     });
+  }
+
+  // Bring the reader back to the bottom; the button goes away with them.
+  function jumpToLatest() {
+    stickToBottom = true;
+    newBelow.jump();
+    scheduleStickToBottom();
   }
 
   function currentItemHeights() {
@@ -468,6 +503,9 @@
     }
     const movedUp = nextTop < previousTop - 0.5;
     const movedDown = nextTop > previousTop + 0.5;
+    if (movedDown) {
+      newBelow.scrolledDown();
+    }
     const nearBottom = isNearBottom(el);
     const atBottom = el.scrollHeight - nextTop - el.clientHeight <= 1;
     if (userGestureActive) {
@@ -627,6 +665,10 @@
     scheduleStickToBottom();
   });
 
+  $effect(() => {
+    if (stickToBottom) newBelow.atBottom();
+  });
+
   function trimTranscript() {
     const overflow = trimmedItemCount(transcriptItems.length);
     if (overflow <= 0) {
@@ -665,6 +707,7 @@
   function addItem(fields) {
     const item = { id: "item-" + ++itemCounter, ...fields };
     transcriptItems.push(item);
+    if (item.type !== "transcript-notice") newBelow.note(stickToBottom);
     trimTranscript();
     return transcriptItems[transcriptItems.length - 1];
   }
@@ -708,6 +751,7 @@
     activeReasoningId = null;
     turnErrorShown = false;
     stickToBottom = true;
+    newBelow.reset();
     measuredHeights = {};
     measureEpoch += 1;
     measureBatcher.cancel();
@@ -870,7 +914,9 @@
     (list) => {
       hideAuthModal();
       sessionsLoaded = true;
-      sessions = list;
+      // The server sorts by last-seen, which moves with every event; keep the
+      // order already shown so a refresh alone never reorders the sidebar.
+      sessions = mergeSessionOrder(sessions, list);
       syncSelectedSession();
     },
     (err) => {
@@ -1013,6 +1059,10 @@
 
     switch (ev.kind) {
       case "turn_start": {
+        turnStartCount += 1;
+        // This turn's output streams here, so a note under the prompt it
+        // belongs to would now be false.
+        clearCommandNoteForTurn(transcriptItems);
         activeAssistantId = null;
         activeReasoningId = null;
         turnErrorShown = false;
@@ -1039,6 +1089,7 @@
         const item = transcriptItems.find((candidate) => candidate.id === activeAssistantId);
         if (item) {
           item.text += String(ev.text || "");
+          newBelow.note(stickToBottom);
         }
         break;
       }
@@ -1051,6 +1102,7 @@
         const item = transcriptItems.find((candidate) => candidate.id === activeReasoningId);
         if (item) {
           item.text += String(ev.text || "");
+          newBelow.note(stickToBottom);
         }
         break;
       }
@@ -1074,6 +1126,7 @@
           entry.output = "";
         }
         entry.output += String(ev.chunk || "");
+        newBelow.note(stickToBottom);
         break;
       }
       case "tool_end": {
@@ -1086,6 +1139,7 @@
         entry.status = ev.ok ? "ok" : "err";
         if (ev.result) {
           entry.result = String(ev.result);
+          newBelow.note(stickToBottom);
         }
         break;
       }
@@ -1436,6 +1490,7 @@
 
     showToast("");
     sending = true;
+    const turnStartsBefore = turnStartCount;
 
     try {
       const resp = await apiFetch(
@@ -1464,7 +1519,19 @@
         }
         // The transcript belongs to the session that was sent to; a switch
         // mid-send must not drop the text into another conversation.
-        addItem({ type: "user", text });
+        // Sending a prompt goes to the bottom, so the mark below never fires
+        // for it.
+        stickToBottom = true;
+        // A command's note belongs to the newest prompt alone, and only while
+        // no turn has started for it: a `turn_start` that beat this response
+        // means its output is already streaming here.
+        clearCommandNotes(transcriptItems);
+        addItem({
+          type: "user",
+          text,
+          commandNote:
+            turnStartCount === turnStartsBefore ? commandNoteFor(text) : "",
+        });
         scheduleStickToBottom();
       }
       void refreshSessions();
@@ -1537,6 +1604,7 @@
     selectedHubSessionId = null;
     draftStore.reset();
     prompt = "";
+    refreshController.invalidate();
     sessions = [];
     sessionsLoaded = true;
     resetTranscript();
@@ -1667,7 +1735,7 @@
         >Sign out</button>
       </div>
     </div>
-    <div id="session-list" class="session-list">
+    <div id="session-list" class="session-list" bind:this={sessionListEl}>
       {#if !sessionsLoaded}
         <div class="empty-state">Loading sessions…</div>
       {:else if sessions.length === 0}
@@ -1684,6 +1752,7 @@
             {#each group.sessions as sess (sess.hub_session_id)}
               <button
                 type="button"
+                data-session-id={sess.hub_session_id}
                 class={["session-item", { active: sess.hub_session_id === selectedHubSessionId }]}
                 onclick={() => handleSelectSession(sess.hub_session_id)}
               >
@@ -1692,7 +1761,7 @@
                   <span class="session-name">{sess.session_name || sess.session_id}</span>
                   <span class="session-state-pill">{sess.run_state}</span>
                 </div>
-                <div class="session-meta">{formatModel(sess)}</div>
+                <div class="session-meta">{sessionMeta(sess, sessions, group)}</div>
                 <div class="session-cwd">{sess.cwd || ""}</div>
               </button>
             {/each}
@@ -1709,9 +1778,15 @@
           id="menu-btn"
           class="menu-btn"
           type="button"
-          aria-label="Toggle sessions"
+          aria-label={waitingCount > 0
+            ? "Toggle sessions, " + waitingAnnouncement(waitingCount)
+            : "Toggle sessions"}
           onclick={openDrawer}
-        >Sessions</button>
+        >Sessions
+          {#if waitingCount > 0}
+            <span class="wait-badge" aria-hidden="true">{waitingCount}</span>
+          {/if}
+        </button>
         <div class="active-info">
           <div class="active-title-row">
             <span
@@ -1791,6 +1866,7 @@
     </section>
 
     <footer class="composer-wrap">
+      <NewMessagesButton visible={newBelow.isVisible()} onJump={jumpToLatest} transcript={transcriptEl} />
       <div id="toast" class={["toast", { visible: toastMessage !== "" }]} role="alert">
         {toastMessage}
       </div>

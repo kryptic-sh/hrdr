@@ -283,6 +283,55 @@ describe("auth and offline helpers", () => {
     expect(planSelection([aOffline], "hs_a", false, "hs_a").action).toBe("offline");
   });
 
+  it("opens a waiting session first and never leaves the selected one", () => {
+    const idle = { hub_session_id: "hs_idle", connected: true, run_state: "idle" };
+    const waiting = {
+      hub_session_id: "hs_wait",
+      connected: true,
+      run_state: "waiting_ask",
+    };
+    const waiting2 = {
+      hub_session_id: "hs_wait2",
+      connected: true,
+      run_state: "waiting_ask",
+    };
+    const waitingOffline = {
+      hub_session_id: "hs_gone",
+      connected: false,
+      run_state: "waiting_ask",
+    };
+
+    const plan = planSelection([idle, waiting, waiting2], null, true);
+    expect(plan.selectedId).toBe("hs_wait");
+    expect(plan.action).toBe("start");
+
+    // Among waiting sessions the order they already have decides.
+    expect(planSelection([waiting2, waiting], null, true).selectedId).toBe(
+      "hs_wait2",
+    );
+
+    // A waiting session the page cannot talk to is not preferred.
+    expect(planSelection([waitingOffline, idle], null, true).selectedId).toBe(
+      "hs_idle",
+    );
+
+    // Neither is a child's: the page can only view those, never answer them.
+    const waitingChild = {
+      hub_session_id: "hs_child",
+      connected: true,
+      run_state: "waiting_ask",
+      parent_hub_session_id: "hs_parent",
+    };
+    expect(planSelection([waitingChild, idle], null, true).selectedId).toBe(
+      "hs_idle",
+    );
+
+    // The selected session is never left for a waiting one.
+    const keep = planSelection([waiting, idle], "hs_idle", true);
+    expect(keep.selectedId).toBe("hs_idle");
+    expect(keep.changed).toBe(false);
+  });
+
   it("classifies stream HTTP statuses and clears cursors", () => {
     expect(streamHttpAction(401)).toBe("unauthorized");
     expect(streamHttpAction(404)).toBe("gone");

@@ -542,3 +542,109 @@ test("keeps the entry under the reader still while rows above are measured", asy
   expect(Math.abs(settled.top - anchor.top)).toBeLessThan(4);
   expect(pageErrors).toEqual([]);
 });
+
+test('"↓ New" appears while scrolled up, jumps to the bottom and goes away', async ({
+  page,
+}) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+  // Bearer mode needs a stored token before the session stream runs.
+  await page.addInitScript(() => {
+    sessionStorage.setItem("hrdr_hub_token", "good-token");
+  });
+
+  let streamCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      const headers = {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+      };
+      if (streamCalls === 1) {
+        return route.fulfill({
+          status: 200,
+          headers,
+          // Served from a file: 600 frames inline here would make this spec
+          // unreadable.
+          body: fs.readFileSync(
+            path.resolve(
+              path.dirname(fileURLToPath(import.meta.url)),
+              "scroll-stream-body.txt",
+            ),
+            "utf8",
+          ),
+        });
+      }
+      if (streamCalls === 2) {
+        // The reconnect continues past the 600 frames already served; the
+        // cursor only accepts a higher seq.
+        return route.fulfill({
+          status: 200,
+          headers,
+          body: [601, 602]
+            .map((seq) => sseFrame(seq, "notice", { message: "late " + seq }))
+            .join(""),
+        });
+      }
+      return route.fulfill({ status: 200, headers, body: "" });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("short 599")).toBeVisible();
+  const button = page.locator(".new-messages-btn");
+  await expect(button).toBeHidden();
+
+  // One real wheel gesture over the transcript itself, to the top of it, so
+  // its own handlers see the reader scroll up.
+  const box = await page.locator("#transcript").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -1_000_000);
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.querySelector("#transcript").scrollTop),
+    )
+    .toBeLessThan(100);
+  await expect(button).toBeHidden();
+
+  // The first stream ends after its 600 frames; the reconnect delivers two
+  // more while the reader is still scrolled up. The new rows sit at the
+  // bottom, outside the mounted window, so the button is their first sign.
+  await expect.poll(() => streamCalls).toBeGreaterThanOrEqual(2);
+  await expect(button).toBeVisible({ timeout: 20_000 });
+  const buttonBox = await button.boundingBox();
+  expect(buttonBox.height).toBeGreaterThanOrEqual(44);
+  expect(buttonBox.width).toBeGreaterThanOrEqual(44);
+
+  // On a phone the button stands clear of the composer and its Send button.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(button).toBeVisible();
+  const narrow = await button.boundingBox();
+  for (const selector of ["#composer-form", "#send-btn"]) {
+    const other = await page.locator(selector).boundingBox();
+    const overlaps =
+      narrow.x < other.x + other.width &&
+      other.x < narrow.x + narrow.width &&
+      narrow.y < other.y + other.height &&
+      other.y < narrow.y + narrow.height;
+    expect(overlaps, "the button covers " + selector).toBe(false);
+  }
+
+  await button.click();
+  await expect(button).toBeHidden();
+  await expect(page.getByText("late 601")).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const el = document.querySelector("#transcript");
+        return el.scrollHeight - el.scrollTop - el.clientHeight;
+      }),
+    )
+    .toBeLessThan(4);
+  expect(pageErrors).toEqual([]);
+});

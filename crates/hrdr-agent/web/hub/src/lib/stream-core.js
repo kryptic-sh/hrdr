@@ -119,6 +119,18 @@ export function isSessionOnline(sess) {
   return Boolean(sess) && sess.connected === true && sess.run_state !== "offline";
 }
 
+// An open question on a session the page can still talk to. These come first
+// in the list, and one of them is what a fresh page opens. A child session is
+// view-only — the server answers its commands with 403 — so it is never
+// counted; a sub-agent has no `ask` tool to begin with.
+export function isWaitingForAnswer(sess) {
+  return (
+    isSessionOnline(sess) &&
+    sess.run_state === "waiting_ask" &&
+    !sess.parent_hub_session_id
+  );
+}
+
 export function planSelection(sessions, selectedId, streamActive, haltedId) {
   const list = Array.isArray(sessions) ? sessions : [];
   let selected = null;
@@ -134,7 +146,17 @@ export function planSelection(sessions, selectedId, streamActive, haltedId) {
         action: "clear",
       };
     }
-    selected = list.find((s) => isSessionOnline(s)) || list[0] || null;
+    selected =
+      list.find((s) => isWaitingForAnswer(s)) ||
+      // A child's open question cannot be answered here: not one to open on.
+      list.find(
+        (s) =>
+          isSessionOnline(s) &&
+          !(s.run_state === "waiting_ask" && s.parent_hub_session_id),
+      ) ||
+      list.find((s) => isSessionOnline(s)) ||
+      list[0] ||
+      null;
   }
   if (!selected) {
     return {
