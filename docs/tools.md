@@ -263,12 +263,13 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **`waits_on` takes any session id** (another todo, a running background
   command or sub-agent): ids are unique across kinds, so `TodoItem` has one link
   field, and the removed `waits_on_todo` is refused with an error naming
-  `waits_on`. Zero in any spelling is no link, not a gone one: ids start at 1,
-  so `todo_create` ignores it and `todo_update` clears the link, as with `null`.
-  A link to an id that is gone — a finished task, a todo aged out or cleared, a
-  run from before a restart — is dropped with a note rather than refusing the
-  call — refusals over stale links were 4 of 9 rejected `todo` calls in one
-  transcript. A finished item keeps no link.
+  `waits_on`. The user's own `!command` cannot be waited on, since its end never
+  reaches the model. Zero in any spelling is no link, not a gone one: ids start
+  at 1, so `todo_create` ignores it and `todo_update` clears the link, as with
+  `null`. A link to an id that is gone — a finished task, a todo aged out or
+  cleared, a run from before a restart — is dropped with a note rather than
+  refusing the call — refusals over stale links were 4 of 9 rejected `todo`
+  calls in one transcript. A finished item keeps no link.
 - **The turn-end nudge's deletion backstop went with the replace form.** It
   re-nudged a model whose reconciling call shrank the list; with no delete the
   shape it watched for cannot happen.
@@ -328,20 +329,20 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   (`HRDR_IDLE_NUDGE_TIMEOUT_SECS`, default 30 minutes / `1800` seconds, `0`
   disables) drives an idle-wait nudge in the TUI and headless drivers: when the
   main agent has no turn running, background work (a running background command,
-  tool call, or active sub-agent, but not a repeating watch) is still running,
-  and an unfinished TODO or active goal remains, a timed system note names the
-  running `#id`s and asks the agent to check whether the work is stuck — leaving
-  it running if it is still making progress, or cancelling with `agent_cancel` /
-  steering with `session_message`. It re-arms for another full interval after
-  each fire or change in state, never fires without running background work, the
-  TUI reads the setting live on each poll while headless `hrdr run` reads it
-  once at startup, applies it only while waiting on active background work
-  (sub-agents, running background commands, detached tool calls), and does not
-  idle-nudge delegated sub-agents directly. Independently of this timer,
-  headless `hrdr run` emits a progress heartbeat every 30 s while waiting on
-  active background work: `[waiting …]` on stderr by default, a `notice` event
-  under `--json` (which takes precedence over `--quiet`), and nothing under
-  `--quiet` without `--json`.
+  tool call, or active sub-agent, but not a repeating watch or the user's own
+  `!command`) is still running, and an unfinished TODO or active goal remains, a
+  timed system note names the running `#id`s and asks the agent to check whether
+  the work is stuck — leaving it running if it is still making progress, or
+  cancelling with `agent_cancel` / steering with `session_message`. It re-arms
+  for another full interval after each fire or change in state, never fires
+  without running background work, the TUI reads the setting live on each poll
+  while headless `hrdr run` reads it once at startup, applies it only while
+  waiting on active background work (sub-agents, running background commands,
+  detached tool calls), and does not idle-nudge delegated sub-agents directly.
+  Independently of this timer, headless `hrdr run` emits a progress heartbeat
+  every 30 s while waiting on active background work: `[waiting …]` on stderr by
+  default, a `notice` event under `--json` (which takes precedence over
+  `--quiet`), and nothing under `--quiet` without `--json`.
 - **Old session files.** A file written with the earlier `goals` list loads with
   no goal: `SessionState` ignores the unknown key, so nothing is migrated.
 

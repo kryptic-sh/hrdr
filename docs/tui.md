@@ -277,6 +277,28 @@ output, aarch64.
   from tests and includes sub-agent rows, so the command panel does not build on
   it.
 
+## `!command` output
+
+A `!command` is a detached background command whose row carries the command line
+(`BackgroundTask::user_command`), so `drain_background` leaves it alone and it
+wakes no one. The TUI delivers it once the session is idle, or as the next turn
+launches, whichever comes first (`deliver_user_shell_results`): a shell tool
+block, shown open, and a history note the next request carries. The block is
+recorded as `ToolStart`/`ToolEnd` events on the main agent, not pushed into the
+pane: the session's transcript file is the fold of those events, and an entry
+pushed to the pane alone is gone after a resume. They are logged with
+`AgentRegistry::record_outside_turn`, which leaves the turn clock alone.
+
+Leaving the conversation (`/resume`, `/new`) or jailing the session stops or
+drops its commands and names them. Quitting gives up a resume still pending and
+delivers first.
+
+A running `!command` is nothing the model waits on: it arms no idle nudge, holds
+back no turn-end nudge or peer message, and a todo cannot wait on it. An ACP
+backend keeps its own history, so the next ACP prompt carries the note
+(`MessageOrigin::Note`) ahead of the message. A request that carries a note
+marks it `User`, and a failed ACP prompt takes the mark back.
+
 ## Status line
 
 - **Renderer selection.** `statusbar_renderer` defaults to `hudr` (the bundled

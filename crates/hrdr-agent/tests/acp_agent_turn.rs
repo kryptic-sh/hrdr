@@ -17,7 +17,7 @@ use hrdr_llm::Role;
 use hrdr_tools::{AskQueue, AskReply, SandboxMode};
 use serde_json::{Value, json};
 use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
 };
 
 fn make_duplex_pair() -> (
@@ -448,6 +448,224 @@ async fn acp_agent_turn_delivers_peer_message_with_verified_peer_framing() {
             .any(|e| matches!(e, AgentEvent::Text(t) if t == "Acknowledged peer."))
     );
     server.await.expect("server task clean");
+}
+
+/// An ACP agent keeps its own history, so a note put into ours between turns
+/// goes ahead of the next prompt's message — once.
+#[tokio::test]
+async fn an_acp_prompt_carries_each_unsent_note_once() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-1", "model-a").await;
+        let mut prompts = Vec::new();
+        for _ in 0..2 {
+            let prompt = read_json_line(&mut server_in).await.expect("prompt");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": prompt["id"],
+                    "result": { "stopReason": "end_turn" }
+                }),
+            )
+            .await;
+            let texts: Vec<String> = prompt["params"]["prompt"]
+                .as_array()
+                .expect("prompt blocks")
+                .iter()
+                .map(|block| block["text"].as_str().expect("text").to_string())
+                .collect();
+            prompts.push(texts);
+        }
+        prompts
+    });
+
+    agent.push_user_note("first note");
+    agent.push_user_note("second note");
+    for message in ["one", "two"] {
+        let mailbox = Mailbox::new();
+        mailbox.send(Envelope::user(Steer::plain(message)));
+        agent.run(Arc::clone(&mailbox), |_| {}).await.expect("turn");
+    }
+    let prompts = server.await.expect("server");
+    let ends = |prompt: &[String], expected: &[&str]| {
+        prompt.len() == expected.len()
+            && prompt
+                .iter()
+                .zip(expected)
+                .all(|(text, end)| text.ends_with(end))
+    };
+    assert!(
+        ends(&prompts[0], &["first note", "second note", "one"]),
+        "{prompts:?}"
+    );
+    assert!(ends(&prompts[1], &["two"]), "{prompts:?}");
+}
+
+fn block_texts(prompt: &Value) -> Vec<String> {
+    prompt["params"]["prompt"]
+        .as_array()
+        .expect("prompt blocks")
+        .iter()
+        .map(|block| block["text"].as_str().expect("text").to_string())
+        .collect()
+}
+
+async fn answer_end_turn<W: AsyncWrite + Unpin>(server_out: &mut W, prompt: &Value) {
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": prompt["id"],
+            "result": { "stopReason": "end_turn" }
+        }),
+    )
+    .await;
+}
+
+async fn run_message(agent: &mut Agent, message: &str) -> anyhow::Result<()> {
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain(message)));
+    agent.run(mailbox, |_| {}).await
+}
+
+/// One HTTP chat completion, then the port closes. An unfinished one sends the
+/// start of its reply and holds the connection open.
+async fn one_http_answer(finished: bool) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free port");
+    let url = format!("http://{}/v1", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("a request");
+        let mut stream = BufReader::new(stream);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).await.expect("header");
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().expect("a length");
+            }
+        }
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).await.expect("body");
+        let chunk = json!({"choices": [{"index": 0, "delta": {"content": "ok"}}]});
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n\
+             data: {chunk}\n\n"
+        );
+        stream.write_all(reply.as_bytes()).await.expect("reply");
+        if !finished {
+            std::future::pending::<()>().await;
+        }
+        stream
+            .write_all(b"data: [DONE]\n\n")
+            .await
+            .expect("end of reply");
+    });
+    url
+}
+
+/// What an HTTP model was sent is not handed to the ACP agent switched to
+/// afterwards, whether its reply finished or was stopped; a note no request has
+/// carried still is.
+#[tokio::test]
+async fn a_note_an_http_request_carried_is_not_sent_to_acp() {
+    for finished in [true, false] {
+        let mut config = acp_agent_config("local://test-model", SandboxMode::Write);
+        config.base_url = one_http_answer(finished).await;
+        let mut agent = Agent::new(config).expect("construct HTTP agent");
+        agent.push_user_note("carried note");
+        if finished {
+            run_message(&mut agent, "over http")
+                .await
+                .expect("HTTP turn");
+        } else {
+            let mailbox = Mailbox::new();
+            mailbox.send(Envelope::user(Steer::plain("over http")));
+            let replying = Arc::new(tokio::sync::Notify::new());
+            let seen = Arc::clone(&replying);
+            let turn = agent.run(mailbox, move |event| {
+                if matches!(event, AgentEvent::Text(_)) {
+                    seen.notify_one();
+                }
+            });
+            // Dropping the turn is what Esc does.
+            tokio::select! {
+                _ = turn => panic!("the reply never ends"),
+                _ = replying.notified() => {}
+            }
+        }
+
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        agent
+            .set_model_ref("agy://model-a".parse().expect("model ref"))
+            .expect("switch to ACP");
+        agent.set_acp_client(client);
+        let server = tokio::spawn(async move {
+            handle_init_and_session_new(&mut server_in, &mut server_out, "sess-1", "model-a").await;
+            let prompt = read_json_line(&mut server_in).await.expect("prompt");
+            answer_end_turn(&mut server_out, &prompt).await;
+            block_texts(&prompt)
+        });
+        agent.push_user_note("fresh note");
+        run_message(&mut agent, "over acp").await.expect("ACP turn");
+
+        let texts = server.await.expect("server");
+        assert_eq!(texts.len(), 2, "finished={finished}: {texts:?}");
+        assert!(texts[0].ends_with("fresh note"), "{texts:?}");
+        assert!(texts[1].ends_with("over acp"), "{texts:?}");
+    }
+}
+
+/// A note goes out again when the prompt that carried it failed.
+#[tokio::test]
+async fn a_failed_acp_prompt_leaves_its_notes_unsent() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("claude-acp://opus", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_quota_and_session_new(
+            &mut server_in,
+            &mut server_out,
+            "sess-1",
+            rfd_example_quota(),
+        )
+        .await;
+        let failed = read_json_line(&mut server_in).await.expect("prompt 1");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": failed["id"],
+                "error": { "code": -32003, "message": "spent", "data": { "poolId": "plan" } }
+            }),
+        )
+        .await;
+        let retried = read_json_line(&mut server_in).await.expect("prompt 2");
+        answer_end_turn(&mut server_out, &retried).await;
+        block_texts(&retried)
+    });
+
+    agent.push_user_note("the output");
+    run_message(&mut agent, "one")
+        .await
+        .expect_err("the quota is spent");
+    run_message(&mut agent, "two").await.expect("turn");
+
+    let texts = server.await.expect("server");
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].ends_with("the output"), "{texts:?}");
+    assert!(texts[1].ends_with("two"), "{texts:?}");
 }
 
 #[tokio::test]

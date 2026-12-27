@@ -198,6 +198,7 @@ async fn a_real_repeating_watch_wakes_an_idle_session_twice() {
                 min_interval: std::time::Duration::ZERO,
             }),
             tool_id: None,
+            user_started: false,
         },
     )
     .id;

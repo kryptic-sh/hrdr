@@ -110,6 +110,10 @@ impl Agent {
     /// per delivery, then delivers the report through the messaging seam as
     /// `Origin::Tool` — the same delivery path every other message takes,
     /// without the user-prompt processing a turn gets.
+    ///
+    /// A user-started `!command` (`BackgroundTask::user_command`) is left alone
+    /// here: its result is delivered by the frontend as a transcript block plus
+    /// a history note, so it neither wakes this agent nor reaches it twice.
     pub(crate) async fn drain_background<F: FnMut(AgentEvent)>(&mut self, on_event: &mut F) {
         struct Finished {
             id: u64,
@@ -150,10 +154,10 @@ impl Agent {
             // A cancelled task's result is discarded, never delivered. A report is
             // delivered the moment it exists — whether or not the run has started
             // another stretch: a steered continuation clears `done` while an
-            // earlier stretch's answer is still owed. `report_is_owed` is the one
-            // predicate this, the TUI's idle wake and `task_cancel` read; waiting
-            // for `done` would hold the answer back instead.
-            for t in v.iter_mut().filter(|t| hrdr_tools::report_is_owed(t)) {
+            // earlier stretch's answer is still owed. `report_owed_to_model` is the
+            // one predicate this, the TUI's idle wake and the idle nudge read;
+            // waiting for `done` would hold the answer back instead.
+            for t in v.iter_mut().filter(|t| hrdr_tools::report_owed_to_model(t)) {
                 // Marked before the delivery loop below awaits. That is safe only
                 // while the `Origin::Tool` arm of `deliver_user_message` has no
                 // suspension point: if it gains one, a cancelled turn leaves
@@ -186,7 +190,11 @@ impl Agent {
                 match t.kind {
                     hrdr_tools::BackgroundKind::Command => {
                         let finished = t.done || t.cancelled;
-                        !finished || !retention_expired(t.finished_at, now, command_window)
+                        // A `!command` not delivered yet (its end fell in a long
+                        // turn) outlives the window.
+                        !finished
+                            || (t.user_command.is_some() && hrdr_tools::report_is_owed(t))
+                            || !retention_expired(t.finished_at, now, command_window)
                     }
                     hrdr_tools::BackgroundKind::Task => {
                         // A cancelled sub-agent cannot be steered and its report is

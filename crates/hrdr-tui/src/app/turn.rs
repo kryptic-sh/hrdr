@@ -12,8 +12,8 @@ impl App {
 
     /// Run a turn against the model. Any opener is drained from the agent's steering
     /// queue by `run` itself (queued by [`Self::send_main_ex`]); an opener-less call
-    /// exists to hand the agent something already in its history (a `!command`'s
-    /// output, a landed background result). The user message is shown by folding the
+    /// exists to hand the agent something already in its history (a landed
+    /// background result). The user message is shown by folding the
     /// `Steered` event `run` emits — not by pushing an entry here — so a normal
     /// message and a steering message reach the transcript the same way.
     pub(super) fn launch_turn(&mut self) {
@@ -21,6 +21,9 @@ impl App {
         // An Esc armed against the *previous* turn must not carry over and kill
         // this one on a single press.
         self.cancel_armed = false;
+        // A turn can start before the idle pass runs (a queued message, Enter
+        // right after the command ended): its request carries the output too.
+        self.deliver_user_shell_results();
         // Keep last_usage so the status-bar context size persists between turns;
         // it's refreshed when this turn's Usage event arrives.
         let tx = self.tx.clone();
@@ -85,6 +88,8 @@ impl App {
     /// path is deliberately not used: it emits `Steered`, which the frontend would
     /// fold into a visible user entry.
     pub(super) fn launch_hidden(&mut self, prompt: String) {
+        // Before the prompt, so the model reads the output, then the instruction.
+        self.deliver_user_shell_results();
         self.push_hidden_note(prompt);
         self.launch_turn();
     }
@@ -151,16 +156,22 @@ impl App {
         })
     }
 
-    /// A detached sub-agent or background command finished while nothing was running: wake
-    /// the model so it reacts to the result instead of sitting on it until the
-    /// user's next message.
+    /// Deliver what finished while the session was busy, then wake the model
+    /// for what is owed to it.
     ///
-    /// `Agent::run` folds finished background tasks into the conversation before
-    /// each request, so an empty turn is enough to deliver them — it pushes no
-    /// user message of its own. Only fires when idle: a running turn already
-    /// drains them at its next request, and a compaction is about to. A
-    /// CANCELLED entry (`task_cancel`) never wakes anyone — the turn it would
-    /// spawn has nothing to deliver.
+    /// Runs from the main loop whenever the session goes idle. A user's
+    /// `!command` ([`Self::deliver_user_shell_results`]) is delivered here
+    /// without a turn: its output stands in the transcript and rides along with
+    /// the next message. Only a report owed to the *model* (a detached
+    /// sub-agent or a model-started background command) launches a turn —
+    /// [`Agent::run`] folds those into the conversation before each request, so
+    /// an empty turn is enough to deliver them. A CANCELLED entry
+    /// (`task_cancel`) never wakes anyone — the turn it would spawn has nothing
+    /// to deliver.
+    ///
+    /// Only fires when idle: a running turn already drains reports at its next
+    /// request, and a compaction is about to. A command that ends during a turn
+    /// is therefore delivered when that turn is over.
     pub(crate) fn maybe_deliver_background(&mut self) {
         // A flush in progress holds the queue for the turn it is about to start.
         // A call that finishes inside that window (a waited-out tool does land
@@ -168,19 +179,42 @@ impl App {
         if self.flush_in_flight {
             return;
         }
-        // The user's `!command` slot follows the run: a finished or cancelled
-        // one is no longer in flight, and its entry stays in the registry for
-        // `/background` alone.
-        if !self.user_command_running() {
-            self.user_shell = None;
-        }
         if self.running() || self.compacting() {
             return;
         }
+        if self.deliver_user_shell_results() {
+            self.autosave();
+        }
+        // A note queued behind a held agent lock missed the delivery's save.
+        if self.user_shell_save_owed && self.agent.try_lock().is_some() {
+            self.user_shell_save_owed = false;
+            self.autosave();
+        }
+        // The user's `!command` slot follows its entry: it clears once the
+        // command's fate is settled — delivered above, cancelled, or gone from
+        // the registry — so an undelivered result stays reachable by
+        // `cancel_user_shell` until it has landed.
+        let slot_settled = self.user_shell.as_ref().is_some_and(|shell| {
+            self.background_tasks
+                .lock()
+                .map(|tasks| {
+                    !tasks
+                        .iter()
+                        .any(|t| t.id == shell.bg_id && !t.delivered && !t.cancelled)
+                })
+                // A poisoned lock leaves the slot alone rather than dropping a
+                // result's cancel handle on a guess.
+                .unwrap_or(false)
+        });
+        if slot_settled {
+            self.user_shell = None;
+        }
+        // A user command's row is excluded as well as delivered above: it is
+        // not a report that wakes the model.
         let ready = self
             .background_tasks
             .lock()
-            .map(|v| v.iter().any(hrdr_tools::report_is_owed))
+            .map(|v| v.iter().any(hrdr_tools::report_owed_to_model))
             .unwrap_or(false);
         if ready {
             self.launch_turn();

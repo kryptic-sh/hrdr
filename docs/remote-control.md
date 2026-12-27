@@ -331,7 +331,9 @@ Remote command semantics:
   `/init` during a turn or invalid `/cwd`/`/temp`, unknown slash command,
   refused `!command`, full mailbox, rejected composer-editing slash command,
   etc.) acknowledge failure and return `409` with an error JSON body, so `200`
-  means the session accepted and handled the command.
+  means the session accepted and handled the command. A `!command`'s output is
+  not sent to the hub: it stands in the terminal's transcript and reaches the
+  model with the next message.
 - **`POST .../cancel`** stops the active model turn and any running user
   `!command`, discards queued prompts without restoring them into the local
   composer, and emits a transcript summary plus a hub `Notice`. An idle cancel

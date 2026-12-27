@@ -29,3 +29,16 @@ async fn running_background_work_counts_every_unfinished_uncancelled_row() {
         );
     }
 }
+
+/// The user's own `!command` reports to the user, so a turn that ends while it
+/// runs is not waiting on it.
+#[tokio::test]
+async fn a_users_command_is_not_the_agents_background_work() {
+    let agent = Agent::new(AgentConfig::default()).unwrap();
+    *agent.background_tasks().lock().unwrap() = vec![hrdr_tools::BackgroundTask {
+        id: 1,
+        user_command: Some("npm run dev".to_string()),
+        ..Default::default()
+    }];
+    assert!(!agent.has_running_background_work());
+}

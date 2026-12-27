@@ -70,6 +70,31 @@ async fn a_delivered_background_result_ends_with_the_mid_task_reminder() {
     }
 }
 
+/// A `!command` whose end fell in a long turn stays until the frontend has
+/// delivered it, however short the command window is.
+#[tokio::test]
+async fn an_undelivered_users_command_outlives_the_command_window() {
+    let mut agent = Agent::new(AgentConfig::default()).unwrap();
+    agent
+        .registry
+        .set_command_retention_window(std::time::Duration::ZERO);
+    let tasks = agent.background_tasks();
+    tasks.lock().unwrap().push(hrdr_tools::BackgroundTask {
+        id: 1,
+        kind: hrdr_tools::BackgroundKind::Command,
+        user_command: Some("make".to_string()),
+        done: true,
+        result: Some("built".to_string()),
+        finished_at: Some(std::time::SystemTime::UNIX_EPOCH),
+        ..Default::default()
+    });
+    agent.drain_background(&mut |_| {}).await;
+    assert_eq!(tasks.lock().unwrap().len(), 1, "kept while owed");
+    tasks.lock().unwrap()[0].delivered = true;
+    agent.drain_background(&mut |_| {}).await;
+    assert!(tasks.lock().unwrap().is_empty(), "then pruned");
+}
+
 #[tokio::test]
 async fn drain_background_delivers_finished_and_prunes() {
     let cfg = AgentConfig::default();
@@ -1611,6 +1636,7 @@ async fn a_command_registered_by_a_call_from_before_a_clear_never_starts() {
             command_type: hrdr_tools::ShellCommandType::Normal,
             repeat: None,
             tool_id: None,
+            user_started: false,
         },
     );
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -1661,6 +1687,7 @@ async fn assert_no_command_starts(ctx: &hrdr_tools::ToolContext, python: &str) {
                 command_type: hrdr_tools::ShellCommandType::Normal,
                 repeat: None,
                 tool_id: None,
+                user_started: false,
             },
         );
     })

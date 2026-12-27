@@ -272,9 +272,7 @@ pub(crate) async fn run_loop(
     // open: `submit_startup_input` holds it there, so that message is not sent on
     // the identity the account just refused. The promise covers the held
     // message, not every first turn: a local command that starts one still does
-    // — `/init`, `/goal` and `/compact` open a turn, and a `!command` finishing
-    // wakes the model through `maybe_deliver_background` like any other
-    // background result.
+    // — `/init`, `/goal` and `/compact` open a turn. A `!command` does not.
     match dispatch_launch_command(app, command) {
         Action::OpenEditor => {
             retention_activity.set_busy(true);

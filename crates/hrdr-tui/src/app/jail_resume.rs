@@ -31,13 +31,13 @@ impl App {
             self.messaging.enabled_view(),
             self.messaging.remote_messaging(),
         );
+        // They ran outside the jail, and `retire` stops them without a word.
+        self.discard_user_commands("the session is now jailed");
         // The registry goes with the agent it belongs to, so stop its work and
         // shut down its servers and hooks.
         self.agent.retire();
         // What its MCP connect already posted is about the servers just shut.
         self.agent_generation += 1;
-        // Its ids start over in the new registry.
-        self.user_shell = None;
         agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::Woken);
         let registry = agent.registry();
         registry.set_cross_session_messaging(self.messaging.cross_session_context());

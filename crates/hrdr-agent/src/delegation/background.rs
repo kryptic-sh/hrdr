@@ -394,7 +394,8 @@ impl Agent {
     /// Both checks are needed: [`Self::has_running_subagent`] covers a
     /// retained sub-agent with a queued steer, whose `Task` row is already
     /// done; the row check covers commands, detached calls and a `Task` row
-    /// still waiting for a slot.
+    /// still waiting for a slot. The user's own `!command` reports to the user,
+    /// not to this agent, so it does not count.
     pub fn has_running_background_work(&self) -> bool {
         self.has_running_subagent()
             || self
@@ -403,6 +404,8 @@ impl Agent {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .any(|t| t.status() == hrdr_tools::BackgroundStatus::Running)
+                .any(|t| {
+                    t.status() == hrdr_tools::BackgroundStatus::Running && t.user_command.is_none()
+                })
     }
 }

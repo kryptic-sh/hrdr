@@ -315,6 +315,9 @@ impl LinkTargets {
                 waitable.insert(task.id);
             } else if !task.done && !task.cancelled {
                 let what = match task.kind {
+                    _ if task.user_command.is_some() => {
+                        "a command the user started (it does not report back to you)"
+                    }
                     crate::BackgroundKind::Command => {
                         "a repeating watch (it stays running, so wait on a one-shot watch)"
                     }
@@ -745,11 +748,13 @@ fn unevidenced_completions(prior: &[TodoItem], next: &[TodoItem], call: Call) ->
 /// Whether `task` is something a todo can wait on while it runs: a background
 /// `shell` command or an `agent` sub-agent, not yet finished or cancelled. A
 /// repeating watch is neither: it stays running, so the item would never unblock.
+/// Nor is the user's own `!command`, whose end never reaches the model.
 fn task_can_be_waited_on(task: &crate::BackgroundTask) -> bool {
     matches!(
         task.kind,
         crate::BackgroundKind::Command | crate::BackgroundKind::Task
     ) && task.repeating_command.is_none()
+        && task.user_command.is_none()
         && !task.done
         && !task.cancelled
 }
@@ -1520,6 +1525,17 @@ mod tests {
             err.contains("`waits_on`: expected an id") && err.contains("a string: \"soon\""),
             "{err}"
         );
+    }
+
+    /// The user's own `!command` never reports to the model, so a todo linked
+    /// to it would stay blocked with nothing to wake on.
+    #[test]
+    fn a_users_command_cannot_be_waited_on() {
+        let mut mine = task(50, crate::BackgroundKind::Command, false);
+        mine.user_command = Some("npm run dev".to_string());
+        let mut todo = item(1, "wait for the server", "pending");
+        todo.waits_on = Some(50);
+        assert!(!waits_on_running_watch(&todo, &[mine]));
     }
 
     /// `waits_on` takes a running background command or sub-agent, or a todo;

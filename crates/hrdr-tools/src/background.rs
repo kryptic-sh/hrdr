@@ -180,6 +180,13 @@ pub struct BackgroundTask {
     /// it that the report was delivered, discarded or cleared, and starts its
     /// next run only then. Nothing is ever sent on it.
     pub on_removed: Option<Arc<tokio::sync::oneshot::Sender<()>>>,
+    /// The command line, on a row the user started (`!command`). The frontend
+    /// delivers such a row's result itself — one transcript block plus a history
+    /// note — so `drain_background` leaves it alone and it never wakes the model.
+    pub user_command: Option<String>,
+    /// Whether a [`BackgroundKind::Command`]'s run exited 0; `false` while it
+    /// runs. Kept beside `result`, whose text a command's own output can mimic.
+    pub passed: bool,
 }
 
 /// A background task's coarse state, derived from its flags for reporting by the
@@ -207,13 +214,20 @@ impl BackgroundTask {
 /// Whether this entry still owes the conversation a report nobody has read: a
 /// result exists, and neither a delivery nor a cancellation has taken it.
 ///
-/// The one predicate `drain_background`, the TUI's idle wake and `task_cancel`
-/// all read, so they cannot disagree about which entries have an answer to hand
-/// over. It is deliberately independent of `done`: a steered continuation clears
-/// `done` while the earlier stretch's answer is still owed, and `done` is only
-/// set again when the new stretch settles.
+/// `task_cancel`, the prune and the frontend's `!command` delivery read this;
+/// whoever hands reports to the model reads [`report_owed_to_model`]. It is
+/// deliberately independent of `done`: a steered continuation clears `done`
+/// while the earlier stretch's answer is still owed, and `done` is only set
+/// again when the new stretch settles.
 pub fn report_is_owed(task: &BackgroundTask) -> bool {
     !task.delivered && !task.cancelled && task.result.is_some()
+}
+
+/// Whether the model is owed this entry's report: [`report_is_owed`], less the
+/// user's own `!command`, which the frontend delivers. What delivers to the
+/// model or wakes it reads this, so none of them can disagree.
+pub fn report_owed_to_model(task: &BackgroundTask) -> bool {
+    task.user_command.is_none() && report_is_owed(task)
 }
 
 /// A background row a cancel found already ended with nothing left to take:

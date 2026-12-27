@@ -23,7 +23,7 @@ use crate::{ChatMessage, MessageOrigin, Role};
 /// speaking, only mid-turn. A steer relayed from a main agent to a sub-agent
 /// is the same thing, because the main agent acts on the user's behalf.
 pub(crate) fn is_user_turn(msg: &ChatMessage) -> bool {
-    msg.role == Role::User && msg.origin == MessageOrigin::User
+    msg.role == Role::User && matches!(msg.origin, MessageOrigin::User | MessageOrigin::Note)
 }
 
 /// Index where the kept-verbatim tail begins for compaction. Keeps the last

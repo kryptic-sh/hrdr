@@ -111,6 +111,32 @@ fn cross_registry(
     live
 }
 
+/// A running `!command` owes the model nothing, so a peer message does not wait
+/// for it to end.
+#[tokio::test]
+async fn a_peer_message_does_not_wait_for_a_bang_command() {
+    if no_user_shell() {
+        return;
+    }
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("noted".into())]).await;
+    let id = started(&mut h, "messaging target").await;
+    let sender = peer("sender").await;
+    let target = find(&sender, &id)
+        .await
+        .expect("the session is discoverable");
+    h.type_str("!sleep 30");
+    h.press(KeyCode::Enter);
+    assert!(h.app.user_shell.is_some(), "the command runs");
+    sender.send(&target, "build is green".into()).await.unwrap();
+    h.wait_for("peer arrival", |msg| matches!(msg, TurnMsg::PeerReady))
+        .await;
+    h.app.maybe_deliver_peer();
+    assert!(h.app.running(), "the arrival wakes the idle agent");
+    h.pump().await;
+    h.app.cancel_user_shell();
+}
+
 #[tokio::test]
 async fn a_peer_message_wakes_an_idle_session_with_its_provenance() {
     let _data_home = isolated_data_home();

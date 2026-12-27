@@ -96,9 +96,31 @@ impl Agent {
 
     /// Append a user-role note to the history without running a turn. The
     /// TUI's `!command` shell escape records the command + its output this
-    /// way, so the next model call sees what the user ran.
+    /// way, so the next model call sees what the user ran. It is marked
+    /// [`MessageOrigin::Note`] until a request carries it.
     pub fn push_user_note(&mut self, text: impl Into<String>) {
-        Arc::make_mut(&mut self.messages).push(ChatMessage::user(text));
+        let mut note = ChatMessage::user(text);
+        note.origin = MessageOrigin::Note;
+        Arc::make_mut(&mut self.messages).push(note);
+    }
+
+    /// Mark every [`MessageOrigin::Note`] as carried by the request being made,
+    /// and return where they are, for [`Self::unmark_notes`] should it fail.
+    pub(crate) fn mark_notes_carried(&mut self) -> Vec<usize> {
+        let notes: Vec<usize> = (0..self.messages.len())
+            .filter(|&i| self.messages[i].origin == MessageOrigin::Note)
+            .collect();
+        for &i in &notes {
+            Arc::make_mut(&mut self.messages)[i].origin = MessageOrigin::User;
+        }
+        notes
+    }
+
+    /// Take back [`Self::mark_notes_carried`]: its request failed.
+    pub(crate) fn unmark_notes(&mut self, notes: &[usize]) {
+        for &i in notes {
+            Arc::make_mut(&mut self.messages)[i].origin = MessageOrigin::Note;
+        }
     }
 
     /// Number of messages currently in history (including the system prompt).

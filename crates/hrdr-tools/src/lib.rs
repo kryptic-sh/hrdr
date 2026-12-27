@@ -51,7 +51,7 @@ pub use attach::{ATTACH_DIR_MAX_ENTRIES, read_attach_dir, read_attach_file, read
 pub use background::{
     BackgroundGate, BackgroundKind, BackgroundStatus, BackgroundTask, CancelOutcome,
     CancelledBackground, FinishedBackground, ParkIntent, ParkWaitOuts, ShellCommandType,
-    cancel_background_task, report_is_owed, stop_repeating_watches,
+    cancel_background_task, report_is_owed, report_owed_to_model, stop_repeating_watches,
 };
 pub(crate) use file_read::list_open_dir;
 pub use file_read::{
@@ -80,8 +80,8 @@ pub use memory::{
     MemoryDeleteTool, MemoryEditTool, MemorySearchTool, MemoryViewTool, MemoryWriteTool,
 };
 pub use output::{
-    TruncateSide, cap_matches, floor_char_boundary, isolated_tool_output_dir, tool_output_dir,
-    truncate, truncate_inline, truncate_middle, truncate_saved, truncate_saved_in,
+    OVERFLOW_READ_HINT, TruncateSide, cap_matches, floor_char_boundary, isolated_tool_output_dir,
+    tool_output_dir, truncate, truncate_inline, truncate_middle, truncate_saved, truncate_saved_in,
 };
 pub(crate) use output::{
     collect_lines, create_overflow_file, ensure_private_dir, overflow_hint, overflow_preview,

@@ -109,7 +109,7 @@ pub(crate) fn main_has_deliverable_work(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .any(hrdr_tools::report_is_owed)
+            .any(hrdr_tools::report_owed_to_model)
 }
 
 /// Whether any background sub-agent still has work that can produce a report
@@ -670,6 +670,8 @@ mod tests {
             cancel_notify: None,
             started_at: (!done).then(std::time::Instant::now),
             on_removed: None,
+            user_command: None,
+            passed: false,
         }
     }
 

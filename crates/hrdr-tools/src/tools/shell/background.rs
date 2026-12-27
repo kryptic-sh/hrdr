@@ -89,6 +89,9 @@ pub struct BackgroundCommand {
     pub repeat: Option<RepeatingWatch>,
     /// The tool call that started it, so the panel can jump to that call.
     pub tool_id: Option<String>,
+    /// Set by `start_user_command`: the user typed this `!command`, so the row
+    /// carries it as `BackgroundTask::user_command`.
+    pub user_started: bool,
 }
 
 /// What [`start_background_command`] hands back.
@@ -132,6 +135,7 @@ pub fn start_background_command(
         command_type,
         repeat,
         tool_id,
+        user_started,
     } = spec;
     let id = ctx.ids.next();
     let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -161,6 +165,8 @@ pub fn start_background_command(
                 finished_at: None,
                 cancel_notify: Some(std::sync::Arc::clone(&cancel)),
                 started_at: Some(std::time::Instant::now()),
+                user_command: user_started.then(|| command.clone()),
+                passed: false,
             });
         }
     }
@@ -277,7 +283,7 @@ async fn run_background_command(job: BackgroundCommandJob) {
             report = run => report,
         };
         let Some(repeat) = repeat.as_ref().filter(|_| report.passed) else {
-            settle(&bg_ctx, id, command_type, repeat.is_some(), report.text);
+            settle(&bg_ctx, id, command_type, repeat.is_some(), report);
             return;
         };
         let mut text = report.text;
@@ -386,8 +392,9 @@ fn settle(
     id: u64,
     command_type: crate::ShellCommandType,
     repeating: bool,
-    mut report: String,
+    run: RunReport,
 ) {
+    let mut report = run.text;
     if repeating {
         report.push_str(&format!(
             "\n[watch #{id} has ended and is no longer listening: a repeating watch stops at the \
@@ -414,6 +421,7 @@ fn settle(
             bg_ctx.record_background_shell_failure(id);
         }
         entry.done = true;
+        entry.passed = run.passed;
         entry.result = Some(report);
         entry.finished_at = Some(std::time::SystemTime::now());
     }
@@ -468,9 +476,9 @@ pub(super) fn deliver_watch_run(
 /// Start a user-typed shell command detached, with no sandbox and no guardrails
 /// — the user's own shell, not the model's. It registers the same
 /// [`crate::BackgroundKind::Command`] entry a `shell` call with
-/// `background: true` does, so it returns immediately, streams into the
-/// background panel, and its output reaches the conversation as a normal
-/// background delivery when it finishes.
+/// `background: true` does, so it returns immediately and streams into the
+/// background panel. Delivering its result is the caller's job
+/// ([`crate::BackgroundTask::user_command`]).
 ///
 /// "No guardrails" means the configured command rules in [`ToolContext`], which
 /// the caller empties. It does **not** mean unfiltered: the secret-file line
@@ -497,6 +505,7 @@ pub fn start_user_command(
             command_type: crate::ShellCommandType::Normal,
             repeat: None,
             tool_id: None,
+            user_started: true,
         },
     )
 }

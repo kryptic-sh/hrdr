@@ -156,6 +156,20 @@ impl AgentRegistry {
         }
     }
 
+    /// Log an event no turn of agent `key` produced (a user's `!command` block):
+    /// into the event log and the durable transcript, without the usage counters
+    /// or the turn clock. Counted as a turn's, a `ToolEnd` would start the
+    /// inference clock with no turn to stop it.
+    pub fn record_outside_turn(&self, key: u64, ev: &crate::AgentEvent) {
+        let out = self.with(|v| {
+            let e = v.iter_mut().find(|e| e.key == key)?;
+            log_event_on_entry(e, ev, true)
+        });
+        if let Some((ts, to_write)) = out {
+            flush_transcript_events(&ts, &to_write);
+        }
+    }
+
     /// Record a notice on agent `key`'s live entry only, without writing it to
     /// its durable transcript. For a failure the transcript already carries as
     /// its own `Record::Error` (which replays as a notice), so writing this one
