@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// The sentence every cancel reply shares: cancelling a run never undid what
+/// it wrote, because it worked in the directory it was given — the caller's
+/// own tree unless a `cwd` named another. The tool's description states the
+/// same fact in its own words, so it does not share this spelling.
+const WROTE_NOTE: &str = "It worked in the directory it was given, so anything it wrote is still \
+                          there; check `git diff` there and keep or revert it.";
+
 /// What `task_cancel`'s row looked like when it read it — the state the caller
 /// asked to stop, taken before the abort can stamp it.
 #[derive(Default)]
@@ -92,9 +99,10 @@ impl hrdr_tools::Tool for TaskCancelTool {
         "Cancel a running background sub-agent or background `shell` command by its `id` (the one \
          `agent` or `shell` with `background: true` returned). This stops the run, and for a \
          sub-agent the background commands it started; it does NOT undo what the sub-agent or \
-         command already wrote — both work in your working directory directly, so whatever they \
-         managed before the abort is still there; check `git diff` and keep or revert it \
-         deliberately. Use when the user asks to stop a task/command or it is no longer needed."
+         command already wrote. A command ran in your working directory, a sub-agent in the \
+         directory it was given: anything written is still there; check `git diff` there and \
+         keep or revert it. Use when the user asks to stop a task/command or it is no longer \
+         needed."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
@@ -287,8 +295,8 @@ impl hrdr_tools::Tool for TaskCancelTool {
                             "Background task #{id} was still live when the cancel reached it — a \
                              report had just landed, or a steer had started another stretch — so \
                              it was not stopped: its report is still owed to you and will be \
-                             delivered. It worked in YOUR working directory, so anything it wrote \
-                             is still there; check `git diff` and keep or revert it yourself."
+                             delivered. {}",
+                            WROTE_NOTE
                         ));
                     }
                     (hrdr_tools::BackgroundKind::Task, false)
@@ -418,24 +426,22 @@ impl hrdr_tools::Tool for TaskCancelTool {
             // after such a run left the panel gets the same answer.
             hrdr_tools::BackgroundKind::Task if already_released => Ok(format!(
                 "Background task #{id} was already cancelled — there is nothing further to stop, \
-                 and no result is coming from it. It worked in YOUR working directory, so \
-                 anything it wrote is still there; check `git diff` and keep or revert it \
-                 yourself.{dependents}"
+                 and no result is coming from it. {}{dependents}",
+                WROTE_NOTE
             )),
             // An in-flight continuation: the earlier stretch's report is still
             // owed, but this abort does discard the stretch that was running.
             hrdr_tools::BackgroundKind::Task if owed && mid_flight => Ok(format!(
                 "Stopped background task #{id}. The stretch it was running has been aborted, so \
                  nothing it was still doing will finish — but the result from its earlier \
-                 stretch is still owed to you and will be delivered. It worked in YOUR working \
-                 directory, so anything it wrote is still there; check `git diff` and keep or \
-                 revert it yourself.{dependents}"
+                 stretch is still owed to you and will be delivered. {}{dependents}",
+                WROTE_NOTE
             )),
             hrdr_tools::BackgroundKind::Task if owed => Ok(format!(
                 "Stopped retaining background task #{id}. It had already finished, so the result \
                  it produced is still owed to you and will be delivered — nothing was discarded. \
-                 It worked in YOUR working directory, so anything it wrote is still there; check \
-                 `git diff` and keep or revert it yourself.{dependents}"
+                 {}{dependents}",
+                WROTE_NOTE
             )),
             // Nothing owed and nothing running: a run that settled and whose
             // report already reached the parent. This cancel takes the retention
@@ -444,17 +450,15 @@ impl hrdr_tools::Tool for TaskCancelTool {
             hrdr_tools::BackgroundKind::Task if !mid_flight => Ok(format!(
                 "Stopped retaining background task #{id}. It had already finished and its \
                  result was delivered when it settled, so nothing was discarded — this stopped \
-                 its retention, it did not abort a run. It worked in YOUR working directory, so \
-                 anything it wrote is still there; check `git diff` and keep or revert it \
-                 yourself.{dependents}"
+                 its retention, it did not abort a run. {}{dependents}",
+                WROTE_NOTE
             )),
             // A first stretch was still running with nothing owed for it, so the
             // abort above did discard the report it would have produced.
             hrdr_tools::BackgroundKind::Task => Ok(format!(
-                "Cancelled background task #{id}. It worked in YOUR working directory, so \
-                 anything it had already written is still there — this aborted the run, it \
-                 did not undo the edits. Check with `git diff` and keep or revert them \
-                 yourself.{dependents}"
+                "Cancelled background task #{id} — this aborted the run, it did not undo the \
+                 edits. {}{dependents}",
+                WROTE_NOTE
             )),
             hrdr_tools::BackgroundKind::WatchRun { watch } => Ok(format!(
                 "Discarded report #{id}, one run of watch #{watch}. This does not end the watch \

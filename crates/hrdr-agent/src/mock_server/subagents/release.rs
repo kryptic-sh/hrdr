@@ -3,6 +3,7 @@
 use super::*;
 
 use crate::TaskCancelTool;
+use crate::delegation::slot_tree;
 
 /// Cancelling a run that has **already settled but not been drained** stops its
 /// retention without discarding the report it produced: the parent still receives
@@ -486,8 +487,10 @@ async fn a_run_released_mid_turn_still_closes_its_transcript() {
 
 /// A write-capable sub-agent shares the parent's working dir, and the
 /// acknowledgement says so — there is nothing to merge, its edits are
-/// simply there. Only ONE runs at a time by default: the cap is the only
-/// thing standing between two writers and the same file.
+/// simply there. Each tree takes one writer and the cap counts writers
+/// over all trees; the refusal names which of the two rules fired. The
+/// tool's cap is two here so both can fire: the tree refusal needs room
+/// under the cap, which the shipped cap of one never leaves.
 #[tokio::test]
 async fn a_write_subagent_shares_the_dir_and_writers_serialize() {
     use super::SubagentTool;
@@ -500,7 +503,8 @@ async fn a_write_subagent_shares_the_dir_and_writers_serialize() {
     .await;
     let cwd = tempfile::tempdir().unwrap(); // deliberately NOT a git repo
     // Write-capable (test_cfg leaves read_only = false).
-    let cfg = test_cfg(server.base_url(), cwd.path());
+    let mut cfg = test_cfg(server.base_url(), cwd.path());
+    cfg.max_write_subagents = 2;
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
     let bg_handles = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let tool = SubagentTool::new(
@@ -534,18 +538,370 @@ async fn a_write_subagent_shares_the_dir_and_writers_serialize() {
         "the run settled with its report: {result}"
     );
 
-    // With one write slot held, a second writer is refused (limit 1).
-    let _held = tool
+    // The caller's own tree held with room left under the cap: the tree
+    // refusal comes, not the cap's.
+    let held = tool
         .slots
-        .acquire(true, 1)
-        .expect("take the single write slot");
+        .acquire(true, Some(2), &slot_tree(ctx.resolved_cwd.as_path()))
+        .expect("the caller's tree writer");
     let err = tool
         .execute(json!({"prompt": "p2", "description": "d2"}), &ctx)
         .await
         .unwrap_err();
+    let msg = err.to_string();
     assert!(
-        err.to_string().contains("share your working directory"),
-        "the refusal says why writers serialize: {err}"
+        msg.contains("is already running in"),
+        "the tree refusal says which tree: {msg}"
+    );
+    assert!(
+        !msg.contains("too many sub-agents"),
+        "the tree refusal, not the cap's: {msg}"
+    );
+    drop(held);
+
+    // The cap is full with the caller's own tree among the holders: the
+    // cap's refusal comes first, even in a busy tree.
+    let other = tempfile::tempdir().unwrap();
+    let held_a = tool
+        .slots
+        .acquire(true, Some(2), &slot_tree(ctx.resolved_cwd.as_path()))
+        .expect("the caller's tree writer again");
+    let held_b = tool
+        .slots
+        .acquire(
+            true,
+            Some(2),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(other.path())),
+        )
+        .expect("another tree's writer");
+    let err = tool
+        .execute(json!({"prompt": "p3", "description": "d3"}), &ctx)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("too many sub-agents"),
+        "the cap refusal says the limit: {msg}"
+    );
+    assert!(
+        !msg.contains("is already running in"),
+        "the cap refusal, not the tree's: {msg}"
+    );
+    drop(held_a);
+    drop(held_b);
+
+    // Two other trees hold the cap while the caller's tree is free: the cap
+    // refusal again, and it names no tree either way.
+    let other2 = tempfile::tempdir().unwrap();
+    let held_a = tool
+        .slots
+        .acquire(
+            true,
+            Some(2),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(other.path())),
+        )
+        .expect("the first other tree's writer");
+    let held_b = tool
+        .slots
+        .acquire(
+            true,
+            Some(2),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(other2.path())),
+        )
+        .expect("the second other tree's writer");
+    let err = tool
+        .execute(json!({"prompt": "p4", "description": "d4"}), &ctx)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("too many sub-agents"),
+        "the cap refusal says the limit: {msg}"
+    );
+    assert!(
+        !msg.contains("is already running in"),
+        "the cap refusal, not the tree's: {msg}"
+    );
+    drop(held_a);
+    drop(held_b);
+
+    // The holder's root differs from this call's own tree but contains its
+    // cwd, and the cap has room: the tree refusal names both, so the block
+    // still makes sense.
+    let parent = cwd.path().parent().expect("the tempdir has a parent");
+    let held = tool
+        .slots
+        .acquire(
+            true,
+            Some(2),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(parent)),
+        )
+        .expect("take the tree above the caller's");
+    let err = tool
+        .execute(json!({"prompt": "p5", "description": "d5"}), &ctx)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("is already running in") && msg.contains("which shares files with"),
+        "the refusal names the busy tree and the caller's cwd: {msg}"
+    );
+    drop(held);
+}
+
+/// Run `git` in `dir`. Returns `false` when git is not installed, so the
+/// calling test can skip — the gate `hrdr-tools`' git tests use, in one helper
+/// rather than a copy per test.
+fn git(dir: &std::path::Path, args: &[&str]) -> bool {
+    let out = match std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+    {
+        Ok(out) => out,
+        Err(_) => return false,
+    };
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    true
+}
+
+/// Turn `dir` into a git checkout holding the two `cwd` shapes a spawn's
+/// acknowledgement has to tell apart: a subfolder of the checkout, and a linked
+/// worktree inside it. `false` when git is not installed, so the caller skips.
+fn checkout_for_acknowledgement(dir: &std::path::Path) -> bool {
+    if !git(dir, &["init", "-q"]) {
+        return false;
+    }
+    git(
+        dir,
+        &[
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    std::fs::create_dir_all(dir.join("crates").join("foo")).unwrap();
+    let wt = dir.join("wt");
+    git(
+        dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "inside",
+            wt.to_str().unwrap(),
+        ],
+    );
+    true
+}
+
+/// A write-capable `task` tool whose sub-agents talk to `base_url` and work in
+/// `cwd`.
+fn write_tool(base_url: String, cwd: &std::path::Path) -> SubagentTool {
+    let cfg = test_cfg(base_url, cwd);
+    let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
+    SubagentTool::new(
+        cfg,
+        runtime,
+        Vec::new(),
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        std::sync::Arc::new(std::sync::Mutex::new(0.0f64)),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        super::AgentRegistry::new(),
+    )
+}
+
+/// The spawn acknowledgement decides by the TREE, not by folder equality: a
+/// `cwd` that is a subfolder of the parent's checkout shares that tree, so the
+/// run is told its edits land in YOUR working directory with nothing to merge.
+/// The folder equality this replaced named the folder instead, because the two
+/// paths differ.
+#[tokio::test]
+async fn a_subfolder_of_the_parent_checkout_shares_its_acknowledgement() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "subfolder report"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    if !checkout_for_acknowledgement(cwd.path()) {
+        return;
+    }
+    let tool = write_tool(server.base_url(), cwd.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+
+    let ack = tool
+        .execute(
+            json!({"prompt": "p", "description": "d", "cwd": "crates/foo"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        ack.contains("YOUR working directory"),
+        "a subfolder of the checkout shares its tree: {ack}"
+    );
+    assert!(
+        !ack.contains("merge them"),
+        "nothing to merge inside the parent's tree: {ack}"
+    );
+    assert!(
+        await_background(&tool, &ctx)
+            .await
+            .starts_with("subfolder report"),
+        "the run settled with its report"
+    );
+}
+
+/// A linked worktree inside the parent's checkout is another tree, so the
+/// acknowledgement names its folder and the merge instruction with it — the
+/// tree rule never lets a worktree pass as "your working directory".
+#[tokio::test]
+async fn a_linked_worktree_inside_the_checkout_names_its_folder() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "worktree report"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap();
+    if !checkout_for_acknowledgement(cwd.path()) {
+        return;
+    }
+    let tool = write_tool(server.base_url(), cwd.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+
+    let ack = tool
+        .execute(
+            json!({"prompt": "p", "description": "d", "cwd": "wt"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    let wt = hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(&cwd.path().join("wt")));
+    let shown = hrdr_tools::display_path(&wt, true);
+    assert!(
+        !ack.contains("YOUR working directory"),
+        "a linked worktree is another tree: {ack}"
+    );
+    assert!(
+        ack.contains(&shown),
+        "the acknowledgement names the worktree's folder: {ack}"
+    );
+    assert!(
+        ack.contains("merge them if it is a worktree of your repository"),
+        "another tree's edits are merged back only when it is a worktree: {ack}"
+    );
+    assert!(
+        await_background(&tool, &ctx)
+            .await
+            .starts_with("worktree report"),
+        "the run settled with its report"
+    );
+}
+
+/// The parent is outside git and the sub-agent's `cwd` is a repository below
+/// its folder: that is a working tree of its own, so the acknowledgement names
+/// the folder instead of saying "YOUR working directory" — `git diff` there
+/// would not show the edits.
+#[tokio::test]
+async fn a_repository_below_a_non_git_parent_names_its_folder() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "nested repo report"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap(); // deliberately NOT a git repo
+    let repo = cwd.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    if !git(&repo, &["init", "-q"]) {
+        return;
+    }
+    let tool = write_tool(server.base_url(), cwd.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+
+    let ack = tool
+        .execute(
+            json!({"prompt": "p", "description": "d", "cwd": "repo"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !ack.contains("YOUR working directory"),
+        "a nested repository is a working tree of its own: {ack}"
+    );
+    let shown = hrdr_tools::display_path(
+        &hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(&repo)),
+        true,
+    );
+    assert!(
+        ack.contains(&shown),
+        "the acknowledgement names the repository's folder: {ack}"
+    );
+    assert!(
+        ack.contains("merge them if it is a worktree of your repository"),
+        "another tree's edits are merged back only when it is a worktree: {ack}"
+    );
+    assert!(
+        await_background(&tool, &ctx)
+            .await
+            .starts_with("nested repo report"),
+        "the run settled with its report"
+    );
+}
+
+/// A plain folder below a parent that is outside git is still the parent's
+/// tree: outside git the root is the folder itself, so the run is told its
+/// edits land in YOUR working directory with nothing to merge.
+#[tokio::test]
+async fn a_plain_folder_below_a_non_git_parent_shares_its_acknowledgement() {
+    use hrdr_tools::Tool;
+    let server = MockServer::start(vec![MockResp::Sse(vec![
+        text_chunk("c1", "plain folder report"),
+        stop_chunk("c1"),
+        "[DONE]".to_string(),
+    ])])
+    .await;
+    let cwd = tempfile::tempdir().unwrap(); // deliberately NOT a git repo
+    std::fs::create_dir_all(cwd.path().join("sub")).unwrap();
+    let tool = write_tool(server.base_url(), cwd.path());
+    let ctx = hrdr_tools::ToolContext::new(cwd.path());
+
+    let ack = tool
+        .execute(
+            json!({"prompt": "p", "description": "d", "cwd": "sub"}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(
+        ack.contains("YOUR working directory"),
+        "a plain folder below the non-git parent shares its tree: {ack}"
+    );
+    assert!(
+        !ack.contains("merge them"),
+        "nothing to merge inside the parent's tree: {ack}"
+    );
+    assert!(
+        await_background(&tool, &ctx)
+            .await
+            .starts_with("plain folder report"),
+        "the run settled with its report"
     );
 }
 
@@ -623,7 +979,10 @@ async fn a_steered_write_sub_agent_waits_for_the_cap_before_its_turn() {
     // its own slot a moment after the report is published.
     let mut held = None;
     for _ in 0..300 {
-        if let Some(slot) = tool.slots.acquire(true, 1) {
+        if let Ok(slot) = tool
+            .slots
+            .acquire(true, Some(1), &slot_tree(ctx.resolved_cwd.as_path()))
+        {
             held = Some(slot);
             break;
         }
@@ -767,7 +1126,10 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
     // start its turn.
     let mut held = None;
     for _ in 0..300 {
-        if let Some(slot) = tool.slots.acquire(true, 1) {
+        if let Ok(slot) = tool
+            .slots
+            .acquire(true, Some(1), &slot_tree(ctx.resolved_cwd.as_path()))
+        {
             held = Some(slot);
             break;
         }

@@ -12,7 +12,6 @@
 - [Move to hudr 0.8.0 and its new layouts](hudr-layout-options.md)
 - [Secondary text in the TUI is too faint](tui-secondary-text-contrast.md)
 - [Small changes to the hub page](hub-page-small-changes.md)
-- [`/paste` inserts nothing](slash-paste-inserts-nothing.md)
 - [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)

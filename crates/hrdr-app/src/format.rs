@@ -173,7 +173,7 @@ pub struct TurnStatsLine {
 /// the full statistics line wrapped to up to three rows on every turn, which
 /// is most of what a reader skips. With `/verbose` it is the full line
 /// (`✓ N tok · tok/s · elapsed · ttft · ctx`), except that the rate is left
-/// out when it was measured over less than [`MIN_RATE_WINDOW_SECS`] of
+/// out when it was measured over less than `MIN_RATE_WINDOW_SECS` of
 /// generation.
 pub fn turn_stats_line(stats: TurnStatsLine) -> Option<String> {
     let TurnStatsLine {

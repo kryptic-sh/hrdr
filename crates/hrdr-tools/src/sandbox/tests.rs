@@ -1292,6 +1292,12 @@ fn a_dangling_symlink_cannot_escape_the_writable_roots() {
     );
 }
 
+/// Whether `git` is on PATH: the tests that shell out to it skip when it is
+/// not, through this one gate instead of a check copied per test.
+fn have_git() -> bool {
+    which::which("git").is_ok()
+}
+
 /// A real repo with one commit at `<root>/repo` plus a linked worktree at
 /// `<root>/wt` on a branch of its own, `feature`.
 fn repo_with_linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
@@ -1329,9 +1335,114 @@ fn repo_with_linked_worktree(root: &Path) -> (PathBuf, PathBuf) {
     (repo, wt)
 }
 
+/// The working tree a slot guard keys: the repo root for a plain checkout,
+/// the linked worktree's own root for its subdirectories, and nothing at all
+/// outside git (the caller keys the cwd itself).
+#[test]
+fn git_tree_root_names_the_worktree_holding_the_cwd() {
+    if !have_git() {
+        return; // best-effort: exercise the real backend when available
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wt) = repo_with_linked_worktree(dir.path());
+    let root = canonicalize_nearest(&repo);
+    let wt_root = canonicalize_nearest(&wt);
+    // Built from the canonical worktree root: the raw temp dir lies behind a
+    // symlink on macOS, and the key compared below is canonical.
+    let scoped = wt_root.join("crates").join("foo");
+    std::fs::create_dir_all(&scoped).unwrap();
+    let outside = dir.path().join("plain");
+    std::fs::create_dir(&outside).unwrap();
+
+    assert_eq!(git_tree_root_resolved(&root), Some(root.clone()));
+    assert_eq!(git_tree_root_resolved(&wt_root), Some(wt_root.clone()));
+    // A subdirectory of the linked worktree resolves to the worktree root,
+    // not the main repo's.
+    assert_eq!(git_tree_root_resolved(&scoped), Some(wt_root.clone()));
+    assert_eq!(
+        git_tree_root_resolved(&canonicalize_nearest(&outside)),
+        None,
+        "outside git the caller keys the cwd itself"
+    );
+}
+
+/// The identity is structural, so a stale back pointer still names the worktree
+/// it sat in — the tree cannot silently merge with another. (Validity decides
+/// what the worktree may write, in `git_metadata_roots`; the key is the tree's
+/// location.)
+#[test]
+fn git_tree_root_survives_a_stale_back_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_git = dir.path().join("repo").join(".git");
+    make_git_common(&repo_git);
+    let worktree_gitdir = repo_git.join("worktrees").join("wt");
+    std::fs::create_dir_all(&worktree_gitdir).unwrap();
+    std::fs::write(worktree_gitdir.join("commondir"), "../..\n").unwrap();
+    let wt = dir.path().join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), "gitdir: ../repo/.git/worktrees/wt\n").unwrap();
+    // No back pointer written at all: `git_metadata_from` reports this stale.
+    assert!(git_metadata_roots(&wt).is_empty());
+    assert_eq!(
+        git_tree_root_resolved(&canonicalize_nearest(&wt)),
+        Some(canonicalize_nearest(&wt))
+    );
+}
+
+/// A `.git` that is a dangling symlink is a boundary: the tree stays the
+/// directory that owns the link instead of climbing to the checkout above it.
+#[test]
+#[cfg(unix)]
+fn git_tree_root_stops_at_a_dangling_git_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    // A real checkout above, which the walk must not reach past the link.
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("missing"), nested.join(".git")).unwrap();
+    assert_eq!(
+        git_tree_root_resolved(&canonicalize_nearest(&nested)),
+        Some(canonicalize_nearest(&nested)),
+        "the dangling link names its own directory as the tree"
+    );
+}
+
+/// A `.git` symlink whose target lies outside its own directory is refused
+/// rather than followed: the tree stays the directory that owns the link, not
+/// the target's.
+#[test]
+#[cfg(unix)]
+fn git_tree_root_refuses_a_git_symlink_leading_out_of_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    // A real checkout above, which the walk must not reach past the link.
+    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), nested.join(".git")).unwrap();
+    assert_eq!(
+        git_tree_root_resolved(&canonicalize_nearest(&nested)),
+        Some(canonicalize_nearest(&nested)),
+        "an escaping link names its own directory as the tree"
+    );
+    // The refusal itself, seen from below the link: the climb stops at the
+    // link's owner instead of treating `<nested>/.git` as a git directory to
+    // climb into. The tree-identity assertion above holds with or without the
+    // `dot_git_leads_out` check; this one does not — with the check gone,
+    // `nested/.git` reads as a normal checkout's directory and this returns
+    // `Some(nested/.git)`.
+    let below = nested.join("src");
+    std::fs::create_dir(&below).unwrap();
+    assert_eq!(
+        enclosing_git_dir(&canonicalize_nearest(&below)),
+        None,
+        "an escaping `.git` link is a boundary, not a git directory"
+    );
+}
+
 #[test]
 fn git_metadata_roots_for_a_linked_worktree() {
-    if which::which("git").is_err() {
+    if !have_git() {
         return; // best-effort: exercise the real backend when available
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1384,7 +1495,7 @@ fn git_metadata_roots_for_a_linked_worktree() {
 
 #[test]
 fn git_metadata_roots_from_a_subdirectory_of_a_linked_worktree() {
-    if which::which("git").is_err() {
+    if !have_git() {
         return; // best-effort: exercise the real backend when available
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1727,7 +1838,7 @@ fn git_metadata_roots_refuses_a_forged_pointer() {
 /// naming the repository and `git worktree repair`.
 #[test]
 fn a_moved_worktree_notice_names_git_worktree_repair() {
-    if which::which("git").is_err() {
+    if !have_git() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1918,7 +2029,7 @@ fn a_writable_root_is_writable_all_the_way_down() {
 /// shell.
 #[test]
 fn a_linked_worktree_commit_writes_only_inside_the_roots() {
-    if which::which("git").is_err() {
+    if !have_git() {
         return; // best-effort: exercise the real backend when available
     }
     let dir = tempfile::tempdir().unwrap();
@@ -2620,7 +2731,7 @@ async fn a_linked_worktree_commits_but_the_parent_checkout_stays_blocked() {
     let Some(shell) = confined_shell() else {
         return;
     };
-    if which::which("git").is_err() {
+    if !have_git() {
         return; // best-effort: exercise the real backend when available
     }
     let dir = tempfile::tempdir().unwrap();
@@ -2686,7 +2797,7 @@ async fn a_linked_worktree_subdirectory_commits_while_parent_and_siblings_stay_b
     let Some(shell) = confined_shell() else {
         return;
     };
-    if which::which("git").is_err() {
+    if !have_git() {
         return; // best-effort: exercise the real backend when available
     }
     let dir = tempfile::tempdir().unwrap();

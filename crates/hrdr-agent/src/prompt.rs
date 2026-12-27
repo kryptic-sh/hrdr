@@ -80,7 +80,8 @@ mod frag {
     pub const MESSAGING: &str = include_str!("templates/messaging.md");
     /// A sub-agent: what it can and cannot see, and that it cannot delegate on.
     pub const SUBAGENT: &str = include_str!("templates/subagent.md");
-    /// A *write* sub-agent: it shares the parent's tree — write-set discipline,
+    /// A *write* sub-agent: it works in the working directory it was given —
+    /// the parent's tree unless a `cwd` says otherwise — write-set discipline,
     /// and why it neither commits nor stages. Absorbed the old
     /// `committing_subagent.md`: one topic, and split across two fragments the
     /// two halves drifted (one described a worktree hand-off the other denied).
@@ -572,8 +573,9 @@ pub fn environment_section(
     if has("agent") {
         lines.push(format!(
             "- `agent` concurrency: at most {} read-only and {} write-capable \
-             sub-agents run at once. A call past the cap is refused, so size each \
-             batch to fit — the rest wait for a free slot.",
+             sub-agents run at once. A second writer in the same working tree is \
+             refused as well. A call past the cap is refused, so size each \
+             batch to fit.",
             limits.read_only, limits.write,
         ));
     }

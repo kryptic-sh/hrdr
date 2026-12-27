@@ -6,9 +6,10 @@
 //! sub-agent transcript plumbing, and the per-task config derivation
 //! ([`subagent_base_config`], the model-ref overrides, agent-profile resolution).
 //!
-//! Every sub-agent shares the parent's working directory. There is no isolation
-//! and no hand-off: a write sub-agent's edits are already in the tree when it
-//! reports back, reviewable with `git diff` like any other change.
+//! A sub-agent works in the working directory it was given — the parent's own
+//! by default. There is no isolation and no hand-off: a write sub-agent's edits
+//! are already there when it reports back, reviewable with `git diff` like any
+//! other change.
 
 use super::*;
 
@@ -55,7 +56,7 @@ pub use profiles::{builtin_subagent_profiles, resolve_agent_profiles, resolve_ma
 pub(crate) use release::TaskReleaseTool;
 pub use restore::rebuild_restored_agent;
 use slots::acquire_waiting;
-pub(crate) use slots::{SubagentSlot, SubagentSlots};
+pub(crate) use slots::{SlotRefusal, SlotTree, SubagentSlot, SubagentSlots, slot_tree};
 pub(crate) use steer::send_subagent_instruction;
 pub use task_config::config_for_agent_profile;
 #[cfg(test)]

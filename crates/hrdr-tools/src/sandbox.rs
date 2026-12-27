@@ -47,6 +47,7 @@ pub use backend_windows::lower_current_process_to_low_integrity;
 #[cfg(windows)]
 use backend_windows::{detect_backend_uncached, low_integrity_args};
 pub use denial::sandbox_denial_note;
+pub use git_roots::git_tree_root_resolved;
 #[cfg(test)]
 use git_roots::{enclosing_git_dir, git_metadata_roots};
 use git_roots::{enclosing_git_dir_resolved, git_metadata_roots_resolved, worktree_repair_notice};

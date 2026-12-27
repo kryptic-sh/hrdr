@@ -221,10 +221,17 @@ impl SubagentTool {
              report may reach you \
              later: that runs more work on the same agent with the context it already built — \
              prefer it over a fresh `agent` when the follow-up needs what that run learned. \
-             Every sub-agent works in YOUR working directory: a write-capable one's edits land \
-             in your tree as it makes them, so review them with `git diff` when it reports back \
-             and commit them yourself. Give parallel write tasks DISJOINT sets of files — there \
-             is nothing isolating them from each other.  A read-only sub-agent changes nothing. Run cheaper/faster work on another `model` (see the `model` parameter)",
+             A sub-agent works in your working directory, or in the `cwd` you pass it. A \
+             plain folder inside your tree is still your tree: a writer's edits land there as \
+             it makes them; review them with `git diff` and commit them yourself. A git \
+             worktree or a nested repository is a working tree of its own: review and commit \
+             the edits there, and merge them if it is a worktree of your repository. A \
+             working tree takes one writing sub-agent at a time and a second one is refused, \
+             so each further parallel writer needs a working tree of its own inside your \
+             working directory (`git worktree add`, in a git repository) and files that do \
+             not overlap. The caps count over the whole session. A read-only \
+             sub-agent changes nothing. Run cheaper/faster work on another `model` (see the \
+             `model` parameter)",
         );
         if profiles.is_empty() {
             desc.push('.');
@@ -512,7 +519,15 @@ impl hrdr_tools::Tool for SubagentTool {
             crate::config::effective_sandbox(cfg.sandbox, cfg.read_only),
             ctx.unix_style_paths,
         )?;
-        cfg.cwd = resolved_cwd.plain;
+        cfg.cwd = resolved_cwd.plain.clone();
+        // Whether the run works in the parent's own TREE — the only place both
+        // trees are in hand. The spawn's acknowledgement names the folder itself
+        // when it does not, since "your working directory" would be false there.
+        // Decided by the tree, not by folder equality: a `cwd` that is a
+        // subfolder of the parent's checkout shares its tree and has nothing to
+        // merge, while a linked worktree of its own does not.
+        let tree = slot_tree(&resolved_cwd.canonical);
+        let same_tree = tree.shares_parent_tree(&slot_tree(&ctx.resolved_cwd));
         cfg.resolved_cwd = Some(resolved_cwd.canonical);
         // Inherit the parent's resolved memory roots, so the sub-agent shares the
         // repo's PROJECT memory rather than deriving a scope of its own.
@@ -562,24 +577,27 @@ impl hrdr_tools::Tool for SubagentTool {
         // foreground mode — if the parent needs the answer before its next step it
         // acknowledges the task and ends its turn; it is woken on completion.
         //
-        // Every sub-agent — read-only or write-capable — shares the parent's
-        // working directory. There is no isolation and nothing to merge: a write
-        // sub-agent's edits ARE the result, already in the tree, reviewable with
-        // `git diff` like any other change.
+        // By default a sub-agent — read-only or write-capable — works in the
+        // parent's working directory: a write sub-agent's edits ARE the result,
+        // already in the tree, reviewable with `git diff` like any other change.
+        // A `cwd` inside that tree keeps its edits there — only another tree,
+        // typically a linked worktree, puts them elsewhere: commit them there,
+        // merging back only if it is a worktree of this repository.
         //
         // What used to be here was a private git worktree per writer. It bought
         // real isolation and cost more than it was worth: a rebase-and-merge step
         // that refused safe merges, a commit the sub-agent had to make for the
         // hand-off to work at all, a fresh checkout of HEAD that hid the parent's
         // uncommitted groundwork, and a duplicated build tree per agent. Collision
-        // avoidance is now a brief-writing rule (see `delegate.md`: disjoint write
-        // sets) backed by a default cap of one concurrent writer.
+        // avoidance is now one writer per working tree (the slot guard), plus the
+        // disjoint-write-set rule in `delegate.md`; the default cap of one counts
+        // writers over all trees.
         let write_capable = !cfg.read_only;
 
         // Bound how many run at once. Read-only agents get the higher cap — they
-        // change nothing, so there is nothing to race. Writers share one tree, so
-        // the cap is the only thing standing between two of them and the same
-        // file; it defaults to 1 and is the user's to raise.
+        // change nothing, so there is nothing to race. Writers are one per
+        // working tree regardless of the cap; the total cap, where set, bounds
+        // every tree together and defaults to 1.
         let (max_readonly, max_write) = self.caps;
         let cap = if write_capable {
             max_write
@@ -591,19 +609,36 @@ impl hrdr_tools::Tool for SubagentTool {
         } else {
             "read-only"
         };
-        let Some(slot) = self.slots.acquire(write_capable, cap) else {
-            let hint = if write_capable && cap == 1 {
-                " (write sub-agents share your working directory, so one runs at a time \
-                 unless the user raises the cap)"
-            } else {
-                ""
-            };
-            bail!(
-                "too many sub-agents: {} {kind} already running (limit {cap}){hint}. Wait for one \
+        let slot = match self.slots.acquire(write_capable, Some(cap), &tree) {
+            Ok(slot) => slot,
+            Err(SlotRefusal::TreeBusy { tree: busy_tree }) => {
+                let shown = hrdr_tools::display_path(
+                    &hrdr_tools::plain_spelling(&busy_tree),
+                    ctx.unix_style_paths,
+                );
+                if busy_tree == tree.root {
+                    bail!(
+                        "a write-capable sub-agent is already running in {shown}: wait for its \
+                         report — you are notified automatically — or create a working tree of \
+                         its own inside your working directory (`git worktree add`, in a git \
+                         repository) and pass its path as `cwd` for this task."
+                    );
+                }
+                // The holder's root differs from this call's own tree but
+                // contains its cwd, so name both to make the block make sense.
+                bail!(
+                    "a write-capable sub-agent is already running in {shown}, which shares files \
+                     with {}: wait for its report — you are notified automatically — or create a \
+                     working tree of its own inside your working directory (`git worktree add`, \
+                     in a git repository) and pass its path as `cwd` for this task.",
+                    hrdr_tools::display_path(&cfg.cwd, ctx.unix_style_paths)
+                );
+            }
+            Err(SlotRefusal::Cap { live, cap }) => bail!(
+                "too many sub-agents: {live} {kind} already running (limit {cap}). Wait for one \
                  to finish — you are notified automatically — then try again, or run this work \
-                 yourself.",
-                self.slots.live(write_capable),
-            );
+                 yourself."
+            ),
         };
 
         // Hand the sub-agent a VERIFIED map of the project's layout. It starts
@@ -653,6 +688,7 @@ impl hrdr_tools::Tool for SubagentTool {
             self.live.clone(),
             builtin_prisoner,
             ctx.background_gate.clone(),
+            same_tree,
         )
         .await?;
         Ok(ack)

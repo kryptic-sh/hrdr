@@ -305,6 +305,10 @@ impl Agent {
         // the active parent config, recorded sandbox and scope — never the bare
         // persisted flag.
         let read_only = sub.read_only();
+        // The tree the restored run's slot counts against: the rebuilt agent's
+        // resolved cwd is always set — `rebuild_restored_agent` roots it before
+        // `Agent::new` — so there is no fallback spelling to reach for.
+        let tree = slot_tree(&sub.ctx.resolved_cwd);
         sub.cost_total = Arc::clone(&self.cost_total);
         sub.cost_partial = Arc::clone(&self.cost_partial);
         // A restored jailed sub-agent gets no language servers either.
@@ -445,7 +449,8 @@ impl Agent {
             read_only,
             write_capable,
             slots,
-            cap,
+            Some(cap),
+            tree,
             Arc::clone(&self.ctx.background_tasks),
             Arc::clone(&self.ctx.background_tasks),
             self.registry.clone(),

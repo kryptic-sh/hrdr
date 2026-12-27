@@ -221,11 +221,12 @@ agent, and first stops all background work of the old one: its sub-agents, its
 commands and watches, and the commands its sub-agents started. It also shuts
 down the old agent's MCP servers (a connect in progress included), language
 servers, ACP agent (each with what it started) and the tool bridge offered to
-that agent, and kills its `session_start` hooks, as an interrupted turn kills
-the hook it is running; none of these starts again (`AgentHandle::retire`).
-Notes about the old agent that are still queued are not shown. None of that
-waits for the old agent's lock, and a tool call of it that is still ending can
-add no new work ([`BackgroundGate`](../crates/hrdr-tools/src/background.rs)).
+that agent, and kills its `session_start` and `turn_end` hooks, as an
+interrupted turn kills the hook it is running; none of these starts again
+(`AgentHandle::retire`). Notes about the old agent that are still queued are not
+shown. None of that waits for the old agent's lock, and a tool call of it that
+is still ending can add no new work
+([`BackgroundGate`](../crates/hrdr-tools/src/background.rs)).
 
 Tool-result wrapping defaults on in every sandbox mode (`none`, `write`, `read`
 and `jail`); `wrap_tool_results = false` in config opts out of the registry's

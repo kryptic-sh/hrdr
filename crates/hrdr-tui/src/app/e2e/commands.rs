@@ -170,18 +170,18 @@ async fn an_async_data_commands_output_lands_in_the_popup() {
 /// screen otherwise looks like any other in.
 #[tokio::test]
 async fn the_status_line_names_the_sandbox_mode_in_every_mode() {
-    let mut cases: Vec<(Harness, &str)> = vec![
+    let cases = [
         (Harness::new(vec![]).await, "none"),
         (
             Harness::build(vec![], 50, hrdr_tools::SandboxMode::Write, false).await,
             "write",
         ),
         (Harness::jailed(vec![]).await, "jail"),
+        // `Harness::read_only_sandbox` is `cfg(unix)` (see its doc), so the
+        // read case is too.
+        #[cfg(unix)]
+        (Harness::read_only_sandbox().await, "read"),
     ];
-    // `Harness::read_only_sandbox` is `cfg(unix)` (see its doc), so the read
-    // case is too.
-    #[cfg(unix)]
-    cases.push((Harness::read_only_sandbox().await, "read"));
 
     for (mut h, mode) in cases {
         h.type_str("/status");
@@ -326,7 +326,8 @@ async fn an_unrecognized_slash_command_is_reported_not_sent_to_the_model() {
 
 /// A message that merely starts with `/` but isn't command-shaped (a real
 /// path, with a further `/` in it) still goes to the model as usual — the
-/// unknown-command guard must not swallow legitimate messages.
+/// unknown-command guard must not swallow legitimate messages — and leaves
+/// the input box empty.
 #[tokio::test]
 async fn a_path_like_message_starting_with_slash_still_sends() {
     let mut h = Harness::new(vec![MockReply::Text("looks fine to me".into())]).await;
@@ -336,8 +337,13 @@ async fn a_path_like_message_starting_with_slash_still_sends() {
         h.app
             .transcript()
             .iter()
-            .any(|e| matches!(&e.kind, EntryKind::User(t) if t.starts_with("/etc/hosts"))),
-        "a path-shaped message should be sent as a normal chat message"
+            .any(|e| matches!(&e.kind, EntryKind::User(t) if t == "/etc/hosts looks wrong, can you check?")),
+        "a path-shaped message reaches the model unchanged"
+    );
+    assert_eq!(
+        h.app.editor.content(),
+        "",
+        "the input box is empty after sending"
     );
 }
 
@@ -876,4 +882,64 @@ async fn the_session_cwd_follows_cwd_while_a_turn_holds_the_agent() {
     let agent = h.app.agent.clone();
     let _turn = agent.lock().await;
     assert_eq!(h.app.current_cwd(), new_path.display().to_string());
+}
+
+/// Program the mock clipboard with `text` as its text flavour.
+fn clipboard_with_text(text: &str) -> hjkl_clipboard::Clipboard {
+    let m = mock_clipboard(hjkl_clipboard::Capabilities::all());
+    m.preset_available(
+        hjkl_clipboard::Selection::Clipboard,
+        Ok(vec![hjkl_clipboard::MimeType::Text]),
+    );
+    m.preset_get(
+        hjkl_clipboard::Selection::Clipboard,
+        hjkl_clipboard::MimeType::Text,
+        Ok(text.as_bytes().to_vec()),
+    );
+    hjkl_clipboard::Clipboard::with_backend(Box::new(m))
+}
+
+/// `/paste` leaves the clipboard's text in the box: the composer is emptied
+/// before the command runs, so what the command inserts survives it.
+#[tokio::test]
+async fn slash_paste_leaves_the_clipboard_text_in_the_box() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.clipboard = Some(clipboard_with_text("pasted words"));
+
+    h.type_str("/paste");
+    h.press(KeyCode::Enter);
+
+    assert_eq!(
+        h.app.editor.content().trim(),
+        "pasted words",
+        "the pasted text must stay in the box: {:?}",
+        h.app.editor.content()
+    );
+    assert!(!h.app.running(), "/paste starts no turn");
+}
+
+/// A single-line path to a real file on the clipboard becomes an `@mention`
+/// in the box — and, like the plain text, it stays there.
+#[tokio::test]
+async fn slash_paste_puts_a_file_paths_at_mention_in_the_box() {
+    let mut h = Harness::new(vec![]).await;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    assert!(
+        std::path::Path::new(path).is_file(),
+        "sanity: the fixture file exists"
+    );
+    h.app.clipboard = Some(clipboard_with_text(path));
+
+    h.type_str("/paste");
+    h.press(KeyCode::Enter);
+
+    let content = h.app.editor.content();
+    assert!(
+        content.trim_start().starts_with('@') && content.contains("Cargo.toml"),
+        "the file path must sit in the box as an @mention: {content:?}"
+    );
+    assert!(
+        content.ends_with(' '),
+        "the mention keeps its trailing space for more text: {content:?}"
+    );
 }

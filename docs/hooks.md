@@ -67,4 +67,5 @@ registers none, one notice when hooks are configured says so (for the session's
 agent at the start, and a jailed sub-agent in its own transcript), and a
 `pre_tool` or `user_prompt` guard neither runs nor blocks. A resume into jail
 replaces the agent: a `session_start` hook still running then is killed, and
-those after it do not run.
+those after it do not run — a `turn_end` hook is stopped the same way, and the
+new jailed agent registers none of either.

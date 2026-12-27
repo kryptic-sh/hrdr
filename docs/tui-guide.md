@@ -2,23 +2,24 @@
 
 TUI input, keybindings, slash commands, themes, and terminals.
 
-In the TUI, type a message and press `Enter` to send. While a turn runs, one row
-above the input shows it without any flag: a spinner with the phase —
-`waiting for <model>`, `writing` or `running tools` — the time since the turn
-began, and `Esc Esc to stop` on the main pane (one row at any width: the hint
-drops first, then the model's name). `@` completes sub-agent names (routing the
-message to that agent) and file paths (attaching the file — an image or PDF is
-sent as the file itself, decided by its leading bytes rather than its extension,
-and `Ctrl+]` attaches one straight off the clipboard), typing `/` opens a
-slash-command menu, `:` invokes a custom command, and `!` runs a shell command
-in the background (`!git status` — it returns at once, streams into the
-background panel and the status-bar count, and its output reaches the model as a
-background result when it finishes, so the next turn knows what you ran and saw;
-your `!` commands skip hrdr's shell guardrails). All share one popup: at most
-five rows (scroll for more), anchored above the token being completed. After a
-command name + space the popup completes the **argument** too — enum values
-(`/thinking on`, `/verbose on`), theme names, session ids for `/resume`, and a
-command's declared `args:` values.
+In the TUI, type a message and press `Enter` to send. While a turn runs, a
+spinner row shows the phase: `waiting for <model>`, `writing` or
+`running tools`, the time since the turn began, and `Esc Esc to stop` on the
+main pane (one row at any width: the hint drops first, then the model's name).
+It is a row below the last message, above the todo and agent panels; it scrolls
+away with them. `@` completes sub-agent names (routing the message to that
+agent) and file paths (attaching the file — an image or PDF is sent as the file
+itself, decided by its leading bytes rather than its extension, and `Ctrl+]`
+attaches one straight off the clipboard), typing `/` opens a slash-command menu,
+`:` invokes a custom command, and `!` runs a shell command in the background
+(`!git status` — it returns at once, streams into the background panel and the
+status-bar count, and its output reaches the model as a background result when
+it finishes, so the next turn knows what you ran and saw; your `!` commands skip
+hrdr's shell guardrails). All share one popup: at most five rows (scroll for
+more), anchored above the token being completed. After a command name + space
+the popup completes the **argument** too — enum values (`/thinking on`,
+`/verbose on`), theme names, session ids for `/resume`, and a command's declared
+`args:` values.
 
 ## Keybindings
 

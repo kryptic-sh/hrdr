@@ -133,6 +133,7 @@ pub(super) async fn spawn_background(
     live: AgentRegistry,
     builtin_prisoner: bool,
     gate: hrdr_tools::BackgroundGate,
+    same_tree: bool,
 ) -> Result<String> {
     // The `agent` call of a conversation cleared or an agent replaced starts no
     // sub-agent.
@@ -149,8 +150,10 @@ pub(super) async fn spawn_background(
     // agent does.
     let usage_for_live = AgentUsage::default();
     // Read before `cfg` is moved into `Agent::new`, for the acknowledgement's
-    // closing line about where this sub-agent's edits will land.
+    // closing line about where this sub-agent's edits will land: the folder it
+    // names when the run does not share the parent's tree.
     let cfg_read_only = cfg.read_only;
+    let ack_cwd = (!same_tree).then(|| hrdr_tools::display_path(&cfg.cwd, cfg.unix_style_paths));
     // The capability this run counts against — the same one its own slot was
     // taken for, and the one a steered continuation re-takes below.
     let write_capable = !cfg_read_only;
@@ -160,11 +163,20 @@ pub(super) async fn spawn_background(
     // when `cwd` was left out and came from the parent as given, so a restore
     // can tell the recorded folder from a link swapped into its place.
     let cfg_allowed_tools = cfg.allowed_tools.clone();
+    // The record's folder: the resolved cwd in its plain spelling, or — a
+    // spawn that set no resolved cwd — `canonicalize_nearest` put through
+    // `plain_spelling` as well, so both spellings match: on Windows
+    // `canonicalize_nearest` gives the `\\?\` form while the resolved cwd
+    // is the plain one a process reports.
     let cfg_cwd = cfg
         .resolved_cwd
         .as_deref()
         .map(hrdr_tools::plain_spelling)
-        .unwrap_or_else(|| hrdr_tools::canonical_cwd_or_nearest(&cfg.cwd));
+        .unwrap_or_else(|| hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(&cfg.cwd)));
+    // The tree this run counts its slot against: the slot's own key, taken
+    // when the caller resolved the cwd — so a steered continuation re-takes
+    // its slot by exactly the key the spawn used.
+    let tree = slot.tree.clone();
     // The confinement this run will actually have, decided the same way
     // `Agent::new` decides it — from the config here, not read back off the built
     // agent. A `try_lock` on that agent can fail, and its fallback is the
@@ -385,7 +397,8 @@ pub(super) async fn spawn_background(
         cfg_read_only,
         write_capable,
         slots,
-        cap,
+        Some(cap),
+        tree,
         registry.clone(),
         reg_done,
         live.clone(),
@@ -406,12 +419,23 @@ pub(super) async fn spawn_background(
         take_back();
         anyhow::bail!(SPAWN_REFUSED);
     }
+    // True for both cases: a run that shares the parent's tree says so in the
+    // second person; any other tree is named, because "your working directory"
+    // would be false there — its edits land in that folder: committed there,
+    // merged back only when it is a worktree of this repository.
     let isolation = if cfg_read_only {
-        ""
+        String::new()
+    } else if let Some(folder) = &ack_cwd {
+        format!(
+            " It is write-capable and works in {folder} — its edits land there, not in your \
+             tree: review them with `git diff` in that folder, then commit them there, and merge \
+             them if it is a worktree of your repository."
+        )
     } else {
         " It is write-capable and works in YOUR working directory — its edits land in your \
          tree directly, so there is nothing to merge; review them with `git diff` when it \
          reports back."
+            .to_string()
     };
     Ok(format!(
         "Started background task #{id} ({label}) — it runs concurrently in the background. \
@@ -446,7 +470,8 @@ pub(super) fn spawn_retained_worker(
     cfg_read_only: bool,
     write_capable: bool,
     slots: Arc<SubagentSlots>,
-    cap: usize,
+    cap: Option<usize>,
+    tree: SlotTree,
     reg: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     reg_done: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     live: AgentRegistry,
@@ -516,7 +541,8 @@ pub(super) fn spawn_retained_worker(
                         if !live.await_steer(live_key, &notify, window).await {
                             return Ok(());
                         }
-                        let Some(fresh) = acquire_waiting(&slots, write_capable, cap).await else {
+                        let Some(fresh) = acquire_waiting(&slots, write_capable, cap, &tree).await
+                        else {
                             return Ok(());
                         };
                         slot = Some(fresh);
@@ -666,13 +692,15 @@ pub(super) fn spawn_retained_worker(
                         break;
                     }
                     // The prompt is queued, so the run goes live again — but the
-                    // slot it released at the settle is somebody else's now, and
-                    // its kind may be at the cap. Wait for one instead of running
-                    // uncounted: a resumed writer beside a newly spawned one is
-                    // the collision the cap exists to rule out. Outside the
+                    // slot it released at the settle is somebody else's now: its
+                    // tree may be held, or its kind at the cap. Wait for one
+                    // instead of running uncounted: a resumed writer beside a
+                    // newly spawned one in the same tree is the collision the
+                    // tree rule and the cap exist to rule out. Outside the
                     // registry lock, so a waiting continuation never blocks a
                     // reader.
-                    let Some(fresh) = acquire_waiting(&slots, write_capable, cap).await else {
+                    let Some(fresh) = acquire_waiting(&slots, write_capable, cap, &tree).await
+                    else {
                         break;
                     };
                     slot = Some(fresh);

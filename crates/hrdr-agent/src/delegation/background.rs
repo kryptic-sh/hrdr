@@ -125,12 +125,13 @@ pub(crate) const BACKGROUND_REPORT_MAX_BYTES: usize = 24_000;
 /// It goes on the failure and panic paths too, deliberately: a run that died
 /// half-way is exactly when the tree holds a partial edit and the report is
 /// least likely to mention it.
-pub(crate) const WRITE_HANDBACK_NOTE: &str = "\n\n(Its edits are already in your working tree — \
-     there is nothing to merge. REVIEW THEM LIKE A PR before you build on them, report them \
-     finished, or commit them: `git diff`, plus `git status --short --untracked-files=all` for \
-     new files, every hunk. Then run the project's verification gate through `shell`. The report \
-     above says what it claims; the diff says what it did, and a task whose own checks failed can \
-     still report success.)";
+pub(crate) const WRITE_HANDBACK_NOTE: &str = "\n\n(Its edits are in the working directory it \
+     ran in — REVIEW THEM LIKE A PR there before you build on them or commit them: `git diff`, \
+     plus `git status --short --untracked-files=all` for new files, every hunk. In your tree the \
+     edits are simply yours; in another working tree commit them there, merging only if it is a \
+     worktree of your repository. Then run the project's verification gate through `shell`: the \
+     report above says what it claims, the diff says what it did, and a task whose own checks \
+     failed can still report success.)";
 
 /// The parent-facing text of one settled stretch: its closing segment (the
 /// report) when the turn ended with prose, else the full prose stream, bounded by
@@ -159,8 +160,8 @@ pub(super) fn settled_report_text(out: &str, final_segment: &str) -> String {
         // it.
         text.push_str(
             "\n\n(truncated — this is the head and tail of a \
-             long report. What it changed is in your working \
-             directory: check `git status --short` and \
+             long report. What it changed is in the directory it was \
+             given: check `git status --short` and \
              `git diff`.)",
         );
     }
