@@ -805,6 +805,9 @@ fn new_delegation_runtime(
 }
 
 // Re-exports consumers need without reaching into sub-crates.
+/// The phrase a provider's non-2xx diagnostic opens with — re-exported so a
+/// frontend can strip it without a direct `hrdr-llm` dependency.
+pub use hrdr_llm::CHAT_ENDPOINT_PHRASE;
 pub use hrdr_llm::ChatMessage as Message;
 /// The type of [`AgentConfig::retry`] — re-exported so a frontend can name it
 /// (a test pointing an agent at a dead endpoint wants `max_attempts: 1`)

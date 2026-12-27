@@ -381,7 +381,8 @@ async fn a_failed_write_task_still_carries_the_review_note() {
 
 /// A sub-agent stopped by the cost cap still shows why in its own pane: the
 /// failed run records an `[error] …` notice on its live entry, as the main
-/// turn's `start_turn` does.
+/// turn's `start_turn` does — and the durable `Record::Error` replays as that
+/// same notice, once.
 #[tokio::test]
 async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry() {
     use hrdr_tools::Tool;
@@ -411,28 +412,35 @@ async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry
         .with(|entries| entries.iter().find(|e| e.bg_id.is_some()).map(|e| e.key))
         .expect("the sub-agent has a live entry");
     let (events, _) = live.events_since(key, 0).expect("its events are recorded");
+    let live_errors: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Notice(n) if n.contains("cost budget exhausted") => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        live_errors.len(),
+        1,
+        "the failed run lands as one notice on its pane: {events:?}"
+    );
     assert!(
-        events.iter().any(|e| matches!(
-            e,
-            AgentEvent::Notice(n)
-                if n.starts_with("[error]") && n.contains("cost budget exhausted")
-        )),
-        "the failed run lands as an [error] notice on its pane: {events:?}"
+        live_errors[0].starts_with("[error]"),
+        "the live notice carries the marker: {:?}",
+        live_errors[0]
     );
     let (_path, records) = read_events(ts_dir.path());
-    let replayed_errors = records
+    let replayed: Vec<String> = records
         .iter()
         .filter_map(transcript_log::Record::as_event)
-        .filter(|ev| {
-            matches!(
-                ev,
-                AgentEvent::Notice(n) if n.contains("cost budget exhausted")
-            )
+        .filter_map(|ev| match ev {
+            AgentEvent::Notice(n) if n.contains("cost budget exhausted") => Some(n),
+            _ => None,
         })
-        .count();
+        .collect();
     assert_eq!(
-        replayed_errors, 1,
-        "replay shows the failure once, not as a live notice plus Record::Error: {records:?}"
+        replayed, live_errors,
+        "the replayed entry is the same notice the live pane showed, once: {records:?}"
     );
     assert_eq!(
         requests.load(std::sync::atomic::Ordering::SeqCst),

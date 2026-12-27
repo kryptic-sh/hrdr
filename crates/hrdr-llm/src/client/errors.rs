@@ -7,6 +7,11 @@ use super::log_wire;
 use super::retry_after::{retry_after_from_headers, retry_after_suffix_from};
 use crate::capped_read::MAX_DIAGNOSTIC_BYTES;
 
+/// The phrase every non-2xx diagnostic opens with — one spelling, shared with
+/// the drawing that strips it back off (`error_display_text`), so a writer and
+/// a reader of the text cannot drift apart.
+pub const CHAT_ENDPOINT_PHRASE: &str = "chat endpoint returned ";
+
 /// Bound an SSE payload for hrdr's error channel: a `data:` event embedded in
 /// a decode error can be up to `MAX_BUFFER_BYTES` (32 MiB, `sse.rs`) of
 /// provider-controlled text, and the whole thing must not ride the error text
@@ -132,7 +137,7 @@ pub(super) async fn error_and_body_from_response(resp: reqwest::Response) -> (Ch
         retry_after,
         kind,
         message: format!(
-            "chat endpoint returned {status}: {text}{}",
+            "{CHAT_ENDPOINT_PHRASE}{status}: {text}{}",
             retry_after_suffix_from(retry_after)
         ),
     };

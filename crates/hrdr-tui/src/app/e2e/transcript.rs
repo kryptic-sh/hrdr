@@ -486,42 +486,57 @@ async fn the_stats_line_rides_on_the_turns_block() {
     assert_ne!(bg_at(reply_y), bg_at(row_of("run it")));
 }
 
-/// A user prompt renders through the same path as the model's output: markdown
-/// is parsed, and the text uses the same foreground color. Only the block's
-/// background differs.
-///
-/// Regression: prompts were emitted as raw styled lines in a bespoke `user`
-/// color, so `**bold**` showed its asterisks and the two spoke in different
-/// colors.
+/// A user prompt is drawn exactly as it was typed — every character,
+/// including markdown markers, angle brackets and leading spaces, stays —
+/// while the model's reply is still rendered as markdown. The prompt is the
+/// user's own text; parsing it as prose would rewrite what they sent. The two
+/// keep the same foreground; only their backgrounds differ.
 #[tokio::test]
-async fn user_prompts_render_like_the_models_output() {
+async fn user_prompts_render_verbatim() {
     let mut h = Harness::new(vec![MockReply::Text("**reply** text".into())]).await;
     h.submit("**prompt** text").await;
+    // A multi-line prompt cannot be typed here (Enter submits), so push it
+    // the way the transcript holds it — this test is about the drawing.
+    h.app.push_entry(Entry::user(
+        "see __init__.py and <T> in Vec<T>\n    indented *.rs and 2*3*4",
+    ));
     h.app
         .transcript_mut()
         .retain(|e| !matches!(e.kind, EntryKind::Notice(_) | EntryKind::Header));
     // The status bar carries the auto-derived session name — the directory's
     // basename under the default `cwd` policy (a `msg` policy would echo the
-    // first message, `**` included). This test is about the transcript, so clear
-    // it to keep the `*`-free assertion focused there.
+    // first message). This test is about the transcript, so clear it.
     h.app.state_mut().name.clear();
     // The first-save toast would cover the top rows; drop it before drawing.
     h.app.toasts = hjkl_holler::HollerBus::new();
 
-    let mut term = Terminal::new(TestBackend::new(44, 30)).unwrap();
+    // 40 rows: the three prompt/reply blocks plus the banner must all sit in
+    // the viewport, or the row lookups below scroll off with the top.
+    let mut term = Terminal::new(TestBackend::new(44, 40)).unwrap();
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let buf = term.backend().buffer();
     let screen = buffer_to_string(buf);
 
-    // Markdown is parsed on both sides: no literal `**` survives.
-    assert!(!screen.contains('*'), "markdown not rendered:\n{screen}");
-    assert!(screen.contains("prompt text"), "{screen}");
+    // The prompts keep every character they were typed with…
+    assert!(
+        screen.contains("**prompt** text"),
+        "markdown markers lost:\n{screen}"
+    );
+    assert!(
+        screen.contains("see __init__.py and <T> in Vec<T>"),
+        "prompt damaged:\n{screen}"
+    );
+    assert!(
+        screen.contains("    indented *.rs and 2*3*4"),
+        "indentation or asterisks lost:\n{screen}"
+    );
+    // …while the reply is still markdown: its own `**` are gone.
     assert!(screen.contains("reply text"), "{screen}");
 
-    let cell_of = |needle: &str| {
-        let y = (0..30)
+    let row_of = |needle: &str| {
+        (0..40)
             .find(|&y| {
-                (0..43)
+                (0..44)
                     .filter_map(|x| {
                         buf.cell(Position::new(x, y))
                             .map(|c| c.symbol().to_string())
@@ -529,22 +544,131 @@ async fn user_prompts_render_like_the_models_output() {
                     .collect::<String>()
                     .contains(needle)
             })
-            .unwrap_or_else(|| panic!("no row containing {needle:?}:\n{screen}"));
-        // Column 2 is the first content column; `**bold**` starts there.
-        let c = buf.cell(Position::new(2, y)).unwrap();
-        (c.fg, c.bg, c.modifier)
+            .unwrap_or_else(|| panic!("no row containing {needle:?}:\n{screen}"))
     };
-    let (prompt_fg, prompt_bg, prompt_mod) = cell_of("prompt text");
-    let (reply_fg, reply_bg, reply_mod) = cell_of("reply text");
+    let prompt_y = row_of("see __init__.py");
+    let reply_y = row_of("reply text");
 
-    // Same foreground, and the bold span survived on both.
-    assert_eq!(prompt_fg, reply_fg, "prompt and reply share a foreground");
-    assert!(prompt_mod.contains(ratatui::style::Modifier::BOLD));
-    assert!(reply_mod.contains(ratatui::style::Modifier::BOLD));
+    // Column 2 is the first content column; the prompt's plain text and the
+    // reply's bold span share the theme's text colour.
+    let prompt_cell = buf.cell(Position::new(2, prompt_y)).unwrap();
+    let reply_cell = buf.cell(Position::new(2, reply_y)).unwrap();
+    assert_eq!(
+        prompt_cell.fg, reply_cell.fg,
+        "prompt and reply share a foreground"
+    );
+
+    // Indentation lands at the first content column: four spaces, then the
+    // word — not collapsed and not reflowed.
+    let indented_y = row_of("indented *.rs");
+    assert_eq!(
+        buf.cell(Position::new(2, indented_y)).unwrap().symbol(),
+        " ",
+        "the leading space is drawn"
+    );
+    assert_eq!(
+        buf.cell(Position::new(6, indented_y)).unwrap().symbol(),
+        "i",
+        "the indent is four columns wide"
+    );
+
+    // No markdown styling in either prompt row; the reply's bold survives.
+    let bold = |y: u16| {
+        (0..44).any(|x| {
+            buf.cell(Position::new(x, y))
+                .is_some_and(|c| c.modifier.contains(ratatui::style::Modifier::BOLD))
+        })
+    };
+    assert!(!bold(prompt_y), "the prompt is drawn plainly");
+    assert!(!bold(indented_y), "the indented line is drawn plainly");
+    assert!(bold(reply_y), "the reply is still markdown");
 
     // Only the background differs.
-    assert_eq!(prompt_bg, h.app.theme.user_bg);
-    assert_eq!(reply_bg, Color::Reset);
+    assert_eq!(
+        buf.cell(Position::new(2, prompt_y)).unwrap().bg,
+        h.app.theme.user_bg
+    );
+    assert_eq!(
+        buf.cell(Position::new(2, reply_y)).unwrap().bg,
+        Color::Reset
+    );
+}
+
+/// A queued message is drawn literally, like the prompt it will become: the
+/// markdown markers, the angle brackets and the leading spaces of an indented
+/// line all stay, so the queue shows what will be sent rather than a
+/// rendering of it.
+#[tokio::test]
+async fn a_queued_prompt_is_drawn_literally() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.type_str("**bold** and <T>");
+    h.press(KeyCode::Enter);
+    h.type_str("    indented line");
+    h.press(KeyCode::Enter);
+    assert_eq!(
+        h.app.pending(),
+        ["**bold** and <T>\n    indented line"],
+        "both lines are one queued message"
+    );
+    // The first-save toast would cover the top rows; drop it before drawing.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+
+    let screen = h.render();
+    assert!(
+        screen.contains("**bold** and <T>"),
+        "markdown markers lost:\n{screen}"
+    );
+    assert!(screen.contains("<T>"), "angle brackets lost:\n{screen}");
+    assert!(
+        screen.contains("    indented line"),
+        "indentation lost:\n{screen}"
+    );
+}
+
+/// At a narrow width a prompt keeps everything it was typed with, in order:
+/// the blank line stays a blank row, a word longer than the width wraps
+/// without losing or reordering a single character, and the wide character
+/// still follows the word.
+#[tokio::test]
+async fn a_prompt_keeps_blank_lines_long_words_and_wide_characters_when_narrow() {
+    let mut h = Harness::new(vec![]).await;
+    let long = "pneumonoultramicroscopicsilicovolcanoconiosis";
+    h.app
+        .push_entry(Entry::user(format!("first line\n\n{long}\n世界")));
+    h.app.toasts = hjkl_holler::HollerBus::new();
+
+    let screen = h.render_w(24);
+    let rows: Vec<&str> = screen.lines().collect();
+    // The scrollbar rides the right edge of every transcript row; strip it
+    // along with the bar and the padding to get the row's own text.
+    fn strip(row: &str) -> &str {
+        row.trim_start_matches(crate::ui::BORDER_BAR)
+            .trim_end_matches(['█', '↑', '↓'])
+            .trim()
+    }
+    let row_of = |needle: &str| {
+        rows.iter()
+            .position(|r| r.contains(needle))
+            .unwrap_or_else(|| panic!("no row containing {needle:?}:\n{screen}"))
+    };
+
+    let first = row_of("first line");
+    // A wide cell and the blank cell after it flatten as two symbols, so the
+    // row is found by its first character.
+    let wide = row_of("世");
+    // The prompt's own blank line is the only blank row between its first
+    // line and the word that follows — without it the search finds nothing.
+    let blank = (first + 1..wide)
+        .find(|&y| strip(rows[y]).is_empty())
+        .unwrap_or_else(|| panic!("the blank line is gone:\n{screen}"));
+    // Every wrapped row of the word, bar, padding and scrollbar stripped, in
+    // order.
+    let joined: String = rows[blank + 1..wide].iter().map(|r| strip(r)).collect();
+    assert_eq!(
+        joined, long,
+        "the long word survives the wrap whole and in order:\n{screen}"
+    );
 }
 
 /// Fenced code renders at the block's own indentation, with no language tag row

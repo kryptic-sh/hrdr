@@ -144,7 +144,7 @@ mod tests {
             line.contains("\nsummary call: 1000 prompt tokens, 90% from cache, 42 output"),
             "{line}"
         );
-        assert!(compaction_message(&Err("boom".into())).contains("[compact failed] boom"));
+        assert!(compaction_message(&Err("boom".into())).contains("[error] compact failed: boom"));
     }
 
     #[test]

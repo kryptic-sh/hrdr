@@ -5,7 +5,7 @@ use std::pin::Pin;
 use anyhow::{Context, Result};
 use futures_util::Stream;
 
-use super::errors::error_and_body_from_response;
+use super::errors::{CHAT_ENDPOINT_PHRASE, error_and_body_from_response};
 use super::retry_after::retry_after_unix;
 use super::{
     Backend, ChatError, ChatErrorKind, Client, classify_status, error_from_response, log_wire,
@@ -40,7 +40,7 @@ impl Client {
             if !soon {
                 error.kind = ChatErrorKind::UsageLimit;
                 error.message = format!(
-                    "chat endpoint returned {}: {}",
+                    "{CHAT_ENDPOINT_PHRASE}{}: {}",
                     reqwest::StatusCode::TOO_MANY_REQUESTS,
                     crate::go_quota::go_limit_message(&report, &body, now)
                 );

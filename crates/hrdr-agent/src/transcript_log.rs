@@ -299,7 +299,10 @@ impl Record {
                 text: text.clone(),
             }),
             Record::Steered { text } => Some(AgentEvent::Steered(text.clone())),
-            Record::Error { msg, .. } => Some(AgentEvent::Notice(msg.clone())),
+            // The durable `Error` stores the bare failure text; the marker is
+            // put on here, where the record folds into a notice, so replay
+            // draws it as an error exactly like the live one.
+            Record::Error { msg, .. } => Some(AgentEvent::Notice(error_notice(msg))),
             Record::End { .. } | Record::Cost(_) => None,
         }
     }
@@ -314,6 +317,17 @@ impl Record {
             }
             _ => None,
         }
+    }
+}
+
+/// The notice text a [`Record::Error`] folds to: the stored text with the
+/// error marker on it, so replay draws it as an error like the live notice —
+/// unless the text already carries the marker, which then keeps just the one.
+fn error_notice(msg: &str) -> String {
+    if msg.starts_with(hrdr_transcript::ERROR_NOTICE_MARKER) {
+        msg.to_string()
+    } else {
+        format!("{}{msg}", hrdr_transcript::ERROR_NOTICE_MARKER)
     }
 }
 

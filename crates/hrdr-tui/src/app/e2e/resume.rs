@@ -1668,3 +1668,71 @@ async fn tail_first_async_auto_resume_renders_latest_turns_then_backfills_older_
             .any(|e| matches!(&e.kind, EntryKind::User(s) if s == "stale older turn"))
     );
 }
+
+/// An `[error] ` entry embedded in an older session file draws as an error —
+/// the marker picks the error colour and the bar, and the marker itself is
+/// not drawn — exactly like an error the live turn produced. The entry comes
+/// from that file's own transcript (there is no event log here), not from a
+/// replay.
+#[tokio::test]
+async fn a_resumed_session_draws_an_old_error_entry_as_an_error() {
+    let mut h = Harness::with_offline_zen(vec![]).await;
+    let saved = hrdr_app::SessionState {
+        cwd: h.app.current_cwd(),
+        model: "zen://kimi-k2".parse().unwrap(),
+        base_url: "https://saved.example/v1".into(),
+        messages: vec![hrdr_agent::Message::system("sys")],
+        transcript: vec![
+            Entry::user("earlier"),
+            Entry::system("[error] turn failed: boom"),
+        ],
+        ..Default::default()
+    };
+    h.app
+        .apply_session("old".to_string(), hrdr_app::Session::new(saved));
+    h.settle_switch().await;
+    h.app.sync_panes();
+    assert!(
+        h.app
+            .transcript()
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::System(t) if t.contains("turn failed: boom"))),
+        "the old error entry came back with the session"
+    );
+    // A resume toast would cover the top rows; drop it before drawing.
+    h.app.toasts = hjkl_holler::HollerBus::new();
+
+    let screen = h.render();
+    assert!(
+        screen.contains("turn failed: boom"),
+        "the message is missing:\n{screen}"
+    );
+    assert!(
+        !screen.contains("[error]"),
+        "the marker is still drawn:\n{screen}"
+    );
+
+    let buf = h.frame();
+    let y = (0..buf.area.height)
+        .find(|&y| {
+            (0..buf.area.width)
+                .filter_map(|x| buf.cell(Position::new(x, y)).map(|c| c.symbol()))
+                .collect::<String>()
+                .contains("turn failed: boom")
+        })
+        .unwrap_or_else(|| panic!("no row with the message:\n{screen}"));
+    let bar = buf.cell(Position::new(0, y)).expect("the bar cell");
+    assert_eq!(
+        bar.symbol(),
+        crate::ui::BORDER_BAR,
+        "the error bar is drawn"
+    );
+    assert_eq!(bar.fg, h.app.theme.error, "the bar wears the error colour");
+    let first = buf
+        .cell(Position::new(2, y))
+        .expect("the first content cell");
+    assert_eq!(
+        first.fg, h.app.theme.error,
+        "the message is drawn in the error colour"
+    );
+}

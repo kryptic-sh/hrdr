@@ -18,8 +18,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **API:** `hrdr_llm::is_hrdr_temp_name`, re-exported from `hrdr_agent`
-  (`crates/hrdr-llm`, `crates/hrdr-agent`).
+- **API:** `hrdr_llm::CHAT_ENDPOINT_PHRASE` and `hrdr_llm::is_hrdr_temp_name`
+  (both re-exported from `hrdr_agent`), `hrdr_transcript::ERROR_NOTICE_MARKER`
+  (re-exported from `hrdr_agent`) and `hrdr_app::error_display_text`
+  (`crates/hrdr-llm`, `crates/hrdr-transcript`, `crates/hrdr-agent`,
+  `crates/hrdr-app`).
+
+### Changed
+
+- **A prompt is shown literally.** What you type is drawn as plain text —
+  markdown markers, `<T>`, asterisks, blank lines and indentation all kept —
+  instead of being parsed as markdown the way the model's reply is; only tabs
+  and control characters are replaced. A queued message shows the same way
+  (`crates/hrdr-tui`).
 
 ### Fixed
 
@@ -65,6 +76,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`/find ar` searches for "ar".** `Enter` replaced a text that occurs in
   `clear` or in "drop the search" by `clear`, which drops the search. `clear` is
   offered only for its beginning now (`crates/hrdr-app`).
+- **A provider error no longer shows twice, in grey, as raw JSON.** It shows
+  once, in the error colour behind the error bar, shortened to the message its
+  response carries — `401 Unauthorized: Incorrect API key provided` — while
+  `/verbose` draws the whole stored text (`crates/hrdr-tui`, `crates/hrdr-app`).
 - **hrdr's own temp files no longer show as "deleted".** An atomic save writes a
   temporary file beside the target and renames it into place, and the watcher
   reported that temporary file — hrdr's own — as deleted, not the target. Those
