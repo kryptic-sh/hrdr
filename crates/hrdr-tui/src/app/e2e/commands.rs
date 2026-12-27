@@ -170,18 +170,18 @@ async fn an_async_data_commands_output_lands_in_the_popup() {
 /// screen otherwise looks like any other in.
 #[tokio::test]
 async fn the_status_line_names_the_sandbox_mode_in_every_mode() {
-    let mut cases: Vec<(Harness, &str)> = vec![
+    let cases = [
         (Harness::new(vec![]).await, "none"),
         (
             Harness::build(vec![], 50, hrdr_tools::SandboxMode::Write, false).await,
             "write",
         ),
         (Harness::jailed(vec![]).await, "jail"),
+        // `Harness::read_only_sandbox` is `cfg(unix)` (see its doc), so the
+        // read case is too.
+        #[cfg(unix)]
+        (Harness::read_only_sandbox().await, "read"),
     ];
-    // `Harness::read_only_sandbox` is `cfg(unix)` (see its doc), so the read
-    // case is too.
-    #[cfg(unix)]
-    cases.push((Harness::read_only_sandbox().await, "read"));
 
     for (mut h, mode) in cases {
         h.type_str("/status");
