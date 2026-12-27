@@ -206,6 +206,12 @@ passes. Not everything user-level is under those two roots: `user_agent_dirs`
 `HOME` (else `USERPROFILE`), which stays the sandbox home the whole test binary
 shares, so `with_test_env` does not isolate it — a test must not write there.
 
+The machine's clipboard is isolated the same way, both kinds of test: in-process
+apps and vim engines start on their own empty mock (`test_clipboard` in
+hrdr-tui, `test_engine` in hrdr-editor), and pty tests start the real binary
+with `HJKL_CLIPBOARD=osc52` (`isolate_pty_child`), so a copy leaves as an OSC 52
+sequence, never the runner's clipboard.
+
 ## Debug builds
 
 Dev builds use `debug = "line-tables-only"` for workspace crates and

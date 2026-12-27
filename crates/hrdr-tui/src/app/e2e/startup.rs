@@ -186,7 +186,7 @@ fn startup_checks_app_with(
         auto_resume: true,
         ..Default::default()
     };
-    App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap()
+    App::new_with_options(config, ui, TEST_LOGO, false, true, test_clipboard).unwrap()
 }
 
 /// The model the `session_start` hook was told about, once it has run.

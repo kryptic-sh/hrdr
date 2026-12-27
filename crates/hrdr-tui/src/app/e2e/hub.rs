@@ -23,7 +23,15 @@ fn hub_test_app(
         auto_resume,
         ..Default::default()
     };
-    App::new_with_options(config, ui, TEST_LOGO, false, defer_startup_io).unwrap()
+    App::new_with_options(
+        config,
+        ui,
+        TEST_LOGO,
+        false,
+        defer_startup_io,
+        test_clipboard,
+    )
+    .unwrap()
 }
 
 async fn next_auto_resume_loaded(app: &mut App, rx: &mut mpsc::Receiver<TurnMsg>) -> TurnMsg {

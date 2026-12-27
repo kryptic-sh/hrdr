@@ -1143,9 +1143,10 @@ fn a_second_signal_ends_a_tui_waiting_on_its_terminal() -> Result<(), String> {
 /// reaches it — this is the replacement, and only a real terminal proves the
 /// whole chain: SGR mouse reports arriving as press/drag/release, the cells
 /// being read back out of the painted frame, and the toast that reports the
-/// result. The outcome depends on whether the machine has a clipboard at all
-/// (a headless runner does not), so the assertion is on the word every outcome
-/// carries rather than on the copy succeeding.
+/// result. `isolate_pty_child` pins OSC 52, so the copy reaches the terminal
+/// and not the machine's clipboard, and the assertion waits on the success
+/// toast's own words — "to clipboard", which neither failure toast ("clipboard
+/// write failed", "clipboard unavailable") carries.
 #[test]
 fn a_mouse_drag_selects_the_transcript_and_copies_it() -> Result<(), String> {
     if skip_for_want_of_a_pty() {
@@ -1162,7 +1163,7 @@ fn a_mouse_drag_selects_the_transcript_and_copies_it() -> Result<(), String> {
     s.send("\x1b[<32;60;12M");
     s.send("\x1b[<0;60;12m");
 
-    s.wait_for("clipboard", EXIT);
+    s.wait_for("to clipboard", EXIT);
     assert!(
         s.is_alive(),
         "a drag-copy must not take the TUI down. Screen:\n{}",

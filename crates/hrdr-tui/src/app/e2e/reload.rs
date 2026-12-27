@@ -786,7 +786,8 @@ async fn extensions_discovered_populates_commands_and_skills_and_discards_stale_
         auto_resume: false,
         ..Default::default()
     };
-    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut app =
+        App::new_with_options(config, ui, TEST_LOGO, false, true, test_clipboard).unwrap();
     let mut rx = app.rx.take().expect("fresh app has its receiver");
     assert!(
         app.commands.is_empty(),

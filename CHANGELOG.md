@@ -15,6 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **API:** `hrdr_agent::TurnStats::round_has_streamed` (`crates/hrdr-agent`).
+- **API:** `hrdr_editor::VimEngine::with_clipboard` takes the clipboard to use
+  (`crates/hrdr-editor`).
 
 ### Changed
 

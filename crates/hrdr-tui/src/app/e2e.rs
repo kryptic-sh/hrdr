@@ -72,6 +72,8 @@ use harness::{
     png_bytes, push_background_command, queued_peer, register_subagent_with_tool, screen_row_of,
     subagent_entry, user_entries, without_bar,
 };
+// The test constructors in `app::startup` are outside this module's tree.
+pub(crate) use harness::test_clipboard;
 use mock_hub::{
     TestHub, connect_to_test_hub, pump_until_hub_ack, save_hub_test_session, wait_hub_event,
 };

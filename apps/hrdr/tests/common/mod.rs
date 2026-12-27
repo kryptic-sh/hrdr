@@ -544,6 +544,10 @@ pub fn pty_available() -> bool {
 /// quantized before the test could see it. A test that is *about* detection
 /// overrides or removes these two after this call, which is what the ASCII pty
 /// tests do.
+///
+/// The clipboard is pinned the same way: `HJKL_CLIPBOARD=osc52` keeps every
+/// copy inside the pty as an OSC 52 sequence instead of opening the machine's
+/// real clipboard, which every test process would otherwise share and overwrite.
 pub fn isolate_pty_child(
     cmd: &mut portable_pty::CommandBuilder,
     home: &std::path::Path,
@@ -567,6 +571,7 @@ pub fn isolate_pty_child(
     cmd.env("TERM", "xterm-256color");
     cmd.env("HRDR_GLYPH_MODE", "unicode");
     cmd.env("HRDR_COLOR", "always");
+    cmd.env("HJKL_CLIPBOARD", "osc52");
     for key in [
         "HRDR_MODEL",
         "HRDR_API_KEY",

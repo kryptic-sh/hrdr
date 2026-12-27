@@ -1069,7 +1069,7 @@ async fn ctrl_enter_is_a_no_op_while_compacting() {
 #[tokio::test]
 async fn ctrl_enter_works_from_vim_insert() {
     let mut h = Harness::new(vec![MockReply::Text("got it".to_string())]).await;
-    h.app.editor = Box::new(hrdr_editor::VimEngine::new());
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
     h.app.on_key(key('i'));
     assert!(h.app.editor.is_insert(), "i entered Insert");

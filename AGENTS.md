@@ -521,7 +521,8 @@ nit.
   (`crates/hrdr-agent/src/skills.rs`), `GH_TOKEN`
   (`crates/hrdr-tools/src/proc.rs`), rustup's `RUSTUP_HOME`
   (`crates/hrdr-tools/src/sandbox/package_caches.rs`), npm's `npm_config_cache`
-  (set to the private read cache in `crates/hrdr-tools/src/sandbox.rs`), the
+  (set to the private read cache in `crates/hrdr-tools/src/sandbox.rs`),
+  hjkl-clipboard's `HJKL_CLIPBOARD` (which backend its clipboard opens), the
   `GIT_*` injection variables `sanitize_git_environment` removes
   (`crates/hrdr-tools/src/proc.rs`: `GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` and the rest),

@@ -1245,7 +1245,7 @@ async fn async_auto_resume_adopts_latest_session_and_preserves_explicit_model() 
         auto_resume: true,
         ..Default::default()
     };
-    let mut app = App::new_with_options(config, ui, TEST_LOGO, true, true).unwrap();
+    let mut app = App::new_with_options(config, ui, TEST_LOGO, true, true, test_clipboard).unwrap();
     let mut rx = app.rx.take().expect("fresh app has its receiver");
 
     assert!(
@@ -1365,7 +1365,8 @@ async fn async_auto_resume_is_discarded_after_new_session_or_submit() {
         auto_resume: true,
         ..Default::default()
     };
-    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut app =
+        App::new_with_options(config, ui, TEST_LOGO, false, true, test_clipboard).unwrap();
     let mut rx = app.rx.take().expect("fresh app has its receiver");
 
     // 1. `/new` (`clear_all`) before the in-flight resume arrives.
@@ -1516,7 +1517,8 @@ async fn tail_first_async_auto_resume_renders_latest_turns_then_backfills_older_
         auto_resume: true,
         ..Default::default()
     };
-    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut app =
+        App::new_with_options(config, ui, TEST_LOGO, false, true, test_clipboard).unwrap();
     let mut rx = app.rx.take().expect("fresh app has its receiver");
 
     app.spawn_auto_resume();

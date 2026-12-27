@@ -45,6 +45,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use hjkl_clipboard::Clipboard;
 use hrdr_agent::{AgentConfig, AgentRegistry};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -389,7 +390,9 @@ pub async fn run(
     let retention_schedule = retention_schedule_from_config(&config);
     let retention_policy = config.retention_policy();
 
-    let mut app = App::new_with_options(config, ui, logo, explicit_model, true)?;
+    let mut app = App::new_with_options(config, ui, logo, explicit_model, true, || {
+        Clipboard::new().ok()
+    })?;
     // Spawned after the App so the pass can ask its registry which transcripts
     // this process still holds: a retained run's `End` frame is not final, and a
     // steered stretch appends after it. The worker re-reads the registry every
