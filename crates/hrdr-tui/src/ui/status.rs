@@ -219,10 +219,15 @@ pub(super) fn draw_statusbar(
     // select-to-copy reads the painted cells like any other block.
     if app.hudr_bar_active() {
         let (input, payload) = statusline::hudr_input(app);
+        let jailed = app.active_pane_jailed();
         {
-            let spans =
-                app.hudr_bar
-                    .line(&input, payload, inner as u16, app.hudr_overrides.as_ref());
+            let spans = app.hudr_bar.line(
+                &input,
+                payload,
+                inner as u16,
+                app.hudr_overrides.as_ref(),
+                jailed,
+            );
             // Only the first rendered line is painted: the row is one row, and
             // hudr's default layout truncates to the width it was given.
             f.render_widget(
@@ -548,6 +553,12 @@ pub(super) fn header_lines(
         field("effort", e.to_string(), val);
     }
     field("cwd", app.dir.clone(), val);
+    // Jail is the mode a reader cannot otherwise see on this screen: the tools
+    // hold, the write refusal and the missing shell all follow from it
+    // (docs/sandbox.md, "What jail does"), so the header says it outright.
+    if app.active_pane_jailed() {
+        field("sandbox", "jail (read-only, no shell)".to_string(), val);
+    }
 
     // Zip the two columns, padding the logo side to a fixed width so the
     // details always start at the same column.

@@ -134,6 +134,8 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                 String::new()
             };
             let effort = host.effort().unwrap_or_else(|| "—".to_string());
+            // Every mode gets the line: jail is the one a reader cannot infer from the screen.
+            let sandbox = agent.sandbox_policy().mode.as_str();
             // What the cache actually DID this session, appended to whether it
             // is switched on — the two belong on one line, because "on" alone
             // says the breakpoints were sent, not that anything was served from
@@ -167,9 +169,9 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
                     .unwrap_or_else(|| "—".to_string());
                 format!(
                     "session: {session}\nmodel: {model}\nendpoint: {base_url}\ncwd: {dir} \
-                     ({branch})\ncontext: {ctx}\ntokens: ↑{tokens_in} ↓{tokens_out}{cost_line}\n\
-                     temperature: {}\neffort: {effort}\nprompt cache: {}{observed}\n\
-                     messages: {messages}",
+                     ({branch})\nsandbox: {sandbox}\ncontext: {ctx}\ntokens: ↑{tokens_in} \
+                     ↓{tokens_out}{cost_line}\ntemperature: {}\neffort: {effort}\n\
+                     prompt cache: {}{observed}\nmessages: {messages}",
                     temp.map(|t| t.to_string())
                         .unwrap_or_else(|| "default".to_string()),
                     if cache { "on" } else { "off" }
@@ -1273,6 +1275,21 @@ mod tests {
                 assert_eq!(host.agent.lock().await.cwd(), raw);
             }
         });
+    }
+
+    /// `/status` names the sandbox mode the viewed agent's tools run under —
+    /// every mode gets the line, jail included.
+    #[tokio::test]
+    async fn status_line_names_the_sandbox_mode() {
+        let mut host = TestHost::new(std::path::PathBuf::from("."));
+        let mode = host.agent.sandbox_policy().mode.as_str();
+        assert!(dispatch(&mut host, "/status"));
+        settle(|| !host.async_log.lock().unwrap().is_empty()).await;
+        let output = host.async_log.lock().unwrap().join("\n");
+        assert!(
+            output.contains(&format!("sandbox: {mode}")),
+            "the mode line ({mode}):\n{output}"
+        );
     }
 
     #[tokio::test]

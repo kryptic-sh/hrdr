@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`TurnStatsLine` has a new field `verbose`**, which
+  `hrdr_app::turn_stats_line` reads to pick between the one-line summary and the
+  full statistics line (`crates/hrdr-app`).
+
 ### Added
 
 - **A turn that failed because of the provider is started again by itself.**
@@ -24,6 +30,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **API:** `hrdr_agent::TurnStats::round_has_streamed` (`crates/hrdr-agent`).
+
+### Changed
+
+- **A running turn always shows one working line.** The transcript's last row —
+  it scrolls away when the reader scrolls up — is a spinner naming the phase —
+  `waiting for <model>`, `writing` or `running tools` — with the time since the
+  turn began and `Esc Esc to stop` on the main pane, without `/verbose`; it is
+  one row at every width (the hint drops first, then the model's name), so the
+  layout does not move between phases. With `/verbose` the statistics rows stay
+  while the model works and the short row covers the tool phase
+  (`crates/hrdr-tui`).
+- **An `in_progress` todo no longer spins when nothing is working.** Its mark
+  turns only while a turn runs on the pane's agent and is a still `▸` otherwise,
+  and an idle list no longer keeps the redraw ticker awake (`crates/hrdr-tui`).
+- **The line after a turn is one row by default:** `✓ 4.7s · 240 tokens` (and
+  `1 token` for one). With `/verbose` the full statistics line is unchanged
+  except that a rate measured over less than half a second of generation is left
+  out (`crates/hrdr-app`, `crates/hrdr-tui`).
+- **Jail is visible.** In a jailed session the header carries
+  `sandbox  jail (read-only, no shell)`, `/status` prints a `sandbox: <mode>`
+  line in every mode, and the hudr status bar adds hudr's sandbox segment where
+  the user's config sets no layout of its own — the native bar already had its
+  badge (`crates/hrdr-tui`, `crates/hrdr-app`).
 
 ### Fixed
 

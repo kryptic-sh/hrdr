@@ -121,7 +121,17 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     }
 
     let bg = app.theme.user_bg;
-    let frame = spinner_frame(app.header_anchor.elapsed());
+    // The in_progress mark turns only while the panel's own agent has a turn
+    // running — the todo list it shows is that agent's, and a spinner over an
+    // idle list claims work nobody is doing. Otherwise the mark is the still
+    // `▸`. The other panels' animated marks each cover work that really runs
+    // (a Running pane, a live background command, the resume), so they stay.
+    let working = app.panes.active_pane().status == hrdr_app::PaneStatus::Running;
+    let frame = if working {
+        spinner_frame(app.header_anchor.elapsed())
+    } else {
+        "▸"
+    };
     let inner = inner_width(width) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<(usize, RowHit)> = Vec::new();
@@ -318,6 +328,15 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
 /// token throughput), closing the transcript while a turn runs. `None` when the
 /// agent on screen isn't working.
 ///
+/// While a turn runs on the pane in view, one row shows it **without
+/// `/verbose`** — `⣾ waiting for <model>`, `⣾ writing` or `⣾ running tools`,
+/// each with the wall time since the turn began and (on the main pane) the
+/// Esc-Esc hint. The row is one line at every width — the hint drops first,
+/// then the model's name — so the layout does not move as a turn passes from
+/// one phase to the next. With `/verbose` the statistics rows stay as they are
+/// while the model works; during a tool call, where they hide, the short row
+/// takes over. Compaction's row is unchanged.
+///
 /// The stats are packed into lines of at most `width` cells, breaking between
 /// ` · `-delimited segments: on a narrow terminal the line wraps by section, so
 /// a continuation row never starts with the `·` separator. A single segment
@@ -335,21 +354,20 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
         );
     }
     let pane = app.panes.active_pane();
-    // The loader is chrome — the status bar already shows the turn live — so
-    // in normal mode it stays hidden; `/verbose on` brings it back. The one
-    // exception is compaction: nothing else on screen announces that the
-    // conversation is being summarized, so its indicator shows either way.
-    if !app.verbose && !pane.compacting {
+    // Compaction is chrome the status bar never announces: nothing else on
+    // screen says the conversation is being summarized, so its indicator shows
+    // either way. No turn and not compacting → no row at all.
+    if !pane.compacting && pane.status != hrdr_app::PaneStatus::Running {
         return None;
     }
-    // It hides while that agent's tool calls run: the model is idle then, and a
-    // spinner would claim otherwise (the running tool's own block carries the
-    // `…` mark), and it hides entirely when the agent you are looking at is not
-    // working — even if another one is. Compaction is the agent's, like the turn
-    // clock: a sub-agent summarizing itself says so on its own pane rather than
-    // looking hung.
-    if !(pane.turn.inferring() || pane.compacting) {
-        return None;
+    // With `/verbose` the statistics rows stay as they are while the model
+    // works. Without it — and during a tool call, where the stats hide because
+    // the model is idle — the short row carries the phase instead.
+    if !(pane.compacting || (app.verbose && pane.turn.inferring())) {
+        return Some(vec![Line::from(Span::styled(
+            working_line(app, pane, width),
+            Style::default().fg(app.theme.warn),
+        ))]);
     }
     // The loader describes **the agent you are looking at**, and the clock it reads
     // is that agent's own. Watching a sub-agent work used to show the *main* agent's
@@ -414,6 +432,59 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
             .map(|text| Line::from(Span::styled(text, style)))
             .collect(),
     )
+}
+
+/// The one-row working line: `⣾ waiting for <model> · 6s · Esc Esc to stop`,
+/// `⣾ writing · …` or `⣾ running tools · …` — the whole turn in one row, at
+/// every width.
+///
+/// The time is wall time since the turn began ([`hrdr_agent::TurnStats::started`],
+/// the turn clock's own monotonic start), not the model's working time: while
+/// tools run the working clock freezes, and this row is exactly what says the
+/// turn is still going. The spinner rides the same wall clock so it keeps
+/// turning through every phase. Width rules, in order — the first candidate
+/// that fits is the row: name and hint, name, without both, cut. The bare
+/// phase never carries the hint, so the waiting row never promises `Esc Esc`
+/// while dropping the model's name; the row is cut last rather than wrapped —
+/// one row is what keeps the layout still across phases.
+fn working_line(app: &App, pane: &hrdr_agent::Pane, width: u16) -> String {
+    let turn = &pane.turn;
+    let wall = turn.started.map(|t| t.elapsed()).unwrap_or_default();
+    let frame = spinner_frame(wall);
+    let time = human_duration(wall.as_millis() as u64);
+    let (named, bare) = if turn.tools_running > 0 {
+        ("running tools".to_string(), "running tools".to_string())
+    } else if !turn.round_has_streamed() {
+        // The round in flight's own first token, not the turn's: after a tool
+        // round the turn has streamed before, but this round has not yet.
+        (
+            format!("waiting for {}", pane.model()),
+            "waiting".to_string(),
+        )
+    } else {
+        ("writing".to_string(), "writing".to_string())
+    };
+    // Esc-Esc stops this turn only on the main pane: elsewhere the chord
+    // cancels the *main* turn (or a `!command`), never the one on screen, so
+    // promising it there would be a lie.
+    let hint = if app.panes.active().is_main() {
+        " · Esc Esc to stop"
+    } else {
+        ""
+    };
+    let named_row = format!(" {frame} {named} · {time}");
+    let with_hint = format!("{named_row}{hint}");
+    if with_hint.width() <= width as usize {
+        return with_hint;
+    }
+    if named_row.width() <= width as usize {
+        return named_row;
+    }
+    let bare_row = format!(" {frame} {bare} · {time}");
+    if bare_row.width() <= width as usize {
+        return bare_row;
+    }
+    truncate_columns(&bare_row, width as usize)
 }
 
 /// Pack ` · `-delimited loader segments into lines of at most `width` cells,

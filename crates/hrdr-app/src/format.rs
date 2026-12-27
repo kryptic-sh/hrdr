@@ -130,6 +130,10 @@ mod tests {
     }
 }
 
+/// A generation window shorter than this reports no rate: it is noise, not a
+/// measurement.
+const MIN_RATE_WINDOW_SECS: f64 = 0.5;
+
 /// What a finished turn cost and how fast it ran — the inputs to
 /// [`turn_stats_line`].
 ///
@@ -157,11 +161,20 @@ pub struct TurnStatsLine {
     pub cached_tokens: Option<u32>,
     /// Completion tokens the last round spent reasoning, when reported.
     pub reasoning_tokens: Option<u32>,
+    /// Whether `/verbose` was on when the turn ended: it picks between the
+    /// one-line summary and the full statistics line.
+    pub verbose: bool,
 }
 
-/// The per-turn stats line appended after a completed turn
-/// (`✓ N tok · tok/s · elapsed · ttft · ctx`). `None` when the turn produced
-/// nothing measurable.
+/// The per-turn stats line appended after a completed turn. `None` when the
+/// turn produced nothing measurable.
+///
+/// Without `/verbose` it is the one-line summary (`✓ 4.7s · 240 tokens`) —
+/// the full statistics line wrapped to up to three rows on every turn, which
+/// is most of what a reader skips. With `/verbose` it is the full line
+/// (`✓ N tok · tok/s · elapsed · ttft · ctx`), except that the rate is left
+/// out when it was measured over less than [`MIN_RATE_WINDOW_SECS`] of
+/// generation.
 pub fn turn_stats_line(stats: TurnStatsLine) -> Option<String> {
     let TurnStatsLine {
         elapsed_secs,
@@ -172,11 +185,23 @@ pub fn turn_stats_line(stats: TurnStatsLine) -> Option<String> {
         usage,
         cached_tokens,
         reasoning_tokens,
+        verbose,
     } = stats;
     if out_tokens == 0 && usage.is_none() {
         return None;
     }
-    let mut s = format!("✓ {out_tokens} tok · {tok_per_sec:.1} tok/s · {elapsed_secs:.1}s");
+    if !verbose {
+        return Some(format!(
+            "✓ {elapsed_secs:.1}s · {out_tokens} {}",
+            if out_tokens == 1 { "token" } else { "tokens" }
+        ));
+    }
+    let mut s = format!("✓ {out_tokens} tok");
+    // Too short a window would report a meaningless figure.
+    if gen_secs >= MIN_RATE_WINDOW_SECS {
+        s.push_str(&format!(" · {tok_per_sec:.1} tok/s"));
+    }
+    s.push_str(&format!(" · {elapsed_secs:.1}s"));
     // What the rate was measured over. Shown whenever it differs from the
     // working time, so a turn where the model waited far more than it generated
     // (deep context, many rounds) says so instead of looking like a slow model.
@@ -260,7 +285,15 @@ mod stats_tests {
 
     #[test]
     fn turn_stats_line_shapes() {
-        // Nothing measurable → no line.
+        // Nothing measurable → no line, in either mode.
+        assert_eq!(
+            turn_stats_line(TurnStatsLine {
+                elapsed_secs: 1.0,
+                verbose: true,
+                ..Default::default()
+            }),
+            None
+        );
         assert_eq!(
             turn_stats_line(TurnStatsLine {
                 elapsed_secs: 1.0,
@@ -278,6 +311,7 @@ mod stats_tests {
             usage: Some((600, 100)),
             cached_tokens: Some(450),
             reasoning_tokens: Some(30),
+            verbose: true,
         })
         .unwrap();
         assert!(s.contains("✓ 100 tok"), "{s}");
@@ -290,16 +324,21 @@ mod stats_tests {
         assert!(s.contains("ctx 600 (in/out 600/100, 6.0:1)"), "{s}");
         assert!(s.contains("450 cached"), "{s}");
         assert!(s.contains("30 reasoning"), "{s}");
-        // Usage-only turn (no streamed tokens) still reports context; zero
-        // cache/reasoning are omitted.
+        // Usage-only turn (no streamed tokens) still reports context. Its
+        // generation window is zero — below `MIN_RATE_WINDOW_SECS` — so the
+        // rate is left out rather than printed as a meaningless `0.0 tok/s`.
         let s = turn_stats_line(TurnStatsLine {
             elapsed_secs: 2.0,
             usage: Some((10, 0)),
             cached_tokens: Some(0),
+            verbose: true,
             ..Default::default()
         })
         .unwrap();
-        assert!(s.contains("0.0 tok/s") && s.contains("ctx 10"), "{s}");
+        assert!(
+            !s.contains("tok/s") && s.contains("ctx 10"),
+            "no rate over a window below the minimum: {s}"
+        );
         assert!(!s.contains("cached"), "{s}");
         assert!(
             !s.contains("generating"),
@@ -312,9 +351,45 @@ mod stats_tests {
             ttft_secs: Some(0.1),
             out_tokens: 40,
             tok_per_sec: 20.0,
+            verbose: true,
             ..Default::default()
         })
         .unwrap();
         assert!(!s.contains("generating"), "{s}");
+        assert!(s.contains("20.0 tok/s"), "{s}");
+        // A window just under the minimum is too short to report a rate at all.
+        let s = turn_stats_line(TurnStatsLine {
+            elapsed_secs: 1.0,
+            gen_secs: MIN_RATE_WINDOW_SECS - 0.1,
+            out_tokens: 9,
+            tok_per_sec: 90.0,
+            verbose: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(!s.contains("tok/s"), "{s}");
+        assert!(s.contains("✓ 9 tok") && s.contains("1.0s"), "{s}");
+    }
+
+    /// Without `/verbose` the line is the one-line summary: elapsed and output
+    /// tokens, one row, and a singular for a single token.
+    #[test]
+    fn turn_stats_line_without_verbose_is_one_short_line() {
+        let s = turn_stats_line(TurnStatsLine {
+            elapsed_secs: 4.7,
+            out_tokens: 240,
+            tok_per_sec: 51.0,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(s, "✓ 4.7s · 240 tokens");
+
+        let one = turn_stats_line(TurnStatsLine {
+            elapsed_secs: 1.2,
+            out_tokens: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(one, "✓ 1.2s · 1 token", "one token is singular");
     }
 }

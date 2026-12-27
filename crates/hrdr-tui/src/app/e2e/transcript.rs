@@ -471,7 +471,9 @@ async fn the_stats_line_rides_on_the_turns_block() {
     let bg_at = |y: u16| buf.cell(Position::new(2, y)).unwrap().bg;
 
     let reply_y = row_of("all done");
-    let stats_y = row_of("tok/s");
+    // The stats line closes the block in its one-line summary form (the
+    // harness runs without /verbose): `✓ …s · N tokens`.
+    let stats_y = row_of("tokens");
 
     // Inside the reply's block: same background, no separator between them.
     assert_eq!(

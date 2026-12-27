@@ -63,6 +63,10 @@ pub struct TurnStats {
     /// screen — a round that streams nothing but tool-call arguments never sets
     /// it — and always thrown away in favour of the measured figure on `Usage`.
     decode_live: Option<Instant>,
+    /// Whether the round in flight has streamed a delta yet — what
+    /// [`Self::round_has_streamed`] reads. Separate from `decode_live` so a
+    /// notice can drop it without disturbing the generation clock.
+    round_streamed: bool,
     /// Prompt tokens served from cache on the latest call, when reported.
     pub last_cached_tokens: Option<u32>,
     /// Completion tokens spent on reasoning on the latest call, when reported.
@@ -93,6 +97,7 @@ impl TurnStats {
                 // nothing will ever close.
                 if self.started.is_some() {
                     self.decode_live.get_or_insert_with(Instant::now);
+                    self.round_streamed = true;
                 }
                 self.live_chars += delta.chars().count();
             }
@@ -104,6 +109,7 @@ impl TurnStats {
                 if self.tools_running == 1 {
                     self.pause();
                 }
+                self.round_streamed = false;
             }
             // The last tool of the round returned: it is about to ask the model
             // again, so it is working from here.
@@ -124,6 +130,7 @@ impl TurnStats {
                 ..
             } => {
                 self.decode_live = None;
+                self.round_streamed = false;
                 self.decode_banked += Duration::from_millis(*decode_ms as u64);
                 // A server that reports no completion tokens (some local ones
                 // report zeros) leaves the live estimate as the round's best
@@ -136,6 +143,11 @@ impl TurnStats {
                 self.last_cached_tokens = *cached_prompt_tokens;
                 self.last_reasoning_tokens = *reasoning_tokens;
             }
+            // A notice drops the round's streaming state: a stream that breaks
+            // off mid-round retries behind one, and until the next delta the
+            // reader is being waited on, not written to. A notice for any other
+            // reason costs nothing — the next delta sets this again.
+            AgentEvent::Notice(_) => self.round_streamed = false,
             AgentEvent::TurnDone => self.end(),
             _ => {}
         }
@@ -145,6 +157,7 @@ impl TurnStats {
     pub fn end(&mut self) {
         self.pause();
         self.tools_running = 0;
+        self.round_streamed = false;
     }
 
     fn pause(&mut self) {
@@ -167,6 +180,22 @@ impl TurnStats {
     /// call, or not being in a turn at all. This is what a loader shows.
     pub fn inferring(&self) -> bool {
         self.infer_started.is_some()
+    }
+
+    /// Whether the round in flight has streamed anything yet — its own first
+    /// text or reasoning delta, unlike [`Self::first_token_at`], which belongs
+    /// to the whole turn and once set never resets between rounds.
+    ///
+    /// Set by the round's first delta; cleared when the round reports
+    /// ([`AgentEvent::Usage`]), one of its tools starts, a notice arrives, or
+    /// the turn begins or ends. The notice is the mid-stream break: the retry
+    /// runs behind one, and while it stands the reader is being waited on, not
+    /// written to. A notice for any other reason costs nothing — the next delta
+    /// sets this again. A round whose output is only tool-call arguments emits
+    /// no such delta at all, so it reads as not streamed: a caller goes on
+    /// saying the model is being waited on while the argument JSON arrives.
+    pub fn round_has_streamed(&self) -> bool {
+        self.round_streamed
     }
 
     /// How long the model has actually worked this turn: the banked stretches plus
@@ -296,6 +325,85 @@ mod tests {
         );
         assert!(t.ttft().is_some(), "the first delta is time-to-first-token");
         assert!(t.tok_per_sec() > 0.0);
+    }
+
+    /// The phase predicate reads the *round* in flight, not the turn: the
+    /// turn's first token never resets, so every later round's wait for the
+    /// model would read as writing. Each round starts unstreamed, closes on
+    /// its report, and a round of only tool-call arguments never streams one.
+    #[test]
+    fn each_round_starts_unstreamed_until_it_streams() {
+        let mut t = TurnStats::default();
+        t.begin();
+        assert!(
+            !t.round_has_streamed(),
+            "the first round has streamed nothing"
+        );
+
+        t.record(&AgentEvent::Text("ok".into()));
+        assert!(
+            t.round_has_streamed(),
+            "a delta means the round is streaming"
+        );
+
+        t.record(&usage(12, 8));
+        assert!(!t.round_has_streamed(), "the report closes the round");
+
+        t.record(&tool_start());
+        assert!(
+            !t.round_has_streamed(),
+            "a tool round starts unstreamed too"
+        );
+        t.record(&tool_end());
+        assert!(
+            !t.round_has_streamed(),
+            "and the wait before its first token is a wait"
+        );
+
+        t.record(&AgentEvent::Text("more".into()));
+        assert!(t.round_has_streamed(), "the second round streams in turn");
+
+        // A round whose whole output is tool-call arguments emits no `Text`
+        // or `Reasoning` event, so it never reads as streamed — a caller goes
+        // on saying the model is being waited on while the JSON arrives.
+        t.record(&usage(300, 100));
+        assert!(!t.round_has_streamed());
+
+        // A fresh begin clears what the last turn left behind, even mid-stream.
+        t.record(&AgentEvent::Text("left over".into()));
+        assert!(t.round_has_streamed(), "set up for the turn boundary");
+        t.begin();
+        assert!(!t.round_has_streamed(), "a fresh turn starts unstreamed");
+
+        // Text then a tool starting, with no report in between: the tool's
+        // start closes the streaming state on its own.
+        t.record(&AgentEvent::Text("ok".into()));
+        assert!(t.round_has_streamed(), "the round streams");
+        t.record(&tool_start());
+        assert!(!t.round_has_streamed(), "a tool starting closes it");
+
+        // Text then a notice: the mid-stream break retries behind one, so
+        // until the next delta the reader is being waited on, not written to.
+        t.begin();
+        t.record(&AgentEvent::Text("ok".into()));
+        assert!(t.round_has_streamed(), "the round streams");
+        t.record(&AgentEvent::Notice("stream interrupted — retrying".into()));
+        assert!(!t.round_has_streamed(), "a notice closes it");
+
+        // A turn that ends mid-stream reads as over, not as writing.
+        t.begin();
+        t.record(&AgentEvent::Text("ok".into()));
+        t.end();
+        assert!(!t.round_has_streamed(), "the turn's end clears it");
+
+        // A round whose whole output is tool-call arguments, from a fresh
+        // begin: no delta ever arrives, so it never reads as streamed.
+        t.begin();
+        t.record(&tool_start());
+        assert!(!t.round_has_streamed(), "arguments only, no delta");
+        t.record(&tool_end());
+        t.record(&usage(300, 100));
+        assert!(!t.round_has_streamed(), "and its report keeps it closed");
     }
 
     /// The live estimate is measured in characters, not in deltas. A delta is a

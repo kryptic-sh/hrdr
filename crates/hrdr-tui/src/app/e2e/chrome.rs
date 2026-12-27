@@ -223,15 +223,21 @@ async fn the_compacting_indicator_shows_even_in_normal_mode() {
         "the compacting indicator shows without /verbose:\n{screen}"
     );
 
-    // With compaction over, the inference loader is still verbose-only.
+    // With compaction over and no turn in flight, there is no working row of
+    // any kind: the row belongs to a running turn, and the stats rows to
+    // `/verbose`.
     h.app
         .registry
         .update(hrdr_agent::MAIN_KEY, |e| e.compacting = false);
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
-        !screen.contains("inferring") && !screen.contains("generating"),
-        "the inference loader stays verbose-only:\n{screen}"
+        !screen.contains("inferring")
+            && !screen.contains("generating")
+            && !screen.contains("waiting for")
+            && !screen.contains("running tools")
+            && !screen.contains(" writing "),
+        "no loader without a turn:\n{screen}"
     );
 }
 
@@ -329,7 +335,13 @@ async fn the_loader_stops_while_the_models_tools_run() {
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
         !screen.contains("inferring") && !screen.contains("generating"),
-        "no loader while tools run:\n{screen}"
+        "no stats row while tools run:\n{screen}"
+    );
+    // The turn is still going, and the short row says so — one row, the model
+    // idle behind it.
+    assert!(
+        screen.contains("running tools"),
+        "the working line names the tool phase:\n{screen}"
     );
     // The clock is frozen: the banked time doesn't advance across a pause.
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -431,8 +443,8 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         "the agent on screen is working, so its loader shows:\n{screen}"
     );
 
-    // Its tool runs: the model is idle, so the loader hides — its own pane, its own
-    // clock.
+    // Its tool runs: the model is idle, so the stats rows hide — its own pane,
+    // its own clock — and the short row takes over.
     h.app.registry.record(
         1,
         &hrdr_agent::AgentEvent::ToolStart {
@@ -445,7 +457,11 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
     let screen = buffer_to_string(term.backend().buffer());
     assert!(
         !screen.contains("inferring") && !screen.contains("generating"),
-        "no loader while the agent's own tool runs:\n{screen}"
+        "no stats row while the agent's own tool runs:\n{screen}"
+    );
+    assert!(
+        screen.contains("running tools"),
+        "the working line follows the pane on screen:\n{screen}"
     );
 }
 
@@ -524,24 +540,251 @@ async fn the_generating_line_closes_the_transcript() {
     );
 }
 
-/// The loader — the "inferring"/"generating" line — is verbose-only chrome:
-/// normal mode hides it (the status bar carries the turn state), `/verbose on`
-/// brings it back.
+/// The one-row working line shows on every turn in normal mode; the statistics
+/// rows (`inferring`/`generating` with ctx, tok/s, ttft) are still
+/// `/verbose`-only chrome.
 #[tokio::test]
-async fn the_loader_shows_only_in_verbose_mode() {
+async fn the_stats_rows_are_still_verbose_only() {
     let mut h = Harness::new(vec![]).await;
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     h.app.resume_inference_for_test();
     assert!(!h.app.verbose, "normal mode is the default");
+    let screen = h.render();
     assert!(
-        !h.render().contains("inferring"),
-        "the loader is hidden in normal mode"
+        screen.contains("waiting for test-model"),
+        "the working line shows in normal mode:\n{screen}"
+    );
+    assert!(
+        !screen.contains("inferring") && !screen.contains("generating"),
+        "the stats rows do not:\n{screen}"
     );
 
     h.app.verbose = true;
     assert!(
         h.render().contains("inferring"),
-        "/verbose on brings the loader back"
+        "/verbose on brings the stats rows back"
+    );
+}
+
+/// The working line names every phase of a turn without `/verbose` — waiting
+/// for the model, writing, running tools, then the second round's own wait and
+/// its writing after the tools return — as one row at every width: the Esc
+/// hint drops first, then the model's name, and the row never wraps, so the
+/// layout does not move when a turn changes phase.
+#[tokio::test]
+async fn the_working_line_names_every_phase_without_verbose() {
+    use hrdr_agent::AgentEvent;
+
+    // Pin the turn clock so the wall time in the row is deterministic
+    // (`human_duration` rounds up to whole seconds; 5.5s reads as `6s` for
+    // half a second, 33.5s as `34s`).
+    let pin = |h: &mut Harness, ago_ms: u64| {
+        h.app.registry.update(hrdr_agent::MAIN_KEY, |e| {
+            e.turn.started =
+                Some(std::time::Instant::now() - std::time::Duration::from_millis(ago_ms));
+        });
+    };
+    // Exactly one working row on screen, leading with a spinner frame, whose
+    // text after that frame is `tail`. Returns the frame, so a caller can pin
+    // that the spinner moves.
+    let expect_row = |h: &mut Harness, width: u16, tail: &str| -> char {
+        let screen = h.render_w(width);
+        let rows: Vec<&str> = screen
+            .lines()
+            .filter(|l| {
+                l.contains(" waiting ") || l.contains("running tools") || l.contains(" writing ")
+            })
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "exactly one working row at {width} columns:\n{screen}"
+        );
+        // The transcript's rightmost column is the scrollbar's strip; the row's
+        // content stops before it.
+        let content: String = rows[0].chars().take(usize::from(width - 1)).collect();
+        let row = without_bar(&content);
+        let mut chars = row.chars();
+        let frame = chars.next().expect("the spinner leads the row");
+        assert!(
+            ('\u{2800}'..='\u{28FF}').contains(&frame),
+            "a braille spinner frame, got {frame:?}:\n{screen}"
+        );
+        assert_eq!(
+            chars.as_str(),
+            tail,
+            "the row at {width} columns:\n{screen}"
+        );
+        frame
+    };
+
+    let mut h = Harness::new(vec![]).await;
+    assert!(!h.app.verbose, "normal mode is the default");
+
+    // No turn, no row.
+    let idle = h.render();
+    assert!(
+        !idle.contains(" waiting ") && !idle.contains("running tools"),
+        "no working row without a turn:\n{idle}"
+    );
+
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+
+    // Waiting for the first token: the model is named, and the hint is what
+    // gives first when the width runs out — then the model's name.
+    pin(&mut h, 5_500);
+    expect_row(
+        &mut h,
+        120,
+        " waiting for test-model · 6s · Esc Esc to stop",
+    );
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 60, " waiting for test-model · 6s · Esc Esc to stop");
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 40, " waiting for test-model · 6s");
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 24, " waiting · 6s");
+    // Exactly the width of the full row: the row gives way to the named one
+    // instead of losing its last cell to the scrollbar's strip, and one column
+    // more shows it whole.
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 48, " waiting for test-model · 6s");
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 49, " waiting for test-model · 6s · Esc Esc to stop");
+
+    // The first token arrived: writing.
+    h.inject(AgentEvent::Text("ok".into()));
+    for width in [120, 60, 40] {
+        pin(&mut h, 5_500);
+        expect_row(&mut h, width, " writing · 6s · Esc Esc to stop");
+    }
+
+    // The round reports before its tools run, as a real round does — the
+    // report is what closes the round in the clock.
+    h.inject(AgentEvent::Usage {
+        prompt_tokens: 1_000,
+        completion_tokens: 42,
+        decode_ms: 120,
+        cached_prompt_tokens: None,
+        cache_creation_tokens: None,
+        reasoning_tokens: None,
+        cost_usd: None,
+        session_cost_usd: None,
+        cost_partial: false,
+        rate_limits: None,
+        quota: None,
+    });
+
+    // A tool round opens: running tools, still one row. The transcript
+    // reserves its rightmost column for the scrollbar, so at 40 columns the
+    // loader has 39 and the hint gives way there.
+    h.inject(AgentEvent::ToolStart {
+        id: "t1".into(),
+        name: "shell".into(),
+        args: "{}".into(),
+    });
+    for (width, tail) in [
+        (120, " running tools · 34s · Esc Esc to stop"),
+        (60, " running tools · 34s · Esc Esc to stop"),
+        (40, " running tools · 34s"),
+    ] {
+        pin(&mut h, 33_500);
+        expect_row(&mut h, width, tail);
+    }
+    // The spinner rides the wall clock, so it keeps turning while the model's
+    // own working clock is frozen on a tool call: the same row pinned two
+    // frames apart must lead with two different frames.
+    pin(&mut h, 5_280);
+    let first_frame = expect_row(&mut h, 40, " running tools · 6s · Esc Esc to stop");
+    pin(&mut h, 5_520);
+    let second_frame = expect_row(&mut h, 40, " running tools · 6s · Esc Esc to stop");
+    assert_ne!(
+        second_frame, first_frame,
+        "the spinner advances while tools run"
+    );
+
+    // The tools return and the model is asked again: the second round's own
+    // wait is a wait. The turn's first token is behind us, but this round has
+    // streamed nothing yet, so the row names the model it waits on once more.
+    h.inject(AgentEvent::ToolEnd {
+        id: "t1".into(),
+        name: "shell".into(),
+        result: String::new(),
+        ok: true,
+    });
+    pin(&mut h, 5_500);
+    expect_row(
+        &mut h,
+        120,
+        " waiting for test-model · 6s · Esc Esc to stop",
+    );
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 60, " waiting for test-model · 6s · Esc Esc to stop");
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 40, " waiting for test-model · 6s");
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 24, " waiting · 6s");
+
+    // A long model name must not swap places with the hint: when neither the
+    // named row nor the hint fits, the row drops to the bare phase — never the
+    // hint without the name.
+    h.app.registry.update(hrdr_agent::MAIN_KEY, |e| {
+        e.model = "a-very-long-model-name!".to_string();
+    });
+    pin(&mut h, 5_500);
+    expect_row(&mut h, 40, " waiting · 6s");
+
+    // The second round streams: writing again.
+    h.inject(AgentEvent::Text("more".into()));
+    for width in [120, 60, 40] {
+        pin(&mut h, 5_500);
+        expect_row(&mut h, width, " writing · 6s · Esc Esc to stop");
+    }
+
+    // The turn ends: the row goes with it.
+    h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
+    let done = h.render();
+    assert!(
+        !done.contains(" waiting ")
+            && !done.contains("running tools")
+            && !done.contains(" writing "),
+        "no working row after the turn:\n{done}"
+    );
+}
+
+/// `Esc Esc` cancels the main agent's turn — so the hint is offered on the
+/// main pane and withheld on a sub-agent's, where the chord would cancel a
+/// different turn than the one the row describes.
+#[tokio::test]
+async fn the_esc_hint_appears_only_where_esc_stops_that_turn() {
+    let mut h = Harness::new(vec![]).await;
+    h.app
+        .registry
+        .register(subagent_entry(7, "call-7".into(), false));
+    h.app.registry.begin_turn(7);
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    // Fold the registered agent into the pane list, or focusing it is a no-op.
+    h.app.sync_panes();
+
+    // Reading the sub-agent's pane: its turn is on screen, but Esc would stop
+    // the main agent's — so the row promises nothing.
+    h.app.focus_pane(hrdr_app::PaneId(7));
+    let screen = h.render();
+    assert!(
+        screen.contains("waiting for"),
+        "the sub-agent's working row shows:\n{screen}"
+    );
+    assert!(
+        !screen.contains("Esc Esc to stop"),
+        "no Esc hint over a turn Esc cannot stop:\n{screen}"
+    );
+
+    // On the main pane the chord really does stop the turn in flight.
+    h.app.focus_pane(hrdr_app::PaneId::MAIN);
+    let screen = h.render();
+    assert!(
+        screen.contains("Esc Esc to stop"),
+        "the hint where Esc stops this turn:\n{screen}"
     );
 }
 

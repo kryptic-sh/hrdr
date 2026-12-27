@@ -135,6 +135,56 @@ async fn the_todo_panel_matches_the_input_pane_but_for_a_green_rule() {
     );
 }
 
+/// An `in_progress` todo wears a turning spinner only while the panel's own
+/// agent has a turn running; an idle list wears the still `▸` — a spinner over
+/// nothing claims work nobody is doing.
+#[tokio::test]
+async fn the_in_progress_mark_turns_only_while_a_turn_runs() {
+    let mut h = Harness::new(vec![]).await;
+    *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+        content: "ship it".to_string(),
+        id: 0,
+        status: "in_progress".to_string(),
+        evidence: None,
+        waits_on: None,
+    }];
+
+    // The status mark leading the in_progress row.
+    let mark = |h: &mut Harness| -> char {
+        let screen = h.render();
+        let row = screen
+            .lines()
+            .find(|l| l.contains(" #0 ship it"))
+            .unwrap_or_else(|| panic!("the todo renders:\n{screen}"));
+        let at = row
+            .find(" #0 ship it")
+            .expect("the reference follows the mark");
+        row[..at]
+            .chars()
+            .next_back()
+            .expect("something marks the row")
+    };
+
+    // Idle: still, whatever the animation clock does.
+    assert_eq!(mark(&mut h), '▸');
+    h.app.header_anchor = std::time::Instant::now() - std::time::Duration::from_millis(5_000);
+    assert_eq!(mark(&mut h), '▸', "an idle mark does not turn");
+
+    // A turn runs: the mark becomes a spinner frame and advances with the
+    // clock (the anchor moves back exactly four frames, so the frame must
+    // differ).
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    let first = mark(&mut h);
+    assert_ne!(first, '▸', "a running turn turns the mark");
+    h.app.header_anchor = std::time::Instant::now() - std::time::Duration::from_millis(5_480);
+    let second = mark(&mut h);
+    assert_ne!(second, first, "the spinner advances between frames");
+
+    // The turn ends: still again.
+    h.app.registry.end_turn(hrdr_agent::MAIN_KEY);
+    assert_eq!(mark(&mut h), '▸', "the mark settles when the turn does");
+}
+
 /// Every live panel carries a blank row above itself, so it never butts up
 /// Finished tasks are folded away behind the panel's last row, and clicking
 /// that row unfolds them — the panel is about what is left, but what was done is

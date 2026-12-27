@@ -465,6 +465,34 @@ async fn the_default_status_row_is_hudrs_bar_with_no_hit_rects() {
     );
 }
 
+/// The jail mode travels from the active pane's confinement to the drawn
+/// hudr row: the segment is fed by `active_pane_jailed()`, so a reader sees
+/// the mode where every other session fact already is — and a free session
+/// draws no such segment.
+#[tokio::test]
+async fn the_jailed_sessions_hudr_bar_draws_the_mode() {
+    let mut h = Harness::jailed(vec![]).await;
+    assert!(
+        h.app.active_pane_jailed(),
+        "the harness opens the session jailed"
+    );
+
+    let painted = h.render();
+    let row = status_row(&painted);
+    assert!(
+        row.contains("Jail"),
+        "hudr's row carries the jail mode: {row:?}\n{painted}"
+    );
+
+    let mut free = Harness::new(vec![]).await;
+    let painted = free.render();
+    let row = status_row(&painted);
+    assert!(
+        !row.contains("Jail"),
+        "a free session draws no jail segment: {row:?}\n{painted}"
+    );
+}
+
 /// `statusbar_renderer = "native"` is the opt-out: the built-in bar is back,
 /// count rect and all, and none of hudr's segments are drawn.
 #[tokio::test]

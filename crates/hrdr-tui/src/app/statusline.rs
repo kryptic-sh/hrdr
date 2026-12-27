@@ -407,6 +407,7 @@ struct HudrKey {
     payload: String,
     width: u16,
     overrides: Option<toml::Value>,
+    jailed: bool,
 }
 
 impl HudrBar {
@@ -417,19 +418,23 @@ impl HudrBar {
     }
 
     /// The spans to paint for this frame, rendering through hudr only when the
-    /// payload, the width or the override table moved.
+    /// payload, the width, the override table or the jail state moved.
     pub(crate) fn line(
         &mut self,
         input: &hudr::state::HudInput,
         payload: String,
         width: u16,
         overrides: Option<&toml::Value>,
+        jailed: bool,
     ) -> &[Span<'static>] {
         let stale = self.key.as_ref().is_none_or(|key| {
-            key.payload != payload || key.width != width || key.overrides.as_ref() != overrides
+            key.payload != payload
+                || key.width != width
+                || key.overrides.as_ref() != overrides
+                || key.jailed != jailed
         });
         if stale {
-            let (line, problem) = crate::hudr_status::render(input, overrides, width);
+            let (line, problem) = crate::hudr_status::render(input, overrides, width, jailed);
             // The bar still renders from the loaded config; only the report is
             // news, and only the first time.
             if problem.as_deref() != self.notified.as_deref() {
@@ -443,6 +448,7 @@ impl HudrBar {
                 payload,
                 width,
                 overrides: overrides.cloned(),
+                jailed,
             });
         }
         &self.line
@@ -641,21 +647,33 @@ mod tests {
         let overrides = toml::from_str("color = \"never\"").expect("a valid table");
         let mut bar = HudrBar::default();
 
-        let first = bar.line(&input, "{\"a\":1}".to_string(), 80, None).as_ptr();
-        let same = bar.line(&input, "{\"a\":1}".to_string(), 80, None).as_ptr();
+        let first = bar
+            .line(&input, "{\"a\":1}".to_string(), 80, None, false)
+            .as_ptr();
+        let same = bar
+            .line(&input, "{\"a\":1}".to_string(), 80, None, false)
+            .as_ptr();
         assert_eq!(
             first, same,
             "an unchanged frame reuses the cached render instead of re-running hudr"
         );
 
-        let payload = bar.line(&input, "{\"a\":2}".to_string(), 80, None).as_ptr();
+        let payload = bar
+            .line(&input, "{\"a\":2}".to_string(), 80, None, false)
+            .as_ptr();
         assert_ne!(first, payload, "a changed payload re-renders");
-        let width = bar.line(&input, "{\"a\":2}".to_string(), 40, None).as_ptr();
+        let width = bar
+            .line(&input, "{\"a\":2}".to_string(), 40, None, false)
+            .as_ptr();
         assert_ne!(payload, width, "a changed width re-renders");
         let overridden = bar
-            .line(&input, "{\"a\":2}".to_string(), 40, Some(&overrides))
+            .line(&input, "{\"a\":2}".to_string(), 40, Some(&overrides), false)
             .as_ptr();
         assert_ne!(width, overridden, "a changed override table re-renders");
+        let jailed = bar
+            .line(&input, "{\"a\":2}".to_string(), 40, Some(&overrides), true)
+            .as_ptr();
+        assert_ne!(overridden, jailed, "a jail change re-renders");
 
         bar.reset();
         assert!(bar.key.is_none(), "a config reload drops the cached render");

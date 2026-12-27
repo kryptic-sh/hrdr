@@ -143,12 +143,14 @@ pub(crate) fn render(
     input: &HudInput,
     overrides: Option<&toml::Value>,
     width: u16,
+    jailed: bool,
 ) -> (Vec<Span<'static>>, Option<String>) {
     render_with(
         input,
         overrides,
         width,
         hudr::paths::hudr_config_path(None).as_deref(),
+        jailed,
     )
 }
 
@@ -160,6 +162,7 @@ fn render_with(
     overrides: Option<&toml::Value>,
     width: u16,
     path: Option<&std::path::Path>,
+    jailed: bool,
 ) -> (Vec<Span<'static>>, Option<String>) {
     let (mut config, mut problem) = match hudr::config::Config::load_from(path) {
         Ok((config, _)) => (config, None),
@@ -170,6 +173,29 @@ fn render_with(
         && let Err(err) = config.apply_value(overrides)
     {
         problem = Some(err.to_string());
+    }
+    // Jail gets hudr's own sandbox segment beside the context gauge, but only
+    // where no layout was chosen: any `layout` key, `layout.mode` included,
+    // counts as the user's own layout — theirs is theirs to place. hudr ships
+    // the segment off, so jail switches it on with the layout entry.
+    if jailed
+        && config.layout == hudr::config::LayoutConfig::default()
+        && !overrides
+            .as_ref()
+            .and_then(toml::Value::as_table)
+            .is_some_and(|table| table.contains_key("layout"))
+    {
+        let after_ctx = config
+            .layout
+            .left
+            .iter()
+            .position(|id| *id == hudr::config::SegmentId::Context)
+            .map_or(config.layout.left.len(), |idx| idx + 1);
+        config
+            .layout
+            .left
+            .insert(after_ctx, hudr::config::SegmentId::Sandbox);
+        config.segments.sandbox.style_cfg.enabled = true;
     }
     let options = config.ingest_options(Some(HarnessKind::Hrdr));
     let state = HudState::from_input(input, &options);
@@ -304,7 +330,7 @@ mod tests {
 
     fn line(overrides: Option<&toml::Value>, at: u16) -> (String, Option<String>) {
         let (_, input) = typed();
-        let (spans, problem) = render(&input, overrides, at);
+        let (spans, problem) = render(&input, overrides, at, false);
         (text(&spans), problem)
     }
 
@@ -462,6 +488,38 @@ mod tests {
         assert_eq!(state.task_count, 0);
     }
 
+    /// A jailed session gets hudr's own sandbox segment on the bar — placed
+    /// only where the user's config chose no layout of its own: a layout they
+    /// set is theirs, and outside jail the segment has nothing to say.
+    #[test]
+    fn the_jailed_bar_carries_the_sandbox_segment() {
+        let jailed_inputs = StatusInputs {
+            sandbox: Some("Jail"),
+            ..inputs()
+        };
+        let input = typed_from(&jailed_inputs, &extras());
+        let base = table("color = \"never\"");
+
+        let (jailed_spans, _) = render(&input, Some(&base), 120, true);
+        let jailed = text(&jailed_spans);
+        assert!(
+            jailed.contains("Jail"),
+            "the segment draws the mode: {jailed}"
+        );
+
+        let (free_spans, _) = render(&input, Some(&base), 120, false);
+        let free = text(&free_spans);
+        assert!(!free.contains("Jail"), "outside jail: {free}");
+
+        let own = table("color = \"never\"\nlayout.left = [\"model\"]");
+        let (own_spans, _) = render(&input, Some(&own), 120, true);
+        let own = text(&own_spans);
+        assert!(
+            !own.contains("Jail"),
+            "a layout the user set is not added to: {own}"
+        );
+    }
+
     /// A priced session with tokens and context renders its provider, model and
     /// context percentage, plus the quota and sub-agent counts it reported.
     #[test]
@@ -485,7 +543,7 @@ mod tests {
             ..extras()
         };
         let input = typed_from(&inputs(), &extras);
-        let (spans, _) = render(&input, Some(&table("color = \"never\"")), 120);
+        let (spans, _) = render(&input, Some(&table("color = \"never\"")), 120, false);
         let rendered = text(&spans);
 
         assert!(rendered.contains("🤖 0"), "zero sub-agents: {rendered}");
@@ -508,7 +566,7 @@ mod tests {
             },
             &extras(),
         );
-        let (spans, _) = render(&running, Some(&overrides), 120);
+        let (spans, _) = render(&running, Some(&overrides), 120, false);
         let rendered = text(&spans);
         assert!(
             rendered.contains("\u{f085} 2"),
@@ -516,7 +574,7 @@ mod tests {
         );
 
         let idle = typed_from(&inputs(), &extras());
-        let (spans, _) = render(&idle, Some(&overrides), 120);
+        let (spans, _) = render(&idle, Some(&overrides), 120, false);
         let rendered = text(&spans);
         assert!(
             !rendered.contains('\u{f085}'),
@@ -544,7 +602,7 @@ mod tests {
         };
         let payload = hrdr_app::statusline_payload(&inputs, &extras);
         let input = input(&payload, &extras);
-        let (unpriced, _) = render(&input, Some(&overrides), 120);
+        let (unpriced, _) = render(&input, Some(&overrides), 120, false);
         let unpriced = text(&unpriced);
         assert!(!unpriced.contains('$'), "{unpriced}");
     }
@@ -639,14 +697,14 @@ mod tests {
         let pinned =
             overrides(None, Glyphs::Ascii, ColorDepth::None).expect("the frame decides both keys");
 
-        let (pinned_spans, _) = render_with(&input, Some(&pinned), 120, Some(&ascii));
+        let (pinned_spans, _) = render_with(&input, Some(&pinned), 120, Some(&ascii), false);
         let pinned_line = text(&pinned_spans);
         assert!(
             pinned_line.contains("mdl:"),
             "the ASCII pin draws hudr's ASCII model icon: {pinned_line}"
         );
 
-        let (off_spans, problem) = render_with(&input, Some(&pinned), 120, Some(&none));
+        let (off_spans, problem) = render_with(&input, Some(&pinned), 120, Some(&none), false);
         assert_eq!(problem, None, "a good config file is not an error");
         let off_line = text(&off_spans);
         assert!(
@@ -755,7 +813,7 @@ mod tests {
             "color = \"never\"\nicons = \"none\"\n\
              [layout]\nleft = [\"quota\"]\nright = []\n",
         );
-        let (spans, problem) = render(&input, Some(&overrides), 120);
+        let (spans, problem) = render(&input, Some(&overrides), 120, false);
         let rendered = text(&spans);
 
         assert_eq!(problem, None, "a good table is not an error");
@@ -775,10 +833,11 @@ mod tests {
         let base = "color = \"always\"\nicons = \"none\"\n\
                     [layout]\nleft = [\"quota\"]\nright = []\n";
 
-        let (remaining, problem) = render_with(&input, Some(&table(base)), 120, Some(&config));
+        let (remaining, problem) =
+            render_with(&input, Some(&table(base)), 120, Some(&config), false);
         assert_eq!(problem, None, "a good table is not an error");
         let used_table = table(&format!("{base}[segments.quota]\ngauge = \"used\"\n"));
-        let (used, problem) = render_with(&input, Some(&used_table), 120, Some(&config));
+        let (used, problem) = render_with(&input, Some(&used_table), 120, Some(&config), false);
         assert_eq!(problem, None, "hudr accepts the gauge key");
 
         assert!(text(&remaining).contains("seven_day 80%"), "{remaining:?}");

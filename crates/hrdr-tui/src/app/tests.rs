@@ -282,6 +282,43 @@ async fn a_listening_watch_alone_ticks_slowly() {
     assert_eq!(app.tick_rate(), TickRate::Listening);
 }
 
+/// The one-row working line and the turning in_progress mark redraw while a
+/// turn runs, and neither arms the ticker once it ends: an idle list with an
+/// `in_progress` row is a still mark, not an animation.
+#[tokio::test]
+async fn the_working_line_arms_the_ticker_only_while_a_turn_runs() {
+    use super::TickRate;
+    let (mut app, key, _tmp) = app_viewing_a_sub_agent();
+    *app.panes.active_pane_mut().todos.lock().unwrap() = vec![hrdr_tools::TodoItem {
+        content: "ship it".to_string(),
+        id: 0,
+        status: "in_progress".to_string(),
+        evidence: None,
+        waits_on: None,
+    }];
+    assert_eq!(
+        app.tick_rate(),
+        TickRate::Off,
+        "a still mark needs no redraw"
+    );
+
+    app.registry.begin_turn(key);
+    app.sync_panes();
+    assert_eq!(
+        app.tick_rate(),
+        TickRate::Animated,
+        "the working line redraws while the turn runs"
+    );
+
+    app.registry.end_turn(key);
+    app.sync_panes();
+    assert_eq!(
+        app.tick_rate(),
+        TickRate::Off,
+        "the turn is over and nothing moves"
+    );
+}
+
 /// The ticker is not polled while the session is idle, and must not draw every
 /// frame it missed once something is animated again.
 #[tokio::test]

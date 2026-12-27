@@ -104,12 +104,15 @@ impl App {
     }
 
     /// Whether any animated element is on screen: the inference loader (the
-    /// visible pane's model is generating, or the agent is compacting), a turn
-    /// in flight on any pane (running tool blocks, streaming reasoning, and the
-    /// agent switcher's running rows), a running `!command` (its open tool
-    /// block), an in-progress todo row, a running detached `shell` command
-    /// (its live panel row and the status count), a finished background entry
-    /// that has not been delivered yet, or logo glyphs in the last viewport.
+    /// visible pane's model is generating, its turn is running, or the agent is
+    /// compacting), a turn in flight on any pane (running tool blocks, streaming
+    /// reasoning, and the agent switcher's running rows), a running `!command`
+    /// (its open tool block), a running detached `shell` command (its live
+    /// panel row and the status count), a finished background entry that has
+    /// not been delivered yet, or logo glyphs in the last viewport. An
+    /// in-progress todo row is not one: its mark turns only while its pane's
+    /// turn runs, which [`Self::any_pane_running`] already covers, and an idle
+    /// list must not keep the ticker awake.
     ///
     /// A listening repeating watch is left out: see [`Self::tick_rate`].
     fn animates(&self) -> bool {
@@ -127,18 +130,10 @@ impl App {
             return true;
         }
         // A turn in flight on any pane — the visible transcript's running tool
-        // blocks and streaming reasoning, and a running row in the switcher (a
-        // delegated sub-agent still working under an idle main).
+        // blocks and streaming reasoning, a running row in the switcher (a
+        // delegated sub-agent still working under an idle main), and the
+        // visible pane's one-row working line.
         if self.any_pane_running() {
-            return true;
-        }
-        // The todo panel's in-progress row.
-        if pane
-            .todos
-            .lock()
-            .map(|todos| todos.iter().any(|t| t.status == "in_progress"))
-            .unwrap_or(false)
-        {
             return true;
         }
         // A detached command still running anywhere in the session (main or any

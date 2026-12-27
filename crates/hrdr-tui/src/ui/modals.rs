@@ -891,6 +891,11 @@ pub(super) fn truncate_columns(s: &str, max: usize) -> String {
     if UnicodeWidthStr::width(s) <= max {
         return s.to_string();
     }
+    // Nothing fits a zero-column budget — not even the ellipsis, which would
+    // itself overrun the row it was meant to protect.
+    if max == 0 {
+        return String::new();
+    }
     // Measure each candidate prefix with the same function the early return
     // uses. Summing per-char widths would disagree with it: a text-presentation
     // base plus U+FE0F (❤️, ⌚, keycaps) is 1 + 0 by char and 2 as a string, and
