@@ -147,11 +147,11 @@ said twice and no tool of the failed turn runs again.
   hook can say "timed out" too. An ACP agent keeps the conversation itself, and
   sending the last message again could say it twice, so its failures are left
   out. A switch to one does not try the turn either when a tool round came last:
-  such a turn would send nothing. Known limit: with a `!command`'s note after
-  that round, only the note is sent and the turn passes as answered. Another: an
-  error that the Anthropic or Codex stream reports inside a 200 has no status,
-  so a refused key there is only recorded, and so is an empty balance unless the
-  stream calls it a rate limit or a server error.
+  such a turn would send nothing. Known limit: with a report or a `!command`'s
+  note after that round, only that is sent and the turn passes as answered.
+  Another: an error that the Anthropic or Codex stream reports inside a 200 has
+  no status, so a refused key there is only recorded, and so is an empty balance
+  unless the stream calls it a rate limit or a server error.
 - **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
   first failure of an outage: an unbroken run of the provider's failures. A turn
   that failed for another reason ends it, and so does any request the model
