@@ -290,14 +290,14 @@ impl App {
         true
     }
 
-    /// Whether something holds a due try back. A message or a command that waits
-    /// starts the turn itself, and a switch decides what the turn runs on.
+    /// Whether something holds a due try back. A message or a queued command that
+    /// waits starts the turn itself, and a switch decides what the turn runs on. A
+    /// running `!command` starts none, so it holds nothing.
     fn turn_retry_blocked(&self) -> bool {
         self.running()
             || self.compacting()
             || self.turn_handle.is_some()
             || self.flush_in_flight
-            || self.user_command_running()
             || self.should_quit
             || !self.mailbox.is_empty()
             || self.queued_commands() > 0
@@ -359,8 +359,7 @@ impl App {
         let failure = self.turn_retry.waits_for()?;
         if self.turn_retry_armed() {
             return Some(self.next_try_at().map_or_else(
-                // A switch made it due at once, and something still holds it. Esc
-                // may belong to that.
+                // A switch made it due at once, and something still holds it.
                 || "Turn failed · about to be tried again".to_string(),
                 |at| {
                     format!(

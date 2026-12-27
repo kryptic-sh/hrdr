@@ -14,10 +14,7 @@ impl App {
         if self.running() {
             self.cancel_turn();
         } else if self.user_command_running() {
-            self.postpone_overdue_retry();
             self.cancel_user_shell();
-            // The save that tells the hub is skipped while the agent is held.
-            self.sync_hub_registration();
         } else {
             return self.stop_turn_retry();
         }

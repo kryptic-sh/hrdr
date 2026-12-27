@@ -303,10 +303,10 @@ drops its commands and names them. Quitting gives up a resume still pending and
 delivers first.
 
 A running `!command` is nothing the model waits on: it arms no idle nudge, holds
-back no turn-end nudge or peer message, and a todo cannot wait on it. An ACP
-backend keeps its own history, so the next ACP prompt carries the note
-(`MessageOrigin::Note`) ahead of the message. A request that carries a note
-marks it `User`, and a failed ACP prompt takes the mark back.
+back no turn-end nudge, peer message or retry of a failed turn, and a todo
+cannot wait on it. An ACP backend keeps its own history, so the next ACP prompt
+carries the note (`MessageOrigin::Note`) ahead of the message. A request that
+carries a note marks it `User`, and a failed ACP prompt takes the mark back.
 
 ## Status line
 

@@ -707,14 +707,6 @@ async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
         .switches_in_flight
         .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
 
-    push_background_command(&mut h, 41, "!make", "");
-    h.app.user_shell = Some(crate::app::UserShell {
-        bg_id: 41,
-        command: "make".to_string(),
-    });
-    assert_held(&mut h, "a !command");
-    h.app.user_shell = None;
-
     // It opens the next turn itself.
     h.app
         .mailbox
@@ -1128,19 +1120,6 @@ async fn stopping_what_held_an_overdue_retry_does_not_start_it() {
     h.press(KeyCode::Esc);
     drop(held);
     assert_put_off(&mut h).await;
-
-    let mut h = after_first_turn(vec![refused(402)]).await;
-    push_background_command(&mut h, 41, "!make", "");
-    h.app.user_shell = Some(crate::app::UserShell {
-        bg_id: 41,
-        command: "make".to_string(),
-    });
-    // Due at once and without a time, as nothing failed on the new model yet.
-    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
-    h.press(KeyCode::Esc);
-    h.press(KeyCode::Esc);
-    assert!(!h.app.user_command_running());
-    assert_put_off(&mut h).await;
 }
 
 /// One request from the hub stops all there is, and says so.
@@ -1383,17 +1362,16 @@ async fn a_flush_during_a_retry_sends_the_hub_no_note() {
     assert_eq!(next_idle_note(&mut hub).await, None);
 }
 
-/// A `!command` holds the retry that a switch made due: the old time is wrong then.
+/// Something can hold the retry that a switch made due: the old time is wrong then.
 #[tokio::test]
 async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
     let _data_home = isolated_data_home();
     let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
     assert!(next_idle_note(&mut hub).await.is_some());
-    push_background_command(&mut h, 41, "!make", "");
-    h.app.user_shell = Some(crate::app::UserShell {
-        bg_id: 41,
-        command: "make".to_string(),
-    });
+    // The switch that settles below, and a second one still on its way.
+    h.app
+        .switches_in_flight
+        .fetch_add(2, std::sync::atomic::Ordering::Relaxed);
 
     finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
     assert_eq!(h.app.turn_retry_deadline(), None, "held");
@@ -1408,26 +1386,43 @@ async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
     );
 }
 
+/// `!npm run dev` may run for hours, and its end starts no turn. What a command that
+/// ended has printed goes with the retry.
 #[tokio::test]
-async fn the_hub_hears_that_a_stopped_command_put_the_retry_off() {
+async fn a_running_user_command_does_not_hold_the_retry_back() {
     let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
-    push_background_command(&mut h, 41, "!make", "");
-    h.app.user_shell = Some(crate::app::UserShell {
-        bg_id: 41,
-        command: "make".to_string(),
-    });
-    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
-    while next_idle_note(&mut hub).await.as_deref() != Some("failed turn: about to be tried again")
-    {
+    let mut h = after_first_turn(vec![refused(402), MockReply::Text("back".to_string())]).await;
+    for (id, command) in [(41, "make"), (42, "npm run dev")] {
+        push_background_command(&mut h, id, &format!("!{command}"), "");
+        let mut tasks = h.app.background_tasks.lock().unwrap();
+        let row = tasks.iter_mut().find(|task| task.id == id).unwrap();
+        row.user_command = Some(command.to_string());
+        if command == "make" {
+            row.done = true;
+            row.passed = true;
+            row.result = Some("built it".to_string());
+        }
     }
-    let agent = h.app.agent.clone();
-    let held = agent.try_lock().expect("idle");
-    h.press(KeyCode::Esc);
-    h.press(KeyCode::Esc);
-    drop(held);
-    let note = next_idle_note(&mut hub).await.expect("a turn waits");
-    assert!(note.starts_with("failed turn: next try "), "{note}");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 42,
+        command: "npm run dev".to_string(),
+    });
+    assert!(h.app.user_command_running());
+
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.start_due_turns(Instant::now());
+    assert!(!h.app.running(), "the output alone starts no turn");
+    assert_eq!(h.app.next_event_wake(None), Some(due));
+    h.app.start_due_turns(due);
+    assert!(h.app.running(), "beside the command");
+    settle(&mut h).await;
+    assert_eq!(failed_turn(&h), None);
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 2);
+    let sent = bodies[1].to_string();
+    assert!(sent.contains("hello there"), "{sent}");
+    assert!(sent.contains("built it"), "{sent}");
+    assert!(h.app.user_command_running(), "it still runs");
 }
 
 #[tokio::test]
