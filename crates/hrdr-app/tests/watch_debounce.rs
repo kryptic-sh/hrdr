@@ -11,15 +11,63 @@
 // `every_test_binary_is_sandboxed` fails the build for one that does not.
 extern crate hrdr_test_support;
 
-use std::sync::Arc;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+/// The tests here share the process-wide `XDG_CONFIG_HOME` that resolves
+/// hrdr's own config path, so they take turns: one test's watcher must not be
+/// aimed at another test's writes, and no read of the variable may race the
+/// `set_var` below. nextest runs each test in its own process, where the lock
+/// is uncontended and costs nothing.
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Hold [`ENV_LOCK`] for a whole test: every test in this binary that reads or
+/// writes `XDG_CONFIG_HOME` takes it. A poisoned lock means an earlier test
+/// failed while holding it; its own failure is reported separately, so carry
+/// on rather than hiding it behind a second one.
+fn env_lock() -> MutexGuard<'static, ()> {
+    ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Point `XDG_CONFIG_HOME` at the calling test's own directory:
+/// `watch_config` creates the config directory it resolves, so a value an
+/// earlier test left behind would re-create a directory whose TempDir owner
+/// already dropped it — the leak `leak_guard` reports as a directory no test
+/// removed.
+///
+/// # Safety
+///
+/// Caller holds [`ENV_LOCK`]: every test in this binary that reads or writes
+/// the variable takes it, so no read races this write.
+unsafe fn set_config_home(dir: &Path) {
+    // SAFETY: the caller holds `ENV_LOCK` (see above).
+    unsafe { std::env::set_var("XDG_CONFIG_HOME", dir) };
+}
+
+/// Generous ceiling for a wait that stops the moment its event arrives: on a
+/// loaded machine filesystem-notify delivery and a 2s poll tick can both lag
+/// well past a fixed sleep (docs/testing.md on short limits).
+const WAIT: Duration = Duration::from_secs(30);
+
+/// How long an edit of a file that must stay silent gets to prove it stays
+/// silent — several poll ticks and any notify delivery, short enough to keep
+/// the suite quick.
+const SILENT: Duration = Duration::from_secs(5);
 
 /// Poll `cond` every 20ms until it holds or `timeout` elapses. Returns whether
 /// it became true. Filesystem-notify delivery is asynchronous and, on macOS
 /// (FSEvents) and Windows or a loaded CI runner, can lag well past a fixed
 /// sleep — so the tests below wait for the invariant rather than asserting after
 /// an arbitrary nap (the historical source of CI-only flakes).
+///
+/// A test that calls [`hrdr_app::watch_config`] and waits here blocks the
+/// thread it runs on, so it runs as `#[tokio::test(flavor = "multi_thread")]`:
+/// the poller is a tokio task, which a current-thread runtime never schedules
+/// while the test body holds that thread.
 fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
@@ -46,21 +94,24 @@ fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
 /// coalesced count is the OS'. The exact-once behaviour of the debouncer itself
 /// is pinned by `util::debounce_tests`, which drives it off a channel with no
 /// filesystem in the loop.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_save_burst_collapses_into_far_fewer_reloads() {
+    let _lock = env_lock();
     let tmp = tempfile::tempdir().unwrap();
-    // SAFETY: this binary runs only this test and the one below, which doesn't
-    // read the env var.
-    unsafe { std::env::set_var("XDG_CONFIG_HOME", tmp.path()) };
+    // SAFETY: `ENV_LOCK` is held for this whole test.
+    unsafe { set_config_home(tmp.path()) };
     let path = hrdr_agent::config_file_path().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "model = 'a'\n").unwrap();
 
     let hits = Arc::new(AtomicUsize::new(0));
     let h = hits.clone();
-    let _guard = hrdr_app::watch_config(move || {
-        h.fetch_add(1, Ordering::SeqCst);
-    });
+    let _guard = hrdr_app::watch_config(
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+        &[],
+    );
     // Let the OS watcher register before touching the file.
     std::thread::sleep(Duration::from_millis(200));
 
@@ -117,5 +168,195 @@ async fn a_file_write_is_detected_by_the_watcher() {
         detected,
         "writing to a watched file should trigger at least one notify event, got {n} — \
          the debounce test would prove nothing"
+    );
+}
+
+/// A further file handed to `watch_config` is covered like hrdr's own: an edit
+/// of it calls back. The wait stops at the event, so a passing run costs only
+/// the edit itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_a_further_file_calls_back() {
+    let _lock = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    // SAFETY: `ENV_LOCK` is held for this whole test.
+    unsafe { set_config_home(tmp.path()) };
+    let path = tmp.path().join("extra.toml");
+    std::fs::write(&path, "a\n").unwrap();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let _guard = hrdr_app::watch_config(
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+        std::slice::from_ref(&path),
+    );
+    // Let the OS watcher register before touching the file.
+    std::thread::sleep(Duration::from_millis(200));
+
+    let before = hits.load(Ordering::SeqCst);
+    std::fs::write(&path, "b\n").unwrap();
+    let called = wait_until(WAIT, || hits.load(Ordering::SeqCst) > before);
+    assert!(
+        called,
+        "an edit of a further file must call back ({} calls so far)",
+        hits.load(Ordering::SeqCst)
+    );
+}
+
+/// A file whose directory did not exist at the start is polled, so an edit of
+/// it calls back too once the directory and the file are made. The wait for the
+/// first call lands after the file appears, so the second wait measures the
+/// edit alone rather than the appearance it follows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_calls_back_after_its_directory_is_made() {
+    let _lock = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    // SAFETY: `ENV_LOCK` is held for this whole test.
+    unsafe { set_config_home(tmp.path()) };
+    let dir = tmp.path().join("late");
+    let path = dir.join("late.toml");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let _guard = hrdr_app::watch_config(
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+        std::slice::from_ref(&path),
+    );
+    std::thread::sleep(Duration::from_millis(200));
+
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&path, "a\n").unwrap();
+    let appeared = wait_until(WAIT, || hits.load(Ordering::SeqCst) >= 1);
+    assert!(
+        appeared,
+        "the file appearing in its new directory must call back (polling the file)"
+    );
+
+    let before = hits.load(Ordering::SeqCst);
+    std::fs::write(&path, "b\n").unwrap();
+    let called = wait_until(WAIT, || hits.load(Ordering::SeqCst) > before);
+    assert!(
+        called,
+        "an edit of a polled file must call back ({} calls so far)",
+        hits.load(Ordering::SeqCst)
+    );
+}
+
+/// A file next to a covered one, under another name, is not covered: its edit
+/// must stay silent for the whole window (which ends at once if an event does
+/// fire). The covered file is edited afterwards so a dead watch and poll fails
+/// here instead of the silence passing for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_of_another_name_in_the_same_directory_stays_silent() {
+    let _lock = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    // SAFETY: `ENV_LOCK` is held for this whole test.
+    unsafe { set_config_home(tmp.path()) };
+    let extra = tmp.path().join("extra.toml");
+    let other = tmp.path().join("other.toml");
+    std::fs::write(&extra, "a\n").unwrap();
+    std::fs::write(&other, "a\n").unwrap();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let _guard = hrdr_app::watch_config(
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+        std::slice::from_ref(&extra),
+    );
+    std::thread::sleep(Duration::from_millis(200));
+
+    let before = hits.load(Ordering::SeqCst);
+    std::fs::write(&other, "b\n").unwrap();
+    let fired = wait_until(SILENT, || hits.load(Ordering::SeqCst) > before);
+    assert!(
+        !fired,
+        "a file with another name in the same directory must not call back \
+         ({} calls so far)",
+        hits.load(Ordering::SeqCst)
+    );
+
+    let before = hits.load(Ordering::SeqCst);
+    std::fs::write(&extra, "b\n").unwrap();
+    let called = wait_until(WAIT, || hits.load(Ordering::SeqCst) > before);
+    assert!(
+        called,
+        "the covered file beside it still calls back — the watcher was live \
+         during the silence above ({} calls so far)",
+        hits.load(Ordering::SeqCst)
+    );
+}
+
+/// A covered file that is a link calls back when the link is swapped to
+/// another file with the same length and the same modified time: only the
+/// path `canonicalize` resolves differs, so a `(time, length)` stamp alone
+/// cannot see the swap.
+///
+/// The link sits in a directory made after `watch_config`, whose watch cannot
+/// be taken, so no event can carry the swap either — the poll and the resolved
+/// path in its stamp are all that can call back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_swapped_to_another_file_with_the_same_stamp_calls_back() {
+    let _lock = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    // SAFETY: `ENV_LOCK` is held for this whole test.
+    unsafe { set_config_home(tmp.path()) };
+    let dir = tmp.path().join("late");
+    let path = dir.join("covered.toml");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let _guard = hrdr_app::watch_config(
+        move || {
+            h.fetch_add(1, Ordering::SeqCst);
+        },
+        std::slice::from_ref(&path),
+    );
+    std::thread::sleep(Duration::from_millis(200));
+
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("first.toml");
+    let second = dir.join("second.toml");
+    std::fs::write(&first, "same bytes\n").unwrap();
+    std::fs::write(&second, "same bytes\n").unwrap();
+    // Same length, same modified time: only the resolved path separates them.
+    let stamp = std::fs::metadata(&first).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&second).unwrap();
+    file.set_modified(stamp).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&first, &path) {
+        return;
+    }
+    let appeared = wait_until(WAIT, || hits.load(Ordering::SeqCst) >= 1);
+    assert!(appeared, "the link appearing must call back (polling it)");
+
+    let before = hits.load(Ordering::SeqCst);
+    // Swap by renaming a fresh link over the old one, so the covered path is
+    // never missing; renaming over a link is not reliable on Windows, where the
+    // link is removed and recreated instead.
+    #[cfg(windows)]
+    {
+        std::fs::remove_file(&path).unwrap();
+        if !hrdr_test_support::symlink_or_skip(&second, &path) {
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let swap = dir.join("swap.toml");
+        if !hrdr_test_support::symlink_or_skip(&second, &swap) {
+            return;
+        }
+        std::fs::rename(&swap, &path).unwrap();
+    }
+    let called = wait_until(WAIT, || hits.load(Ordering::SeqCst) > before);
+    assert!(
+        called,
+        "a link swapped to another file with the same stamp must call back \
+         ({} calls so far)",
+        hits.load(Ordering::SeqCst)
     );
 }

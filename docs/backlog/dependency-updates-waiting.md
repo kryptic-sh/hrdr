@@ -10,8 +10,8 @@ Raised 2026-12-26, while cutting v0.36.0.
   8.4.6 and `@sveltejs/vite-plugin-svelte` 7.4.0. All but `jsdom` can change the
   checked-in build, so rebuild it in the same change.
 
-`windows-sys` ([windows-sys-major-upgrade](windows-sys-major-upgrade.md)) and
-hudr ([hudr-layout-options](hudr-layout-options.md)) have items of their own.
+`windows-sys` ([windows-sys-major-upgrade](windows-sys-major-upgrade.md)) has an
+item of its own.
 
 **What it takes:** one slice for hjkl (read its changelog, fix the TUI and
 editor code, full gate) and one for the hub page (its `check:build`, unit and

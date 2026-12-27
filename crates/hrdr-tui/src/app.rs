@@ -181,10 +181,14 @@ pub(crate) struct App {
     /// Which renderer draws the row when no `statusline_command` is set:
     /// hudr's embedded bar (the default) or the built-in sections.
     pub(crate) statusbar_renderer: StatusBarRenderer,
-    /// hrdr's `[hudr]` table, layered over hudr's own config file by hudr.
-    pub(crate) hudr_overrides: Option<toml::Value>,
-    /// The embedded hudr bar's current render, cached by the payload, width and
-    /// override table it was drawn from.
+    /// hrdr's `[hudr]` table, layered over hudr's own config file by hudr,
+    /// shared in an `Arc` so cloning it for every frame's render facts costs
+    /// nothing.
+    pub(crate) hudr_overrides: Option<Arc<toml::Value>>,
+    /// The embedded hudr bar's current render, cached by everything that
+    /// decides the row: the payload, the width, hrdr's `[hudr]` table, the
+    /// frame's glyph and colour decisions, the jail state and hudr's config
+    /// files.
     pub(crate) hudr_bar: statusline::HudrBar,
     /// The custom status-line command (`statusline_command`): its last good
     /// line, the run in flight, and any failure beside it. Idle — and the native
@@ -267,11 +271,11 @@ pub(crate) struct App {
     /// adoption switch, because any switch still unsettled may be about to
     /// adopt (or have adopted) an identity the registry entry already names.
     switches_in_flight: AtomicU64,
-    /// Last-seen mtime of the config file, for hot-reload polling.
-    config_mtime: Option<SystemTime>,
-    /// Last-seen byte length of the config file, paired with `config_mtime` so
-    /// a truncate-then-write within one coarse mtime tick still triggers reload.
-    config_len: Option<u64>,
+    /// Last-seen stamp of the config file, for hot-reload polling: what
+    /// [`hrdr_app::file_stamp`] reports — the path it resolves to, its
+    /// modified time and its byte length. The resolved path is what notices a
+    /// linked config file swapped for another with the same time and length.
+    config_stamp: (Option<std::path::PathBuf>, Option<SystemTime>, Option<u64>),
     /// OS clipboard for `/copy` (None if unavailable).
     clipboard: Option<Clipboard>,
     /// Images/PDFs the composer is holding for the message being written —

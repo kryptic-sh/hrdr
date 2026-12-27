@@ -8,7 +8,6 @@
 
 ## Next
 
-- [Move to hudr 0.8.0 and its new layouts](hudr-layout-options.md)
 - [Secondary text in the TUI is too faint](tui-secondary-text-contrast.md)
 - [Small changes to the hub page](hub-page-small-changes.md)
 - [`!command` shows no output and starts a model turn](user-shell-output.md)
@@ -143,10 +142,11 @@
 
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
+- [Config ping lost when the queue is full](config-ping-lost-when-queue-full.md)
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
-- [hudr status row: compatibility shapes, wrap layout, config refresh, and a panicking runner](hudr-status-row.md)
+- [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
 - [The single `turn_handle` slot: late `Done`, a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)

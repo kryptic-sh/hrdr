@@ -5,17 +5,22 @@ Status bar modes, hudr overrides, and custom status-line commands.
 ## Status line
 
 The status row is drawn by [hudr](https://github.com/kryptic-sh/hudr)'s renderer
-in-process by default: one row, in hudr's own layout and theme (dir, git,
-tokens, context gauge, model, effort, sub-agents, running background commands,
-tasks, and the provider's quota when it reports one). hrdr always reports its
-sub-agent count — a `0` included — so hudr 0.4.2 draws the robot segment, `0`
-with the default `active_only` (`0/0` without it), unless your hudr config hides
-it or a narrow row drops it, and a running background command draws hudr's
-`background` segment with its count (0.4.0/0.4.1 hide a zero sub-agent count and
-take no `background_running`). It is re-rendered when the session's payload
-moves — turn start/finish, usage, the sub-agent and task counts, the running
-background-command count, a rename, a resize — or the row's width changes; a
-frame that changed neither paints the render it already has.
+in-process by default: one row, in hudr's own layout and theme. hudr 0.8's
+default layout splits it — model, effort, dir, git, sub-agents, running
+background commands and tasks on the left; tokens in/out, the context gauge and
+the provider's quota right-aligned — so a wide row reads model-first, and a
+narrow one keeps what hudr's priorities rank highest and drops the rest. hrdr
+always reports its sub-agent count — a `0` included — so hudr draws the robot
+segment, `0` with the default `active_only` (`0/0` without it), unless your hudr
+config hides it or a narrow row drops it, and a running background command draws
+hudr's `background` segment with its count. It is re-rendered when the session's
+payload moves — turn start/finish, usage, the sub-agent and task counts, the
+running background-command count, a rename, a resize, the frame's glyph and
+colour decisions and the jail state — the row's width changes, or hudr's own
+config files change; a frame that changed none of these paints the render it
+already has. hudr's `config.toml` and `layout.toml` are watched beside hrdr's
+own config on the same rule as every file, so an edit of either redraws the row
+within about two seconds.
 
 ```toml
 statusbar_renderer = "hudr"   # the default; $HRDR_STATUSBAR_RENDERER, --statusbar-renderer
@@ -41,10 +46,11 @@ merge, so a partial table never resets the rest to hudr's defaults.
 [hudr]
 color = "never"
 layout.left = ["dir", "tokens_in", "context", "model", "effort"]
+layout.right = []   # without it the default right side repeats two figures
 ```
 
-hudr 0.5's quota gauge is one such key: `remaining` (the default) drains each
-quota window's gauge as the quota is spent, `used` fills it instead, while the
+hudr's quota gauge is one such key: `remaining` (the default) drains each quota
+window's gauge as the quota is spent, `used` fills it instead, while the
 percentage still shows what is left.
 
 ```toml
@@ -52,9 +58,19 @@ percentage still shows what is left.
 gauge = "used"
 ```
 
-A table hudr rejects — an unknown key, a value of the wrong shape — is reported
-once as a notice, and the bar goes on rendering the config that loaded. Leave
-`layout.mode` at its `truncate` default: hrdr paints one row.
+The table wins over hudr's file for every key it names, `icons` included —
+except that a terminal limited to ASCII or without colour keeps those two
+limits. A table hudr rejects — an unknown key, a value of the wrong shape — is
+reported once as a notice, and so is a faulty key in hudr's own config file; the
+bar goes on rendering the config that loaded. Leave `layout.mode` at its
+`truncate` default: hrdr paints one row.
+
+hudr 0.8 renamed three config keys and keeps no alias for the old names:
+`[layout] padding` is `padding_cols`, `[layout] fallback_width` is
+`fallback_width_cols`, and a segment's `max_width` (say `[segments.dir]`) is
+`max_width_cols`. An old name is refused and reported by name — hudr's own
+config drops just that key, an old name in `[hudr]` rejects the table — with the
+new one among the valid keys, so rename it wherever it appears.
 
 ## Custom status line
 
@@ -149,18 +165,17 @@ could not price. `agent_state` is `working`, `compacting` or `idle`.
 the bar's padding — not the terminal's own width.
 
 The flat keys are canonical. `cost`, `vim`, `subagents` and `quota` are the
-shapes [hudr](https://github.com/kryptic-sh/hudr) reads (0.4.x and 0.5 alike)
-instead of the flat ones, so `statusline_command = "hudr"` shows the real
+shapes [hudr](https://github.com/kryptic-sh/hudr) reads instead of the flat ones
+(0.4.x through 0.8 alike), so `statusline_command = "hudr"` shows the real
 figures today. `cost`, `vim` and `quota` are emitted only when their figure is
 known, because a zero would read as free or idle rather than unknown: `cost` is
 absent while no call has been priced (`cost_usd > 0` only), and `vim` is absent
 when the input pane has no vim modes. `subagents` is always present, because its
 counts are always known: it holds one entry per sub-agent —
 `{"status": "running"}` first, then `{"status": "idle"}` — and an empty list at
-zero, which hudr 0.4.2 draws as the robot with a `0` (its default `active_only`
-label; `0/0` without it), while 0.4.0/0.4.1 hide the segment. Its `status` is
-matched case-insensitively against `running`; the flat `subagents_*` counts stay
-the canonical figures.
+zero, which hudr draws as the robot with a `0` (its default `active_only` label;
+`0/0` without it). Its `status` is matched case-insensitively against `running`;
+the flat `subagents_*` counts stay the canonical figures.
 
 `quota` is the provider's own rate-limit report, and it is absent unless one
 reported it. **Anthropic**'s native Messages API sends

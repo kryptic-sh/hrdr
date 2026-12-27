@@ -441,13 +441,6 @@ pub use hrdr_tools::resolve_under;
 /// (chrome, pickers) render paths identically.
 pub use hrdr_agent::display_dir;
 
-/// Modified-time of the user config file, for hot-reload dedup guards.
-pub fn config_mtime() -> Option<std::time::SystemTime> {
-    hrdr_agent::config_file_path()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .and_then(|m| m.modified().ok())
-}
-
 /// Keeps a config watch alive; drop it to stop watching.
 ///
 /// Field order is the drop order, and it matters: the watcher (and the poller,
@@ -499,51 +492,141 @@ fn debounce_loop(
     }
 }
 
+/// The directory a config file lives in: a relative path without one
+/// (`config.toml`) is in `.`.
+fn config_dir_of(file: &Path) -> Option<&Path> {
+    let dir = file.parent()?;
+    Some(if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    })
+}
+
+/// A file's stamp: the path `canonicalize` resolves it to (`None` while it
+/// does not resolve), its modified time and its byte length. The one stamp of
+/// a file — the config poller compares it, and so does the TUI's reload guard.
+/// The resolved path is what tells a link that now names another file from the
+/// one it named before, when time and length are equal; a missing file is
+/// `(None, None, None)`, so its appearance is a change too.
+pub fn file_stamp(path: &Path) -> (Option<PathBuf>, Option<std::time::SystemTime>, Option<u64>) {
+    let resolved = std::fs::canonicalize(path).ok();
+    let (modified, len) = match std::fs::metadata(path) {
+        Ok(meta) => (meta.modified().ok(), Some(meta.len())),
+        Err(_) => (None, None),
+    };
+    (resolved, modified, len)
+}
+
 /// Watch the user config file, invoking `on_change` (from a background thread)
 /// once per burst of modifications — the unified hot-reload source for both
-/// frontends. Uses an OS-level watcher (inotify/FSEvents/…) on the config's
-/// parent directory (so atomic saves via rename are caught) and falls back to
-/// 2s mtime polling when a watcher can't be created.
+/// frontends.
+///
+/// One rule for every file, hrdr's own first: every file is polled every 2 s
+/// for a stamp change — the path `canonicalize` resolves it to, its modified
+/// time and its length — and the directories the files live in are watched as
+/// well where that works, which only makes a change land sooner. The resolved
+/// path in the stamp is what catches a link that is swapped, a file that
+/// becomes a link and a directory made later; the poll catches an event that
+/// never arrived. hrdr's own config directory is created; no other directory
+/// is.
+///
+/// An event and the next poll can both call back for one edit: hrdr's reload
+/// has a stamp guard and hudr's only drops a cache, so the second call is
+/// harmless.
+///
+/// `extra_files` are covered by the same rule: an event naming one of them
+/// fires `on_change` too, while other files in a watched directory do not.
+///
+/// Must be called inside a tokio runtime: the poller is a tokio task.
 ///
 /// Events are debounced by [`CONFIG_DEBOUNCE`], so one editor save triggers one
 /// reload no matter how many filesystem events it emits. The callback should
 /// just ping the frontend's channel; dedup of self-inflicted writes (persisting
 /// a setting) is still the receiver's job.
-pub fn watch_config(on_change: impl Fn() + Send + Sync + 'static) -> ConfigWatcherGuard {
+pub fn watch_config(
+    on_change: impl Fn() + Send + Sync + 'static,
+    extra_files: &[PathBuf],
+) -> ConfigWatcherGuard {
     use notify::{RecursiveMode, Watcher};
     // Every event source pings this channel; the debounce thread is the only
     // caller of `on_change`.
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || debounce_loop(rx, CONFIG_DEBOUNCE, on_change));
 
-    let watcher = hrdr_agent::config_file_path().and_then(|path| {
-        let dir = path.parent()?.to_path_buf();
-        let _ = std::fs::create_dir_all(&dir);
-        let file_name = path.file_name()?.to_os_string();
+    // hrdr's own config first, then the further files.
+    let mut files: Vec<PathBuf> = Vec::new();
+    if let Some(path) = hrdr_agent::config_file_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        files.push(path);
+    }
+    files.extend_from_slice(extra_files);
+
+    // The directories the files live in — a relative path without one is in
+    // `.` — each attempted once, in file order.
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for file in &files {
+        if let Some(dir) = config_dir_of(file)
+            && !dirs.iter().any(|watched| watched == dir)
+        {
+            dirs.push(dir.to_path_buf());
+        }
+    }
+
+    // The file names whose events fire the callback. An event's path need not
+    // be spelled like ours (on macOS, for example), so a name is matched in any
+    // watched directory; a needless call is harmless, the receivers dedup.
+    let names: Vec<std::ffi::OsString> = files
+        .iter()
+        .filter_map(|file| file.file_name().map(std::ffi::OsStr::to_os_string))
+        .collect();
+
+    // Each directory is watched on its own: one that cannot be watched —
+    // missing at this point or unwatchable — only loses its events, which the
+    // poller below covers either way.
+    let mut watcher = None;
+    if !dirs.is_empty() {
         let tx = tx.clone();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res
-                && event
-                    .paths
-                    .iter()
-                    .any(|p| p.file_name() == Some(file_name.as_os_str()))
-            {
-                let _ = tx.send(());
+        if let Ok(mut created) =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(event) = res
+                    && event.paths.iter().any(|path| {
+                        let file_name = path.file_name();
+                        names.iter().any(|name| Some(name.as_os_str()) == file_name)
+                    })
+                {
+                    let _ = tx.send(());
+                }
+            })
+        {
+            let mut watched_any = false;
+            for dir in &dirs {
+                if created.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+                    watched_any = true;
+                }
             }
-        })
-        .ok()?;
-        watcher.watch(&dir, RecursiveMode::NonRecursive).ok()?;
-        Some(watcher)
-    });
-    // Fallback: poll the mtime when no OS watcher could be established.
-    let poller = if watcher.is_none() {
+            if watched_any {
+                watcher = Some(created);
+            }
+        }
+    }
+
+    // Every file is polled, watch or no watch. The first stamp is taken here,
+    // before returning, so an edit before the task's first tick is already in
+    // the baseline it compares against.
+    let initial: Vec<_> = files.iter().map(|path| file_stamp(path)).collect();
+    let poller = if files.is_empty() {
+        None
+    } else {
         let tx = tx.clone();
         Some(tokio::spawn(async move {
-            let mut last = config_mtime();
+            let mut last = initial;
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 tick.tick().await;
-                let now = config_mtime();
+                let now: Vec<_> = files.iter().map(|path| file_stamp(path)).collect();
                 if now != last {
                     last = now;
                     if tx.send(()).is_err() {
@@ -552,8 +635,6 @@ pub fn watch_config(on_change: impl Fn() + Send + Sync + 'static) -> ConfigWatch
                 }
             }
         }))
-    } else {
-        None
     };
     ConfigWatcherGuard {
         _watcher: watcher,

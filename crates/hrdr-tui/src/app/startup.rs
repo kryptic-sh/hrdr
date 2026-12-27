@@ -88,7 +88,7 @@ impl App {
         let glyphs = ui.glyphs();
         let color_depth = ui.color_depth();
         let icon_mode = icon_mode_for(&ui, glyphs);
-        let hudr_overrides = crate::hudr_status::overrides(ui.hudr.as_ref(), glyphs, color_depth);
+        let hudr_overrides = ui.hudr.clone().map(Arc::new);
         let base_url = config.base_url.clone();
         // Shared transcript-dir cell: handed to the agent (so the `task` tool
         // can persist sub-agent runs) and kept here to repoint at the session's
@@ -207,7 +207,7 @@ impl App {
                 hrdr_app::discover_skills(&cwd_for_commands, project_instructions),
             )
         };
-        let (config_mtime, config_len) = current_config_stamp();
+        let config_stamp = current_config_stamp();
         let file_watch = hrdr_app::FileWatchTracker::new(
             cwd_for_commands.clone(),
             cfg.unix_style_paths,
@@ -269,8 +269,7 @@ impl App {
             adoption_switch: None,
             switch_tokens: AtomicU64::new(0),
             switches_in_flight: AtomicU64::new(0),
-            config_mtime,
-            config_len,
+            config_stamp,
             clipboard: make_clipboard(),
             pending_attachments: Vec::new(),
             paste_seq: 0,

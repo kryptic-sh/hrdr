@@ -237,8 +237,8 @@ pub(crate) async fn run_loop(
     let mut rx = app.rx.take().expect("run_loop called once");
     // Periodic wake so the inference spinner animates between tokens.
     let mut ticker = animation_ticker();
-    // Shared config watch (OS watcher with polling fallback); pings arrive as
-    // TurnMsg::ConfigChanged. Kept alive for the loop.
+    // Shared config watch (directory events plus the 2 s stamp poll); pings
+    // arrive as TurnMsg::ConfigChanged. Kept alive for the loop.
     let _config_watch = app.start_config_watch();
     // The editor's insert state drives the cursor shape (see `sync_cursor`).
     // `None` forces the first frame to emit it.
