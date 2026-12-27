@@ -167,12 +167,14 @@ and v2.2.2 is still `step-security`'s newest.
 - **`publish-crates` against the old publish script.** The old job skipped any
   version already on crates.io, retried a `429` up to six times (the timestamp
   crates.io gives, else eleven minutes) and paused 25 s after each crate.
-  `crates-publish` keeps the same `429` handling, but skips a published version
-  only when it is the same code and fails otherwise, which is stricter: a re-run
-  of a tag whose crates were published from a different tree now fails instead
-  of skipping. It also waits for the sparse index to list each crate it
-  published, where the old script paced a fixed 25 s and let cargo wait for the
-  index.
+  `crates-publish` waits out a `429` until the time crates.io names (else eleven
+  minutes) plus up to 30 s at random, and gives up once the run's waits would
+  pass 90 minutes; the `timeout-minutes` of `publish-crates` must leave room for
+  that. It skips a published version only when it is the same code and fails
+  otherwise, which is stricter: a re-run of a tag whose crates were published
+  from a different tree now fails instead of skipping. It also waits for the
+  sparse index to list each crate it published, where the old script paced a
+  fixed 25 s and let cargo wait for the index.
 
 - **A new workspace member is published without a decision.** The old `ORDER`
   list and its drift check made every new publishable member an explicit choice
