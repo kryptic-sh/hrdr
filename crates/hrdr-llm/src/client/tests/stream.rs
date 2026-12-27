@@ -98,6 +98,11 @@ async fn a_mid_stream_errors_http_code_is_its_status() {
             ChatErrorKind::UsageLimit,
         ),
         (
+            r#"{"message":"You have insufficient credits to make this request","type":"invalid_request_error","code":"BAD_REQUEST"}"#,
+            None,
+            ChatErrorKind::UsageLimit,
+        ),
+        (
             r#"{"code":"400","message":"Invalid schema for function 'billing_report'"}"#,
             Some(400),
             ChatErrorKind::Other,

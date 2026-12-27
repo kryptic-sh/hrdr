@@ -210,13 +210,14 @@ pub(crate) fn is_usage_limit_text(text: &str) -> bool {
 const SPENT_ACCOUNT_CODES: &[&str] = &["insufficient_quota", "billing_hard_limit_reached"];
 
 /// How a provider's message starts when it refuses a request with a 400 over the
-/// account's money: Anthropic's empty balance and its two spend limits, and OpenAI's
-/// budget.
+/// account's money: Anthropic's empty balance and its two spend limits, OpenAI's
+/// budget, and Command Code's credits not covering the request.
 const SPENT_ACCOUNT_OPENINGS: &[&str] = &[
     "your credit balance is too low",
     "you have reached your specified api usage limits",
     "you have reached your specified workspace api usage limits",
     "billing hard limit has been reached",
+    "you have insufficient credits",
 ];
 
 /// Whether the error object of a 400 says that the account's balance or spend limit is used
@@ -809,6 +810,7 @@ mod tests {
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}"#,
             r#"{"error":{"code":"billing_hard_limit_reached","message":"Billing hard limit has been reached","type":"invalid_request_error"}}"#,
             r#"{"error":{"code":"insufficient_quota","message":"no"}}"#,
+            r#"{"error":{"message":"You have insufficient credits to make this request while your other requests are still running. Please wait for them to finish or purchase more credits to continue using the service.","type":"invalid_request_error","code":"BAD_REQUEST"}}"#,
             r#"{"message":"Billing hard limit has been reached"}"#,
         ] {
             assert!(is_spent_account_refusal(body), "{body}");
@@ -817,6 +819,7 @@ mod tests {
             r#"{"error":{"message":"Invalid schema for function 'billing_report'","code":"invalid_function_parameters"}}"#,
             r#"{"error":{"message":"messages.3: unexpected text 'Your credit balance is too low'"}}"#,
             r#"{"error":{"message":"tools.0.name: 'insufficient_quota' is not allowed","param":"insufficient_quota"}}"#,
+            r#"{"error":{"message":"messages.3: unexpected text 'You have insufficient credits'","code":"BAD_REQUEST"}}"#,
             r#"{"error":"Your spend limit is not a number"}"#,
             "billing hard limit has been reached",
             "",
