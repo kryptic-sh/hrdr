@@ -260,22 +260,34 @@ impl Agent {
             ended: bool,
         }
 
+        // A turn that brings no message answers the last one, if that is a user
+        // message. A new session has seen none, so it is sent all that came after
+        // the last reply; one that goes on, or is resumed, has the earlier ones.
+        let prompt_start = if prompt_start < self.messages.len() {
+            prompt_start
+        } else {
+            let new_session = self.acp_session.is_none() && self.pending_acp_resume.is_none();
+            let unanswered = self
+                .messages
+                .iter()
+                .rev()
+                .take_while(|m| m.role == Role::User)
+                .count();
+            prompt_start
+                - if new_session {
+                    unanswered
+                } else {
+                    unanswered.min(1)
+                }
+        };
         // The ACP agent keeps its own history, so a note pushed between turns
         // reaches it only as part of a prompt: unsent ones go ahead of this one.
-        let mut fresh: Vec<ChatMessage> = self.messages[..prompt_start]
+        let fresh: Vec<ChatMessage> = self.messages[..prompt_start]
             .iter()
             .filter(|m| m.origin == MessageOrigin::Note)
             .chain(&self.messages[prompt_start..])
             .cloned()
             .collect();
-        if fresh.is_empty() {
-            fresh.extend(
-                self.messages
-                    .last()
-                    .filter(|m| m.role == Role::User)
-                    .cloned(),
-            );
-        }
         let prompt_blocks = acp::session::messages_to_acp_blocks(&fresh);
         if prompt_blocks.is_empty() {
             self.fire_turn_end_hooks(on_event).await;

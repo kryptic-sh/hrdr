@@ -625,6 +625,63 @@ async fn a_note_an_http_request_carried_is_not_sent_to_acp() {
     }
 }
 
+/// A turn that brings no message, such as a failed one tried again after a switch, is
+/// sent all that no reply has followed. A session that goes on is sent only what is
+/// new to it.
+#[tokio::test]
+async fn a_turn_without_a_message_sends_a_new_session_all_that_is_unanswered() {
+    let user = |text: &str| hrdr_llm::ChatMessage::user(text);
+    let note = |text: &str| {
+        let mut note = user(text);
+        note.origin = hrdr_llm::MessageOrigin::Note;
+        note
+    };
+    // A request that has carried a note marks it as the user's: "a carried note".
+    for (history, sent) in [
+        (vec![note("a note"), user("q")], vec!["a note", "q"]),
+        (vec![user("q"), note("a note")], vec!["q", "a note"]),
+        (
+            vec![user("q"), user("a carried note")],
+            vec!["q", "a carried note"],
+        ),
+        (vec![user("q"), user("a report")], vec!["q", "a report"]),
+    ] {
+        let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+            .expect("construct ACP agent");
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        agent.set_acp_client(client);
+        let server = tokio::spawn(async move {
+            handle_init_and_session_new(&mut server_in, &mut server_out, "sess-1", "model-a").await;
+            let mut prompts = Vec::new();
+            for _ in 0..2 {
+                let prompt = read_json_line(&mut server_in).await.expect("prompt");
+                answer_end_turn(&mut server_out, &prompt).await;
+                prompts.push(block_texts(&prompt));
+            }
+            prompts
+        });
+
+        let mut messages = agent.messages().to_vec();
+        messages.extend([
+            user("answered before"),
+            hrdr_llm::ChatMessage::assistant("a"),
+        ]);
+        messages.extend(history);
+        agent.set_messages(messages);
+        agent.run(Mailbox::new(), |_| {}).await.expect("turn");
+        agent.push_user_note("a later note");
+        agent.run(Mailbox::new(), |_| {}).await.expect("turn");
+
+        let prompts = server.await.expect("server");
+        for (prompt, expected) in prompts.iter().zip([sent, vec!["a later note"]]) {
+            assert_eq!(prompt.len(), expected.len(), "{expected:?}: {prompts:?}");
+            for (text, end) in prompt.iter().zip(&expected) {
+                assert!(text.ends_with(end), "{expected:?}: {prompts:?}");
+            }
+        }
+    }
+}
+
 /// A note goes out again when the prompt that carried it failed.
 #[tokio::test]
 async fn a_failed_acp_prompt_leaves_its_notes_unsent() {
