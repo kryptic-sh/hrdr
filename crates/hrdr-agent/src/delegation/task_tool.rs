@@ -652,6 +652,7 @@ impl hrdr_tools::Tool for SubagentTool {
             self.transcript_dir.clone(),
             self.live.clone(),
             builtin_prisoner,
+            ctx.background_gate.clone(),
         )
         .await?;
         Ok(ack)

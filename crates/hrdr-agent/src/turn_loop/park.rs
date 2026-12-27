@@ -38,7 +38,8 @@ pub(super) struct ParkSpec {
     pub(super) live: Option<(AgentRegistry, u64)>,
     /// The registry the collector writes the finished entry into.
     pub(super) background_tasks: Arc<std::sync::Mutex<Vec<hrdr_tools::BackgroundTask>>>,
-    /// Closed once `background_tasks` takes no more commands or parked calls.
+    /// The call's gate: it refuses the row once a clear has moved it on or a
+    /// retirement has closed it.
     pub(super) background_gate: hrdr_tools::BackgroundGate,
     /// The session's id counter the entry's id is minted from.
     pub(super) ids: hrdr_tools::SessionIds,
@@ -173,11 +174,12 @@ fn park_tool_call(spec: ParkSpec, handle: tokio::task::JoinHandle<TimedResult>) 
         let notified = cancel.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        let cancelled = background_tasks
+        // A missing row is a cancel too: a clear drops the row it cancels.
+        let cancelled = !background_tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .any(|t| t.id == id && t.cancelled);
+            .any(|t| t.id == id && !t.cancelled);
         if cancelled {
             handle.abort();
             settle.finish(None);
@@ -425,6 +427,42 @@ mod tests {
             "the call's own output is the entry's result"
         );
         assert!(settled.1, "a finished entry carries its finish time");
+    }
+
+    /// A clear before the collector first runs leaves it no row to read and no
+    /// notification to catch: the call is stopped all the same.
+    #[tokio::test]
+    async fn a_parked_call_cleared_before_its_collector_runs_is_aborted() {
+        let registry = Arc::new(Mutex::new(Vec::new()));
+        let handle = tokio::spawn(std::future::pending::<TimedResult>());
+        let call = handle.abort_handle();
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let spec = ParkSpec {
+            label: "call".to_string(),
+            tool_id: None,
+            name: "shell".to_string(),
+            live: None,
+            background_tasks: Arc::clone(&registry),
+            background_gate: Default::default(),
+            ids: hrdr_tools::SessionIds::new(),
+            detachable: true,
+            cancel: Arc::clone(&cancel),
+            shell_failure: Default::default(),
+            background_shell_failures: Default::default(),
+        };
+
+        // The collector cannot run before this test first yields.
+        park_tool_call(spec, handle);
+        cancel.notify_waiters();
+        registry.lock().unwrap().clear();
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !call.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the call is aborted");
     }
 
     /// A list a stop closed takes no parked call: both kinds are aborted.

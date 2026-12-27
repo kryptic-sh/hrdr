@@ -12,6 +12,17 @@ enum SingleRelease {
     AlreadyGone,
 }
 
+/// Abort the released runs' workers, then stop the background commands their
+/// agents started, which are in the agents' own lists.
+fn stop_released(to_abort: Vec<tokio::task::JoinHandle<()>>, released: Vec<AgentHandle>) {
+    for worker in to_abort {
+        worker.abort();
+    }
+    for agent in released {
+        agent.retire_background_work();
+    }
+}
+
 /// `task_release`: drop a finished sub-agent's live state (its `Agent`,
 /// mailbox, transcript handle, and background row) on demand instead of waiting
 /// out its retention window.
@@ -24,13 +35,16 @@ impl TaskReleaseTool {
     /// Release one background sub-agent while `handles` and `tasks` are held
     /// (in the crate's lock order: `handles` before `background_tasks`, and
     /// `AgentRegistry` inside `background_tasks`). Any lingering worker handle
-    /// is pushed onto `to_abort` so the caller aborts it after dropping locks.
+    /// is pushed onto `to_abort`, and the released agent onto `released`, so the
+    /// caller aborts the one and stops the other's commands after dropping
+    /// locks.
     fn release_one_locked(
         &self,
         handles: &mut Vec<(u64, tokio::task::JoinHandle<()>)>,
         tasks: &mut Vec<hrdr_tools::BackgroundTask>,
         id: u64,
         to_abort: &mut Vec<tokio::task::JoinHandle<()>>,
+        released: &mut Vec<AgentHandle>,
     ) -> SingleRelease {
         let row = tasks.iter().find(|t| t.id == id);
         if let Some(t) = row
@@ -54,7 +68,7 @@ impl TaskReleaseTool {
             entries
                 .iter()
                 .find(|e| e.bg_id == Some(id))
-                .map(|e| (e.key, e.label.clone()))
+                .map(|e| (e.key, e.label.clone(), e.agent.clone()))
         });
         // The worker is aborted below, which drops its end-of-run stamp, so a
         // released run's persisted pointer is stamped here, unless its settle
@@ -63,7 +77,7 @@ impl TaskReleaseTool {
         let finished_at = row
             .and_then(|t| t.finished_at)
             .unwrap_or_else(std::time::SystemTime::now);
-        if let Some((key, entry_label)) = entry_info {
+        if let Some((key, entry_label, agent)) = entry_info {
             match self.live.release(key, row_owed) {
                 crate::ReleaseOutcome::Released => {
                     tasks.retain(|t| t.id != id);
@@ -71,6 +85,7 @@ impl TaskReleaseTool {
                         to_abort.push(handles.remove(pos).1);
                     }
                     self.live.finish_subagent_run(id, finished_at);
+                    released.extend(agent);
                     return SingleRelease::Released {
                         label: row_label.or(Some(entry_label)),
                     };
@@ -102,9 +117,9 @@ impl hrdr_tools::Tool for TaskReleaseTool {
     fn description(&self) -> &'static str {
         "Release a finished background sub-agent (or all releasable finished sub-agents with \
          `all: true`), ending its retention window now. Drops its live agent, mailbox, and \
-         background row while leaving its transcript on disk untouched. Refuses a running \
-         sub-agent (use `agent_cancel` to stop one) and refuses a sub-agent whose report has \
-         not been delivered yet."
+         background row, and stops the background commands it still runs, while leaving its \
+         transcript on disk untouched. Refuses a running sub-agent (use `agent_cancel` to stop \
+         one) and refuses a sub-agent whose report has not been delivered yet."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
@@ -150,6 +165,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
 
         if let Some(id) = id {
             let mut to_abort = Vec::new();
+            let mut released = Vec::new();
             let outcome = {
                 // Lock order: `handles` before `background_tasks`, matching
                 // `register_background_task` and `TaskCancelTool`.
@@ -161,11 +177,9 @@ impl hrdr_tools::Tool for TaskReleaseTool {
                     .background_tasks
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                self.release_one_locked(&mut handles, &mut tasks, id, &mut to_abort)
+                self.release_one_locked(&mut handles, &mut tasks, id, &mut to_abort, &mut released)
             };
-            for h in to_abort {
-                h.abort();
-            }
+            stop_released(to_abort, released);
             return match outcome {
                 SingleRelease::Released { label } => {
                     let who = match label {
@@ -204,6 +218,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
         }
 
         let mut to_abort = Vec::new();
+        let mut released = Vec::new();
         let (released_ids, skipped_running, skipped_owed) = {
             let mut handles = self
                 .bg_handles
@@ -228,7 +243,13 @@ impl hrdr_tools::Tool for TaskReleaseTool {
             let mut skipped_running = 0usize;
             let mut skipped_owed = 0usize;
             for cid in candidates {
-                match self.release_one_locked(&mut handles, &mut tasks, cid, &mut to_abort) {
+                match self.release_one_locked(
+                    &mut handles,
+                    &mut tasks,
+                    cid,
+                    &mut to_abort,
+                    &mut released,
+                ) {
                     SingleRelease::Released { .. } => released_ids.push(cid),
                     SingleRelease::Running => skipped_running += 1,
                     SingleRelease::ReportOwed => skipped_owed += 1,
@@ -237,9 +258,7 @@ impl hrdr_tools::Tool for TaskReleaseTool {
             }
             (released_ids, skipped_running, skipped_owed)
         };
-        for h in to_abort {
-            h.abort();
-        }
+        stop_released(to_abort, released);
 
         let mut skipped = Vec::new();
         if skipped_running > 0 {

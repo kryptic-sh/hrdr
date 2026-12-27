@@ -39,6 +39,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **API:** `AgentHandle::retire` stops everything a replaced agent keeps
+  running; `AgentHandle::prune_stale_restored_runs`, `McpClient::shutdown`,
+  `LspRegistry::shutdown`, `BackgroundGate::advance`, `BackgroundGate::current`,
+  `end_all_process_groups`, `process_groups_ended`, `end_groups_on_shutdown`,
+  `Shutdown` and `ShutdownSignals` are new, and `spawn_group_best_effort` is
+  public (`crates/hrdr-agent`, `crates/hrdr-tools`).
 
 ### Changed
 
@@ -62,6 +68,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-llm`).
 - **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
   request (`crates/hrdr-llm`).
+- **Resuming a conversation in jail also shuts down the earlier agent's servers
+  and hooks.** Its MCP servers, with a connect still in progress, its language
+  servers, those a request still waits on included, its ACP agent, the tool
+  bridge offered to that agent and any `session_start` hook still running are
+  stopped, none of them starts again, and notes about the earlier agent are not
+  shown (`crates/hrdr-tui`, `crates/hrdr-agent`, `crates/hrdr-tools`).
+- **An ACP agent ends with everything it started.** When hrdr closes it, what
+  its command started, such as the agent behind an `npx` or script launcher, is
+  stopped too (`crates/hrdr-agent`).
+- **A sub-agent's background commands stop when it is taken away:** on
+  `agent_cancel`, on `agent_release`, and when a resume drops a restored
+  sub-agent, which it does while the main agent is busy too. A sub-agent that
+  ends on its own keeps them running (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **A tool call of a turn that `/clear` or `/new` stopped starts nothing in the
+  new conversation:** no background command, sub-agent or detached call, and the
+  new session records no sub-agent run of the old one (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
+- **The commands, hooks, MCP and language servers and ACP agent of `hrdr run`
+  and the TUI end with them.** On SIGINT, SIGTERM or SIGHUP, and on Ctrl+C or a
+  console close on Windows, `hrdr run` stops them and then ends by that signal;
+  the TUI does the same on SIGTERM and SIGHUP, and restores the terminal. A
+  signal hrdr was started with ignored stays ignored (`apps/hrdr`,
+  `crates/hrdr-tui`, `crates/hrdr-tools`).
 - **The completion popup works in vim mode.** It opened only after a space, as
   in `/theme `, and a row accepted there was put on a line of its own. It is
   open in Insert mode now, for commands, arguments and `@` mentions. Typing goes

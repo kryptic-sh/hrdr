@@ -910,7 +910,7 @@ async fn spawn_connect_mcp_delivers_reports_without_blocking_startup() {
         "spawn_connect_mcp must deliver notices asynchronously via TurnMsg"
     );
 
-    h.wait_for("mcp connected", |m| matches!(m, TurnMsg::McpConnected(_)))
+    h.wait_for("mcp connected", |m| matches!(m, TurnMsg::McpConnected(..)))
         .await;
     assert!(
         h.app

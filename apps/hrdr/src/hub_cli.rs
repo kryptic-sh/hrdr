@@ -12,6 +12,7 @@ use hrdr_agent::hub::{
 };
 use hrdr_agent::messaging::{InstallKey, PeerConfig};
 use hrdr_agent::{AgentConfig, ConfigDiagnostics};
+use hrdr_tools::{Shutdown, ShutdownSignals};
 
 #[derive(Args, Debug)]
 pub(crate) struct HubArgs {
@@ -482,69 +483,10 @@ fn load_hub_paired_peers() -> Result<Vec<PeerConfig>> {
     hub_paired_peers_from_loaded_config(config, diags, |msg| eprintln!("{msg}"))
 }
 
-#[cfg(unix)]
-struct ShutdownSignals {
-    sigint: tokio::signal::unix::Signal,
-    sigterm: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
+/// Ctrl+C and, on Unix, SIGTERM.
 fn install_shutdown_signals() -> Result<ShutdownSignals> {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    let sigint = signal(SignalKind::interrupt())
-        .map_err(|err| anyhow::anyhow!("failed installing SIGINT handler: {err}"))?;
-    let sigterm = signal(SignalKind::terminate())
-        .map_err(|err| anyhow::anyhow!("failed installing SIGTERM handler: {err}"))?;
-    Ok(ShutdownSignals { sigint, sigterm })
-}
-
-#[cfg(unix)]
-impl ShutdownSignals {
-    async fn recv(&mut self) -> Result<&'static str> {
-        tokio::select! {
-            _ = self.sigint.recv() => Ok("SIGINT"),
-            _ = self.sigterm.recv() => Ok("SIGTERM"),
-        }
-    }
-}
-
-#[cfg(windows)]
-struct ShutdownSignals {
-    ctrl_c: tokio::signal::windows::CtrlC,
-}
-
-#[cfg(windows)]
-fn install_shutdown_signals() -> Result<ShutdownSignals> {
-    let ctrl_c = tokio::signal::windows::ctrl_c()
-        .map_err(|err| anyhow::anyhow!("failed installing Ctrl+C handler: {err}"))?;
-    Ok(ShutdownSignals { ctrl_c })
-}
-
-#[cfg(windows)]
-impl ShutdownSignals {
-    async fn recv(&mut self) -> Result<&'static str> {
-        self.ctrl_c.recv().await;
-        Ok("Ctrl+C")
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-struct ShutdownSignals;
-
-#[cfg(not(any(unix, windows)))]
-fn install_shutdown_signals() -> Result<ShutdownSignals> {
-    Ok(ShutdownSignals)
-}
-
-#[cfg(not(any(unix, windows)))]
-impl ShutdownSignals {
-    async fn recv(&mut self) -> Result<&'static str> {
-        tokio::signal::ctrl_c()
-            .await
-            .map_err(|err| anyhow::anyhow!("failed listening for Ctrl+C: {err}"))?;
-        Ok("Ctrl+C")
-    }
+    ShutdownSignals::listen(&[Shutdown::Interrupt, Shutdown::Terminate])
+        .context("installing the shutdown signal handlers")
 }
 
 pub(crate) async fn run(args: HubArgs) -> Result<()> {
@@ -612,7 +554,7 @@ pub(crate) async fn run(args: HubArgs) -> Result<()> {
     #[cfg(not(unix))]
     println!("Press Ctrl+C to stop.");
 
-    let signal = shutdown_signals.recv().await?;
+    let signal = shutdown_signals.recv().await.name();
     println!("hrdr hub shutting down ({signal})...");
     handle.shutdown(DEFAULT_HUB_SHUTDOWN_GRACE).await;
     println!("hrdr hub stopped.");

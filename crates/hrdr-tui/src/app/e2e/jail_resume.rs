@@ -120,10 +120,27 @@ async fn a_resume_into_jail_stops_the_repeating_watches_of_the_session_left() {
 
 /// Connects to the test and then waits to be killed: its socket closes only
 /// when the process is gone, which a test can await without timing anything.
+/// With `mcp` or `lsp` as its third argument it answers that handshake first.
 const HELD_PROCESS: &str = r#"
-import socket, sys, time
+import json, socket, sys, time
 s = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
 s.sendall(sys.argv[2].encode() + b"\n")
+if sys.argv[3:] == ["mcp"]:
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" in msg:
+            # A tool, which keeps the connection held for as long as its agent.
+            result = {"capabilities": {}} if msg["method"] == "initialize" else {"tools": [{"name": "noop"}]}
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+if sys.argv[3:] == ["lsp"]:
+    size = 0
+    while (line := sys.stdin.buffer.readline().strip()):
+        if line.lower().startswith(b"content-length:"):
+            size = int(line.split(b":")[1])
+    msg = json.loads(sys.stdin.buffer.read(size))
+    body = json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {}}})
+    sys.stdout.buffer.write(f"Content-Length: {len(body)}\r\n\r\n{body}".encode())
+    sys.stdout.buffer.flush()
 time.sleep(120)
 "#;
 
@@ -162,6 +179,37 @@ impl HeldProcesses {
         )
     }
 
+    /// The interpreter's arguments for a process named `tag`.
+    fn args(&self, tag: &str) -> Vec<String> {
+        vec![
+            self.dir
+                .path()
+                .join("held.py")
+                .to_string_lossy()
+                .into_owned(),
+            self.listener.local_addr().unwrap().port().to_string(),
+            tag.to_string(),
+        ]
+    }
+
+    /// An MCP server named `tag`, which answers its handshake when `answers`.
+    fn mcp_server(&self, tag: &str, answers: bool) -> hrdr_agent::McpServerConfig {
+        let mut args = self.args(tag);
+        if answers {
+            args.push("mcp".to_string());
+        }
+        hrdr_agent::McpServerConfig {
+            name: tag.to_string(),
+            command: Some(self.python.to_string()),
+            args,
+            env: Default::default(),
+            url: None,
+            transport: None,
+            headers: Default::default(),
+            disabled: false,
+        }
+    }
+
     /// Wait until one more process has started, and return its tag and socket.
     async fn started(&self) -> (String, tokio::io::BufReader<tokio::net::TcpStream>) {
         use tokio::io::AsyncBufReadExt;
@@ -177,8 +225,9 @@ impl HeldProcesses {
     }
 }
 
-/// Bounds a wait that only a failure reaches.
-const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+/// Bounds a wait that only a failure reaches. Below the MCP handshake timeout,
+/// which would kill a silent server on its own.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Wait until the process behind `socket` is gone.
 async fn assert_killed(tag: &str, mut socket: tokio::io::BufReader<tokio::net::TcpStream>) {
@@ -196,6 +245,274 @@ fn resume_into_jail(h: &mut Harness, marker: &str) {
     h.app.resume_locked_path(id, &path);
     h.press(KeyCode::Enter);
     assert!(h.app.session_jailed(), "Enter stays jailed");
+}
+
+/// A trusted harness whose config lists `servers`.
+async fn mcp_harness(servers: Vec<hrdr_agent::McpServerConfig>) -> Harness {
+    Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.project_trusted = true;
+        cfg.mcp = servers;
+    })
+    .await
+}
+
+/// Wait until nothing holds the agent that `state` came from.
+async fn assert_dropped<T>(state: std::sync::Weak<T>) {
+    tokio::time::timeout(HANG_GUARD, async {
+        while state.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the replaced agent is still held");
+}
+
+/// The replaced agent's servers are shut down, and nothing keeps the agent.
+#[tokio::test]
+async fn a_resume_into_jail_shuts_down_the_mcp_servers_of_the_session_left() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let mut h = mcp_harness(vec![held.mcp_server("server", true)]).await;
+    h.app.sync_panes();
+    h.app.spawn_connect_mcp();
+    let (tag, socket) = held.started().await;
+    h.wait_for("the MCP connect", |m| {
+        matches!(m, TurnMsg::McpConnected(..))
+    })
+    .await;
+    let left = std::sync::Arc::downgrade(&h.app.park_waitouts);
+    // A task of the old agent may still hold it: the servers stop all the same.
+    let holder = h.app.agent.clone();
+
+    resume_into_jail(&mut h, "stops-mcp");
+
+    assert_killed(&tag, socket).await;
+    drop(holder);
+    assert_dropped(left).await;
+}
+
+/// A connect still running at the swap starts no further server and posts
+/// nothing.
+#[tokio::test]
+async fn a_resume_into_jail_stops_an_mcp_connect_in_progress() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let servers = vec![
+        held.mcp_server("first", true),
+        held.mcp_server("silent", false),
+        held.mcp_server("next", true),
+    ];
+    let mut h = mcp_harness(servers).await;
+    h.app.sync_panes();
+    h.app.spawn_connect_mcp();
+    let (first, first_socket) = held.started().await;
+    let (tag, socket) = held.started().await;
+    assert_eq!([first.as_str(), tag.as_str()], ["first", "silent"]);
+    let left = std::sync::Arc::downgrade(&h.app.park_waitouts);
+
+    resume_into_jail(&mut h, "stops-mcp-connect");
+
+    assert_killed(&first, first_socket).await;
+    assert_killed(&tag, socket).await;
+    // The connect holds the agent until it returns.
+    assert_dropped(left).await;
+    while let Ok(msg) = h.rx.try_recv() {
+        assert!(
+            !matches!(msg, TurnMsg::McpConnected(..)),
+            "a notice was posted"
+        );
+    }
+}
+
+/// What the replaced agent's work posted, or had held back, is dropped.
+#[tokio::test]
+async fn notices_of_a_replaced_agent_are_not_shown() {
+    let mut h = trusted_harness().await;
+    h.app.sync_panes();
+    let generation = h.app.agent_generation;
+    h.app
+        .deferred_mcp_notices
+        .push("MCP 'old': connected (0 tools)".to_string());
+
+    resume_into_jail(&mut h, "drops-notices");
+    assert!(h.app.deferred_mcp_notices.is_empty());
+    // Held notices are not flushed into the adopted session either.
+    assert!(!h.app.transcript().iter().any(|e| matches!(
+        &e.kind,
+        hrdr_app::EntryKind::System(text) if text.contains("MCP 'old'")
+    )));
+    let shown = h.app.transcript().len();
+    let window = h.app.state().usage.context_window;
+    let model = h.app.state().model.clone();
+    h.app.on_turn_msg(TurnMsg::McpConnected(
+        generation,
+        vec!["MCP 'old': connected (0 tools)".to_string()],
+    ));
+    h.app.on_turn_msg(TurnMsg::AgentNote(
+        generation,
+        "a note of the old agent".to_string(),
+    ));
+    h.app.on_turn_msg(TurnMsg::ContextWindow(
+        generation,
+        hrdr_app::PaneId::MAIN,
+        model,
+        4242,
+    ));
+
+    assert_eq!(h.app.transcript().len(), shown);
+    assert_eq!(h.app.state().usage.context_window, window);
+    assert!(
+        h.app
+            .toasts
+            .last_body()
+            .is_none_or(|body| !body.contains("old agent"))
+    );
+}
+
+/// The next message of the kind `wanted` picks.
+async fn received(h: &mut Harness, wanted: impl Fn(&TurnMsg) -> bool) -> TurnMsg {
+    tokio::time::timeout(HANG_GUARD, async {
+        loop {
+            let msg = h.rx.recv().await.expect("the channel is open");
+            if wanted(&msg) {
+                return msg;
+            }
+        }
+    })
+    .await
+    .expect("the message is posted")
+}
+
+/// Each background check says which agent it asked, as of when it started.
+#[tokio::test]
+async fn background_notices_name_the_agent_they_were_started_for() {
+    let shell = hrdr_tools::Shell::detect();
+    if hrdr_test_support::skip_for_want_of("a shell (bash or sh)", shell.is_some()) {
+        return;
+    }
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.project_trusted = true;
+        cfg.mcp = vec![hrdr_agent::McpServerConfig {
+            name: "gone".to_string(),
+            command: Some("no-such-mcp-server".to_string()),
+            args: Vec::new(),
+            env: Default::default(),
+            url: None,
+            transport: None,
+            headers: Default::default(),
+            disabled: false,
+        }];
+        cfg.hooks = vec![hrdr_agent::HookConfig {
+            event: Some("session_start".to_string()),
+            on: "*".to_string(),
+            glob: None,
+            run: "exit 1".to_string(),
+            timeout_secs: None,
+            timeout_ms: None,
+        }];
+    })
+    .await;
+    h.app.agent_generation = 7;
+
+    h.app.spawn_connect_mcp();
+    let msg = received(&mut h, |m| matches!(m, TurnMsg::McpConnected(..))).await;
+    assert!(matches!(msg, TurnMsg::McpConnected(7, _)));
+
+    h.app.spawn_session_start_hooks();
+    let msg = received(&mut h, |m| matches!(m, TurnMsg::AgentNote(..))).await;
+    assert!(matches!(msg, TurnMsg::AgentNote(7, _)));
+
+    h.app.state_mut().usage.context_window = None;
+    h.app.spawn_context_probe();
+    let msg = received(&mut h, |m| matches!(m, TurnMsg::ContextWindow(..))).await;
+    assert!(matches!(msg, TurnMsg::ContextWindow(7, ..)));
+}
+
+/// A window answer about a replaced agent is dropped, and the agent here is
+/// asked in its place.
+#[tokio::test]
+async fn a_window_answer_of_a_replaced_agent_is_asked_again() {
+    let mut h = trusted_harness().await;
+    h.app.state_mut().usage.context_window = None;
+    let replaced = h.app.agent_generation;
+    h.app.agent_generation = 7;
+    let model = h.app.state().model.clone();
+
+    h.app.on_turn_msg(TurnMsg::ContextWindow(
+        replaced,
+        hrdr_app::PaneId::MAIN,
+        model,
+        4242,
+    ));
+
+    assert_eq!(h.app.state().usage.context_window, None);
+    let msg = received(&mut h, |m| matches!(m, TurnMsg::ContextWindow(..))).await;
+    assert!(matches!(msg, TurnMsg::ContextWindow(7, ..)));
+}
+
+/// The probe for a restored window says which agent it asked too.
+#[tokio::test]
+async fn a_restored_window_answer_names_the_agent_it_was_started_for() {
+    let mut h = trusted_harness().await;
+    h.app.agent_generation = 7;
+    let model = h.app.agent.lock().await.model_ref().clone();
+
+    h.app.spawn_restored_window_probe(model, Some(1234));
+
+    let msg = received(&mut h, |m| matches!(m, TurnMsg::ContextWindow(..))).await;
+    assert!(matches!(msg, TurnMsg::ContextWindow(7, ..)));
+}
+
+/// The health check says which agent it asked too.
+#[tokio::test]
+async fn a_health_warning_names_the_agent_it_was_started_for() {
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.project_trusted = true;
+        // Nothing listens here, which is what the check warns about.
+        cfg.base_url = "http://127.0.0.1:9/v1".to_string();
+    })
+    .await;
+    h.app.agent_generation = 7;
+
+    h.app.spawn_health_check();
+
+    let msg = received(&mut h, |m| matches!(m, TurnMsg::AgentNote(..))).await;
+    assert!(matches!(msg, TurnMsg::AgentNote(7, _)));
+}
+
+/// The replaced agent's language servers are shut down, while something still
+/// holds the agent too.
+#[tokio::test]
+async fn a_resume_into_jail_shuts_down_the_language_servers_of_the_session_left() {
+    let Some(held) = HeldProcesses::new().await else {
+        return;
+    };
+    let mut args = held.args("server");
+    args.push("lsp".to_string());
+    let server = hrdr_agent::LspServerEntry {
+        command: held.python.to_string(),
+        args,
+        extensions: vec!["rs".to_string()],
+        initialization_options: None,
+    };
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.project_trusted = true;
+        // Marks the folder as one whose server is started with the agent.
+        std::fs::write(cfg.cwd.join("Cargo.toml"), "").unwrap();
+        cfg.lsp = hrdr_agent::LspMode::On;
+        cfg.lsp_servers = vec![server];
+    })
+    .await;
+    h.app.sync_panes();
+    let (tag, socket) = held.started().await;
+    let holder = h.app.agent.clone();
+
+    resume_into_jail(&mut h, "stops-lsp");
+
+    assert_killed(&tag, socket).await;
+    drop(holder);
 }
 
 /// The resume replaces the agent and its registry: a command left running would

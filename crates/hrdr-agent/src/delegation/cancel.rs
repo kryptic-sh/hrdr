@@ -90,11 +90,11 @@ impl hrdr_tools::Tool for TaskCancelTool {
     }
     fn description(&self) -> &'static str {
         "Cancel a running background sub-agent or background `shell` command by its `id` (the one \
-         `agent` or `shell` with `background: true` returned). This stops the run; it does NOT undo \
-         what the sub-agent or command already wrote — both work in your working directory \
-         directly, so whatever they managed before the abort is still there; check `git diff` and \
-         keep or revert it deliberately. Use when the user asks to stop a task/command or it is no \
-         longer needed."
+         `agent` or `shell` with `background: true` returned). This stops the run, and for a \
+         sub-agent the background commands it started; it does NOT undo what the sub-agent or \
+         command already wrote — both work in your working directory directly, so whatever they \
+         managed before the abort is still there; check `git diff` and keep or revert it \
+         deliberately. Use when the user asks to stop a task/command or it is no longer needed."
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::json!({
@@ -347,6 +347,17 @@ impl hrdr_tools::Tool for TaskCancelTool {
                 }
             }
         });
+        // The commands the run started are in its own list, which its abort
+        // leaves, and the entry that leads to that list goes below.
+        let agents: Vec<_> = self.live.with(|v| {
+            v.iter()
+                .filter(|e| e.bg_id == Some(id))
+                .filter_map(|e| e.agent.clone())
+                .collect()
+        });
+        for agent in agents {
+            agent.retire_background_work();
+        }
         // A cancelled run is never stamped by its own settle path — the abort
         // above drops that future — so its persisted pointer records the cancel
         // as the time it ended. Only a sub-agent has such a pointer: a command

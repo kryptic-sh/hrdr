@@ -366,6 +366,24 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   cannot see when another program takes its lock. When the prompt names `gatr`
   is part of the [sub-agent limits item](backlog/subagent-count-limits.md).
 
+## Commands end with hrdr
+
+- **A command, hook, MCP server, language server or ACP agent hrdr starts has a
+  group of its own** (a job on Windows, which a hook or an ACP agent has only
+  when attaching one works), so a signal sent to hrdr's group does not reach it.
+  The groups still running are listed (`end_all_process_groups` in
+  `crates/hrdr-tools`), and `hrdr run` on SIGINT, SIGTERM, SIGHUP, Ctrl+C or a
+  console close, and the TUI on SIGTERM and SIGHUP, kill them all before ending
+  as the signal would have ended them. A signal hrdr was started with ignored
+  stays ignored.
+- **The exceptions get no group of their own.** The system opener
+  (`open_system_handler` in `crates/hrdr-app`) starts a browser or file manager,
+  to outlive hrdr. `$EDITOR` shares hrdr's own group, because it needs the
+  terminal's foreground. `codex queue`, which passes a message to a Codex
+  session (`forward_to_codex_with_kind` in `crates/hrdr-agent`), has a time
+  limit of its own.
+- **SIGKILL cannot be handled** and is outside this.
+
 ## Background watches
 
 - **The cron tools are gone** (removed 2026-12-26) and the repeating watch is
@@ -404,17 +422,16 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
 - **It does not outlive its session.** `/clear`, `/new` and a session switch
   stop repeating watches first (`stop_repeating_watches`), so one session's
   events never wake another. The resume into jail that replaces the agent stops
-  them with the rest of its background work
-  (`AgentHandle::retire_background_work`), so no watch runs on under an older
-  sandbox. The saved session keeps the watch through a clean exit too
-  (`PersistedBackgroundTask::repeating_command`). The watch's next resume tells
-  the model that it stopped and what its command was, because the history still
-  says that it listens. A command longer than `REPEATING_COMMAND_MAX_CHARS` is
-  saved shortened, and the notice then says not to start the cut text. A report
-  not delivered by then is lost and its event was already taken, so the model is
-  also told to check the source for what it missed. Known limit: a queued save
-  of the session left is dropped on a `/resume`, so its watch is missing from
-  that resume's notice
+  them with the rest of its background work (`AgentHandle::retire`), so no watch
+  runs on under an older sandbox. The saved session keeps the watch through a
+  clean exit too (`PersistedBackgroundTask::repeating_command`). The watch's
+  next resume tells the model that it stopped and what its command was, because
+  the history still says that it listens. A command longer than
+  `REPEATING_COMMAND_MAX_CHARS` is saved shortened, and the notice then says not
+  to start the cut text. A report not delivered by then is lost and its event
+  was already taken, so the model is also told to check the source for what it
+  missed. Known limit: a queued save of the session left is dropped on a
+  `/resume`, so its watch is missing from that resume's notice
   ([backlog item](backlog/queued-save-dropped-on-session-switch.md)).
 - **A fork is told too.** `Session::fork` keeps its source's repeating watches
   in the saved list, so the copy hears that they do not listen in it, though the

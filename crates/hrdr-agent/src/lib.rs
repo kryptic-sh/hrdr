@@ -102,6 +102,7 @@ pub use budget::{BudgetCapReached, UnpricedBudgetRefusal, trusted_spend, valid_m
 mod config;
 mod hooks;
 pub use hooks::UserPromptHookBlocked;
+mod servers;
 mod shell_failure_note;
 pub mod trust;
 mod turn_loop;
@@ -653,9 +654,12 @@ pub struct Agent {
     mcp_configs: Vec<McpServerConfig>,
     /// Whether [`Self::connect_mcp`] has already connected [`Self::mcp_configs`].
     mcp_connected: bool,
-    /// Live MCP connections, kept alive for the process (their tools hold clones
-    /// too; dropping these kills the server processes).
-    mcp_clients: Vec<Arc<hrdr_tools::McpClient>>,
+    /// The live MCP connections (their tools hold clones too) and ACP agent,
+    /// and the signal [`AgentHandle::retire`] shuts them down with.
+    servers: servers::Servers,
+    /// The language servers this agent started. A delegated agent has none: it
+    /// borrows its parent's in `ctx.lsp`.
+    own_lsp: Option<Arc<hrdr_tools::LspRegistry>>,
     /// Raw prompt-cache setting, re-resolved against the endpoint on a provider
     /// switch (see [`resolve_cache_mode`]).
     prompt_cache: Option<String>,

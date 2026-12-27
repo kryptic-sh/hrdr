@@ -925,7 +925,7 @@ async fn a_jailed_session_shows_the_hooks_notice_once_and_none_without_hooks() {
     .await;
     h.app.spawn_connect_mcp();
     h.wait_for("the hooks notice", |msg| {
-        matches!(msg, TurnMsg::McpConnected(_))
+        matches!(msg, TurnMsg::McpConnected(..))
     })
     .await;
     let notices: Vec<&str> = h

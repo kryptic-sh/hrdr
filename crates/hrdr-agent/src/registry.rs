@@ -133,6 +133,9 @@ pub struct AgentRegistry {
     /// by an adopt: it is what tells a record this process may stamp
     /// ([`Self::finish_subagent_run`]) from one adopted from an earlier process.
     spawned_runs: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
+    /// The ones of `spawned_runs` recorded since [`Self::set_subagent_runs`]
+    /// last replaced the list.
+    recorded_runs: Arc<Mutex<std::collections::HashSet<(std::path::PathBuf, String)>>>,
     /// The session's spend: the estimated USD of every model call made by any
     /// agent in it, and whether any call was left out of that total as
     /// unpriced. The session's agent takes both from here at construction
@@ -150,8 +153,8 @@ pub struct AgentRegistry {
     /// outlives its entry, and aborting the session's work must still reach it.
     /// Weak, so a list goes once nothing can add to it or runs from it.
     delegated_background: Arc<Mutex<Vec<WeakDelegatedBackground>>>,
-    /// The gate of the session agent's own list, closed when that agent is
-    /// replaced.
+    /// The gate of the session agent's own list: a clear moves it on, a
+    /// retirement closes it.
     background_gate: hrdr_tools::BackgroundGate,
 }
 
@@ -171,6 +174,7 @@ impl Default for AgentRegistry {
             main_wake: Arc::new(tokio::sync::Notify::new()),
             ids: hrdr_tools::SessionIds::new(),
             spawned_runs: Default::default(),
+            recorded_runs: Default::default(),
             cost_total: Default::default(),
             cost_partial: Default::default(),
             delegated_background: Default::default(),
@@ -196,7 +200,19 @@ impl AgentRegistry {
     }
 
     pub(crate) fn background_gate(&self) -> hrdr_tools::BackgroundGate {
-        self.background_gate.clone()
+        self.background_gate.current()
+    }
+
+    /// Let go of the session agent's handle, which this registry keeps and the
+    /// agent in turn holds, so a replaced agent can be dropped.
+    pub(crate) fn release_session_agent(&self) {
+        let released = self.with(|v| {
+            v.iter_mut()
+                .find(|e| e.key == MAIN_KEY)
+                .and_then(|e| e.agent.take())
+        });
+        // Outside the registry's lock: dropping it can drop the agent.
+        drop(released);
     }
 
     /// Keep a sub-agent's background-task list within reach of a stop.

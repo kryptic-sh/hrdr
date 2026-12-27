@@ -226,6 +226,11 @@ pub struct LspRegistry {
     /// or stopped after going idle). Shared with each running client's idle
     /// sweeper, which removes its own entry.
     clients: Arc<tokio::sync::Mutex<HashMap<String, ClientSlot>>>,
+    /// Set by [`Self::shutdown`].
+    closed: tokio::sync::watch::Sender<bool>,
+    /// Every client started, so a shutdown reaches one that a request still
+    /// holds, whoever holds the table.
+    started: std::sync::Mutex<Vec<Weak<LspClient>>>,
 }
 
 impl LspRegistry {
@@ -245,6 +250,34 @@ impl LspRegistry {
             wait_secs: wait_secs.unwrap_or(DEFAULT_LSP_WAIT_SECS),
             idle_stop,
             clients: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            closed: Default::default(),
+            started: Default::default(),
+        }
+    }
+
+    /// Stop every server, one still starting or in use included, and start none
+    /// from here on. Waits for nothing: the servers are killed before this
+    /// returns, and a busy client table is emptied by a task.
+    pub fn shutdown(&self) {
+        self.closed.send_replace(true);
+        // Taken after the signal: see `client_for`.
+        let started = std::mem::take(
+            &mut *self
+                .started
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for client in started.iter().filter_map(Weak::upgrade) {
+            client.kill();
+        }
+        if let Ok(mut clients) = self.clients.try_lock() {
+            clients.clear();
+            return;
+        }
+        // Whoever holds the table gives it up at the signal above.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let clients = Arc::clone(&self.clients);
+            runtime.spawn(async move { clients.lock().await.clear() });
         }
     }
 
@@ -319,6 +352,9 @@ impl LspRegistry {
     /// the binary is absent or it failed to start (cached — no re-probing).
     async fn client_for(&self, config: &LspServerConfig) -> Option<Arc<LspClient>> {
         let mut clients = self.clients.lock().await;
+        if *self.closed.borrow() {
+            return None;
+        }
         match clients.get(&config.command) {
             Some(ClientSlot::Running(c)) => {
                 if c.is_degraded() {
@@ -343,7 +379,14 @@ impl LspRegistry {
         let slot = match Self::lsp_program(&config.command, &self.root) {
             None => ClientSlot::Unavailable(LspServerStatus::NotInstalled),
             Some(program) => {
-                match LspClient::start(config, &self.root, self.wait_secs, program).await {
+                let mut closed = self.closed.subscribe();
+                // Dropping the start kills the server it spawned.
+                let started = tokio::select! {
+                    biased;
+                    () = async { let _ = closed.wait_for(|closed| *closed).await; } => return None,
+                    started = LspClient::start(config, &self.root, self.wait_secs, program) => started,
+                };
+                match started {
                     Ok(c) => ClientSlot::Running(c),
                     Err(_) => ClientSlot::Unavailable(LspServerStatus::Failed),
                 }
@@ -353,6 +396,19 @@ impl LspRegistry {
             ClientSlot::Running(c) => Some(Arc::clone(c)),
             ClientSlot::Unavailable(_) => None,
         };
+        {
+            let mut all = self
+                .started
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Read under the list's lock: a shutdown signals before it takes
+            // the list. Returning drops the server just started, which kills it.
+            if *self.closed.borrow() {
+                return None;
+            }
+            all.retain(|client| client.strong_count() > 0);
+            all.extend(started.as_ref().map(Arc::downgrade));
+        }
         clients.insert(config.command.clone(), slot);
         drop(clients);
         // A lazily started server in `auto` mode is the one that has to go quiet
@@ -561,13 +617,13 @@ struct LspClient {
     /// Owns the process; `kill_on_drop` reaps it when the last `Arc` to this
     /// client drops (the registry's slot going away, on teardown or on an idle
     /// sweep).
-    _child: tokio::process::Child,
-    /// Owns the process group / job object `_child` was placed in. Declared
-    /// after `_child` so it drops after it. Its `Drop` group-kills the server
+    child: std::sync::Mutex<tokio::process::Child>,
+    /// Owns the process group / job object `child` was placed in. Declared
+    /// after `child` so it drops after it. Its `Drop` group-kills the server
     /// *and any workers it forked* when the registry (and this `Arc`) goes away
     /// — unix `kill(-pgid)`, Windows job-handle close — not just the leader
-    /// `_child`'s `kill_on_drop` reaps.
-    _group: Option<crate::proc::ProcessGroup>,
+    /// `child`'s `kill_on_drop` reaps.
+    group: std::sync::Mutex<Option<crate::proc::ProcessGroup>>,
 }
 
 /// The `initialize` params for a workspace at `root_uri`, carrying the
@@ -614,11 +670,9 @@ impl LspClient {
         // signals `kill(-pgid)`, Windows closes the job handle
         // (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) — so a forked worker isn't leaked
         // when the session ends.
-        crate::proc::configure(&mut cmd);
-        let mut child = cmd
-            .spawn()
+        let (mut child, group) = crate::proc::spawn_attached(&mut cmd)
             .with_context(|| format!("spawning {}", config.command))?;
-        let group = crate::proc::ProcessGroup::attach(&child).ok();
+        let group = group.ok();
         let stdin = child.stdin.take().context("no stdin")?;
         let stdout = child.stdout.take().context("no stdout")?;
         let client = Arc::new(Self {
@@ -632,8 +686,8 @@ impl LspClient {
             degraded: AtomicBool::new(false),
             last_used: std::sync::Mutex::new(Instant::now()),
             send_timeout: Duration::from_secs(wait_secs.max(MIN_SEND_TIMEOUT_SECS)),
-            _child: child,
-            _group: group,
+            child: std::sync::Mutex::new(child),
+            group: std::sync::Mutex::new(group),
         });
         tokio::spawn(Self::read_loop(Arc::downgrade(&client), stdout));
 
@@ -651,6 +705,29 @@ impl LspClient {
         Ok(client)
     }
 
+    /// Kill the server and what it started, whoever still holds this client,
+    /// and fail what is waiting on it.
+    fn kill(&self) {
+        // Every later write fails fast.
+        self.degraded.store(true, Ordering::Relaxed);
+        // Taken, so the group is signalled once, while the child is unreaped.
+        let group = self
+            .group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(group);
+        let _ = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .start_kill();
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.clear();
+        }
+        self.diag_notify.notify_waiters();
+    }
+
     /// Whether the server advertised `<name>Provider` in its capabilities
     /// (either `true` or an options object counts).
     fn supports(&self, provider_cap: &str) -> bool {
@@ -666,7 +743,7 @@ impl LspClient {
     ///
     /// It holds only a [`Weak`] handle and upgrades once per message: a reader
     /// parked on the pipe must never keep the client — and with it the server
-    /// process, whose stdin is this client's `_child` — alive after the registry
+    /// process, whose stdin is this client's `child` — alive after the registry
     /// has dropped its slot. Once the last strong handle goes, the process is
     /// group-killed, its stdout closes, and the parked read returns EOF, so the
     /// task ends either way.
@@ -805,6 +882,11 @@ impl LspClient {
         let deadline = tokio::time::Instant::now() + wait;
         let mut settle_until: Option<tokio::time::Instant> = None;
         loop {
+            // Registered before the state is read, so a publish or a kill
+            // right after is not missed.
+            let notified = self.diag_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let current = self.diags.lock().ok().and_then(|d| {
                 d.get(&key)
                     .filter(|(v, _)| v.is_none() || *v == Some(version))
@@ -821,10 +903,11 @@ impl LspClient {
                 }
             }
             let next = settle_until.unwrap_or(deadline).min(deadline);
-            if now >= next {
+            // A killed server publishes nothing more.
+            if now >= next || self.is_degraded() {
                 return Vec::new();
             }
-            let _ = tokio::time::timeout_at(next, self.diag_notify.notified()).await;
+            let _ = tokio::time::timeout_at(next, notified).await;
         }
     }
 
@@ -1125,6 +1208,158 @@ fn format_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Connects to the port its only argument names, so the test sees the
+    /// process end as that socket closing.
+    const CONNECT_PY: &str =
+        "import socket, sys\nheld = socket.create_connection((\"127.0.0.1\", int(sys.argv[1])))\n";
+
+    /// A registry whose one server runs `CONNECT_PY` and then `script`, and the
+    /// listener it connects to. `None` without Python.
+    async fn held_server(
+        dir: &Path,
+        script: &str,
+    ) -> Option<(Arc<LspRegistry>, tokio::net::TcpListener)> {
+        let python = crate::test_env::python()?;
+        let server = dir.join("held_lsp.py");
+        std::fs::write(&server, format!("{CONNECT_PY}{script}")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let registry = Arc::new(LspRegistry::new(
+            dir.to_path_buf(),
+            vec![LspServerConfig {
+                command: python.to_string(),
+                args: vec![server.to_string_lossy().into_owned(), port],
+                extensions: vec!["xyz".to_string()],
+                initialization_options: None,
+            }],
+            Some(5),
+            None,
+        ));
+        Some((registry, listener))
+    }
+
+    /// Bounds a wait that only a failure reaches. Below `INIT_TIMEOUT_SECS`,
+    /// which would kill a silent server on its own.
+    const HANG_GUARD: Duration = Duration::from_secs(10);
+
+    /// Wait until the process behind `listener`'s next connection is gone,
+    /// running `stop` once it is up.
+    async fn assert_stopped_by(listener: &tokio::net::TcpListener, stop: impl FnOnce()) {
+        use tokio::io::AsyncReadExt;
+        let (mut socket, _) = tokio::time::timeout(HANG_GUARD, listener.accept())
+            .await
+            .expect("the server starts")
+            .unwrap();
+        stop();
+        let mut rest = Vec::new();
+        // A killed process closes its socket, or resets it on Windows.
+        let _ = tokio::time::timeout(HANG_GUARD, socket.read_to_end(&mut rest))
+            .await
+            .expect("the server is still running");
+    }
+
+    /// A server that never answers `initialize` is killed by a shutdown, and
+    /// none starts after it.
+    #[tokio::test]
+    async fn shutdown_stops_a_starting_server_and_starts_none_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((registry, listener)) =
+            held_server(dir.path(), "import time\ntime.sleep(120)\n").await
+        else {
+            return;
+        };
+        let warming = Arc::clone(&registry);
+        let warm = tokio::spawn(async move { warming.pre_warm(&["xyz".to_string()]).await });
+
+        assert_stopped_by(&listener, || registry.shutdown()).await;
+
+        tokio::time::timeout(HANG_GUARD, warm)
+            .await
+            .expect("the start gives up")
+            .unwrap();
+        registry.pre_warm(&["xyz".to_string()]).await;
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::NotYetUsed
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_running_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((registry, listener)) = held_server(dir.path(), FAKE_LSP_PY).await else {
+            return;
+        };
+        registry.pre_warm(&["xyz".to_string()]).await;
+        assert_eq!(
+            registry.statuses().await[0].status,
+            LspServerStatus::Running
+        );
+
+        assert_stopped_by(&listener, || registry.shutdown()).await;
+    }
+
+    /// A client that a request still holds has a dead server, and the request
+    /// it waits on ends.
+    #[tokio::test]
+    async fn shutdown_kills_a_server_a_request_still_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((registry, listener)) = held_server(dir.path(), FAKE_LSP_PY).await else {
+            return;
+        };
+        let client = registry
+            .client_for(&registry.configs[0])
+            .await
+            .expect("the server starts");
+        let request = tokio::spawn({
+            let client = Arc::clone(&client);
+            async move {
+                client
+                    .request("never/answered", json!({}), Duration::from_secs(120))
+                    .await
+            }
+        });
+        tokio::time::timeout(HANG_GUARD, async {
+            while client.pending.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the request is sent");
+
+        assert_stopped_by(&listener, || registry.shutdown()).await;
+
+        tokio::time::timeout(HANG_GUARD, request)
+            .await
+            .expect("the request ends")
+            .unwrap()
+            .expect_err("with no answer");
+    }
+
+    /// A table somebody holds at the shutdown is emptied once it is free.
+    #[tokio::test]
+    async fn shutdown_stops_a_running_server_while_the_table_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((registry, listener)) = held_server(dir.path(), FAKE_LSP_PY).await else {
+            return;
+        };
+        registry.pre_warm(&["xyz".to_string()]).await;
+        let held = registry.clients.lock().await;
+
+        assert_stopped_by(&listener, || {
+            registry.shutdown();
+            drop(held);
+        })
+        .await;
+        tokio::time::timeout(HANG_GUARD, async {
+            while registry.statuses().await[0].status != LspServerStatus::NotYetUsed {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the table is emptied");
+    }
 
     /// The built-in rust-analyzer must build under its own target dir, or it
     /// fights the model's `cargo` over `target/`'s lock. The option is

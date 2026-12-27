@@ -909,10 +909,9 @@ pub(crate) fn configure(cmd: &mut tokio::process::Command) {
 pub fn spawn_group(
     cmd: &mut tokio::process::Command,
 ) -> io::Result<(tokio::process::Child, GroupKill)> {
-    configure(cmd);
-    let child = cmd.spawn()?;
+    let (child, group) = spawn_attached(cmd)?;
     let pid = child.id();
-    let group = ProcessGroup::attach(&child)?;
+    let group = group?;
     Ok((
         child,
         GroupKill {
@@ -930,14 +929,18 @@ pub fn spawn_group(
 /// is useful whether or not its forks can be reached later — where refusing to
 /// run it would be the bigger regression. (Attach only ever fails on Windows,
 /// where it creates a Job Object.)
-pub(crate) fn spawn_group_best_effort(
+pub fn spawn_group_best_effort(
     cmd: &mut tokio::process::Command,
 ) -> io::Result<(tokio::process::Child, GroupKill)> {
-    configure(cmd);
-    let child = cmd.spawn()?;
+    let (child, group) = spawn_attached(cmd)?;
     let pid = child.id();
-    let group = ProcessGroup::attach(&child).ok();
-    Ok((child, GroupKill { group, pid }))
+    Ok((
+        child,
+        GroupKill {
+            group: group.ok(),
+            pid,
+        },
+    ))
 }
 
 /// A spawned child's tree-kill handle: the `ProcessGroup` guard plus the pid
@@ -996,7 +999,189 @@ pub(crate) struct ProcessGroup {
     #[cfg(unix)]
     pgid: Option<u32>,
     #[cfg(windows)]
-    job: windows_job::Job,
+    job: std::sync::Arc<windows_job::Job>,
+    /// Its entry in [`LIVE_GROUPS`].
+    entry: u64,
+}
+
+/// Every group that was attached and has been neither killed nor released, for
+/// [`end_all_process_groups`].
+static LIVE_GROUPS: LiveGroups = LiveGroups::new();
+
+/// Kill every process group hrdr has running, and each one attached from now
+/// on: for a process that is about to end without running its guards' `Drop`.
+pub fn end_all_process_groups() {
+    LIVE_GROUPS.end(|| {});
+}
+
+/// [`end_all_process_groups`], running `then` once the listed groups are killed,
+/// before the wait for the spawns under way.
+pub(crate) fn end_process_groups(then: impl FnOnce()) {
+    LIVE_GROUPS.end(then);
+}
+
+/// Whether [`end_all_process_groups`] has run.
+pub fn process_groups_ended() -> bool {
+    LIVE_GROUPS.lock().ended
+}
+
+/// What it takes to kill a group without its guard.
+struct LiveGroup {
+    /// The group, and its leader's pid.
+    #[cfg(unix)]
+    pgid: u32,
+    /// The leader as it was when attached, where the platform tells processes
+    /// apart.
+    #[cfg(unix)]
+    leader: Option<ProcessLease>,
+    #[cfg(windows)]
+    job: std::sync::Arc<windows_job::Job>,
+}
+
+impl LiveGroup {
+    fn kill(&self) {
+        #[cfg(unix)]
+        {
+            // A caller may reap the leader before it releases or drops the
+            // guard. A pid whose group still has members cannot be given out
+            // again, so the group is still the right one; a pid that now names
+            // another process means the group is empty, and is left alone.
+            if self
+                .leader
+                .is_some_and(|l| process_lease_liveness(l) == ProcessLiveness::Replaced)
+            {
+                return;
+            }
+            unix_group_kill(self.pgid);
+        }
+        #[cfg(windows)]
+        self.job.terminate();
+    }
+}
+
+struct LiveGroups {
+    state: std::sync::Mutex<LiveState>,
+    /// Signalled when a spawn under way is over.
+    spawned: std::sync::Condvar,
+}
+
+struct LiveState {
+    ended: bool,
+    /// Spawns under way: a child that may not be listed yet.
+    spawning: usize,
+    next_entry: u64,
+    groups: Vec<(u64, LiveGroup)>,
+}
+
+impl LiveGroups {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(LiveState {
+                ended: false,
+                spawning: 0,
+                next_entry: 0,
+                groups: Vec::new(),
+            }),
+            spawned: std::sync::Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LiveState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold [`Self::end`] back from returning until the guard drops, or refuse
+    /// once ended.
+    fn spawning(&self) -> io::Result<Spawning<'_>> {
+        let mut state = self.lock();
+        if state.ended {
+            return Err(io::Error::other("hrdr is ending: nothing more is started"));
+        }
+        state.spawning += 1;
+        Ok(Spawning(self))
+    }
+
+    /// List `group`, or kill it at once after [`Self::end`].
+    fn add(&self, group: LiveGroup) -> u64 {
+        let mut state = self.lock();
+        let entry = state.next_entry;
+        state.next_entry += 1;
+        if state.ended {
+            group.kill();
+        } else {
+            state.groups.push((entry, group));
+        }
+        entry
+    }
+
+    fn remove(&self, entry: u64) {
+        self.lock().groups.retain(|(e, _)| *e != entry);
+    }
+
+    /// Whether the group `pgid` is listed.
+    #[cfg(all(test, unix))]
+    fn holds(&self, pgid: u32) -> bool {
+        self.lock().groups.iter().any(|(_, g)| g.pgid == pgid)
+    }
+
+    fn end(&self, then: impl FnOnce()) {
+        let mut state = self.lock();
+        state.ended = true;
+        for (_, group) in state.groups.drain(..) {
+            group.kill();
+        }
+        then();
+        // A child spawned but not yet attached is killed as it is listed. The
+        // bound is for a spawn that hangs.
+        let _ = self
+            .spawned
+            .wait_timeout_while(state, SPAWN_SETTLE_TIMEOUT, |state| state.spawning > 0);
+    }
+}
+
+/// How long ending waits for the spawns under way.
+const SPAWN_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A spawn under way, from [`LiveGroups::spawning`].
+struct Spawning<'a>(&'a LiveGroups);
+
+impl Drop for Spawning<'_> {
+    fn drop(&mut self) {
+        self.0.lock().spawning -= 1;
+        self.0.spawned.notify_all();
+    }
+}
+
+/// [`configure`] `cmd`, spawn it and attach its group, refused once
+/// [`end_all_process_groups`] has run and seen through before it returns. The
+/// attach's own failure is handed back with the child.
+pub(crate) fn spawn_attached(
+    cmd: &mut tokio::process::Command,
+) -> io::Result<(tokio::process::Child, io::Result<ProcessGroup>)> {
+    let _spawning = LIVE_GROUPS.spawning()?;
+    configure(cmd);
+    let child = cmd.spawn()?;
+    let group = ProcessGroup::attach(&child);
+    Ok((child, group))
+}
+
+/// The identity of the running process `pid`, where the platform has one.
+#[cfg(unix)]
+fn lease_of(pid: u32) -> Option<ProcessLease> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        unix_lease::start(pid).ok().map(|start| ProcessLease {
+            pid,
+            created: start.created,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
 impl ProcessGroup {
@@ -1007,7 +1192,17 @@ impl ProcessGroup {
     pub(crate) fn attach(child: &tokio::process::Child) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            Ok(Self { pgid: child.id() })
+            let pgid = child.id();
+            let entry = match pgid {
+                Some(pgid) => LIVE_GROUPS.add(LiveGroup {
+                    pgid,
+                    leader: lease_of(pgid),
+                }),
+                // Already reaped: there is nothing to list, and `u64::MAX`
+                // names no entry.
+                None => u64::MAX,
+            };
+            Ok(Self { pgid, entry })
         }
         #[cfg(windows)]
         {
@@ -1016,7 +1211,11 @@ impl ProcessGroup {
             // before reporting a failed assignment.
             let job = windows_job::Job::new_and_assign(child);
             windows_job::resume(child)?;
-            Ok(Self { job: job? })
+            let job = std::sync::Arc::new(job?);
+            let entry = LIVE_GROUPS.add(LiveGroup {
+                job: std::sync::Arc::clone(&job),
+            });
+            Ok(Self { job, entry })
         }
     }
 
@@ -1033,12 +1232,14 @@ impl ProcessGroup {
         {
             if let Some(pid) = pid {
                 unix_group_kill(pid);
+                LIVE_GROUPS.remove(self.entry);
             }
         }
         #[cfg(windows)]
         {
             let _ = pid;
             self.job.terminate();
+            LIVE_GROUPS.remove(self.entry);
         }
     }
 
@@ -1046,6 +1247,7 @@ impl ProcessGroup {
     /// CommandRunner calls this only after reaping the leader and observing EOF on
     /// both captured streams.
     pub(crate) fn release(&mut self) -> io::Result<()> {
+        LIVE_GROUPS.remove(self.entry);
         #[cfg(unix)]
         {
             self.pgid = None;
@@ -1077,6 +1279,15 @@ impl Drop for ProcessGroup {
         if let Some(pgid) = self.pgid {
             unix_group_kill(pgid);
         }
+        LIVE_GROUPS.remove(self.entry);
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        // Before the job's handle goes: closing its last one is the kill.
+        LIVE_GROUPS.remove(self.entry);
     }
 }
 
@@ -1236,7 +1447,7 @@ mod windows_job {
 
         /// Clear `KILL_ON_JOB_CLOSE` so normal completion can close this handle
         /// without terminating descendants that deliberately outlive the leader.
-        pub(crate) fn release(&mut self) -> io::Result<()> {
+        pub(crate) fn release(&self) -> io::Result<()> {
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: `handle` is valid and `info` is the documented structure
             // for this information class. A failure leaves kill-on-close armed;
@@ -2079,5 +2290,122 @@ mod tests {
             !super::process_alive(pid),
             "pid {pid} exited and was reaped"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod live_group_tests {
+    use super::*;
+
+    /// A child in a group of its own, and that group.
+    fn grouped() -> (tokio::process::Child, ProcessGroup, u32) {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60").kill_on_drop(true);
+        configure(&mut cmd);
+        let child = cmd.spawn().expect("sleep starts");
+        let group = ProcessGroup::attach(&child).expect("attach");
+        let pid = child.id().expect("running");
+        (child, group, pid)
+    }
+
+    #[tokio::test]
+    async fn a_group_is_listed_until_it_is_killed_released_or_dropped() {
+        let (_child, group, pid) = grouped();
+        assert!(LIVE_GROUPS.holds(pid));
+        group.kill(Some(pid));
+        assert!(!LIVE_GROUPS.holds(pid), "killed");
+
+        let (_child, mut group, pid) = grouped();
+        group.release().expect("release");
+        assert!(!LIVE_GROUPS.holds(pid), "released");
+
+        let (_child, group, pid) = grouped();
+        drop(group);
+        assert!(!LIVE_GROUPS.holds(pid), "dropped");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn an_attached_group_is_listed_with_its_leaders_identity() {
+        let (_child, _group, pid) = grouped();
+        let listed = LIVE_GROUPS
+            .lock()
+            .groups
+            .iter()
+            .find(|(_, group)| group.pgid == pid)
+            .and_then(|(_, group)| group.leader);
+        assert_eq!(listed, Some(lease_of(pid).expect("running")));
+    }
+
+    /// Ending returns only once a spawn under way has listed its child, which
+    /// is then killed, and no later spawn is let start.
+    #[tokio::test]
+    async fn ending_waits_for_a_spawn_under_way_and_refuses_the_next() {
+        let groups = LiveGroups::new();
+        let spawning = groups.spawning().expect("not ended");
+        let (mut child, mut group, pid) = grouped();
+        group.release().expect("release");
+        std::thread::scope(|scope| {
+            let ending = scope.spawn(|| groups.end(|| {}));
+            while !groups.lock().ended {
+                std::thread::yield_now();
+            }
+            // Ending that did not wait is over well within this.
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!ending.is_finished(), "ended with a spawn under way");
+            groups.add(LiveGroup {
+                pgid: pid,
+                leader: None,
+            });
+            let over = std::time::Instant::now();
+            drop(spawning);
+            ending.join().expect("ending");
+            assert!(
+                over.elapsed() < SPAWN_SETTLE_TIMEOUT / 2,
+                "ending slept on past the spawn"
+            );
+        });
+        assert_killed(&mut child).await;
+        assert!(groups.spawning().is_err());
+    }
+
+    async fn assert_killed(child: &mut tokio::process::Child) {
+        use std::os::unix::process::ExitStatusExt as _;
+        // Less than `sleep` would take to end by itself.
+        let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
+            .await
+            .expect("the child is still running")
+            .expect("wait");
+        assert_eq!(status.signal(), Some(9), "{status:?}");
+    }
+
+    /// A listed pid that now names another process is left alone.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_replaced_leader_is_not_killed() {
+        let (mut child, mut group, pid) = grouped();
+        group.release().expect("release");
+        let leader = lease_of(pid).expect("running");
+        let groups = LiveGroups::new();
+        groups.add(LiveGroup {
+            pgid: pid,
+            leader: Some(ProcessLease {
+                created: leader.created ^ 1,
+                ..leader
+            }),
+        });
+
+        groups.end(|| {});
+
+        // A kill lands well within this.
+        tokio::time::timeout(Duration::from_secs(1), child.wait())
+            .await
+            .expect_err("another process's group was killed");
+        groups.add(LiveGroup {
+            pgid: pid,
+            leader: Some(leader),
+        });
+        // An ended list kills what it is given.
+        assert_killed(&mut child).await;
     }
 }

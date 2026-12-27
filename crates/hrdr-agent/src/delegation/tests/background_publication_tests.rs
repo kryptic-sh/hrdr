@@ -19,6 +19,7 @@ async fn cancellation_waits_for_worker_publication_before_returning() {
     let publication = register_background_task(
         &registry,
         &handles,
+        &ctx.background_gate,
         hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Task,
@@ -31,7 +32,8 @@ async fn cancellation_waits_for_worker_publication_before_returning() {
             cancelled: false,
             ..Default::default()
         },
-    );
+    )
+    .expect("the row is accepted");
     assert!(
         registry.lock().unwrap().iter().any(|task| task.id == id),
         "the task row is visible before cancellation starts"
@@ -262,6 +264,7 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
         cell,
         live.clone(),
         false,
+        Default::default(),
     )
     .await
     .expect("the spawn acknowledges the task it started");

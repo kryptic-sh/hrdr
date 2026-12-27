@@ -14,6 +14,8 @@ impl Agent {
     /// `pending_notices`) — and nothing when neither applies. Call once, after
     /// [`Self::new`], before the first turn; a second call is a no-op (guarded
     /// by `mcp_connected`, while `mcp_configs` stays intact for ACP forwarding).
+    /// An agent retired ([`AgentHandle::retire`]) before or during the call
+    /// starts no further server; outside `jail` it then returns nothing.
     pub async fn connect_mcp(&mut self) -> Vec<String> {
         if self.mcp_connected {
             return Vec::new();
@@ -39,6 +41,7 @@ impl Agent {
         }
         let configs = self.mcp_configs.clone();
         let mut notices = Vec::new();
+        let servers = self.servers.clone();
         for cfg in &configs {
             if cfg.disabled {
                 continue;
@@ -48,29 +51,43 @@ impl Agent {
             };
             // Transport: `url` → HTTP (Streamable, or legacy SSE when
             // `transport = "sse"`), else `command` → stdio.
-            let connected = match (&cfg.url, &cfg.command) {
-                (Some(url), _) if cfg.transport.as_deref() == Some("sse") => {
-                    hrdr_tools::McpClient::connect_sse(&cfg.name, url, &pairs(&cfg.headers)).await
-                }
-                (Some(url), _) => {
-                    hrdr_tools::McpClient::connect_http(&cfg.name, url, &pairs(&cfg.headers)).await
-                }
-                (None, Some(cmd)) => {
-                    hrdr_tools::McpClient::connect_stdio(
-                        &cfg.name,
-                        cmd,
-                        &cfg.args,
-                        &pairs(&cfg.env),
-                    )
-                    .await
-                }
-                (None, None) => {
-                    notices.push(format!("MCP '{}' skipped: no `command` or `url`", cfg.name));
-                    continue;
-                }
+            let connect = async {
+                Some(match (&cfg.url, &cfg.command) {
+                    (Some(url), _) if cfg.transport.as_deref() == Some("sse") => {
+                        hrdr_tools::McpClient::connect_sse(&cfg.name, url, &pairs(&cfg.headers))
+                            .await
+                    }
+                    (Some(url), _) => {
+                        hrdr_tools::McpClient::connect_http(&cfg.name, url, &pairs(&cfg.headers))
+                            .await
+                    }
+                    (None, Some(cmd)) => {
+                        hrdr_tools::McpClient::connect_stdio(
+                            &cfg.name,
+                            cmd,
+                            &cfg.args,
+                            &pairs(&cfg.env),
+                        )
+                        .await
+                    }
+                    (None, None) => return None,
+                })
+            };
+            // Dropping the connect kills what it started.
+            let connected = tokio::select! {
+                biased;
+                () = servers.retired() => break,
+                connected = connect => connected,
+            };
+            let Some(connected) = connected else {
+                notices.push(format!("MCP '{}' skipped: no `command` or `url`", cfg.name));
+                continue;
             };
             match connected {
                 Ok((client, tools)) => {
+                    if !servers.hold_mcp(client) {
+                        break;
+                    }
                     // Exposed names are sanitized and namespaced, so two
                     // different tools can land on one (`fs/read` and `fs_read`,
                     // or server `a_b`'s `c` and server `a`'s `b_c`), or on a
@@ -86,7 +103,6 @@ impl Agent {
                             refused.push(format!("`{name}`"));
                         }
                     }
-                    self.mcp_clients.push(client);
                     notices.push(format!(
                         "MCP '{}': connected ({n} tool{})",
                         cfg.name,
@@ -103,8 +119,12 @@ impl Agent {
                 Err(e) => notices.push(format!("MCP '{}' failed: {e}", cfg.name)),
             }
         }
+        // Nothing is reported for a replaced agent.
+        if servers.is_retired() {
+            return Vec::new();
+        }
         // New tools changed the set the model is told about — rebuild the prompt.
-        if !self.mcp_clients.is_empty() {
+        if servers.has_mcp() {
             self.refresh_system();
         }
         notices

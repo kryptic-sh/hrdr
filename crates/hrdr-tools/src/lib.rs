@@ -40,6 +40,7 @@ mod proc;
 mod registry;
 pub mod sandbox;
 mod secrets;
+mod shutdown;
 mod test_nudge;
 mod tools;
 mod tree_walk;
@@ -94,9 +95,10 @@ pub use presentation::display_path;
 pub use proc::{
     CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
     CommandRunKind as CommandProbeRunKind, CommandRunner, CommandRunner as CommandProbeRunner,
-    GroupKill, ProcessLease, ProcessLiveness, current_process_lease, env_path, find_program,
-    find_program_in_path, process_alive, process_lease_liveness, program_from_path, program_path,
-    same_live_process, spawn_group, spawn_program,
+    GroupKill, ProcessLease, ProcessLiveness, current_process_lease, end_all_process_groups,
+    env_path, find_program, find_program_in_path, process_alive, process_groups_ended,
+    process_lease_liveness, program_from_path, program_path, same_live_process, spawn_group,
+    spawn_group_best_effort, spawn_program,
 };
 pub(crate) use registry::json_type;
 pub use registry::{
@@ -107,6 +109,7 @@ pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy, program_start_dir}
 pub use sandbox::{isolated_scratch_dir, session_scratch_dir};
 pub use secrets::secret_file_reason;
 pub(crate) use secrets::{SecretLineMemo, guard_secret_dir_reason, guard_secret_reason};
+pub use shutdown::{Shutdown, ShutdownSignals, end_groups_on_shutdown};
 pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
 pub use tools::goal::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
 pub use tools::{
@@ -259,7 +262,8 @@ pub struct ToolContext {
     /// Detached background sub-agents (`task` with `background: true`), shared so
     /// the run loop can deliver their results and the frontend can show progress.
     pub background_tasks: Arc<Mutex<Vec<BackgroundTask>>>,
-    /// Closed once [`Self::background_tasks`] has been stopped for good.
+    /// Refuses new rows once [`Self::background_tasks`] was stopped after this
+    /// context was taken.
     pub background_gate: BackgroundGate,
     /// The session's id counter ([`SessionIds`]) every background entry's `id`
     /// is minted from. `Agent::new` and `Agent::attach_live` point it at the

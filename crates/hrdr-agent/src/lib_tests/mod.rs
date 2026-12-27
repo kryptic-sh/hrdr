@@ -28,5 +28,6 @@ mod identity;
 mod jail_part_b;
 mod messages;
 mod prompt;
+mod retire;
 mod sandbox;
 mod tools;

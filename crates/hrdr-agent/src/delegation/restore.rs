@@ -220,29 +220,7 @@ impl Agent {
     /// entries into the newly adopted session, while preserving runs that
     /// belong to `incoming` (idempotent adopt).
     pub fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
-        let removed_bg_ids = self.registry.retain_live_restored(incoming);
-        if removed_bg_ids.is_empty() {
-            return;
-        }
-        // Keep the `bg_handles` -> `background_tasks` lock order used everywhere else.
-        {
-            let mut handles = self
-                .bg_handles
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut i = 0;
-            while i < handles.len() {
-                if removed_bg_ids.contains(&handles[i].0) {
-                    let (_, handle) = handles.remove(i);
-                    handle.abort();
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        if let Ok(mut tasks) = self.ctx.background_tasks.lock() {
-            tasks.retain(|t| !removed_bg_ids.contains(&t.id));
-        }
+        self.background_stop().prune_stale_restored_runs(incoming);
     }
 
     /// Attempt to restore a persisted sub-agent run into a live, retained,
@@ -418,9 +396,10 @@ impl Agent {
         }
 
         let header = format!("↳ task#{id} ({}): {}", record.model.model(), record.label);
-        let publication = register_background_task(
+        let Some(publication) = register_background_task(
             &self.ctx.background_tasks,
             &self.bg_handles,
+            &self.ctx.background_gate,
             hrdr_tools::BackgroundTask {
                 id,
                 kind: hrdr_tools::BackgroundKind::Task,
@@ -434,7 +413,10 @@ impl Agent {
                 finished_at: Some(settled_at),
                 ..Default::default()
             },
-        );
+        ) else {
+            self.registry.discard_spawned_run(id, None);
+            return Err("the agent was replaced during the restore".to_string());
+        };
         let snapshot = RunSnapshot {
             path: Some(write_dir.join(format!("{}.json", record.transcript_stem))),
             name: record.label.clone(),

@@ -398,8 +398,8 @@ fn sigint_during_background_command_wait_ends_the_run() {
     let _ = stdout_reader.join();
     let stderr = stderr_reader.join().expect("join stderr reader");
     let status = outcome.unwrap_or_else(|e| panic!("{e}\nstderr: {stderr}"));
-    // SIGINT is signal 2 on POSIX; hrdr run installs no SIGINT handler, so the
-    // default disposition terminates it with that signal.
+    // SIGINT is signal 2 on POSIX; hrdr run ends what it started and then ends
+    // by the signal itself.
     assert_eq!(
         status.signal(),
         Some(2),

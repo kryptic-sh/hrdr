@@ -278,15 +278,16 @@ pub(crate) async fn run_loop(
     match dispatch_launch_command(app, command) {
         Action::OpenEditor => {
             retention_activity.set_busy(true);
-            open_in_editor(app, terminal)?;
+            open_in_editor(app, terminal).await?;
             retention_activity.note_user_input();
         }
         Action::OpenFile(path) => {
             retention_activity.set_busy(true);
-            open_file_in_editor(app, terminal, &path)?;
+            open_file_in_editor(app, terminal, &path).await?;
             retention_activity.note_user_input();
         }
-        Action::Redraw => terminal.clear()?,
+        Action::Redraw if !hrdr_tools::process_groups_ended() => terminal.clear()?,
+        Action::Redraw => {}
         // A launch line cannot ask for a flush; the chord is a key.
         Action::Flush | Action::None => {}
     }
@@ -308,8 +309,11 @@ pub(crate) async fn run_loop(
         // hook, which left the alt screen and dropped raw mode before
         // `catch_unwind` recovered. Re-enter before drawing, or every frame from
         // here on paints onto the normal screen with input handling broken.
-        if app.take_terminal_lost() {
-            resume_terminal(terminal)?;
+        // A signal is ending the process and the terminal is being handed back:
+        // draw no more.
+        let ending = hrdr_tools::process_groups_ended();
+        if !ending && app.take_terminal_lost() {
+            resume_terminal(terminal).await?;
             terminal.clear()?;
             terminal_title_sent = None;
             dirty = true;
@@ -320,7 +324,7 @@ pub(crate) async fn run_loop(
         } else {
             None
         };
-        if dirty && deferred_frame.is_none() {
+        if !ending && dirty && deferred_frame.is_none() {
             // A glyph or colour-depth change substitutes cells the last frame already
             // painted, and ratatui's diff only follows what the widgets changed: a
             // wide rune's trailing cell would survive the switch. Paint from a blank
@@ -415,19 +419,22 @@ pub(crate) async fn run_loop(
                             // shape; forget ours so the next frame asks for it again.
                             Action::OpenEditor => {
                                 retention_activity.set_busy(true);
-                                open_in_editor(app, terminal)?;
+                                open_in_editor(app, terminal).await?;
                                 retention_activity.note_user_input();
                                 cursor_insert = None;
                                 terminal_title_sent = None;
                             }
                             Action::OpenFile(path) => {
                                 retention_activity.set_busy(true);
-                                open_file_in_editor(app, terminal, &path)?;
+                                open_file_in_editor(app, terminal, &path).await?;
                                 retention_activity.note_user_input();
                                 cursor_insert = None;
                                 terminal_title_sent = None;
                             }
-                            Action::Redraw => terminal.clear()?,
+                            Action::Redraw if !hrdr_tools::process_groups_ended() => {
+                                terminal.clear()?;
+                            }
+                            Action::Redraw => {}
                             // Ctrl+Enter: send what is typed and deliver the
                             // queued messages now. Awaited here because the
                             // event loop is what can drive it (the app has to
@@ -493,6 +500,13 @@ pub(crate) async fn run_loop(
     Ok(())
 }
 
+/// Never returns once a signal is ending the process: nothing more is started.
+async fn wait_if_ending() {
+    if hrdr_tools::process_groups_ended() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Hand the input buffer to `$EDITOR`/`$VISUAL`, then read it back.
 ///
 /// The draft is written to a randomly-named temporary file created by
@@ -501,7 +515,7 @@ pub(crate) async fn run_loop(
 /// The unpredictable name also prevents symlink-planting attacks that a
 /// guessable `hrdr-input-<pid>.md` path would allow.  The `.md` suffix is
 /// preserved so editors detect markdown for syntax highlighting.
-fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
+async fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
     // Random name, 0600 perms (tempfile's platform default), `.md` extension.
     let mut named = tempfile::Builder::new()
         .prefix("hrdr-input-")
@@ -515,8 +529,9 @@ fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
 
     let jailed = app.session_jailed();
     suspend_terminal(terminal)?;
+    wait_if_ending().await;
     let status = run_editor(&path, jailed);
-    resume_terminal(terminal)?;
+    resume_terminal(terminal).await?;
     terminal.clear()?;
 
     match status {
@@ -534,11 +549,16 @@ fn open_in_editor(app: &mut App, terminal: &mut Tui) -> Result<()> {
 
 /// Open an arbitrary file in `$EDITOR` (from `/edit <file>`), suspending the TUI
 /// for the duration. The file may not exist yet — the editor creates it.
-fn open_file_in_editor(app: &mut App, terminal: &mut Tui, path: &std::path::Path) -> Result<()> {
+async fn open_file_in_editor(
+    app: &mut App,
+    terminal: &mut Tui,
+    path: &std::path::Path,
+) -> Result<()> {
     let jailed = app.session_jailed();
     suspend_terminal(terminal)?;
+    wait_if_ending().await;
     let status = run_editor(path, jailed);
-    resume_terminal(terminal)?;
+    resume_terminal(terminal).await?;
     terminal.clear()?;
     match status {
         Ok(_) => app.system(edited_file_message(path, app.unix_style_paths())),

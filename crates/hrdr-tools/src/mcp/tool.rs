@@ -125,6 +125,7 @@ mod tests {
     fn tool(exposed_name: &'static str, op: McpOp) -> McpTool {
         McpTool {
             client: Arc::new(McpClient {
+                closed: Default::default(),
                 server: "test".to_string(),
                 next_id: AtomicU64::new(1),
                 transport: Transport::Http(HttpTransport {

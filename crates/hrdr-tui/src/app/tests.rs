@@ -1494,8 +1494,8 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
         ]
     );
 
-    // A run the loaded session already carries survives the save — the
-    // registry is empty here, because this process has spawned nothing.
+    // A run the loaded session already carries survives the save: adopting the
+    // session hands its list to the registry, and this process has spawned none.
     let loaded = hrdr_agent::PersistedSubagentRun {
         spawn_bg_id: 3,
         label: "loaded run".to_string(),
@@ -1513,11 +1513,9 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
         ..Default::default()
     };
     app.state_mut().subagent_runs = vec![loaded.clone(), loaded_twin.clone()];
+    app.registry
+        .set_subagent_runs(vec![loaded.clone(), loaded_twin.clone()]);
     app.persist_mid_turn(&msgs);
-    assert!(
-        app.registry.subagent_runs().is_empty(),
-        "nothing was spawned in this process, so nothing is in the registry"
-    );
     assert_eq!(
         app.state().subagent_runs,
         vec![loaded.clone(), loaded_twin.clone()],
@@ -1536,10 +1534,19 @@ async fn session_snapshot_tracks_turn_in_progress_and_active_background_tasks() 
     app.persist_mid_turn(&msgs);
     assert_eq!(
         app.state().subagent_runs,
-        vec![loaded, loaded_twin, spawned],
+        vec![loaded.clone(), loaded_twin.clone(), spawned],
         "the registry's run is folded in, the loaded ones kept, and the same \
              stem in another dir is not mistaken for the same run"
     );
+
+    // A clear that was waiting for the agent drops the run recorded meanwhile,
+    // and the next save drops it from the session too.
+    app.agent
+        .try_lock()
+        .expect("no turn holds the agent")
+        .clear();
+    app.persist_mid_turn(&msgs);
+    assert_eq!(app.state().subagent_runs, vec![loaded, loaded_twin]);
 
     // Idle state: clear the turn handle and mark background tasks done, then autosave.
     if let Some(handle) = app.turn_handle.take() {

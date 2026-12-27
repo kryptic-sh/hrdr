@@ -79,6 +79,11 @@ impl App {
                 // view when they are scrolled up reading back-scroll. When the
                 // user is already following (offset == 0), it stays 0 unchanged.
             }
+            TurnMsg::AgentNote(generation, text) => {
+                if generation == self.agent_generation {
+                    self.toasts.info(text);
+                }
+            }
             TurnMsg::Popup(text) => {
                 self.popup = Some(NoticePopup::new(text));
             }
@@ -241,8 +246,10 @@ impl App {
                     self.file_watcher = Some(*watcher);
                 }
             }
-            TurnMsg::McpConnected(notices) => {
-                if self.auto_resume_pending() || self.adoption_switch.is_some() {
+            TurnMsg::McpConnected(generation, notices) => {
+                if generation != self.agent_generation {
+                    // The servers of a replaced agent.
+                } else if self.auto_resume_pending() || self.adoption_switch.is_some() {
                     self.deferred_mcp_notices.extend(notices);
                 } else {
                     self.apply_mcp_connect_notices(notices);
@@ -334,7 +341,13 @@ impl App {
                     self.sync_hub_registration();
                 }
             }
-            TurnMsg::ContextWindow(id, model, tokens) => {
+            TurnMsg::ContextWindow(generation, id, model, tokens) => {
+                if generation != self.agent_generation {
+                    // The answer about a replaced agent: ask for the one here.
+                    // Nothing is sent when a window is already known.
+                    self.spawn_context_probe();
+                    return;
+                }
                 // The endpoint was probed; honor its advertised max (drives
                 // "X of Y" + the auto-compaction trigger) for the agent that was
                 // probed — but only while it is still on the model that was asked

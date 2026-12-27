@@ -62,7 +62,8 @@ pub(crate) use transport::{build_headers, http_request, http_send, sse_request, 
 #[allow(unused_imports)]
 pub(crate) use transport::parse_sse_for_id;
 pub(crate) use types::{
-    Discovered, HttpTransport, Pending, SseTransport, StdioTransport, Transport,
+    Discovered, HttpTransport, Pending, ReaderTask, ServerProcess, SseTransport, StdioTransport,
+    Transport,
 };
 pub(crate) use util::{extract_content_text, response_id, rpc_error_message, sanitize_tool_name};
 
@@ -496,6 +497,110 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         exercise_all("sse", tools).await;
     }
 
+    /// A shutdown ends the task reading the SSE stream, and no later request
+    /// leaves.
+    #[tokio::test]
+    async fn a_shut_down_client_closes_its_stream_and_sends_nothing() {
+        let Some((_guard, port)) = spawn_mock_server("sse") else {
+            return;
+        };
+        let url = format!("http://127.0.0.1:{port}/sse");
+        let (client, _tools) = McpClient::connect_sse("sse", &url, &[])
+            .await
+            .expect("connect over legacy HTTP+SSE");
+        let Transport::Sse(transport) = &client.transport else {
+            panic!("connect_sse makes an SSE transport");
+        };
+        assert!(!transport.reader.0.is_finished());
+
+        client.shutdown();
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !transport.reader.0.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the stream reader ends");
+        let error = client.list_tools().await.err().expect("refused");
+        assert!(error.to_string().contains("is shut down"), "{error:#}");
+    }
+
+    /// A shutdown fails a request still waiting on the SSE stream.
+    #[tokio::test]
+    async fn a_shut_down_sse_client_fails_what_waits_on_it() {
+        let Some((_guard, port)) = spawn_mock_server("sse") else {
+            return;
+        };
+        let url = format!("http://127.0.0.1:{port}/sse");
+        let (client, _tools) = McpClient::connect_sse("sse", &url, &[])
+            .await
+            .expect("connect over legacy HTTP+SSE");
+        let Transport::Sse(transport) = &client.transport else {
+            panic!("connect_sse makes an SSE transport");
+        };
+        let (waiter, waiting) = tokio::sync::oneshot::channel();
+        transport.pending.lock().await.insert(u64::MAX, waiter);
+
+        client.shutdown();
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), waiting)
+            .await
+            .expect("the waiter is let go")
+            .expect_err("with no answer");
+    }
+
+    /// A notification is a request too: none leaves after a shutdown.
+    #[tokio::test]
+    async fn a_shut_down_client_sends_no_notification() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = McpClient {
+            server: "shut".to_string(),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+            closed: Default::default(),
+            transport: Transport::Http(super::HttpTransport {
+                http: reqwest::Client::new(),
+                url: format!("http://{addr}/mcp"),
+                headers: reqwest::header::HeaderMap::new(),
+                session: std::sync::Mutex::new(None),
+            }),
+        };
+        client.shutdown();
+
+        // A sent one would wait on the unanswered connection.
+        tokio::select! {
+            () = client.notify("notifications/cancelled", serde_json::json!({})) => {}
+            _ = listener.accept() => panic!("the notification was sent"),
+        }
+    }
+
+    /// Dropping the client ends its reader too, as a connect given up does.
+    #[tokio::test]
+    async fn a_dropped_sse_client_closes_its_stream() {
+        let Some((_guard, port)) = spawn_mock_server("sse") else {
+            return;
+        };
+        let url = format!("http://127.0.0.1:{port}/sse");
+        let (client, tools) = McpClient::connect_sse("sse", &url, &[])
+            .await
+            .expect("connect over legacy HTTP+SSE");
+        let Transport::Sse(transport) = &client.transport else {
+            panic!("connect_sse makes an SSE transport");
+        };
+        let reader = transport.reader.0.clone();
+
+        drop((client, tools));
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !reader.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the stream reader ends");
+    }
+
     /// Spawn the stdio mock with extra env, returning its discovered tools.
     async fn connect_stdio_mock(
         server: &str,
@@ -740,8 +845,10 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         let t = StdioTransport {
             stdin_tx,
             pending: pending.clone(),
-            _child: child,
-            _group: None,
+            process: std::sync::Mutex::new(Some(super::types::ServerProcess {
+                _child: child,
+                _group: None,
+            })),
         };
 
         let id = 77u64;
@@ -792,8 +899,10 @@ mode = sys.argv[1] if len(sys.argv) > 1 else "stdio"
         let t = StdioTransport {
             stdin_tx,
             pending: pending.clone(),
-            _child: child,
-            _group: None,
+            process: std::sync::Mutex::new(Some(super::types::ServerProcess {
+                _child: child,
+                _group: None,
+            })),
         };
 
         // Drop the receiver shortly after the request starts blocking on

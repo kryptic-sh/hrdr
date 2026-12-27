@@ -80,25 +80,12 @@ impl super::App {
             .unwrap_or_default()
     }
 
-    /// The delegated sub-agent runs this session should record: the ones this
-    /// process spawned, laid over the runs the loaded session already carried.
-    ///
-    /// Keyed by `(transcript_dir, transcript_stem)` — a run's only identity that
-    /// survives a restart, since the stem alone repeats in every session's own
-    /// dir — so a run that settled since the last save replaces its own earlier
-    /// record instead of appearing twice, and the runs a resume loaded stay
-    /// recorded after the next save drops them from the live registry.
+    /// The delegated sub-agent runs this session should record: the registry's
+    /// list, which holds the runs the adopted session carried (set as it is
+    /// adopted) with those this process spawned laid over them. A run it has
+    /// dropped since the last save goes from the session too.
     fn subagent_runs_snapshot(&self) -> Vec<hrdr_agent::PersistedSubagentRun> {
-        let mut runs = self.state().subagent_runs.clone();
-        for run in self.registry.subagent_runs() {
-            match runs.iter_mut().find(|r| {
-                r.transcript_dir == run.transcript_dir && r.transcript_stem == run.transcript_stem
-            }) {
-                Some(slot) => *slot = run,
-                None => runs.push(run),
-            }
-        }
-        runs
+        self.registry.subagent_runs()
     }
 
     /// Mark the session as having a turn in progress and enqueue a save when
@@ -202,9 +189,8 @@ impl super::App {
         // The view-only rows and any live rebuilt restored runs from the
         // session just left are not this one's.
         self.registry.clear_restored();
-        if let Some(parent) = self.agent.try_lock() {
-            parent.prune_stale_restored_runs(&runs);
-        }
+        // Needs no agent lock, so a busy agent does not keep them.
+        self.agent.prune_stale_restored_runs(&runs);
         if runs.is_empty() {
             return;
         }
@@ -1562,8 +1548,13 @@ impl super::App {
     /// catalog), else a probe of its endpoint, else `saved` — and hand the answer
     /// to the pane and the agent as a [`TurnMsg::ContextWindow`] about `reference`,
     /// which both drop if they have moved on by then.
-    fn spawn_restored_window_probe(&self, reference: hrdr_agent::ModelRef, saved: Option<u32>) {
+    pub(super) fn spawn_restored_window_probe(
+        &self,
+        reference: hrdr_agent::ModelRef,
+        saved: Option<u32>,
+    ) {
         let agent = self.agent.clone();
+        let generation = self.agent_generation;
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let window = {
@@ -1579,6 +1570,7 @@ impl super::App {
             if let Some(window) = window {
                 let _ = tx
                     .send(TurnMsg::ContextWindow(
+                        generation,
                         hrdr_app::PaneId::MAIN,
                         reference,
                         window,

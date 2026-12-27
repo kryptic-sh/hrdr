@@ -73,7 +73,7 @@ fn a_given_cwd_and_model_are_recorded_unchanged() {
     assert_eq!(recorded.get("model").unwrap(), "local://tiny");
 }
 
-fn register_bg_subagent(
+pub(super) fn register_bg_subagent(
     live: &AgentRegistry,
     ctx: &hrdr_tools::ToolContext,
     handles: &BgHandles,
@@ -389,7 +389,7 @@ async fn task_release_requires_id_or_all_and_rejects_both() {
     );
 }
 
-fn write_settled_subagent_fixture(
+pub(super) fn write_settled_subagent_fixture(
     dir: &std::path::Path,
     stem: &str,
     cwd: &std::path::Path,

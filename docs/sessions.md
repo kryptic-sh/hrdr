@@ -242,6 +242,9 @@ Each run ends with one class, as an exit status and on the `--json` stream
 | 5    | provider/model error (model, request, auth) and any other failure during the run                                                                         | `error.kind: "provider"`   |
 | 6    | config or usage error, including `hrdr run` refusing an untrusted working directory and a cost cap that cannot be enforced because the model is unpriced | `error.kind: "config"`     |
 
+A run ended by SIGINT, SIGTERM or SIGHUP, or by Ctrl+C or a console close on
+Windows, ends by the signal, without a closing event.
+
 On `--json`, the run's opening input is `{"type":"prompt","text":…}`; later
 queued input stays `{"type":"steer","text":…}`. Every failure from the run,
 including one before the turn starts (an unknown provider, a bad config file)

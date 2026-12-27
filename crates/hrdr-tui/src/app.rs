@@ -676,6 +676,9 @@ pub(crate) struct App {
     /// resumed transcript instead of being replaced by it. Flushed once by
     /// [`Self::run_deferred_startup_work`].
     deferred_mcp_notices: Vec<String>,
+    /// Counts the times the main agent was replaced, so what a replaced one's
+    /// task posted is told from the current agent's.
+    agent_generation: u64,
     pub(crate) should_quit: bool,
     /// Set by a turn task that *caught* a tool panic: the process-global panic
     /// hook already tore the terminal down (left the alt screen, dropped raw

@@ -1159,8 +1159,12 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
     );
 
     // Switch to session C (which does not carry session A's run):
-    // entry, BackgroundTask row, pane, and worker handle must all be dropped.
+    // entry, BackgroundTask row, pane, and worker handle must all be dropped,
+    // while something else holds the agent too.
+    let holder = b.app.agent.clone();
+    let guard = holder.lock().await;
     b.app.resume_locked_path(id_c, &path_c);
+    drop(guard);
     b.app.sync_panes();
     assert!(
         b.app.panes.subs().is_empty(),

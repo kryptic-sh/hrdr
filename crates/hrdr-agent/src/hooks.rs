@@ -41,9 +41,15 @@ impl Agent {
             "cwd": self.ctx.cwd.display().to_string(),
             "model": self.client.model,
         });
-        let out =
-            hrdr_tools::run_event_hooks(&self.event_hooks, event, None, &payload, &self.ctx.cwd)
-                .await;
+        let run =
+            hrdr_tools::run_event_hooks(&self.event_hooks, event, None, &payload, &self.ctx.cwd);
+        // Dropping the run kills the hook in progress, as an interrupted turn
+        // does, and starts none of the rest.
+        let out = tokio::select! {
+            biased;
+            () = self.servers.retired() => return Vec::new(),
+            out = run => out,
+        };
         out.notes.into_iter().chain(out.block).collect()
     }
 
@@ -57,7 +63,9 @@ impl Agent {
 
     /// Run the `session_start`/`session_end` hooks — driven by the frontend
     /// (the agent doesn't know when a session opens or the app quits). Returns
-    /// the failure notes for the frontend to display.
+    /// the failure notes for the frontend to display. Retiring the agent
+    /// ([`crate::AgentHandle::retire`]) stops these and the `turn_end` hooks, which
+    /// then return nothing.
     pub async fn run_session_hooks(&self, event: hrdr_tools::HookEvent) -> Vec<String> {
         self.run_hooks(event).await
     }

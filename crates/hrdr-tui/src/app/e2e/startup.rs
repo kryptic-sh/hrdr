@@ -21,7 +21,7 @@ async fn the_context_window_is_probed_from_the_endpoint_on_startup() {
         .expect("the probe posts a context window")
         .expect("the channel is open");
     assert!(
-        matches!(msg, TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, _, w) if w == MOCK_CONTEXT_WINDOW),
+        matches!(msg, TurnMsg::ContextWindow(_, hrdr_app::PaneId::MAIN, _, w) if w == MOCK_CONTEXT_WINDOW),
         "the probe posts the endpoint's advertised window"
     );
     h.app.on_turn_msg(msg);
@@ -54,7 +54,7 @@ async fn take_context_probe_answer(h: &mut Harness) -> TurnMsg {
         .expect("the probe posts a context window")
         .expect("the channel is open");
     assert!(
-        matches!(&msg, TurnMsg::ContextWindow(hrdr_app::PaneId::MAIN, _, w) if *w == MOCK_CONTEXT_WINDOW),
+        matches!(&msg, TurnMsg::ContextWindow(_, hrdr_app::PaneId::MAIN, _, w) if *w == MOCK_CONTEXT_WINDOW),
         "the probe posts the endpoint's advertised window"
     );
     msg
@@ -220,9 +220,9 @@ async fn drive_startup(
         let msg = msg.expect("the channel is open");
         match msg {
             msg @ TurnMsg::AutoResumeLoaded { .. } => return Some(msg),
-            TurnMsg::ContextWindow(pane, model, window) => {
+            TurnMsg::ContextWindow(generation, pane, model, window) => {
                 probed.push(model.clone());
-                app.on_turn_msg(TurnMsg::ContextWindow(pane, model, window));
+                app.on_turn_msg(TurnMsg::ContextWindow(generation, pane, model, window));
             }
             other => app.on_turn_msg(other),
         }

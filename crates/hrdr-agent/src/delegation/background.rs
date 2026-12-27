@@ -63,11 +63,13 @@ pub(super) struct BackgroundPublication<'a> {
     handles: std::sync::MutexGuard<'a, Vec<(u64, tokio::task::JoinHandle<()>)>>,
 }
 
+/// `None` when `gate` refuses the row: nothing was added.
 pub(super) fn register_background_task<'a>(
     registry: &Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     handles: &'a BgHandles,
+    gate: &hrdr_tools::BackgroundGate,
     task: hrdr_tools::BackgroundTask,
-) -> BackgroundPublication<'a> {
+) -> Option<BackgroundPublication<'a>> {
     // `task_cancel` takes `handles` before `background_tasks`; keep that order
     // here. The guard remains held through `tokio::spawn` and publication, so a
     // cancellation that observes this row waits until it can take the worker.
@@ -75,9 +77,13 @@ pub(super) fn register_background_task<'a>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Ok(mut tasks) = registry.lock() {
+        // Under the list's lock, where a stop moves the gate.
+        if gate.is_closed() {
+            return None;
+        }
         tasks.push(task);
     }
-    BackgroundPublication { handles }
+    Some(BackgroundPublication { handles })
 }
 
 impl BackgroundPublication<'_> {
@@ -229,18 +235,13 @@ pub(super) fn publish_background_report(
 }
 
 /// Tell everything running behind the rows of `tasks` to stop, and drop them.
-/// With a `gate`, no command or parked call is added from then on (see
+/// `refuse` closes or advances the list's gate, under the list's lock (see
 /// [`hrdr_tools::BackgroundGate`]).
-fn stop_rows(
-    tasks: &Mutex<Vec<hrdr_tools::BackgroundTask>>,
-    gate: Option<&hrdr_tools::BackgroundGate>,
-) {
+fn stop_rows(tasks: &Mutex<Vec<hrdr_tools::BackgroundTask>>, refuse: impl FnOnce()) {
     let mut v = tasks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(gate) = gate {
-        gate.close();
-    }
+    refuse();
     // Notified before the rows go: dropping the unread report of a repeating
     // watch releases the watch, which would start one more run and take an
     // event nobody hears of.
@@ -257,12 +258,18 @@ pub(crate) struct BackgroundStop {
     tasks: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>>,
     gate: hrdr_tools::BackgroundGate,
     failures: Arc<Mutex<std::collections::HashSet<u64>>>,
-    registry: AgentRegistry,
+    pub(crate) registry: AgentRegistry,
 }
 
 impl BackgroundStop {
     /// [`Agent::abort_background_tasks`].
     fn stop(&self) {
+        self.stop_refusing(hrdr_tools::BackgroundGate::advance);
+    }
+
+    fn stop_refusing(&self, refuse: fn(&hrdr_tools::BackgroundGate)) {
+        // The gate moves before the handles are drained: see `spawn_background`.
+        stop_rows(&self.tasks, || refuse(&self.gate));
         let mut handles = self
             .handles
             .lock()
@@ -272,18 +279,16 @@ impl BackgroundStop {
         }
         drop(handles);
 
-        // Workers publish only by finding their pre-existing registry/live entry.
-        // Clearing both stores while holding their locks means a worker either
-        // publishes before this cleanup (and is then removed) or finds no entry
-        // afterward; no stale result can be recreated. Nothing on disk needs
-        // tearing down: a sub-agent's edits went into the working dir as it made
-        // them, and a reset of the conversation must not touch those.
-        stop_rows(&self.tasks, None);
+        // A worker publishes only into the row and entry it already has: both
+        // are cleared under their locks, the rows above and the entries below,
+        // so no late result recreates either. Nothing on disk needs tearing
+        // down: a sub-agent's edits went into the working dir as it made them,
+        // and a reset of the conversation must not touch those.
         // A sub-agent's commands are in its own list, which its abort leaves.
         // Closed as well: the abort lands at the worker's next yield, and the
         // tool tasks it spawned can outlast it.
         for (tasks, gate) in self.registry.delegated_background() {
-            stop_rows(&tasks, Some(&gate));
+            stop_rows(&tasks, || gate.close());
         }
         self.failures
             .lock()
@@ -294,12 +299,38 @@ impl BackgroundStop {
         });
     }
 
-    /// Stop everything for an agent that is being replaced: nothing can list or
-    /// stop what its own list would be given afterwards, so that closes too.
+    /// [`Agent::prune_stale_restored_runs`].
+    pub(crate) fn prune_stale_restored_runs(&self, incoming: &[crate::PersistedSubagentRun]) {
+        let removed_bg_ids = self.registry.retain_live_restored(incoming);
+        if removed_bg_ids.is_empty() {
+            return;
+        }
+        // Keep the `bg_handles` -> `background_tasks` lock order used everywhere else.
+        {
+            let mut handles = self
+                .handles
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut i = 0;
+            while i < handles.len() {
+                if removed_bg_ids.contains(&handles[i].0) {
+                    let (_, handle) = handles.remove(i);
+                    handle.abort();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.retain(|t| !removed_bg_ids.contains(&t.id));
+        }
+    }
+
+    /// Stop everything for an agent that is replaced or taken away: nothing can
+    /// list or stop what its own list would be given afterwards, so that closes
+    /// too.
     pub(crate) fn retire(&self) {
-        // Before the handles are drained: see `spawn_background`.
-        stop_rows(&self.tasks, Some(&self.gate));
-        self.stop();
+        self.stop_refusing(hrdr_tools::BackgroundGate::close);
     }
 }
 
@@ -323,6 +354,8 @@ impl Agent {
     /// the user's tree.
     pub fn abort_background_tasks(&mut self) {
         self.background_stop().stop();
+        // The calls made so far keep the round the stop moved on from.
+        self.ctx.background_gate = self.ctx.background_gate.current();
     }
 
     /// Number of background sub-agent tasks currently tracked (running or

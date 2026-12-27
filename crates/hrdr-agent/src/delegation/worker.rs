@@ -110,6 +110,10 @@ async fn close_run_stretch(
     }
 }
 
+/// What an `agent` call gets when its conversation is gone.
+pub(super) const SPAWN_REFUSED: &str =
+    "not started: the conversation this call belongs to was cleared, or its agent replaced";
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_background(
     cfg: AgentConfig,
@@ -128,7 +132,13 @@ pub(super) async fn spawn_background(
     transcript_dir: ChildDirCell,
     live: AgentRegistry,
     builtin_prisoner: bool,
+    gate: hrdr_tools::BackgroundGate,
 ) -> Result<String> {
+    // The `agent` call of a conversation cleared or an agent replaced starts no
+    // sub-agent.
+    if gate.is_closed() {
+        anyhow::bail!(SPAWN_REFUSED);
+    }
     let tool_id_for_live = tool_id.clone();
     let label_for_live = label.clone();
     let model_for_live = cfg.model.model().to_string();
@@ -183,6 +193,10 @@ pub(super) async fn spawn_background(
     // occupying a tokio worker. The parent waits for the ack either way — the
     // registration below still happens before the id is returned.
     let mut sub = tokio::task::spawn_blocking(move || Agent::new(cfg)).await??;
+    // Again: building it takes a while. Nothing is minted or written yet.
+    if gate.is_closed() {
+        anyhow::bail!(SPAWN_REFUSED);
+    }
     sub.cost_total = cost_total;
     sub.cost_partial = cost_partial;
     // A jailed sub-agent (prisoner) must not inherit the parent's language
@@ -211,6 +225,8 @@ pub(super) async fn spawn_background(
     let transcript_path = transcript
         .as_ref()
         .and_then(|ts| ts.lock().ok().map(|g| g.path().to_path_buf()));
+    // What takes the run back if a stop lands before it is published.
+    let discarded = sub.clone();
     // The run's durable identity, taken before the entry is registered: this is
     // what `register_restored_run` matches a saved pointer against, so a session
     // adopted away and back does not restore a run this process still has live.
@@ -321,9 +337,21 @@ pub(super) async fn spawn_background(
             ts: hrdr_tools::unix_now(),
         });
     }
-    let publication = register_background_task(
+    let identity = child_dir.clone().zip(transcript_stem.clone());
+    let take_back = || {
+        // The stop may have read the sub-agents' lists before this one's was
+        // among them.
+        discarded.retire_background_work();
+        live.discard_spawned_run(id, identity.as_ref());
+        // Best-effort: nothing lists a file left behind.
+        if let Some(path) = &transcript_path {
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    let Some(publication) = register_background_task(
         registry,
         handles,
+        &gate,
         hrdr_tools::BackgroundTask {
             id,
             kind: hrdr_tools::BackgroundKind::Task,
@@ -336,7 +364,12 @@ pub(super) async fn spawn_background(
             cancelled: false,
             ..Default::default()
         },
-    );
+    ) else {
+        // Closed before its file goes, as Windows asks.
+        drop(transcript);
+        take_back();
+        anyhow::bail!(SPAWN_REFUSED);
+    };
     let ts_outer = transcript.clone();
     let reg_done = registry.clone();
     let live_done = live.clone();
@@ -360,12 +393,18 @@ pub(super) async fn spawn_background(
         WorkerStart::Fresh { slot, opening },
     );
     publication.publish(id, handle);
-    // The `agent` call of an agent replaced meanwhile. Its gate closes before
-    // the handles are drained, so this run is either drained or seen here.
-    if live.background_gate().is_closed() {
+    // A stop that landed since the row went in: the gate moves before a stop
+    // drains the handles, so this run is either drained or seen here.
+    if gate.is_closed() {
         for (_, worker) in lock_task_handles(handles, id).extract_if(.., |(i, _)| *i == id) {
             worker.abort();
         }
+        registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|t| t.id != id);
+        take_back();
+        anyhow::bail!(SPAWN_REFUSED);
     }
     let isolation = if cfg_read_only {
         ""
