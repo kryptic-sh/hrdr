@@ -26,8 +26,9 @@ pub struct ChatPalette {
     pub user_bg: Option<Rgb>,
     /// Assistant message text.
     pub assistant: Option<Rgb>,
-    /// Dimmed chrome: reasoning, system lines, stats, borders, hints.
-    pub dim: Option<Rgb>,
+    /// Decoration nobody has to read: borders, separators, the scrollbar,
+    /// rules, blank cells and art. Keeps the theme's own dim colour.
+    pub faint: Option<Rgb>,
     /// Attention color: tool names, the inference loader.
     pub warn: Option<Rgb>,
     /// Slash-command output block background.
@@ -84,7 +85,7 @@ impl ChatPalette {
                 .or_else(|| pal("ui_selection"))
                 .or(Some((0, 48, 60))),
             assistant: t.ui.foreground.map(rgb).or_else(|| pal("fg")),
-            dim: t.ui.gutter.map(rgb).or_else(|| pal("comment")),
+            faint: t.ui.gutter.map(rgb).or_else(|| pal("comment")),
             warn: pal("yellow"),
             command_bg: pal("bg_command")
                 .or_else(|| pal("ui_cursorline"))

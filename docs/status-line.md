@@ -100,7 +100,7 @@ run is killed after 2 seconds, together with everything it started (its own
 process group on Unix, a Job Object on Windows); a run that finishes leaves a
 child it detached on purpose (its output sent elsewhere) running. A run that
 fails — non-zero exit, no output, the timeout, or more than 64 KiB of output —
-leaves the last good line in place with a dim `status line failed (…)` beside
+leaves the last good line in place with a muted `status line failed (…)` beside
 it, so the bar is never blanked; a command that has not produced a single line
 yet paints that reason in the native bar's place, and the failure is raised as a
 notice once rather than on every frame.

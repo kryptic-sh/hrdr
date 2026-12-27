@@ -17,6 +17,7 @@ extern crate hrdr_test_support;
 
 mod ansi;
 mod app;
+mod contrast;
 mod cursor_backend;
 mod glyphs;
 mod hudr_status;

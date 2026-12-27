@@ -245,7 +245,8 @@ impl super::App {
         self.model_gen = self.model_gen.wrapping_add(1);
     }
 
-    /// Cancel the `/theme` picker, restoring the theme in force when it opened.
+    /// Cancel the `/theme` picker. If there was a preview, restore the theme it
+    /// replaced, or the one reloaded since.
     fn close_theme_selector(&mut self) {
         if self.theme_selector.take().is_some()
             && let Some(orig) = self.theme_original.take()
@@ -261,9 +262,12 @@ impl super::App {
         let Some(sel) = &self.theme_selector else {
             return;
         };
+        let original = self
+            .theme_original
+            .get_or_insert_with(|| self.theme.clone());
         self.theme = match sel.current() {
-            Some(c) => crate::theme::Theme::load(Some(&c.spec)),
-            None => self.theme_original.clone().unwrap_or_default(),
+            Some(c) => crate::theme::Theme::load(Some(&c.spec), self.color_depth),
+            None => original.clone(),
         };
         crate::ui::clear_transcript_cache();
     }
@@ -282,7 +286,7 @@ impl super::App {
             }
             return;
         };
-        self.theme = crate::theme::Theme::load(Some(&c.spec));
+        self.theme = crate::theme::Theme::load(Some(&c.spec), self.color_depth);
         crate::ui::clear_transcript_cache();
         self.persist_setting("theme", hrdr_agent::ConfigValue::Str(&c.spec));
         self.system(format!("theme → {} ({})", c.name, c.source));

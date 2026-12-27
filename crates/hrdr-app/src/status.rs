@@ -18,34 +18,37 @@ pub enum StatusRole {
     TokensOut,
     /// The filled part of the context gauge (inverted text on the level color).
     CtxFill(CtxLevel),
-    /// The unfilled part of the context gauge (text on a dim background).
+    /// The unfilled part of the context gauge (text on a faint background).
     CtxRest,
     /// Plain context count when the window size is unknown (warn).
     CtxPlain,
-    /// Provider name, shown before the model (dim).
+    /// Provider name, shown before the model (muted).
     Provider,
     /// Model name (default foreground).
     Model,
     /// Reasoning-effort label (warn).
     Effort,
-    /// Time-to-first-token of the latest turn (dim).
+    /// Time-to-first-token of the latest turn (muted).
     Ttft,
     /// The sandbox-confinement badge (inverted on the accent2 slot).
     Sandbox,
     /// The running background-command count (warn, clickable in the TUI).
     Background,
-    /// Session name, right-aligned (dim).
+    /// Session name, right-aligned (inverted on the accent2 slot).
     Session,
 }
 
-/// Theme slot a semantic role colors from. A theme exposes these eight colors
+/// Theme slot a semantic role colors from. A theme exposes these nine colors
 /// (under its own field names); mapping slot → concrete color is the only
 /// renderer-specific piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeSlot {
     User,
     Assistant,
-    Dim,
+    /// Secondary text, raised to readable contrast.
+    Muted,
+    /// Decoration nobody has to read.
+    Faint,
     Warn,
     Success,
     Error,
@@ -87,14 +90,14 @@ pub fn status_role_style(role: StatusRole) -> RoleStyle {
         },
         StatusRole::CtxRest => RoleStyle {
             fg: Some(ThemeSlot::Assistant),
-            bg: Some(ThemeSlot::Dim),
+            bg: Some(ThemeSlot::Faint),
             bold: false,
         },
         StatusRole::CtxPlain => RoleStyle::fg(ThemeSlot::Warn),
-        StatusRole::Provider => RoleStyle::fg(ThemeSlot::Dim),
+        StatusRole::Provider => RoleStyle::fg(ThemeSlot::Muted),
         StatusRole::Model => RoleStyle::fg(ThemeSlot::Assistant),
         StatusRole::Effort => RoleStyle::fg(ThemeSlot::Warn),
-        StatusRole::Ttft => RoleStyle::fg(ThemeSlot::Dim),
+        StatusRole::Ttft => RoleStyle::fg(ThemeSlot::Muted),
         // A badge: inverted (black) text on a filled accent background — same
         // treatment as the session badge.
         StatusRole::Sandbox => RoleStyle {
@@ -124,7 +127,7 @@ pub fn ctx_level_slot(level: CtxLevel) -> ThemeSlot {
 }
 
 /// Diff-line coloring semantics (additions green, deletions red, hunk headers
-/// in the user accent, file headers/context dim) — shared with
+/// in the user accent, file headers/context muted) — shared with
 /// [`crate::classify_diff_line`].
 pub fn diff_kind_slot(kind: crate::DiffLineKind) -> ThemeSlot {
     match kind {
@@ -133,7 +136,7 @@ pub fn diff_kind_slot(kind: crate::DiffLineKind) -> ThemeSlot {
         crate::DiffLineKind::Hunk => ThemeSlot::User,
         crate::DiffLineKind::Add => ThemeSlot::Success,
         crate::DiffLineKind::Remove => ThemeSlot::Error,
-        crate::DiffLineKind::Meta => ThemeSlot::Dim,
+        crate::DiffLineKind::Meta => ThemeSlot::Muted,
     }
 }
 

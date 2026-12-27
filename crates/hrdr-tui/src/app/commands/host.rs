@@ -432,7 +432,7 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.statusbar_mode = mode;
     }
     fn set_theme(&mut self, path: Option<String>) {
-        self.app.theme = Theme::load(path.as_deref());
+        self.app.theme = Theme::load(path.as_deref(), self.app.color_depth);
         crate::ui::clear_transcript_cache();
     }
     fn unpersist_setting(&mut self, key: &str) {
@@ -558,9 +558,6 @@ impl hrdr_app::CommandHost for TuiHost<'_> {
         self.app.effort_selector = Some(super::effort_selector(choices));
     }
     fn begin_theme_selector(&mut self) {
-        // Remember the theme in force for Esc / a filter that matches nothing
-        // (the picker live-previews the highlighted row).
-        self.app.theme_original = Some(self.app.theme.clone());
         self.app.theme_selector = Some(super::theme_selector(hrdr_app::theme_choices(
             self.app.unix_style_paths(),
         )));

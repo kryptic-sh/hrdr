@@ -127,7 +127,7 @@ mod tests {
                 ("user", p.user),
                 ("user_bg", p.user_bg),
                 ("assistant", p.assistant),
-                ("dim", p.dim),
+                ("faint", p.faint),
                 ("warn", p.warn),
                 ("command_bg", p.command_bg),
                 ("stats_bg", p.stats_bg),

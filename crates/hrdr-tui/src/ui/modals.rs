@@ -61,7 +61,7 @@ fn modal_frame(
     if closable {
         spans.push(Span::styled(
             CLOSE_MARK,
-            Style::default().fg(theme.dim).bg(theme.user_bg),
+            Style::default().fg(theme.muted).bg(theme.user_bg),
         ));
     }
     let title_row = Rect { height: 1, ..inner };
@@ -177,7 +177,7 @@ pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option
             ))
         } else {
             Line::from(vec![
-                Span::styled(prefix, Style::default().fg(theme.dim).bg(bg)),
+                Span::styled(prefix, Style::default().fg(theme.muted).bg(bg)),
                 Span::styled(
                     format!("{text}{}", " ".repeat(pad)),
                     Style::default().fg(theme.user).bg(bg),
@@ -204,14 +204,14 @@ pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option
         y = y.saturating_add(1);
     }
 
-    // Blank row + dim key hint when there is vertical room.
+    // Blank row + muted key hint when there is vertical room.
     let hint_y = y.saturating_add(1);
     if hint_y < bottom {
         let hint = truncate_columns("Up/Down · 1-9 · Enter to pick · Esc to cancel", inner_w);
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 hint,
-                Style::default().fg(theme.dim).bg(bg),
+                Style::default().fg(theme.muted).bg(bg),
             ))),
             Rect {
                 x: inner.x,
@@ -228,7 +228,7 @@ pub(super) fn draw_ask_modal(f: &mut Frame, app: &mut App, area: Rect) -> Option
 /// A slash command's data output (`/status`, `/cost`, `/help`, …) as a full page
 /// over the transcript, with the same modal chrome and close button as the
 /// pickers. The body renders the command's text as-is under its heading line,
-/// plus a dim hint; it scrolls with Up/Down and PgUp/PgDn when taller than the
+/// plus a muted hint; it scrolls with Up/Down and PgUp/PgDn when taller than the
 /// page, and the render pass is what knows the wrapped content height, so it
 /// records the furthest scroll for the key handler to clamp against.
 pub(super) fn draw_notice_popup(
@@ -254,7 +254,7 @@ pub(super) fn draw_notice_popup(
         if rows.is_empty() {
             lines.push(Line::from(Span::styled(
                 "no background commands",
-                Style::default().fg(theme.dim).bg(bg),
+                Style::default().fg(theme.muted).bg(bg),
             )));
         } else {
             for (i, row) in rows.iter().enumerate().skip(start).take(list_height.max(1)) {
@@ -280,7 +280,7 @@ pub(super) fn draw_notice_popup(
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "Enter to open · Up/Down, j/k to select · Esc / F3 to dismiss · click [X]",
-            Style::default().fg(theme.dim).bg(bg),
+            Style::default().fg(theme.muted).bg(bg),
         )));
         popup.page = list_height.min(u16::MAX as usize) as u16;
         popup.max_scroll = rows
@@ -320,7 +320,7 @@ pub(super) fn draw_notice_popup(
     };
     lines.push(Line::from(Span::styled(
         hint,
-        Style::default().fg(theme.dim).bg(bg),
+        Style::default().fg(theme.muted).bg(bg),
     )));
     let mut para = Paragraph::new(lines).wrap(Wrap { trim: false });
     // Content height after wrapping; without a clamp, `scroll` runs past the end
@@ -339,7 +339,7 @@ pub(super) fn draw_notice_popup(
 }
 
 /// Render the shared two-column picker body into `inner`: an optionally-prefixed
-/// search line, a dim hint line, a blank, an empty-state message when there are
+/// search line, a muted hint line, a blank, an empty-state message when there are
 /// no rows, then the scrolled, right-aligned two-column list. The right column
 /// is capped at `right_frac` (numerator, denominator) of the inner width before
 /// the left column fills the remainder; a selected row highlights end to end.
@@ -356,19 +356,19 @@ fn draw_pick_body(
     rows: &[PickRow],
     right_frac: (usize, usize),
 ) {
-    // Search line + a dim hint, then a blank row, then the list.
+    // Search line + a muted hint, then a blank row, then the list.
     let mut search_spans = Vec::new();
     if let Some((text, color)) = prefix {
         search_spans.push(Span::styled(text.to_string(), Style::default().fg(color)));
     }
-    search_spans.push(Span::styled("Search  ", Style::default().fg(theme.dim)));
+    search_spans.push(Span::styled("Search  ", Style::default().fg(theme.muted)));
     search_spans.push(Span::styled(
         filter.to_string(),
         Style::default().fg(theme.user),
     ));
     search_spans.push(Span::styled("▌", Style::default().fg(theme.accent)));
     let search = Line::from(search_spans);
-    let hint = Line::from(Span::styled(hint, Style::default().fg(theme.dim)));
+    let hint = Line::from(Span::styled(hint, Style::default().fg(theme.muted)));
 
     let list_height = inner.height.saturating_sub(3) as usize; // search + hint + blank
     let inner_w = inner.width as usize;
@@ -383,7 +383,7 @@ fn draw_pick_body(
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
             empty.to_string(),
-            Style::default().fg(theme.dim),
+            Style::default().fg(theme.muted),
         )));
     }
     let right_cap = (inner_w * right_frac.0 / right_frac.1).max(1);
@@ -410,7 +410,7 @@ fn draw_pick_body(
                 Span::styled(left, Style::default().fg(theme.user)),
                 Span::styled(
                     format!("{}{right}", " ".repeat(pad)),
-                    Style::default().fg(theme.dim),
+                    Style::default().fg(theme.muted),
                 ),
             ])
         };
@@ -572,17 +572,17 @@ pub(super) fn draw_login_modal(
                 Line::from(""),
                 Line::from(Span::styled(
                     warning.clone(),
-                    Style::default().fg(theme.dim),
+                    Style::default().fg(theme.muted),
                 )),
                 Line::from(""),
                 Line::from(vec![
-                    Span::styled("Key  ", Style::default().fg(theme.dim)),
+                    Span::styled("Key  ", Style::default().fg(theme.muted)),
                     Span::styled(masked, Style::default().fg(theme.user)),
                     Span::styled("▌", Style::default().fg(theme.accent)),
                 ]),
                 Line::from(Span::styled(
                     "paste or type · Enter save & switch · Esc cancel",
-                    Style::default().fg(theme.dim),
+                    Style::default().fg(theme.muted),
                 )),
             ];
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
@@ -606,7 +606,7 @@ pub(super) fn draw_login_modal(
             let lines = vec![
                 Line::from(Span::styled(title, Style::default().fg(theme.warn))),
                 Line::from(""),
-                Line::from(Span::styled(hint, Style::default().fg(theme.dim))),
+                Line::from(Span::styled(hint, Style::default().fg(theme.muted))),
             ];
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
             // No `[X]` was drawn for the final switch, so publish no hit rect:
@@ -795,7 +795,7 @@ pub(super) fn draw_session_selector(
     let name_w = cache.as_ref().expect("just built").name_w;
 
     let search = Line::from(vec![
-        Span::styled("Search  ", Style::default().fg(theme.dim)),
+        Span::styled("Search  ", Style::default().fg(theme.muted)),
         Span::styled(sel.filter.clone(), Style::default().fg(theme.user)),
         Span::styled("▌", Style::default().fg(theme.accent)),
     ]);
@@ -805,7 +805,7 @@ pub(super) fn draw_session_selector(
             rows.len(),
             if rows.len() == 1 { "" } else { "s" },
         ),
-        Style::default().fg(theme.dim),
+        Style::default().fg(theme.muted),
     ));
 
     let list_height = inner.height.saturating_sub(3) as usize; // search + hint + blank
@@ -819,14 +819,14 @@ pub(super) fn draw_session_selector(
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
             "no sessions match",
-            Style::default().fg(theme.dim),
+            Style::default().fg(theme.muted),
         )));
     }
     let cell = |s: &str, w: usize| format!("{:<w$}", truncate_chars(s, w), w = w);
     for (i, (id, name, ts, cwd, error)) in rows.iter().enumerate().skip(start).take(list_height) {
         let selected = i == sel.selected;
         if let Some(err) = error {
-            // Error row: show id + truncated error message in dim style.
+            // Error row: show id + truncated error message in muted style.
             let err_label = format!("[corrupt: {err}]");
             let line = if selected {
                 let row = format!("{id}  {err_label}");
@@ -840,7 +840,7 @@ pub(super) fn draw_session_selector(
             } else {
                 Line::from(vec![
                     Span::styled(format!("{id}  "), Style::default().fg(theme.accent)),
-                    Span::styled(err_label, Style::default().fg(theme.dim)),
+                    Span::styled(err_label, Style::default().fg(theme.muted)),
                 ])
             };
             lines.push(line);
@@ -864,7 +864,7 @@ pub(super) fn draw_session_selector(
                 Line::from(vec![
                     Span::styled(format!("{id}  "), Style::default().fg(theme.accent)),
                     Span::styled(format!("{name}  "), Style::default().fg(theme.user)),
-                    Span::styled(format!("{ts}  {cwd}"), Style::default().fg(theme.dim)),
+                    Span::styled(format!("{ts}  {cwd}"), Style::default().fg(theme.muted)),
                 ])
             };
             lines.push(line);
@@ -1011,14 +1011,14 @@ pub(super) fn draw_completion(
             };
             Line::from(vec![
                 Span::styled(format!(" {name} "), name_style),
-                Span::styled(format!(" {desc}"), Style::default().fg(theme.dim)),
+                Span::styled(format!(" {desc}"), Style::default().fg(theme.muted)),
             ])
         })
         .collect();
     if more > 0 {
         lines.push(Line::from(Span::styled(
             format!(" … {more} more"),
-            Style::default().fg(theme.dim),
+            Style::default().fg(theme.muted),
         )));
     }
     f.render_widget(Paragraph::new(lines), inner);

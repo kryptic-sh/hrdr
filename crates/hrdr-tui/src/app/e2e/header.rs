@@ -492,9 +492,20 @@ async fn both_banners_render_through_the_same_path() {
         "the icon flanks the label: {quit_row:?}"
     );
     // Sample the quit banner's own cells — it is a different width, so it is
-    // centered on different columns.
+    // centered on different columns. Which of the page and white won the pick
+    // is the theme's business — the test holds the painted pair to the line
+    // instead: the banner sits on the error colour and its text clears 4.5:1
+    // there, whatever colour that text turned out to be.
     let (fg, bg, m) = cell(&term, at as u16, follow.y);
-    assert_eq!((fg, bg), (Color::White, h.app.theme.error));
+    assert_eq!(bg, h.app.theme.error, "the banner sits on the error colour");
+    let (Color::Rgb(fg_r, fg_g, fg_b), Color::Rgb(err_r, err_g, err_b)) = (fg, bg) else {
+        panic!("the default theme's banner is RGB, got {fg:?} on {bg:?}");
+    };
+    assert!(
+        crate::contrast::contrast_ratio((fg_r, fg_g, fg_b), (err_r, err_g, err_b))
+            >= crate::contrast::MIN_TEXT_CONTRAST,
+        "the banner text clears the line on the error colour"
+    );
     assert!(m.contains(ratatui::style::Modifier::BOLD), "bold");
 }
 

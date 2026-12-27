@@ -383,8 +383,8 @@ pub(crate) struct App {
     /// The open `/theme` picker modal; while `Some`, it captures every key and
     /// live-previews the highlighted theme.
     pub(crate) theme_selector: Option<ThemeSelector>,
-    /// The theme in force when the `/theme` picker opened — restored on Esc
-    /// (and while no row matches its filter).
+    /// The theme a `/theme` preview replaced, kept while one is on screen —
+    /// restored on Esc (and while no row matches the picker's filter).
     pub(crate) theme_original: Option<Theme>,
     /// The open `/effort` picker modal; while `Some`, it captures every key.
     pub(crate) effort_selector: Option<EffortSelector>,

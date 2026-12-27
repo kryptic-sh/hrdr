@@ -563,6 +563,11 @@ async fn a_failed_turn_shows_its_error_once_in_error_colour() {
         .collect();
     assert_eq!(carrying.len(), 1, "the error is shown once: {carrying:?}");
 
+    // Nord, where the readable error text differs from the mark's error
+    // colour — Tokyo Night's two are the same colour, so the assertion below
+    // would pass either way. Set before the first frame: the render caches
+    // hold the rows a frame draws.
+    h.app.theme = crate::theme::Theme::load(Some("nord"), hrdr_app::ColorDepth::TrueColor);
     let screen = h.render();
     assert!(
         screen.contains("401 Unauthorized: Incorrect API key provided"),
@@ -598,8 +603,8 @@ async fn a_failed_turn_shows_its_error_once_in_error_colour() {
         .cell(Position::new(2, y))
         .expect("the first content cell");
     assert_eq!(
-        first.fg, h.app.theme.error,
-        "the message is drawn in the error colour"
+        first.fg, h.app.theme.error_text,
+        "the message is drawn in the readable error colour"
     );
 
     // /verbose draws the whole stored text instead of the shortening.

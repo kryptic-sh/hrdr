@@ -101,7 +101,7 @@ pub fn ask_trust(
     // flipped for a prompt that never appeared is a side effect nobody asked
     // for.
     crate::apply_color_policy(depth);
-    let theme = Theme::load(ui.theme.as_deref());
+    let theme = Theme::load(ui.theme.as_deref(), depth);
     let menus = PromptMenus {
         logo,
         theme: &theme,
@@ -177,7 +177,7 @@ fn trust_header(
             "instructions, and the agent runs none of its code. Trusting only",
             "records the directory for future, unjailed sessions.",
         ] {
-            lines.push(Line::styled(line, Style::default().fg(theme.dim)));
+            lines.push(Line::styled(line, Style::default().fg(theme.muted)));
         }
     } else {
         for line in [
@@ -185,7 +185,7 @@ fn trust_header(
             "and its code is what any command you approve will run. Trust it only",
             "if you know where it came from.",
         ] {
-            lines.push(Line::styled(line, Style::default().fg(theme.dim)));
+            lines.push(Line::styled(line, Style::default().fg(theme.muted)));
         }
     }
     lines.push(Line::raw(""));
@@ -300,18 +300,18 @@ fn menu(
             let label_style = if selected {
                 Style::default().fg(theme.user).add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme.dim)
+                Style::default().fg(theme.muted)
             };
             lines.push(Line::from(vec![
                 Span::styled(marker.to_string(), label_style),
                 Span::styled(format!("{label:label_w$}"), label_style),
-                Span::styled(blurb.to_string(), Style::default().fg(theme.dim)),
+                Span::styled(blurb.to_string(), Style::default().fg(theme.muted)),
             ]));
         }
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             "↑/↓ or j/k to move · enter to choose · esc cancels",
-            Style::default().fg(theme.dim),
+            Style::default().fg(theme.muted),
         ));
 
         // A failed draw means the terminal is gone; treat it as no answer.

@@ -697,7 +697,7 @@ mod block_tests {
     #[test]
     fn reasoning_markdown_is_a_dimmer_assistant() {
         let t = Theme::default();
-        let (bright, dim) = (t.md_theme(), t.md_theme_dim());
+        let (bright, dim) = (t.md_theme(), t.reasoning_md.clone());
         assert_ne!(bright.text, dim.text, "reasoning text is dimmed");
         let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (bright.text, dim.text) else {
             panic!("default theme resolves to RGB");

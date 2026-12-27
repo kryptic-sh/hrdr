@@ -8,7 +8,6 @@
 
 ## Next
 
-- [Secondary text in the TUI is too faint](tui-secondary-text-contrast.md)
 - [Small changes to the hub page](hub-page-small-changes.md)
 - [`!command` shows no output and starts a model turn](user-shell-output.md)
 - [One session seam](../plan/agent-seam.md)

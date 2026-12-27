@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`hrdr_app::watch_config` takes the further files to watch as a second
   argument and must be called inside a tokio runtime; `hrdr_app::config_mtime`
   is gone** (`crates/hrdr-app`).
+- **`hrdr_app::ChatPalette::dim` is now `faint`**, and
+  `hrdr_app::ThemeSlot::Dim` is now `Muted` or `Faint` (`crates/hrdr-app`).
 
 ### Added
 
@@ -39,6 +41,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Secondary text in the TUI is readable.** Tool output, diff context, todos,
+  hints and labels render in `muted` — the theme's dim colour raised to a 4.5:1
+  contrast on every surface it is drawn on, measured as the frame paints it —
+  while borders and the scrollbar keep `faint`; the quit banner's text and a
+  failed tool's output clear the same line.
 - **A running turn always shows one working line.** A row below the last
   message, above the todo and agent panels; it scrolls away with them. It is a
   spinner naming the phase — `waiting for <model>`, `writing` or `running tools`

@@ -53,3 +53,20 @@ mod status_layout_tests {
         assert_eq!((spot.row, spot.col, spot.width), (1, 0, 6));
     }
 }
+
+/// The context gauge's unfilled part sits on `faint`, the terminal's dark
+/// grey at 16 colours, so its text is white there and the theme's own at
+/// depths that paint the theme's colours.
+#[test]
+fn the_unfilled_gauge_reads_white_on_the_terminals_dark_grey() {
+    let style = |depth| {
+        let t = Theme::load(Some("tokyonight"), depth);
+        (
+            status_role_style(hrdr_app::StatusRole::CtxRest, &t).fg,
+            t.assistant,
+        )
+    };
+    assert_eq!(style(hrdr_app::ColorDepth::Ansi16).0, Some(Color::White));
+    let (fg, text) = style(hrdr_app::ColorDepth::TrueColor);
+    assert_eq!(fg, Some(text));
+}

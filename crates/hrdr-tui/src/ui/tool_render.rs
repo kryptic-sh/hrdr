@@ -32,17 +32,17 @@ fn preview_tail<'a>(lines: &'a [&'a str]) -> (usize, &'a [&'a str]) {
 /// [`preview_tail`] lines wrapped, then the oldest rows pruned so the tail
 /// never exceeds [`TOOL_RESULT_PREVIEW_MAX_ROWS`] whatever the lines' lengths — a
 /// wrapping line must not change the block's height while output streams. When
-/// anything was cut, a dim `⋮ (live · N earlier)` marker row (cut to one row)
+/// anything was cut, a muted `⋮ (live · N earlier)` marker row (cut to one row)
 /// leads, counting every line whose start is hidden, so the tail reads as one
 /// that is still moving. A wider terminal wraps less and so shows more lines.
-fn live_tail_rows(lines: &[&str], dim_bg: Style, width: usize) -> Vec<Line<'static>> {
+fn live_tail_rows(lines: &[&str], muted_bg: Style, width: usize) -> Vec<Line<'static>> {
     let (earlier, tail) = preview_tail(lines);
     // Each wrapped row, tagged with the index of the tail line it came from.
     let mut rows: Vec<(usize, Vec<Span<'static>>)> = tail
         .iter()
         .enumerate()
         .flat_map(|(i, line)| {
-            wrap_spans(vec![Span::styled(expand_tabs(line), dim_bg)], width)
+            wrap_spans(vec![Span::styled(expand_tabs(line), muted_bg)], width)
                 .into_iter()
                 .map(move |row| (i, row))
         })
@@ -54,7 +54,7 @@ fn live_tail_rows(lines: &[&str], dim_bg: Style, width: usize) -> Vec<Line<'stat
         out.push(Line::from(truncate_spans(
             vec![Span::styled(
                 format!("⋮ (live · {hidden} earlier line(s))"),
-                dim_bg,
+                muted_bg,
             )],
             width,
         )));
@@ -101,7 +101,7 @@ pub(super) fn tool_lines(
     TOOL_LINES_RENDERS.with(|renders| renders.set(renders.get() + 1));
 
     let bg = BlockKind::Tool.bg(theme);
-    let dim_bg = Style::default().fg(theme.dim).bg(bg);
+    let muted_bg = Style::default().fg(theme.muted).bg(bg);
     let mark = if !st.done {
         (st.frame, theme.warn)
     } else if st.ok {
@@ -119,7 +119,7 @@ pub(super) fn tool_lines(
             ),
         ];
         if !summary.is_empty() {
-            spans.push(Span::styled(format!(" {summary}"), dim_bg));
+            spans.push(Span::styled(format!(" {summary}"), muted_bg));
         }
         spans
     };
@@ -134,7 +134,10 @@ pub(super) fn tool_lines(
         // Only the failure is worth showing; the success diff duplicates the
         // contents we just rendered.
         if st.done && !st.ok {
-            out.extend(text_lines(result, Style::default().fg(theme.error).bg(bg)));
+            out.extend(text_lines(
+                result,
+                Style::default().fg(theme.error_text).bg(bg),
+            ));
         }
         return out;
     }
@@ -149,7 +152,7 @@ pub(super) fn tool_lines(
         for line in command.lines() {
             out.push(Line::from(Span::styled(
                 expand_tabs(line),
-                Style::default().fg(theme.dim).bg(bg),
+                Style::default().fg(theme.muted).bg(bg),
             )));
         }
     }
@@ -164,7 +167,7 @@ pub(super) fn tool_lines(
             if !key.is_empty() {
                 spans.push(Span::styled(
                     format!("{key}{}  ", " ".repeat(key_w - key.width())),
-                    dim_bg,
+                    muted_bg,
                 ));
             }
             // A long value (a `task` prompt) wraps in full — the collapsed
@@ -172,7 +175,7 @@ pub(super) fn tool_lines(
             // other detail that follows the tool name.
             spans.push(Span::styled(
                 value.clone(),
-                Style::default().fg(theme.dim).bg(bg),
+                Style::default().fg(theme.muted).bg(bg),
             ));
             out.push(Line::from(spans));
         }
@@ -181,7 +184,8 @@ pub(super) fn tool_lines(
     if result.is_empty() {
         return out;
     }
-    let is_diff = disp.body == hrdr_app::ToolBody::Diff;
+    // A failed diff tool returns its error's text, never a diff.
+    let is_diff = disp.body == hrdr_app::ToolBody::Diff && st.ok;
     let lines: Vec<&str> = result.lines().collect();
     if st.done {
         // Finished, in full: a tool call is either its group's summary (when
@@ -189,39 +193,46 @@ pub(super) fn tool_lines(
         // The edit result's trailing `[lsp]` diagnostics block runs until the
         // diff resumes — state threaded across the lines of one result.
         let mut in_lsp = false;
+        // A failure's output is the error's text and wears the error colour;
+        // everything else is ordinary secondary output.
+        let body = if st.ok {
+            Style::default().fg(theme.muted).bg(bg)
+        } else {
+            Style::default().fg(theme.error_text).bg(bg)
+        };
         for line in &lines {
             let spans = if is_diff {
                 diff_line_spans(line, theme, bg, &mut in_lsp)
             } else {
-                vec![Span::styled(
-                    expand_tabs(line),
-                    Style::default().fg(theme.dim).bg(bg),
-                )]
+                vec![Span::styled(expand_tabs(line), body)]
             };
             out.push(Line::from(spans));
         }
     } else {
         // Still running: show the live tail so the newest output is visible.
-        out.extend(live_tail_rows(&lines, dim_bg, width));
+        out.extend(live_tail_rows(&lines, muted_bg, width));
     }
     out
 }
 
-/// Color for one unified-diff line: additions green, deletions red, hunk
-/// headers in the accent color, `+++`/`---` file headers green/red, context dim.
+/// Color for one unified-diff line: additions green, removals in the readable
+/// error colour (they are text, so [`Theme::error_text`], not the mark's
+/// [`Theme::error`]), hunk headers in the accent color, `+++`/`---` file
+/// headers green/red, context muted.
 pub(super) fn diff_line_color(line: &str, theme: &Theme) -> Color {
-    // Shared classification + color semantics.
-    slot_color(
-        hrdr_app::diff_kind_slot(hrdr_app::classify_diff_line(line)),
-        theme,
-    )
+    // Shared classification + color semantics, with the error slot mapped to
+    // the readable error colour: every one of these is text to read.
+    match hrdr_app::diff_kind_slot(hrdr_app::classify_diff_line(line)) {
+        hrdr_app::ThemeSlot::Error => theme.error_text,
+        slot => slot_color(slot, theme),
+    }
 }
 
 /// Styled spans for one line of an edit result. Diff lines get their unified
 /// colors ([`diff_line_color`]); the edit tool's `[lsp]` diagnostics block —
 /// its header and the indented `path:line:col message` rows that follow — is
-/// rendered in the error color, and the block ends where the diff resumes
-/// (a non-space line that is not itself the `[lsp]` header). The edit
+/// rendered in the readable error colour, and the block ends where the diff
+/// resumes (a non-space line that is not itself the `[lsp]` header). The edit
 /// summary's `+N/-N` pair is split green/red so the two counts read at a
 /// glance. `in_lsp` is threaded across the lines of one result.
 fn diff_line_spans(line: &str, theme: &Theme, bg: Color, in_lsp: &mut bool) -> Vec<Span<'static>> {
@@ -233,7 +244,10 @@ fn diff_line_spans(line: &str, theme: &Theme, bg: Color, in_lsp: &mut bool) -> V
     }
     if text.starts_with("[lsp]") || *in_lsp {
         *in_lsp = true;
-        return vec![Span::styled(text, Style::default().fg(theme.error).bg(bg))];
+        return vec![Span::styled(
+            text,
+            Style::default().fg(theme.error_text).bg(bg),
+        )];
     }
     split_add_remove(&text, diff_line_color(line, theme), theme, bg)
 }
@@ -284,7 +298,7 @@ fn split_add_remove(text: &str, base: Color, theme: &Theme, bg: Color) -> Vec<Sp
         spans.push(Span::styled("/", Style::default().fg(base).bg(bg)));
         spans.push(Span::styled(
             format!("-{}", &tail[rem_at + 1..end]),
-            Style::default().fg(theme.error).bg(bg),
+            Style::default().fg(theme.error_text).bg(bg),
         ));
         rest = &tail[end..];
     }

@@ -68,7 +68,6 @@ impl App {
         // or `/reload` never silently replaces a launch flag.
         let mut ui = ui.clone();
         self.launch_overrides.ui.apply(&mut ui);
-        self.theme = Theme::load(ui.theme.as_deref());
         self.dir = display_dir_with_style(&self.dir_cwd, cfg.unix_style_paths);
         self.file_watch.set_unix_style_paths(cfg.unix_style_paths);
         if self.cfg.unix_style_paths != cfg.unix_style_paths {
@@ -141,6 +140,9 @@ impl App {
         // a `glyph_mode`/`color` edit takes effect without a restart.
         let glyphs = ui.glyphs();
         let color_depth = ui.color_depth();
+        // The derived colours were calculated for the old depth; a reload that
+        // changes the depth makes the theme again.
+        self.theme = Theme::load(ui.theme.as_deref(), color_depth);
         if glyphs != self.glyphs || color_depth != self.color_depth {
             // ratatui only repaints cells a widget changed, and the previous
             // frame's substitutions are not things a widget knows about: a wide
@@ -150,6 +152,12 @@ impl App {
         }
         self.glyphs = glyphs;
         self.color_depth = color_depth;
+        // A `/theme` preview on screen covers the reloaded theme: Esc now
+        // restores that one, and the preview is made again for this depth.
+        if self.theme_original.is_some() {
+            self.theme_original = Some(self.theme.clone());
+            self.preview_selected_theme();
+        }
         // crossterm's gate is process-global and memoised, so a reload that flips
         // between `never` and a depth has to re-apply it: `never -> always` would
         // otherwise stay monochrome until a restart.

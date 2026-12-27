@@ -31,6 +31,7 @@ mod chrome;
 mod commands;
 mod compaction;
 mod completion;
+mod contrast;
 mod display;
 mod file_watch;
 mod goal;
