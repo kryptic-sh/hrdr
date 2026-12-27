@@ -18,14 +18,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **A running turn always shows one working line.** The transcript's last row —
-  it scrolls away when the reader scrolls up — is a spinner naming the phase —
-  `waiting for <model>`, `writing` or `running tools` — with the time since the
-  turn began and `Esc Esc to stop` on the main pane, without `/verbose`; it is
-  one row at every width (the hint drops first, then the model's name), so the
-  layout does not move between phases. With `/verbose` the statistics rows stay
-  while the model works and the short row covers the tool phase
-  (`crates/hrdr-tui`).
+- **A running turn always shows one working line.** A row below the last
+  message, above the todo and agent panels; it scrolls away with them. It is a
+  spinner naming the phase — `waiting for <model>`, `writing` or `running tools`
+  — with the time since the turn began and `Esc Esc to stop` on the main pane,
+  without `/verbose`; it is one row at every width (the hint drops first, then
+  the model's name), so the layout does not move between phases. With `/verbose`
+  the statistics rows stay while the model works and the short row covers the
+  tool phase (`crates/hrdr-tui`).
 - **An `in_progress` todo no longer spins when nothing is working.** Its mark
   turns only while a turn runs on the pane's agent and is a still `▸` otherwise,
   and an idle list no longer keeps the redraw ticker awake (`crates/hrdr-tui`).
@@ -45,6 +45,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   worktree (`git worktree add`) — along with files that do not overlap. A
   busy-tree refusal now names what helps: wait for the holder's report, or
   create that working tree and pass its path as `cwd`.
+
+### Fixed
+
+- **`/paste` inserts its text again.** The composer is emptied before a slash
+  command runs instead of after it, so what the command puts there — the
+  clipboard's text, or a file path's `@mention` — stays in the input box
+  (`crates/hrdr-tui`).
 
 ## [0.37.0] - 2026-12-27
 

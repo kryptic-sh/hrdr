@@ -74,9 +74,10 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   Tracking wall-clock throughput separately is a feature, not a fix.
 
 - **A running turn always shows one working row** (owner, 2026-12-27), without
-  `/verbose`: as the transcript's last row — it scrolls away when the reader
-  scrolls up — `spinner waiting for <model> · 6s · Esc Esc to stop` until the
-  first token, `spinner writing · …` while text or thinking streams,
+  `/verbose`: a row below the last message, above the todo and agent panels; it
+  scrolls away with them. It reads
+  `spinner waiting for <model> · 6s · Esc Esc to stop` until the first token,
+  `spinner writing · …` while text or thinking streams,
   `spinner running tools · …` while its calls run. The time is wall time since
   the turn began (the turn clock's `started`), in whole seconds through
   `human_duration`, and the spinner rides the same clock so it keeps turning

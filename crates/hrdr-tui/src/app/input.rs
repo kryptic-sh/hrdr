@@ -117,6 +117,12 @@ impl App {
             if from_hub {
                 self.handle_hub_slash(trimmed)?
             } else {
+                // Empty the box before the command runs, not after: a command
+                // fills it (`/paste`), and a clear that followed the command
+                // wiped whatever it put there. Not a command after all → the
+                // paths below clear the box, hold `input`, or send it and put
+                // it back when the queue refuses it.
+                self.editor.set_content("");
                 self.handle_slash(trimmed)
             }
         } else {
@@ -124,7 +130,6 @@ impl App {
         };
         if slash_handled {
             if !from_hub {
-                self.editor.set_content("");
                 self.scroll_offset = 0;
                 if let Some(path) = self.pending_edit.take() {
                     return Ok(Action::OpenFile(path));

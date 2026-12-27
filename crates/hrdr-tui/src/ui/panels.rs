@@ -443,7 +443,7 @@ fn loader_line(app: &App, width: u16) -> Option<Vec<Line<'static>>> {
 /// tools run the working clock freezes, and this row is exactly what says the
 /// turn is still going. The spinner rides the same wall clock so it keeps
 /// turning through every phase. Width rules, in order — the first candidate
-/// that fits is the row: name and hint, name, without both, cut. The bare
+/// that fits is the row: name and hint, name, the bare phase, cut. The bare
 /// phase never carries the hint, so the waiting row never promises `Esc Esc`
 /// while dropping the model's name; the row is cut last rather than wrapped —
 /// one row is what keeps the layout still across phases.

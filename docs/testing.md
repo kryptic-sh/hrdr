@@ -244,8 +244,10 @@ crates in both builds and tests. Dependencies stay without debug info.
   tree kill: the tests that a timeout kills a backgrounded child and a finished
   run leaves a detached one alone run on Unix only, and on Windows the runner
   relies on `spawn_group`'s Job Object, which `hrdr-tools`' own process-group
-  tests cover through Git Bash rather than `cmd /C`. The hudr render path is
-  platform-neutral (no child, no shell).
+  tests cover through Git Bash rather than `cmd /C`. The TUI's matching
+  end-of-commands path has the same gap: on Windows it fires on a console close
+  (`Shutdown::Hangup`) rather than a signal, and no local test drives it. The
+  hudr render path is platform-neutral (no child, no shell).
 
 - **The warm models.dev catalog path is uncovered, deliberately.**
   `catalog::load_cached` reads process-global state (`HRDR_MODELS_PATH` / the
