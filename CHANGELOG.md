@@ -13,6 +13,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so `VimEngine`'s no longer ends in a newline that nobody typed, and
   `set_content` and `replace_content` move the cursor to the end
   (`crates/hrdr-editor`).
+- `hrdr_llm::unique_sibling_path` takes no tag any more: the temp name's tag is
+  fixed inside the helper (`crates/hrdr-llm`).
+
+### Added
+
+- **API:** `hrdr_llm::is_hrdr_temp_name`, re-exported from `hrdr_agent`
+  (`crates/hrdr-llm`, `crates/hrdr-agent`).
 
 ### Fixed
 
@@ -58,6 +65,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`/find ar` searches for "ar".** `Enter` replaced a text that occurs in
   `clear` or in "drop the search" by `clear`, which drops the search. `clear` is
   offered only for its beginning now (`crates/hrdr-app`).
+- **hrdr's own temp files no longer show as "deleted".** An atomic save writes a
+  temporary file beside the target and renames it into place, and the watcher
+  reported that temporary file — hrdr's own — as deleted, not the target. Those
+  internal names are skipped now, while your own files stay watched
+  (`crates/hrdr-app`, `crates/hrdr-llm`).
 
 ## [0.36.0] - 2026-12-26
 
