@@ -484,6 +484,7 @@ impl Tool for ShellTool {
                         min_interval: WATCH_REPEAT_MIN_INTERVAL,
                     }),
                     tool_id: ctx.call_id.clone(),
+                    user_started: false,
                 },
             );
             let type_label = a.command_type.as_str();

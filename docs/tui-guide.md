@@ -12,14 +12,14 @@ agent) and file paths (attaching the file — an image or PDF is sent as the fil
 itself, decided by its leading bytes rather than its extension, and `Ctrl+]`
 attaches one straight off the clipboard), typing `/` opens a slash-command menu,
 `:` invokes a custom command, and `!` runs a shell command in the background
-(`!git status` — it returns at once, streams into the background panel and the
-status-bar count, and its output reaches the model as a background result when
-it finishes, so the next turn knows what you ran and saw; your `!` commands skip
-hrdr's shell guardrails). All share one popup: at most five rows (scroll for
-more), anchored above the token being completed. After a command name + space
-the popup completes the **argument** too — enum values (`/thinking on`,
-`/verbose on`), theme names, session ids for `/resume`, and a command's declared
-`args:` values.
+(`!git status` — it returns at once and streams into the background panel and
+the status-bar count; when it finishes, the command and its output stand in the
+transcript and go to the model with your next message, without a turn of their
+own; `/new` and `/resume` stop one still running; your `!` commands skip hrdr's
+shell guardrails). All share one popup: at most five rows (scroll for more),
+anchored above the token being completed. After a command name + space the popup
+completes the **argument** too — enum values (`/thinking on`, `/verbose on`),
+theme names, session ids for `/resume`, and a command's declared `args:` values.
 
 ## Keybindings
 

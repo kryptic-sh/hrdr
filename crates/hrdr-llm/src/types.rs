@@ -44,6 +44,11 @@ pub enum MessageOrigin {
     User,
     /// A message from another session's agent, never a human turn.
     Peer,
+    /// A note put into history between turns that no request has carried yet (a
+    /// user's `!command` and its output, a hidden prompt). The request that
+    /// carries it marks it [`Self::User`]; an ACP backend keeps its own history,
+    /// so its next prompt sends each one still marked.
+    Note,
     /// A synthetic prompt the harness injects into a turn — when the model ends
     /// its turn with no tool calls while the shared TODO list or an active goal
     /// is still unfinished, when the tool-round budget runs out and the model is

@@ -26,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is gone** (`crates/hrdr-app`).
 - **`hrdr_app::ChatPalette::dim` is now `faint`**, and
   `hrdr_app::ThemeSlot::Dim` is now `Muted` or `Faint` (`crates/hrdr-app`).
+- `hrdr_tools::BackgroundTask` has new fields `user_command` and `passed`, and
+  `BackgroundCommand` a new field `user_started` (`crates/hrdr-tools`).
+- `hrdr_llm::MessageOrigin` has a new variant `Note`, the origin of a message
+  `Agent::push_user_note` puts into history (`crates/hrdr-llm`).
 
 ### Added
 
@@ -54,6 +58,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **API:** `hrdr_app::file_stamp` returns a file's stamp — the path it resolves
   to, its modified time and its byte length — which the config poller and the
   TUI's reload guard compare (`crates/hrdr-app`).
+- **API:** `hrdr_tools::OVERFLOW_READ_HINT` and `report_owed_to_model`
+  (`crates/hrdr-tools`), and `AgentRegistry::record_outside_turn`
+  (`crates/hrdr-agent`).
 
 ### Changed
 
@@ -68,6 +75,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the session ran as a command
   (`Ran in the terminal; its output is not shown here yet.`) under it
   (`crates/hrdr-agent/web/hub`).
+- **`!command` output stands in the transcript and starts no model turn:** the
+  model gets the command and its output with your next message, and `/resume`,
+  `/new` and jailing the session stop a running command or drop its undelivered
+  output, saying which. A running `!command` no longer holds back a peer message
+  or a turn-end nudge (`crates/hrdr-tui`, `crates/hrdr-agent`).
 - **A running turn always shows one working line.** A row below the last
   message, above the todo and agent panels; it scrolls away with them. It is a
   spinner naming the phase — `waiting for <model>`, `writing` or `running tools`
@@ -107,6 +119,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- An ACP backend gets the notes hrdr puts into history between turns, such as a
+  cancelled `!command`'s, with its next prompt (`crates/hrdr-agent`).
 - **`/paste` inserts its text again.** The composer is emptied before a slash
   command runs instead of after it, so what the command puts there — the
   clipboard's text, or a file path's `@mention` — stays in the input box

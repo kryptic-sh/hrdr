@@ -430,6 +430,9 @@ impl super::App {
         // the emptied session. The file of the session left still names the
         // watch, so its next resume reports it.
         hrdr_tools::stop_repeating_watches(&self.background_tasks);
+        // The same window: a finished `!command` would land in the new
+        // conversation.
+        self.discard_user_commands("it was started in the conversation you left");
         // `Agent::clear` re-reads `AGENTS.md` from disk: a *new* conversation starts
         // from what the project says now. (A *running* one is not re-seeded by a
         // turn's own bookkeeping — the agent that edited the file already has the

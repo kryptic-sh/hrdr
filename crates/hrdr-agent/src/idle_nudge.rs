@@ -14,7 +14,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hrdr_tools::{
-    BackgroundKind, BackgroundStatus, BackgroundTask, Goal, TodoItem, report_is_owed,
+    BackgroundKind, BackgroundStatus, BackgroundTask, Goal, TodoItem, report_owed_to_model,
 };
 
 use crate::turn_loop::nudge_due;
@@ -159,7 +159,8 @@ impl IdleNudgeSnapshot {
     ///   already a wakeup);
     /// - at least one running background row or running sub-agent. A repeating
     ///   watch does not count: it waits for events for as long as the session is
-    ///   open, so running for hours says nothing about being stuck;
+    ///   open, so running for hours says nothing about being stuck. Nor does the
+    ///   user's own `!command`, which is nothing the model waits on;
     /// - at least one unfinished (`!completed && !cancelled`) TODO or an active
     ///   (`Goal::is_active`, not paused) goal.
     pub fn from_state(
@@ -192,11 +193,13 @@ impl IdleNudgeSnapshot {
             let tasks = background_tasks
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if tasks.iter().any(report_is_owed) {
+            if tasks.iter().any(report_owed_to_model) {
                 return None;
             }
             for task in tasks.iter().filter(|t| {
-                t.status() == BackgroundStatus::Running && t.repeating_command.is_none()
+                t.status() == BackgroundStatus::Running
+                    && t.repeating_command.is_none()
+                    && t.user_command.is_none()
             }) {
                 running.push(IdleWaitTask {
                     id: task.id,
@@ -354,6 +357,32 @@ mod tests {
             Arc::new(Mutex::new(goal)),
             Arc::new(Mutex::new(tasks.to_vec())),
         )
+    }
+
+    /// The user's own `!command` is nothing the model waits on: running, it
+    /// arms no nudge, and finished but undelivered it suppresses none.
+    #[test]
+    fn a_users_command_neither_arms_nor_suppresses_the_nudge() {
+        let registry = AgentRegistry::new();
+        let running = BackgroundTask {
+            user_command: Some("npm run dev".to_string()),
+            ..command_task(5, "shell: npm run dev")
+        };
+        let (todos, goal, tasks) =
+            state(&[todo(1, "pending")], None, std::slice::from_ref(&running));
+        assert!(IdleNudgeSnapshot::from_state(&todos, &goal, &tasks, &registry).is_none());
+
+        let owed = BackgroundTask {
+            done: true,
+            result: Some("finished".to_string()),
+            ..running
+        };
+        let (todos, goal, tasks) = state(
+            &[todo(1, "pending")],
+            None,
+            &[command_task(36, "shell: build"), owed],
+        );
+        assert!(IdleNudgeSnapshot::from_state(&todos, &goal, &tasks, &registry).is_some());
     }
 
     #[test]

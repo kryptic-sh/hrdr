@@ -260,13 +260,23 @@ impl Agent {
             ended: bool,
         }
 
-        let prompt_blocks = if prompt_start < self.messages.len() {
-            acp::session::messages_to_acp_blocks(&self.messages[prompt_start..])
-        } else if let Some(last) = self.messages.last().filter(|m| m.role == Role::User) {
-            acp::session::messages_to_acp_blocks(std::slice::from_ref(last))
-        } else {
-            Vec::new()
-        };
+        // The ACP agent keeps its own history, so a note pushed between turns
+        // reaches it only as part of a prompt: unsent ones go ahead of this one.
+        let mut fresh: Vec<ChatMessage> = self.messages[..prompt_start]
+            .iter()
+            .filter(|m| m.origin == MessageOrigin::Note)
+            .chain(&self.messages[prompt_start..])
+            .cloned()
+            .collect();
+        if fresh.is_empty() {
+            fresh.extend(
+                self.messages
+                    .last()
+                    .filter(|m| m.role == Role::User)
+                    .cloned(),
+            );
+        }
+        let prompt_blocks = acp::session::messages_to_acp_blocks(&fresh);
         if prompt_blocks.is_empty() {
             self.fire_turn_end_hooks(on_event).await;
             self.release_finished_subagents();
@@ -284,6 +294,9 @@ impl Agent {
         }
 
         let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
+        // Marked before the prompt is awaited, so one stopped there (Esc) is not
+        // sent twice.
+        let carried = self.mark_notes_carried();
         let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
         let ask_queue = self.ctx.ask.clone();
         let todos_arc = Arc::clone(&self.ctx.todos);
@@ -509,6 +522,9 @@ impl Agent {
             .await;
 
         cancel_guard.completed = true;
+        if prompt_result.is_err() {
+            self.unmark_notes(&carried);
+        }
         // The turn's cost was charged as it was reported; whatever the outcome,
         // it is recorded below. A metered turn that succeeded, or streamed any
         // text, thought or tool call, without reporting a USD cost ran

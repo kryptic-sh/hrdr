@@ -9,7 +9,6 @@
 ## Next
 
 - [Small changes to the hub page](hub-page-small-changes.md)
-- [`!command` shows no output and starts a model turn](user-shell-output.md)
 - [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
@@ -146,6 +145,7 @@
 - [Config ping lost when the queue is full](config-ping-lost-when-queue-full.md)
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
+- [Colour codes in command output show as escape characters](escape-codes-in-command-output.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)

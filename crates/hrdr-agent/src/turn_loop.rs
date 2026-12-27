@@ -212,9 +212,9 @@ impl Agent {
         // Drain the turn opener from the mailbox — the same queue a mid-turn
         // steer lands on. A normal turn has one waiting (the caller enqueued
         // it); an opener-less turn — nothing queued — exists only to hand the
-        // agent something already in its history (a `!command`'s output, a
-        // landed background result), so it skips delivery and proceeds straight
-        // to the loop.
+        // agent something already in its history (a hidden prompt, a landed
+        // background result), so it skips delivery and proceeds straight to the
+        // loop.
         let prompt_start = self.messages.len();
         let opening = mailbox.take_oldest(|envelope| !envelope.is_peer_control());
         if let Some(opening) = opening {

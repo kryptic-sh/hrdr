@@ -211,6 +211,8 @@ impl Agent {
             let mut stream = self
                 .connect_stream(defs, history, overflow_compacted, &mut budget, on_event)
                 .await?;
+            // The model has the notes from here on, however the reply ends.
+            self.mark_notes_carried();
             match drain_stream(&mut stream, on_event).await {
                 // Only the round that actually streamed is timed: the retried
                 // attempts and the backoff between them are not generation.

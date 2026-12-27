@@ -65,6 +65,7 @@ fn start(
                 min_interval,
             }),
             tool_id: None,
+            user_started: false,
         },
     );
     Started {
@@ -373,6 +374,7 @@ async fn a_repeating_watch_that_times_out_or_cannot_start_ends_aloud() {
                 min_interval: Duration::ZERO,
             }),
             tool_id: None,
+            user_started: false,
         },
     );
     for (id, cause) in [(slow.id, "timed out after 1s"), (missing.id, "spawning")] {

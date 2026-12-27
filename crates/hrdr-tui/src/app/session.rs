@@ -659,10 +659,10 @@ impl super::App {
             return;
         }
         // An *empty* turn carries no message of its own: it exists to hand the agent
-        // something already in its history — a `!command`'s output, or a finished
-        // background task. Seeding the mirror with an empty user message would create
-        // a session whose first turn is blank, named after nothing (`session.json`).
-        // The turn still runs; its autosave names the session from the agent's real
+        // something already in its history, such as a finished background task.
+        // Seeding the mirror with an empty user message would create a session
+        // whose first turn is blank, named after nothing (`session.json`). The
+        // turn still runs; its autosave names the session from the agent's real
         // history once the note is in it.
         if sent.trim().is_empty() {
             return;
@@ -1122,6 +1122,11 @@ impl super::App {
     /// restoring the terminal, and returned as `Err`.
     pub(crate) async fn save_on_graceful_exit(&mut self) -> Result<(), Vec<String>> {
         self.exit_save_errors.clear();
+        // A command that ended during the last turn is still undelivered. A
+        // resume still pending would hold it, and will not happen now.
+        self.cancel_pending_auto_resume();
+        self.pending_jailed_resume = None;
+        self.deliver_user_shell_results();
         // The agent's own history, cwd and lists live only in its lock, and the
         // quit path is the last chance to write them. The quit path reaped a
         // cancelled turn first, so the lock should be free; if something still
@@ -1205,6 +1210,9 @@ impl super::App {
             return;
         }
         self.cancel_pending_auto_resume();
+        // Its output belongs to the session being left. Not done on the startup
+        // auto-resume, which continues the session the user just typed into.
+        self.discard_user_commands("it was started in the session you left");
         let plan = hrdr_app::resume_plan(
             &session.state,
             std::path::Path::new(&self.current_cwd()),

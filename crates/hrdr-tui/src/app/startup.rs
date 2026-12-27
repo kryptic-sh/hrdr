@@ -311,6 +311,7 @@ impl App {
             next_login_id: 0,
             browser_login_task: None,
             user_shell: None,
+            user_shell_save_owed: false,
             commands,
             skills,
             extensions_generation: 0,

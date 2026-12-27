@@ -171,6 +171,11 @@ pub fn truncate_saved(
     )
 }
 
+/// What the overflow pointer tells the model to do with the saved file. A
+/// frontend showing that pointer to a person takes this part off.
+pub const OVERFLOW_READ_HINT: &str = " — `read` it (with offset/limit) or `grep` it \
+     (pattern + path) for the rest, don't re-run";
+
 /// The standard overflow pointer shared by every tool that spills its full output
 /// to a file: "full output (N lines, M bytes) saved to <path> — read/grep it,
 /// don't re-run", or a plain truncation marker when no file was saved. One string
@@ -183,8 +188,8 @@ pub(crate) fn overflow_hint(
 ) -> String {
     match saved {
         Some(p) => format!(
-            "… [full output ({total_lines} lines, {total_bytes} bytes) saved to {} — `read` it \
-             (with offset/limit) or `grep` it (pattern + path) for the rest, don't re-run] …",
+            "… [full output ({total_lines} lines, {total_bytes} bytes) saved to \
+             {}{OVERFLOW_READ_HINT}] …",
             display_path(p, unix_style_paths)
         ),
         None => {

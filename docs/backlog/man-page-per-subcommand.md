@@ -12,10 +12,9 @@ The owner chose one page per subcommand: add `--man-dir <DIR>` writing every
 page with `clap_mangen::generate_to`, keep `--man` for the root page; `ci.yml`
 generates into `pkgext/man/` (and the completions-man archive gets the same
 pages), and deb/generate-rpm assets glob `pkgext/man/*.1`; aur-bin, alpine-apk
-and brew-tap install every page once `kryptic-sh/actions` release v0.9.0
-(`501f4ba0`, `man = "dir"` under `[package.metadata.kryptic]`, every pin moved
-in the same commit or before) teaches them to. The v0.9.0 claim was reported,
-not checked here, and v0.8.x refuses the key. Assert no two subcommands share a
+and brew-tap install every page with `man = "dir"` under
+`[package.metadata.kryptic]`, which the pinned `kryptic-sh/actions` release
+supports (it runs `hrdr --man-dir <DIR>`). Assert no two subcommands share a
 page name, and act on the flag before config or logging starts. Expect 4 pages
 (`hrdr`, `hrdr-run`, `hrdr-models`, `hrdr-hub`); hidden internal commands stay
 hidden and pageless (owner, 2026-12-26).

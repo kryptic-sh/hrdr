@@ -406,6 +406,9 @@ pub(crate) struct App {
     pub(crate) browser_login_task: Option<tokio::task::JoinHandle<()>>,
     /// The running user `!command`, if any — Esc cancels it.
     pub(crate) user_shell: Option<UserShell>,
+    /// A delivered `!command`'s note was still queued for the agent, so the
+    /// session is saved again once it has landed.
+    pub(crate) user_shell_save_owed: bool,
     /// Discovered `:command` prompt templates for the current cwd, for the
     /// completion popup (refreshed on cwd change and `/reload`; the send path
     /// re-discovers on its own, so a stale list only affects completion).

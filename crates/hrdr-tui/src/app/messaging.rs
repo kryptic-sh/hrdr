@@ -839,14 +839,6 @@ impl App {
             }
             return;
         }
-        if self.user_command_running() {
-            if trace {
-                trace_wake(format_args!(
-                    "maybe_deliver_peer user_shell pending={pending}"
-                ));
-            }
-            return;
-        }
         let running = self.running() || self.turn_handle.is_some();
         if running {
             if trace {
