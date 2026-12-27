@@ -17,9 +17,8 @@ network inbound through the router, in-session attachments, and deleting
 `Transport`/`InProcess`), [input-queue](../plan/input-queue.md) slice 1
 (classification in `hrdr-agent`, needed by [agent-seam](../plan/agent-seam.md)
 slice 4.4), and [agent-seam](../plan/agent-seam.md) slice 1
-(`SessionCommand::Submit` calls `MessageRouter::send`). Still open: whether
-`session_rename`'s cross-session request and `hrdr __peer send` move onto it;
-hub commands are seam commands, not a router transport.
+(`SessionCommand::Submit` calls `MessageRouter::send`). Hub commands are seam
+commands, not a router transport.
 
 **Evidence:** `crates/hrdr-agent/src/router.rs` (`Router`, `SessionRouter`),
 `crates/hrdr-agent/src/seam.rs` (`Transport`, `InProcess`); decision in

@@ -1,10 +1,10 @@
-# Dependency updates that wait for their own change: hjkl 0.48 and the hub page
+# Dependency updates that wait for their own change: hjkl 0.49 and the hub page
 
 Raised 2026-12-26, while cutting v0.36.0.
 
 **Open:** a cut takes compatible releases only, so these were left:
 
-- the `hjkl-*` crates, 0.47 to 0.48, all together;
+- the `hjkl-*` crates, 0.47 to 0.49, all together;
 - the hub page (`crates/hrdr-agent/web/hub/package.json`): `jsdom` 28 to 31, and
   the exact pins `dompurify` 3.5.2, `marked` 18.4.4, `svelte` 5.63.0, `vite`
   8.4.6 and `@sveltejs/vite-plugin-svelte` 7.4.0. All but `jsdom` can change the

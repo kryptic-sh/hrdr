@@ -31,6 +31,8 @@ Raised 2026-12-22.
   `sandbox/backend_linux.rs` cites missing
   `STRICT_DEGRADES_UNDER_LANDLOCK_NOTICE`, `package_caches.rs` and `shell.rs`
   say `sandbox_denial` for `sandbox_denial_note`.
+- `hrdr-app/src/background.rs` cites `docs/plan/04-background-panel.md`, which
+  is not in the tree.
 - Private rustdoc is broken: `cargo doc --document-private-items` with
   `-D warnings` fails on links in `hrdr-tui` (`app.rs`, `app/completion.rs`,
   `app/messaging.rs`, `trust_prompt.rs`, `tui.rs`, `ui/mod.rs`

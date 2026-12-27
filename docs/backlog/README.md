@@ -28,7 +28,7 @@
 ## CI and dependencies
 
 - [CI does not check the minimum Rust version](ci-minimum-rust-version.md)
-- [Dependency updates that wait for their own change: hjkl 0.48 and the hub page](dependency-updates-waiting.md)
+- [Dependency updates that wait for their own change: hjkl 0.49 and the hub page](dependency-updates-waiting.md)
 - [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
 - [One import per line in every Rust file](one-import-per-line.md)
 - [The packaged README links to docs the packages leave out](packaged-readme-dead-links.md)
@@ -39,6 +39,7 @@
 - [CLI output cleanup: hidden `__peer` in completions and a maintainer note in `--help`](cli-output-cleanup.md)
 - [Config include support and default `hrdr.local.toml` override](config-include-and-local-override.md)
 - [Headless `hrdr run --agent reviewer` ergonomics: progress, step cap, and jail git inspection](headless-review-ergonomics.md)
+- [`hrdr run` does not notice a run that makes no progress](headless-run-no-progress.md)
 - [`hrdr run` output hides why a call failed and joins messages](headless-run-output-gaps.md)
 - [One man page per subcommand](man-page-per-subcommand.md)
 - [Scope every CLI flag to the commands that use it](scope-cli-flags-per-command.md)
@@ -110,7 +111,7 @@
 
 ## Refactors and file sizes
 
-- [File-size and duplication cleanups: seven files near 1,500 lines, headless tests past 3,000, `handle_connection` and TTL eviction](file-size-cleanups.md)
+- [File-size and duplication cleanups: files near 1,500 lines, headless tests past 3,000, `handle_connection` and TTL eviction](file-size-cleanups.md)
 - [`apps/hrdr/src/main.rs` becomes a thin entry point](main-rs-thin-entry-point.md)
 - [Storage leaks for a future database backend](storage-leaks-db-backend.md)
 
