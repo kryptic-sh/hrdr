@@ -3,13 +3,18 @@
 
 use super::*;
 
-/// Modified time and byte length of the user config file from a single
-/// `metadata` call, used by hot-reload change detection.
-pub(super) fn current_config_stamp() -> (Option<SystemTime>, Option<u64>) {
-    let Some(meta) = hrdr_agent::config_file_path().and_then(|p| std::fs::metadata(p).ok()) else {
-        return (None, None);
-    };
-    (meta.modified().ok(), Some(meta.len()))
+use std::path::PathBuf;
+
+/// The user config file's current stamp: hrdr's own config path run through
+/// [`hrdr_app::file_stamp`], the one stamp function — the poller compares the
+/// same triple — and `(None, None, None)` while there is no config path. The
+/// resolved path it carries is what notices a linked config file swapped for
+/// another with the same modified time and byte length.
+pub(super) fn current_config_stamp() -> (Option<PathBuf>, Option<SystemTime>, Option<u64>) {
+    match hrdr_agent::config_file_path() {
+        Some(path) => hrdr_app::file_stamp(&path),
+        None => (None, None, None),
+    }
 }
 
 /// The chrome's icon set. An ASCII glyph decision forces `ascii` even when
@@ -34,14 +39,25 @@ impl App {
     /// Start the shared config-file watch, piping change pings into the UI
     /// loop (dedup happens in [`Self::maybe_reload_config`]'s stamp guard).
     /// The returned guard must be kept alive for the watch to stay active.
+    ///
+    /// hudr's own config files are watched beside hrdr's: they are read on a
+    /// cache miss, so an event for one has to drop that cache. They are handed
+    /// over whether or not the hudr bar owns the row — a `statusbar_renderer`
+    /// switch at run time must not leave them unwatched, and an event while
+    /// another bar is in use costs nothing.
     pub(crate) fn start_config_watch(&self) -> hrdr_app::ConfigWatcherGuard {
         let tx = self.tx.clone();
-        hrdr_app::watch_config(move || {
-            // Sync watcher callback — can't await. A dropped ping (channel
-            // momentarily full) is harmless: the stamp guard in
-            // `maybe_reload_config` re-checks on the next wake anyway.
-            let _ = tx.try_send(TurnMsg::ConfigChanged);
-        })
+        let hudr_files =
+            hudr::config::Config::source_paths(hudr::paths::hudr_config_path(None).as_deref());
+        hrdr_app::watch_config(
+            move || {
+                // Sync watcher callback — can't await. A dropped ping (channel
+                // full) means the change waits for the next event or `/reload`
+                // (docs/backlog/config-ping-lost-when-queue-full.md).
+                let _ = tx.try_send(TurnMsg::ConfigChanged);
+            },
+            &hudr_files,
+        )
     }
 
     /// Apply the live-changeable settings from a (config, ui-config) pair. Does
@@ -138,11 +154,12 @@ impl App {
         // between `never` and a depth has to re-apply it: `never -> always` would
         // otherwise stay monochrome until a restart.
         crate::apply_color_policy(color_depth);
-        self.hudr_overrides =
-            crate::hudr_status::overrides(ui.hudr.as_ref(), self.glyphs, self.color_depth);
-        // A reload can also mean hudr's own config file changed: drop the cached
-        // render, so the next frame draws the config that is loaded now.
-        self.hudr_bar.reset();
+        // The `[hudr]` table reaches hudr's renderer as the user wrote it: the
+        // frame's own glyph and colour decisions are applied to the loaded
+        // config at render time, last of all. A changed table moves the render
+        // key by itself; the cached render is dropped by the caller, which
+        // knows whether this is a `/reload` or an automatic event.
+        self.hudr_overrides = ui.hudr.clone().map(Arc::new);
         self.status_line
             .reconfigure(ui.statusline_command.clone(), ui.statusline_interval_secs);
         self.icon_mode = icon_mode_for(&ui, self.glyphs);
@@ -174,10 +191,10 @@ impl App {
     /// Re-load config and apply it. On an invalid file, keep the current
     /// settings and warn instead of resetting.
     pub(super) fn apply_config_reload(&mut self, manual: bool) {
-        // Capture `(mtime, len)` BEFORE reading so a write that lands during or
+        // Capture the stamp BEFORE reading so a write that lands during or
         // right after the read leaves a newer stamp on disk and is never
         // swallowed by the dedup guard on the follow-up watcher ping.
-        let (mtime, len) = current_config_stamp();
+        let stamp = current_config_stamp();
         match AgentConfig::reload_checked(self.cfg.unix_style_paths) {
             Ok(mut cfg) => {
                 // A CLI flag is an explicit choice for this run: a config edit
@@ -252,6 +269,14 @@ impl App {
                     None
                 };
                 self.apply_runtime_config(&cfg, &hrdr_app::UiConfig::load());
+                // `/reload` is the reader asking for the config again: the
+                // same fault is said once more. An automatic event only drops
+                // the cached render — what has been told stays told.
+                if manual {
+                    self.hudr_bar.reset();
+                } else {
+                    self.hudr_bar.invalidate();
+                }
                 self.cfg = cfg;
                 self.acp_model_cache.clear();
                 self.system(if manual {
@@ -267,14 +292,16 @@ impl App {
         }
         // Either way, record the pre-read stamp so this version stops
         // re-triggering while any concurrent write still triggers a reload.
-        self.config_mtime = mtime;
-        self.config_len = len;
+        self.config_stamp = stamp;
     }
 
-    /// Hot-reload: poll the config file's `(mtime, len)` stamp and apply
-    /// changes when it's edited (manually or by another session).
+    /// Hot-reload: poll the config file's stamp and apply changes when it's
+    /// edited (manually or by another session). The stamp is
+    /// [`hrdr_app::file_stamp`]'s — resolved path, modified time and byte
+    /// length — so a linked config file swapped for another with the same time
+    /// and length reloads too.
     pub(crate) fn maybe_reload_config(&mut self) {
-        if current_config_stamp() != (self.config_mtime, self.config_len) {
+        if current_config_stamp() != self.config_stamp {
             self.apply_config_reload(false);
         }
     }
@@ -284,9 +311,7 @@ impl App {
     pub(super) fn persist_setting(&mut self, key: &str, value: hrdr_agent::ConfigValue) {
         match hrdr_agent::persist_setting(key, value, self.cfg.unix_style_paths) {
             Ok(_) => {
-                let (mtime, len) = current_config_stamp();
-                self.config_mtime = mtime;
-                self.config_len = len;
+                self.config_stamp = current_config_stamp();
             }
             Err(e) => self.system(format!("couldn't save '{key}' to config: {e}")),
         }
@@ -296,9 +321,7 @@ impl App {
     pub(super) fn unpersist_setting(&mut self, key: &str) {
         match hrdr_agent::remove_setting(key, self.cfg.unix_style_paths) {
             Ok(_) => {
-                let (mtime, len) = current_config_stamp();
-                self.config_mtime = mtime;
-                self.config_len = len;
+                self.config_stamp = current_config_stamp();
             }
             Err(e) => self.system(format!("couldn't update config: {e}")),
         }

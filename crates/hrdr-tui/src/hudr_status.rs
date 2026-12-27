@@ -1,5 +1,5 @@
 //! The embedded hudr status bar: the status-line payload as hudr's typed input,
-//! rendered by hudr's own renderer and parsed back into ratatui spans.
+//! rendered by hudr's own renderer into styled spans.
 //!
 //! This is the in-process half of the native path in plan 05: no JSON round trip
 //! and no child process. The configuration is hudr's own
@@ -8,23 +8,28 @@
 //! only the keys it names. Nothing is cached here — the caller decides when a
 //! rendered line is stale.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use hrdr_app::{ColorDepth, Glyphs, StatusLinePayload, UsageExtras};
 use hudr::state::{
     HarnessKind, HudInput, HudState, RawContextWindow, RawCost, RawEffort, RawModel, RawQuotaEntry,
-    RawSandbox, RawSubagent, RawVim,
+    RawSandbox, RawSubagentCounts, RawSubagents, RawVim,
 };
+use hudr::theme::ColorMode;
 use ratatui::text::Span;
 
 /// The status-line payload as hudr's typed input.
 ///
 /// The fields [`StatusLinePayload`] serialises for a custom `statusline_command`,
 /// typed instead of encoded: [`HudState::from_input`] then derives the same state
-/// hudr's JSON ingester would from that document, without the round trip — except
-/// the payload's `ttft` and its `branch` fallback, which are not mapped: hudr's
-/// TTFT segment stays empty (it is off by default) and the branch is resolved from
-/// the same cwd. A figure the payload does not carry stays `None` rather than
-/// becoming zero, so hudr shows "unknown" instead of "free"; the background count
-/// is written only when nonzero, since hudr reads an absent count as the same zero.
+/// hudr's JSON ingester would from that document, without the round trip — the
+/// payload's `ttft` and `branch` included: hudr shows the TTFT where its segment
+/// is on, and resolves Git from the cwd first, falling back to the payload's
+/// branch where that finds no repository. A figure the payload does not carry
+/// stays `None` rather than becoming zero, so hudr shows "unknown" instead of
+/// "free"; the sub-agent counts are always known, so they reach hudr as counts
+/// rather than a list made up to carry them.
 pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> HudInput {
     let mut input = HudInput::default();
     input.product = Some(payload.product.to_string());
@@ -66,10 +71,10 @@ pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> Hu
     // hudr reads an absent count as zero, so a zero is left unset.
     input.background_running =
         (payload.background_running > 0).then_some(payload.background_running as u64);
-    input.subagents = Some(subagents(
-        payload.subagents_running,
-        payload.subagents_total,
-    ));
+    input.subagents = Some(RawSubagents::Counts(RawSubagentCounts {
+        running: Some(payload.subagents_running),
+        total: Some(payload.subagents_total),
+    }));
     input.quota = payload.quota.as_ref().map(|quota| {
         quota
             .iter()
@@ -85,72 +90,58 @@ pub(crate) fn input(payload: &StatusLinePayload<'_>, extras: &UsageExtras) -> Hu
             })
             .collect()
     });
+    input.ttft = payload.ttft;
+    // hudr resolves Git from the cwd first and uses this only as the fallback.
+    input.branch = payload.branch.map(str::to_string);
     input
 }
 
-/// hrdr's `[hudr]` table with the frame's glyph and colour decisions folded in.
+/// What a rendered row is a function of besides the payload and the width:
+/// hrdr's `[hudr]` table layered over hudr's config, the frame's glyph and
+/// colour decisions, and the jail state.
 ///
-/// An ASCII frame pins the bar to `icons = "ascii"`, and a `None` depth pins it
-/// to `color = "never"`, so hudr's own config cannot re-introduce glyphs or
-/// colour the final pass would have to strip. At [`ColorDepth::Ansi16`] hudr
-/// keeps its own depth: the pass maps its cells like the theme's.
-///
-/// A table that already resolved the icons to `none` keeps it: those glyphs are
-/// off on purpose, and the pin must not switch them back on. [`render`] applies
-/// the same rule to hudr's own config file.
-///
-/// With no `[hudr]` table at all, one is synthesised for exactly those keys.
-/// hudr is the default renderer and draws Nerd-Font icons out of its defaults,
-/// so leaving it alone would put PUA runes in an ASCII frame for the `?` fallback
-/// to eat. Nothing is fabricated when the frame decides neither key. An existing
-/// table keeps every other key, and a `[hudr]` value that is not a table is
-/// returned untouched for hudr to reject and report.
-pub(crate) fn overrides(
-    base: Option<&toml::Value>,
-    glyphs: Glyphs,
-    depth: ColorDepth,
-) -> Option<toml::Value> {
-    let mut table = match base {
-        Some(value) => match value.as_table() {
-            Some(table) => table.clone(),
-            None => return Some(value.clone()),
-        },
-        None => toml::map::Map::new(),
-    };
-    let icons_off = table.get("icons").and_then(toml::Value::as_str) == Some("none");
-    if glyphs.is_ascii() && !icons_off {
-        table.insert("icons".to_string(), toml::Value::String("ascii".into()));
-    }
-    if depth == ColorDepth::None {
-        table.insert("color".to_string(), toml::Value::String("never".into()));
-    }
-    if base.is_none() && table.is_empty() {
-        return None;
-    }
-    Some(toml::Value::Table(table))
+/// [`render`] applies the frame's decisions to the loaded config last — after
+/// the table is merged — so hrdr's `[hudr]` table wins over hudr's own file
+/// for every key it sets, while `icons = "none"` in that file stays none on
+/// an ASCII terminal too (`limit_to_ascii` lowers everything else to ASCII
+/// and leaves `none` alone).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Facts {
+    /// hrdr's `[hudr]` table, as the user wrote it — an `Arc` so a frame's
+    /// clone of the facts does not deep-copy it.
+    pub(crate) overrides: Option<Arc<toml::Value>>,
+    /// An ASCII frame limits the loaded config to ASCII, last of all.
+    pub(crate) glyphs: Glyphs,
+    /// The frame's colour depth, mapped onto hudr's `color` last of all.
+    pub(crate) depth: ColorDepth,
+    /// Whether hudr's sandbox segment belongs on the row.
+    pub(crate) jailed: bool,
 }
 
 /// Render `input` through hudr, in the user's config layered with `overrides`
-/// (hrdr's own `[hudr]` table), and parse the ANSI result into spans.
+/// (hrdr's own `[hudr]` table), and hand back the row as spans.
 ///
-/// The second half of the result is a message when the override table was
-/// rejected, for the caller to show beside the bar. The bar itself still renders
-/// from the loaded config — [`hudr::config::Config::apply_value`] only assigns
-/// after the whole table merged and validated, so a bad table leaves it
-/// untouched — and a config file that cannot be read or parsed falls back to
-/// hudr's defaults, also with its message.
+/// The second half of the result is one message per file or table hudr
+/// refused, for the caller to show beside the bar; the bar itself still
+/// renders from what loaded — [`hudr::config::Config::load_best_effort`] never
+/// fails, and [`hudr::config::Config::apply_value`] only assigns after the
+/// whole table merged and validated, so a bad table leaves the config
+/// untouched. hudr's renderer returns styled runs with their colours already
+/// reduced to what the terminal can show, so no escape sequences are parsed
+/// here.
+///
+/// The status row is one row: hudr can lay the bar out over several lines (a
+/// `wrap` layout, `preset = "two-line"`), and only the first is drawn.
 pub(crate) fn render(
     input: &HudInput,
-    overrides: Option<&toml::Value>,
     width: u16,
-    jailed: bool,
-) -> (Vec<Span<'static>>, Option<String>) {
+    facts: &Facts,
+) -> (Vec<Span<'static>>, Vec<String>) {
     render_with(
         input,
-        overrides,
         width,
+        facts,
         hudr::paths::hudr_config_path(None).as_deref(),
-        jailed,
     )
 }
 
@@ -159,68 +150,111 @@ pub(crate) fn render(
 /// the process.
 fn render_with(
     input: &HudInput,
-    overrides: Option<&toml::Value>,
     width: u16,
-    path: Option<&std::path::Path>,
-    jailed: bool,
-) -> (Vec<Span<'static>>, Option<String>) {
-    let (mut config, mut problem) = match hudr::config::Config::load_from(path) {
-        Ok((config, _)) => (config, None),
-        Err(err) => (hudr::config::Config::default(), Some(err.to_string())),
-    };
-    let overrides = overrides.map(|overrides| unpinned(overrides, config.icons));
-    if let Some(overrides) = overrides.as_ref()
+    facts: &Facts,
+    path: Option<&Path>,
+) -> (Vec<Span<'static>>, Vec<String>) {
+    let (mut config, mut problems) = hudr::config::Config::load_best_effort(path);
+    if let Some(overrides) = facts.overrides.as_ref()
         && let Err(err) = config.apply_value(overrides)
     {
-        problem = Some(err.to_string());
+        problems.push(err.to_string());
     }
     // Jail gets hudr's own sandbox segment beside the context gauge, but only
-    // where no layout was chosen: any `layout` key, `layout.mode` included,
-    // counts as the user's own layout — theirs is theirs to place. hudr ships
-    // the segment off, so jail switches it on with the layout entry.
-    if jailed
-        && config.layout == hudr::config::LayoutConfig::default()
-        && !overrides
-            .as_ref()
-            .and_then(toml::Value::as_table)
-            .is_some_and(|table| table.contains_key("layout"))
-    {
-        let after_ctx = config
-            .layout
+    // where the segments are where hudr puts them: a config that moved them
+    // placed them itself, and padding, mode or width alone moves nothing. hudr
+    // ships the segment off, so jail switches it on with the layout entry.
+    if facts.jailed && segments_at_hudrs_default(&config.layout) {
+        // The default split layout puts the context gauge on the right side;
+        // the segment goes in after it wherever it sits.
+        let layout = &mut config.layout;
+        let after_ctx = layout
             .left
             .iter()
             .position(|id| *id == hudr::config::SegmentId::Context)
-            .map_or(config.layout.left.len(), |idx| idx + 1);
-        config
-            .layout
-            .left
-            .insert(after_ctx, hudr::config::SegmentId::Sandbox);
-        config.segments.sandbox.style_cfg.enabled = true;
+            .map(|idx| (true, idx + 1))
+            .or_else(|| {
+                layout
+                    .right
+                    .iter()
+                    .position(|id| *id == hudr::config::SegmentId::Context)
+                    .map(|idx| (false, idx + 1))
+            });
+        match after_ctx {
+            Some((true, idx)) => layout.left.insert(idx, hudr::config::SegmentId::Sandbox),
+            Some((false, idx)) => layout.right.insert(idx, hudr::config::SegmentId::Sandbox),
+            None => layout.left.push(hudr::config::SegmentId::Sandbox),
+        }
+        config.segments.sandbox.common.enabled = true;
+    }
+    // The frame's decisions come last: neither the table nor hudr's own file
+    // can put back a glyph or a colour the frame would have to strip.
+    config.color = frame_color(facts.depth, config.color);
+    if facts.glyphs.is_ascii() {
+        config.limit_to_ascii();
     }
     let options = config.ingest_options(Some(HarnessKind::Hrdr));
     let state = HudState::from_input(input, &options);
-    let ansi = hudr::render::render(&state, &config, Some(width));
-    (crate::ansi::parse_line(&ansi), problem)
+    let lines = hudr::render::render_lines(&state, &config, Some(width));
+    // One row stays one row: a layout hudr lays out over several lines gives
+    // its first line here; growing the status row is the next step.
+    let spans = lines
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .into_iter()
+        .map(run_span)
+        .collect();
+    (spans, problems)
 }
 
-/// `overrides` without the frame's `icons` pin when hudr's own config resolved
-/// the icons to `none`: a user who turned them off gets no icons on a `TERM=dumb`
-/// console either. Any other resolved mode keeps the pin, which is what stops
-/// hudr's Nerd-Font default reaching an ASCII frame.
-///
-/// The file's `none` therefore wins over both the pin and an `icons` value in
-/// hrdr's own `[hudr]` table: a config that says "icons off" and "icons ascii"
-/// at once is contradictory, and "off" is the reading that cannot put a rune
-/// the terminal cannot draw back on screen.
-fn unpinned(overrides: &toml::Value, icons: hudr::theme::IconMode) -> toml::Value {
-    let mut overrides = overrides.clone();
-    if icons == hudr::theme::IconMode::None
-        && let Some(table) = overrides.as_table_mut()
-        && table.get("icons").and_then(toml::Value::as_str) == Some("ascii")
-    {
-        table.remove("icons");
+/// Whether `layout` places its segments as hudr's default does — the four
+/// keys that say where they go, whatever padding, mode or fallback width the
+/// config set around them.
+fn segments_at_hudrs_default(layout: &hudr::config::LayoutConfig) -> bool {
+    let default = hudr::config::LayoutConfig::default();
+    layout.preset == default.preset
+        && layout.left == default.left
+        && layout.right == default.right
+        && layout.lines == default.lines
+}
+
+/// hudr's `color` as the frame's depth leaves it. hudr's `auto` asks the
+/// environment itself, which may say less than the frame resolved — hrdr's
+/// `color = "always"` under `$NO_COLOR` — so `auto` takes the frame's depth;
+/// a mode hudr's file or `[hudr]` named stays, except at depth `None`, where
+/// the frame strips colour whatever anything asked for.
+fn frame_color(depth: ColorDepth, mode: ColorMode) -> ColorMode {
+    match (depth, mode) {
+        (ColorDepth::None, _) => ColorMode::Never,
+        (ColorDepth::TrueColor, ColorMode::Auto) => ColorMode::Always,
+        (ColorDepth::Ansi256 | ColorDepth::Ansi16, ColorMode::Auto) => ColorMode::Ansi256,
+        (_, mode) => mode,
     }
-    overrides
+}
+
+/// A hudr run as a span: hudr has already reduced the colours to what the
+/// terminal can show, so this only carries them across.
+fn run_span(run: hudr::segments::StyledRun) -> Span<'static> {
+    use ratatui::style::{Color as RatColor, Modifier, Style as RatStyle};
+    let color = |color: hudr::theme::Color| match color {
+        hudr::theme::Color::Rgb(r, g, b) => RatColor::Rgb(r, g, b),
+        hudr::theme::Color::Ansi256(idx) => RatColor::Indexed(idx),
+        // render_lines reduces it away before a run reaches here; a missing
+        // colour is the terminal's default, which is what `Reset` is too.
+        hudr::theme::Color::Reset => RatColor::Reset,
+    };
+    let mut style = RatStyle::default();
+    if let Some(fg) = run.style.fg {
+        style.fg = Some(color(fg));
+    }
+    if let Some(bg) = run.style.bg {
+        style.bg = Some(color(bg));
+    }
+    if run.style.bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    Span::styled(run.text, style)
 }
 
 /// `value` as a non-empty owned string, or `None` when it is blank: hudr treats
@@ -230,20 +264,6 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
-/// hudr's sub-agent list from the payload's counts: the running ones first, the
-/// rest idle, matching the list the payload serialises. The count is known even
-/// at zero, so hudr always draws its segment with that count rather than hiding
-/// it.
-fn subagents(running: usize, total: usize) -> Vec<RawSubagent> {
-    let idle = total.saturating_sub(running);
-    let entry = |status: &str| RawSubagent {
-        status: Some(status.to_string()),
-    };
-    let running = (0..running).map(|_| entry("running"));
-    let idle = (0..idle).map(|_| entry("idle"));
-    running.chain(idle).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use hrdr_agent::{RateLimitBucket, RateLimits};
@@ -251,6 +271,18 @@ mod tests {
     use hudr::state::IngestOptions;
 
     use super::*;
+
+    /// The render facts a test asks for unless it says otherwise: hrdr's table
+    /// as given, Unicode glyphs and no colour (so the output does not depend
+    /// on the terminal the tests run on), and no jail.
+    fn facts(overrides: Option<&toml::Value>) -> Facts {
+        Facts {
+            overrides: overrides.cloned().map(Arc::new),
+            glyphs: Glyphs::Unicode,
+            depth: ColorDepth::None,
+            jailed: false,
+        }
+    }
 
     fn inputs<'a>() -> StatusInputs<'a> {
         StatusInputs {
@@ -328,15 +360,15 @@ mod tests {
         unicode_width::UnicodeWidthStr::width(text)
     }
 
-    fn line(overrides: Option<&toml::Value>, at: u16) -> (String, Option<String>) {
+    fn line(overrides: Option<&toml::Value>, at: u16) -> (String, Vec<String>) {
         let (_, input) = typed();
-        let (spans, problem) = render(&input, overrides, at, false);
-        (text(&spans), problem)
+        let (spans, problems) = render(&input, at, &facts(overrides));
+        (text(&spans), problems)
     }
 
     /// Fill in the payload's fields and check hudr derives the payload's figures:
-    /// this is the mapping `input` exists for. TTFT and the branch fallback are
-    /// not mapped (see [`input`]).
+    /// this is the mapping `input` exists for, `ttft` and the branch fallback
+    /// included.
     #[test]
     fn the_typed_input_derives_the_payloads_figures() {
         let (_, input) = typed();
@@ -355,8 +387,8 @@ mod tests {
         assert_eq!(state.session_name.as_deref(), Some("hrdr"));
         assert_eq!(state.tokens_in, Some(1200));
         assert_eq!(state.tokens_out, Some(90));
-        assert_eq!(state.ctx_used, Some(900));
-        assert_eq!(state.ctx_window, Some(1000));
+        assert_eq!(state.ctx_used_tokens, Some(900));
+        assert_eq!(state.ctx_window_tokens, Some(1000));
         assert_eq!(state.used_pct, Some(90.0));
         assert_eq!(
             state.compaction,
@@ -365,20 +397,27 @@ mod tests {
                 trigger_tokens: 850,
             })
         );
-        assert!(state.subagents_reported);
-        assert_eq!(state.subagents_running, 1);
-        assert_eq!(state.subagents_total, 2);
+        assert_eq!(
+            state.subagents,
+            Some(hudr::state::SubagentCounts {
+                running: 1,
+                total: Some(2),
+            })
+        );
         assert_eq!(state.task_count, 3);
         assert_eq!(state.agent_state.as_deref(), Some("working"));
         assert_eq!(state.vim_mode.as_deref(), Some("normal"));
         assert_eq!(state.cost_usd, Some(0.42));
         assert_eq!(state.terminal_width, Some(120));
-        // The two exceptions, asserted: neither the payload's `ttft` nor its
-        // `branch` string is mapped, so hudr's TTFT stays empty and the branch
-        // is resolved from the cwd — which does not exist here, so the
-        // payload's "main" must not survive as a typed branch.
-        assert_eq!(state.ttft_secs, None);
-        assert!(state.branch.is_none());
+        // The payload's TTFT and branch reach hudr: the TTFT segment can show
+        // the figure, and the branch is the fallback where Git finds no
+        // repository — the cwd does not exist here, so it is the payload's
+        // "main" that survives.
+        assert_eq!(state.ttft_secs, Some(1.5));
+        assert_eq!(
+            state.git.as_ref().map(|git| &git.head),
+            Some(&hudr::git::GitHead::Branch("main".to_string()))
+        );
 
         let [quota] = state.quotas.as_slice() else {
             panic!("expected one quota bucket, got {:?}", state.quotas);
@@ -389,8 +428,8 @@ mod tests {
     }
 
     /// The payload's background count and its sub-agent counts reach hudr's
-    /// state. A zero sub-agent count is still reported: the list is known and
-    /// empty, not missing.
+    /// state. A zero sub-agent count is still reported: the counts are known
+    /// and zero, not missing.
     #[test]
     fn the_background_count_and_a_zero_subagent_count_are_reported() {
         let inputs = StatusInputs {
@@ -413,8 +452,13 @@ mod tests {
 
         assert_eq!(input.background_running, Some(2));
         assert_eq!(state.background_running, 2);
-        assert!(state.subagents_reported);
-        assert_eq!((state.subagents_running, state.subagents_total), (0, 0));
+        assert_eq!(
+            state.subagents,
+            Some(hudr::state::SubagentCounts {
+                running: 0,
+                total: Some(0),
+            })
+        );
     }
 
     /// A disabled bucket — a meter of a quota pool reported as unavailable —
@@ -483,14 +527,20 @@ mod tests {
             input.background_running, None,
             "a zero count is left unset; hudr reads it as zero"
         );
-        assert!(state.subagents_reported);
-        assert_eq!(state.subagents_total, 0);
+        assert_eq!(
+            state.subagents,
+            Some(hudr::state::SubagentCounts {
+                running: 0,
+                total: Some(0),
+            }),
+            "the sub-agent counts are always known, zero included"
+        );
         assert_eq!(state.task_count, 0);
     }
 
-    /// A jailed session gets hudr's own sandbox segment on the bar — placed
-    /// only where the user's config chose no layout of its own: a layout they
-    /// set is theirs, and outside jail the segment has nothing to say.
+    /// A jailed session gets hudr's own sandbox segment on the bar — but only
+    /// where the segments are where hudr puts them: a config that moved them
+    /// placed them itself, and outside jail the segment has nothing to say.
     #[test]
     fn the_jailed_bar_carries_the_sandbox_segment() {
         let jailed_inputs = StatusInputs {
@@ -500,33 +550,54 @@ mod tests {
         let input = typed_from(&jailed_inputs, &extras());
         let base = table("color = \"never\"");
 
-        let (jailed_spans, _) = render(&input, Some(&base), 120, true);
+        let mut jailed_facts = facts(Some(&base));
+        jailed_facts.jailed = true;
+        let (jailed_spans, _) = render(&input, 120, &jailed_facts);
         let jailed = text(&jailed_spans);
         assert!(
             jailed.contains("Jail"),
             "the segment draws the mode: {jailed}"
         );
 
-        let (free_spans, _) = render(&input, Some(&base), 120, false);
+        let (free_spans, _) = render(&input, 120, &facts(Some(&base)));
         let free = text(&free_spans);
         assert!(!free.contains("Jail"), "outside jail: {free}");
 
+        // Padding moves the row's width, not the segments: the jail still goes in.
+        let padded = table("color = \"never\"\nlayout.padding_cols = 4");
+        let mut padded_facts = facts(Some(&padded));
+        padded_facts.jailed = true;
+        let (padded_spans, _) = render(&input, 120, &padded_facts);
+        let padded = text(&padded_spans);
+        assert!(
+            padded.contains("Jail"),
+            "padding alone does not move the segments: {padded}"
+        );
+
         let own = table("color = \"never\"\nlayout.left = [\"model\"]");
-        let (own_spans, _) = render(&input, Some(&own), 120, true);
+        let mut own_facts = facts(Some(&own));
+        own_facts.jailed = true;
+        let (own_spans, _) = render(&input, 120, &own_facts);
         let own = text(&own_spans);
         assert!(
             !own.contains("Jail"),
-            "a layout the user set is not added to: {own}"
+            "an own left places the segments: {own}"
         );
     }
 
     /// A priced session with tokens and context renders its provider, model and
     /// context percentage, plus the quota and sub-agent counts it reported.
+    /// Wide enough that hudr's truncation keeps every segment of the default
+    /// layout: at 120 columns the git branch the payload now carries pushes
+    /// the quota (its highest drop priority) off the row.
     #[test]
     fn the_bar_shows_the_model_provider_and_context_percentage() {
-        let (text, problem) = line(Some(&table("color = \"never\"")), 120);
+        let (text, problems) = line(Some(&table("color = \"never\"")), 160);
 
-        assert_eq!(problem, None, "a good table is not an error");
+        assert!(
+            problems.is_empty(),
+            "a good table is not an error: {problems:?}"
+        );
         assert!(text.contains("anthropic://"), "{text}");
         assert!(text.contains("claude-sonnet-4-6"), "{text}");
         assert!(text.contains("(90%)"), "context gauge: {text}");
@@ -543,7 +614,7 @@ mod tests {
             ..extras()
         };
         let input = typed_from(&inputs(), &extras);
-        let (spans, _) = render(&input, Some(&table("color = \"never\"")), 120, false);
+        let (spans, _) = render(&input, 120, &facts(Some(&table("color = \"never\""))));
         let rendered = text(&spans);
 
         assert!(rendered.contains("🤖 0"), "zero sub-agents: {rendered}");
@@ -566,7 +637,7 @@ mod tests {
             },
             &extras(),
         );
-        let (spans, _) = render(&running, Some(&overrides), 120, false);
+        let (spans, _) = render(&running, 120, &facts(Some(&overrides)));
         let rendered = text(&spans);
         assert!(
             rendered.contains("\u{f085} 2"),
@@ -574,7 +645,7 @@ mod tests {
         );
 
         let idle = typed_from(&inputs(), &extras());
-        let (spans, _) = render(&idle, Some(&overrides), 120, false);
+        let (spans, _) = render(&idle, 120, &facts(Some(&overrides)));
         let rendered = text(&spans);
         assert!(
             !rendered.contains('\u{f085}'),
@@ -602,7 +673,7 @@ mod tests {
         };
         let payload = hrdr_app::statusline_payload(&inputs, &extras);
         let input = input(&payload, &extras);
-        let (unpriced, _) = render(&input, Some(&overrides), 120, false);
+        let (unpriced, _) = render(&input, 120, &facts(Some(&overrides)));
         let unpriced = text(&unpriced);
         assert!(!unpriced.contains('$'), "{unpriced}");
     }
@@ -629,120 +700,237 @@ mod tests {
         assert_ne!(whole, model_only);
     }
 
-    /// An ASCII frame pins hudr's `icons`, a `None` depth pins its `color`, and
-    /// every other key in the user's table is carried through untouched.
+    /// hudr 0.8 renamed three config keys; hrdr passes `[hudr]` straight
+    /// through, so an old name is refused with a message that names it and the
+    /// new one — reported, with the bar still rendering from the config that
+    /// loaded. There is no alias for the old names.
     #[test]
-    fn ascii_and_no_colour_fold_into_an_existing_override_table() {
-        let base = table("layout.left = [\"model\"]\nicons = \"nerd\"");
-        let folded =
-            overrides(Some(&base), Glyphs::Ascii, ColorDepth::None).expect("a table stays a table");
-        let folded = folded.as_table().expect("a table");
+    fn an_old_hudr_config_key_is_refused_with_a_message_naming_it() {
+        let (_, input) = typed();
+        for (old, new) in [
+            ("padding", "padding_cols"),
+            ("fallback_width", "fallback_width_cols"),
+        ] {
+            let overrides = table(&format!("[layout]\n{old} = 4\n"));
+            let (rendered, problems) = render(&input, 120, &facts(Some(&overrides)));
+            let [problem] = problems.as_slice() else {
+                panic!("{old} is refused once: {problems:?}");
+            };
+            assert!(problem.contains(old), "the message names {old}: {problem}");
+            assert!(
+                problem.contains(new),
+                "the message gives the new name {new}: {problem}"
+            );
+            assert!(!rendered.is_empty(), "the bar still renders");
+        }
 
-        assert_eq!(folded["icons"].as_str(), Some("ascii"));
-        assert_eq!(folded["color"].as_str(), Some("never"));
-        assert_eq!(
-            folded["layout"], base["layout"],
-            "keys the frame has no opinion on are carried through"
-        );
+        let overrides = table("[segments.dir]\nmax_width = 6\n");
+        let (rendered, problems) = render(&input, 120, &facts(Some(&overrides)));
+        let [problem] = problems.as_slice() else {
+            panic!("max_width is refused once: {problems:?}");
+        };
+        assert!(problem.contains("max_width"), "{problem}");
+        assert!(problem.contains("max_width_cols"), "{problem}");
+        assert!(!rendered.is_empty(), "the bar still renders");
     }
 
-    /// The fold is conditional: Unicode/truecolour leaves the table exactly as
-    /// it was, and an ASCII frame at 16 colours takes hudr's own depth (only
-    /// `None` forces `color = "never"`).
+    /// An ASCII frame limits the loaded config to ASCII, last of all: hudr's
+    /// own file keeps `icons = "none"` (none is not switched back on), while a
+    /// `[hudr]` table asking for nerd icons gives way to the frame's limit.
     #[test]
-    fn the_hudr_fold_only_names_what_the_frame_decides() {
-        let base = table("layout.left = [\"model\"]\nicons = \"nerd\"\ncolor = \"256\"");
-        assert_eq!(
-            overrides(Some(&base), Glyphs::Unicode, ColorDepth::TrueColor),
-            Some(base.clone())
-        );
-
-        let folded = overrides(Some(&base), Glyphs::Ascii, ColorDepth::Ansi16)
-            .expect("a table stays a table");
-        let folded = folded.as_table().expect("a table");
-        assert_eq!(folded["icons"].as_str(), Some("ascii"));
-        assert_eq!(
-            folded["color"].as_str(),
-            Some("256"),
-            "hudr keeps its own depth at 16 colours; the frame pass maps its cells"
-        );
-    }
-
-    /// A user who set hudr's icons to `none` in hrdr's own `[hudr]` table keeps
-    /// them off: the frame's ASCII pin must not switch them back on.
-    #[test]
-    fn a_users_icons_none_is_not_overwritten_by_the_pin() {
-        let base = table("icons = \"none\"\ncolor = \"never\"");
-        let folded = overrides(Some(&base), Glyphs::Ascii, ColorDepth::Ansi16)
-            .expect("a table stays a table");
-        let folded = folded.as_table().expect("a table");
-        assert_eq!(
-            folded["icons"].as_str(),
-            Some("none"),
-            "an explicit icons = none survives the ASCII pin"
-        );
-    }
-
-    /// hudr's own config turning the icons off survives the pin too: the bar
-    /// draws no icon glyph even where the frame resolves to ASCII.
-    #[test]
-    fn a_hudr_config_with_icons_off_keeps_the_bar_iconless() {
+    fn an_ascii_frame_limits_the_loaded_config_to_ascii_last() {
         let dir = tempfile::tempdir().unwrap();
+        let nerd = dir.path().join("nerd.toml");
+        std::fs::write(&nerd, "color = \"never\"\n").unwrap();
         let none = dir.path().join("none.toml");
         std::fs::write(&none, "icons = \"none\"\ncolor = \"never\"\n").unwrap();
-        let ascii = dir.path().join("ascii.toml");
-        std::fs::write(&ascii, "icons = \"ascii\"\ncolor = \"never\"\n").unwrap();
-
         let (_, input) = typed();
-        let pinned =
-            overrides(None, Glyphs::Ascii, ColorDepth::None).expect("the frame decides both keys");
+        let mut ascii = facts(None);
+        ascii.glyphs = Glyphs::Ascii;
 
-        let (pinned_spans, _) = render_with(&input, Some(&pinned), 120, Some(&ascii), false);
-        let pinned_line = text(&pinned_spans);
+        let (nerd_spans, _) = render_with(&input, 120, &ascii, Some(&nerd));
+        let nerd_line = text(&nerd_spans);
         assert!(
-            pinned_line.contains("mdl:"),
-            "the ASCII pin draws hudr's ASCII model icon: {pinned_line}"
+            nerd_line.contains("mdl:"),
+            "the ASCII limit draws hudr's ASCII model icon: {nerd_line}"
+        );
+        // Where a text is cut to fit, only the ellipsis is not ASCII.
+        assert!(
+            nerd_line.replace('…', "").is_ascii(),
+            "nothing but ASCII reaches an ASCII frame: {nerd_line}"
         );
 
-        let (off_spans, problem) = render_with(&input, Some(&pinned), 120, Some(&none), false);
-        assert_eq!(problem, None, "a good config file is not an error");
+        let (off_spans, problems) = render_with(&input, 120, &ascii, Some(&none));
+        assert!(
+            problems.is_empty(),
+            "a good config file is not an error: {problems:?}"
+        );
         let off_line = text(&off_spans);
         assert!(
             !off_line.contains("mdl:"),
-            "icons = none must stay off through the pin: {off_line}"
+            "icons = none must stay off through the limit: {off_line}"
+        );
+
+        // The `[hudr]` table wins for the keys it sets, as for every other
+        // key: its nerd icons are lowered by the same last limit.
+        let mut with_table = ascii;
+        with_table.overrides = Some(Arc::new(table("icons = \"nerd\"")));
+        let (table_spans, _) = render_with(&input, 120, &with_table, Some(&none));
+        let table_line = text(&table_spans);
+        assert!(
+            table_line.contains("mdl:"),
+            "[hudr] icons beats the file's none: {table_line}"
+        );
+        assert!(
+            table_line.replace('…', "").is_ascii(),
+            "the frame's limit still applies last: {table_line}"
         );
     }
 
-    /// No table is synthesised for exactly the keys the frame decides, nothing is
-    /// fabricated when it decides neither, and a non-table value is hudr's own
-    /// error to report — left untouched.
+    /// hrdr's own `[hudr]` table asking for no icons stays iconless on an
+    /// ASCII frame: the frame's limit lowers what is richer, it never switches
+    /// an explicit `none` back on.
     #[test]
-    fn a_missing_table_is_synthesised_for_the_frames_keys_only() {
-        let folded =
-            overrides(None, Glyphs::Ascii, ColorDepth::None).expect("the frame decides both keys");
-        let folded = folded.as_table().expect("a table");
-        assert_eq!(folded["icons"].as_str(), Some("ascii"));
-        assert_eq!(folded["color"].as_str(), Some("never"));
+    fn a_tables_icons_none_stays_off_on_an_ascii_frame() {
+        let (_, input) = typed();
+        let mut ascii = facts(Some(&table("icons = \"none\"")));
+        ascii.glyphs = Glyphs::Ascii;
 
-        let icons_only =
-            overrides(None, Glyphs::Ascii, ColorDepth::Ansi16).expect("the frame decides glyphs");
-        let icons_only = icons_only.as_table().expect("a table");
-        assert_eq!(icons_only["icons"].as_str(), Some("ascii"));
+        let (spans, problems) = render(&input, 120, &ascii);
         assert!(
-            icons_only.get("color").is_none(),
-            "the frame has no opinion on hudr's depth at 16 colours"
+            problems.is_empty(),
+            "a good table is not an error: {problems:?}"
+        );
+        let rendered = text(&spans);
+        assert!(!rendered.contains("mdl:"), "no model icon: {rendered}");
+        assert!(
+            rendered.replace('…', "").is_ascii(),
+            "nothing but ASCII reaches an ASCII frame: {rendered}"
+        );
+    }
+
+    /// The status row is one row: a layout hudr spreads over several lines
+    /// gives its first line here, and the rest is not drawn.
+    #[test]
+    fn only_the_first_line_of_a_multiline_layout_is_drawn() {
+        let overrides = table("color = \"never\"\nlayout.preset = \"two-line\"");
+        let (rendered, problems) = line(Some(&overrides), 120);
+
+        assert!(
+            problems.is_empty(),
+            "a good table is not an error: {problems:?}"
+        );
+        assert!(
+            rendered.contains("proj"),
+            "line one of the two-line preset is the workspace row: {rendered}"
+        );
+        assert!(
+            !rendered.contains("claude-sonnet-4-6"),
+            "line two stays undrawn: {rendered}"
+        );
+    }
+
+    /// A colourless frame pins hudr's colour off even where the `[hudr]` table
+    /// asks for colour; with a colour depth of its own the table's choice and
+    /// a segment's bold reach the spans as ratatui styles.
+    #[test]
+    fn a_colourless_frame_pins_hudrs_colour_off() {
+        let overrides = table("color = \"always\"\n[segments.dir]\nbold = true");
+        let (_, input) = typed();
+
+        let mut none = facts(Some(&overrides));
+        none.depth = ColorDepth::None;
+        let (plain, _) = render(&input, 120, &none);
+        assert!(
+            plain
+                .iter()
+                .all(|span| span.style.fg.is_none() && span.style.bg.is_none()),
+            "no colour survives a colourless frame: {plain:?}"
         );
 
+        let mut coloured = facts(Some(&overrides));
+        coloured.depth = ColorDepth::TrueColor;
+        let (rich, _) = render(&input, 120, &coloured);
+        assert!(
+            rich.iter()
+                .any(|span| matches!(span.style.fg, Some(ratatui::style::Color::Rgb(..)))),
+            "a colour depth keeps the table's colour: {rich:?}"
+        );
+        assert!(
+            rich.iter().any(|span| {
+                span.style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::BOLD)
+            }),
+            "a segment's bold reaches the spans: {rich:?}"
+        );
+    }
+
+    /// The frame's colour depth decides hudr's `auto`: `auto` would ask the
+    /// environment itself, which may say less than the frame resolved (hrdr's
+    /// `color = "always"` under `$NO_COLOR`), so the row would be the one thing
+    /// on screen without colour. A mode hudr's file or `[hudr]` named stays,
+    /// except at depth `None`, where the frame strips colour whatever anything
+    /// asked for.
+    #[test]
+    fn the_frames_depth_decides_hudrs_auto_colour() {
         assert_eq!(
-            overrides(None, Glyphs::Unicode, ColorDepth::TrueColor),
-            None,
-            "nothing to pin is not a table to fabricate"
+            frame_color(ColorDepth::TrueColor, ColorMode::Auto),
+            ColorMode::Always
+        );
+        assert_eq!(
+            frame_color(ColorDepth::Ansi256, ColorMode::Auto),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            frame_color(ColorDepth::Ansi16, ColorMode::Auto),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            frame_color(ColorDepth::None, ColorMode::Auto),
+            ColorMode::Never
         );
 
-        let not_a_table = toml::Value::String("nope".into());
+        // None overrides any other value.
         assert_eq!(
-            overrides(Some(&not_a_table), Glyphs::Ascii, ColorDepth::None),
-            Some(not_a_table)
+            frame_color(ColorDepth::None, ColorMode::Always),
+            ColorMode::Never
+        );
+        assert_eq!(
+            frame_color(ColorDepth::None, ColorMode::Ansi256),
+            ColorMode::Never
+        );
+
+        // An explicit colour in hudr's file or `[hudr]` stays otherwise.
+        assert_eq!(
+            frame_color(ColorDepth::TrueColor, ColorMode::Never),
+            ColorMode::Never
+        );
+        assert_eq!(
+            frame_color(ColorDepth::TrueColor, ColorMode::Ansi256),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            frame_color(ColorDepth::Ansi16, ColorMode::Always),
+            ColorMode::Always
+        );
+    }
+
+    /// An `auto` colour reaches the spans as the frame's depth, whatever the
+    /// environment hudr's `auto` would have read: the row is painted with the
+    /// rest of the frame.
+    #[test]
+    fn an_auto_colour_follows_the_frames_depth() {
+        let (_, input) = typed();
+        let mut coloured = facts(None);
+        coloured.depth = ColorDepth::TrueColor;
+        let (spans, _) = render(&input, 120, &coloured);
+
+        assert!(
+            spans
+                .iter()
+                .any(|span| matches!(span.style.fg, Some(ratatui::style::Color::Rgb(..)))),
+            "an auto colour at the frame's depth paints: {spans:?}"
         );
     }
 
@@ -750,11 +938,31 @@ mod tests {
     /// config that was loaded (the defaults here).
     #[test]
     fn a_bad_override_reports_an_error_and_still_renders_the_file_config() {
-        let (rendered, problem) = line(Some(&table("theme = { name = \"nord\" }")), 120);
-        let problem = problem.expect("a bad override table is reported");
+        let (rendered, problems) = line(Some(&table("theme = { name = \"nord\" }")), 120);
+        let [problem] = problems.as_slice() else {
+            panic!("a bad override table is reported: {problems:?}");
+        };
         assert!(problem.contains("theme"), "{problem}");
 
         assert!(rendered.contains("proj"), "default layout: {rendered}");
+        assert!(rendered.contains("claude-sonnet-4-6"), "{rendered}");
+    }
+
+    /// A `[hudr]` value that is no table is refused with one message saying
+    /// so, and the row still draws from the config that loaded.
+    #[test]
+    fn a_hudr_value_that_is_no_table_is_refused_with_one_message() {
+        let (_, input) = typed();
+        let not_a_table = toml::Value::String("nope".into());
+
+        let (spans, problems) = render(&input, 120, &facts(Some(&not_a_table)));
+        let [problem] = problems.as_slice() else {
+            panic!("a non-table is refused once: {problems:?}");
+        };
+        assert!(problem.contains("must be a table"), "{problem}");
+
+        let rendered = text(&spans);
+        assert!(!rendered.is_empty(), "the row still draws");
         assert!(rendered.contains("claude-sonnet-4-6"), "{rendered}");
     }
 
@@ -774,9 +982,12 @@ mod tests {
     /// ordinary case: hudr's defaults render the bar.
     #[test]
     fn defaults_render_without_a_hudr_config_file() {
-        let (rendered, problem) = line(None, 120);
+        let (rendered, problems) = line(None, 120);
 
-        assert_eq!(problem, None, "no config file is not an error");
+        assert!(
+            problems.is_empty(),
+            "no config file is not an error: {problems:?}"
+        );
         assert!(rendered.contains("claude-sonnet-4-6"), "{rendered}");
     }
 
@@ -813,17 +1024,22 @@ mod tests {
             "color = \"never\"\nicons = \"none\"\n\
              [layout]\nleft = [\"quota\"]\nright = []\n",
         );
-        let (spans, problem) = render(&input, Some(&overrides), 120, false);
+        let (spans, problems) = render(&input, 120, &facts(Some(&overrides)));
         let rendered = text(&spans);
 
-        assert_eq!(problem, None, "a good table is not an error");
+        assert!(
+            problems.is_empty(),
+            "a good table is not an error: {problems:?}"
+        );
         assert!(rendered.contains("opus/seven_day 10%"), "{rendered}");
         assert!(rendered.contains("seven_day 40%"), "{rendered}");
     }
 
-    /// hudr 0.5's quota gauge is set through hrdr's `[hudr]` table like any
-    /// other hudr key: `[segments.quota] gauge = "used"` is accepted and changes
-    /// how the gauge fills while the text, which tracks what is left, stays.
+    /// hudr's quota gauge is set through hrdr's `[hudr]` table like any other
+    /// hudr key: `[segments.quota] gauge = "used"` is accepted and changes how
+    /// the gauge fills while the text, which tracks what is left, stays. Drawn
+    /// with a colour depth, because the gauge's fill is colour: with the
+    /// frame's `never` there is no fill to tell the two settings apart by.
     #[test]
     fn the_hudr_table_sets_the_quota_gauge() {
         let dir = tempfile::tempdir().unwrap();
@@ -832,13 +1048,22 @@ mod tests {
         let input = typed_with_pools(&[weekly_pool("plan", 20.0)]);
         let base = "color = \"always\"\nicons = \"none\"\n\
                     [layout]\nleft = [\"quota\"]\nright = []\n";
+        let gauge_facts = |overrides: toml::Value| Facts {
+            overrides: Some(Arc::new(overrides)),
+            glyphs: Glyphs::Unicode,
+            depth: ColorDepth::TrueColor,
+            jailed: false,
+        };
 
-        let (remaining, problem) =
-            render_with(&input, Some(&table(base)), 120, Some(&config), false);
-        assert_eq!(problem, None, "a good table is not an error");
+        let (remaining, problems) =
+            render_with(&input, 120, &gauge_facts(table(base)), Some(&config));
+        assert!(
+            problems.is_empty(),
+            "a good table is not an error: {problems:?}"
+        );
         let used_table = table(&format!("{base}[segments.quota]\ngauge = \"used\"\n"));
-        let (used, problem) = render_with(&input, Some(&used_table), 120, Some(&config), false);
-        assert_eq!(problem, None, "hudr accepts the gauge key");
+        let (used, problems) = render_with(&input, 120, &gauge_facts(used_table), Some(&config));
+        assert!(problems.is_empty(), "hudr accepts the gauge key");
 
         assert!(text(&remaining).contains("seven_day 80%"), "{remaining:?}");
         assert_eq!(text(&remaining), text(&used), "the text is the same");

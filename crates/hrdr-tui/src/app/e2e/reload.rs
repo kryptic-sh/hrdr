@@ -13,7 +13,7 @@ async fn a_successful_config_reload_applies_it_and_says_so() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     for style in [true, false] {
         std::fs::write(&path, format!("unix_style_paths = {style}\n")).unwrap();
-        h.app.config_mtime = None;
+        h.app.config_stamp = (None, None, None);
         h.app.maybe_reload_config();
         assert_eq!(h.app.cfg.unix_style_paths, style, "the reload applied");
         let expected = hrdr_app::reload_hot_message(style);
@@ -37,7 +37,7 @@ async fn a_config_reload_keeps_the_trust_gate_answer_and_its_jail() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     h.app.cfg.apply_untrusted_jail();
     std::fs::write(&path, "sandbox = \"none\"\nunix_style_paths = false\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert!(!h.app.cfg.unix_style_paths, "the reload applied");
     assert!(
@@ -80,7 +80,7 @@ async fn a_reload_without_a_file_sandbox_change_says_nothing_about_a_restart() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     h.app.sync_panes();
     std::fs::write(&path, "theme = \"light\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(
         h.app.toasts.last_body(),
@@ -99,7 +99,7 @@ async fn a_reload_keeps_a_read_only_sessions_read_mode() {
     let path = hrdr_agent::config_file_path().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "sandbox = \"jail\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(
         hrdr_agent::effective_sandbox(h.app.cfg.sandbox, h.app.cfg.read_only),
@@ -175,8 +175,14 @@ async fn config_reload_detects_length_change_within_same_mtime_tick() {
         h.app.cfg.unix_style_paths, before,
         "empty file keeps default"
     );
-    assert_eq!(h.app.config_mtime, Some(tick));
-    assert_eq!(h.app.config_len, Some(0));
+    assert_eq!(
+        h.app.config_stamp,
+        (
+            Some(std::fs::canonicalize(&path).unwrap()),
+            Some(tick),
+            Some(0)
+        )
+    );
 
     // Step 2: write the body and pin mtime back to `tick`, simulating a write
     // that finishes inside the same filesystem timestamp granularity.
@@ -199,8 +205,14 @@ async fn config_reload_detects_length_change_within_same_mtime_tick() {
         h.app.cfg.unix_style_paths, !before,
         "reload must fire when length changes within the same mtime tick"
     );
-    assert_eq!(h.app.config_mtime, Some(tick));
-    assert_eq!(h.app.config_len, Some(body.len() as u64));
+    assert_eq!(
+        h.app.config_stamp,
+        (
+            Some(std::fs::canonicalize(&path).unwrap()),
+            Some(tick),
+            Some(body.len() as u64)
+        )
+    );
     let expected = hrdr_app::reload_hot_message(!before);
     assert_eq!(h.app.toasts.last_body(), Some(expected.as_str()));
 
@@ -208,6 +220,59 @@ async fn config_reload_detects_length_change_within_same_mtime_tick() {
     h.app.toasts = hjkl_holler::HollerBus::new();
     h.app.maybe_reload_config();
     assert_eq!(h.app.toasts.last_body(), None);
+}
+
+/// A config file that is a link, swapped for another file with the same
+/// modified time and byte length, reloads: only the path `canonicalize`
+/// resolves the link to differs, so a guard on time and length alone never
+/// fires for the swap.
+#[tokio::test]
+async fn a_config_link_swapped_to_another_file_with_the_same_stamp_reloads() {
+    let _home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let first = path.with_file_name("first.toml");
+    let second = path.with_file_name("second.toml");
+    std::fs::write(&first, "# one config\n").unwrap();
+    std::fs::write(&second, "# one config\n").unwrap();
+    // Same length, same modified time: only the resolved path separates them.
+    let stamp = std::fs::metadata(&first).unwrap().modified().unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&second)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    if !hrdr_test_support::symlink_or_skip(&first, &path) {
+        return;
+    }
+
+    // The first target loads and the link's stamp is recorded as the baseline.
+    h.app.maybe_reload_config();
+    let meta = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        h.app.config_stamp,
+        (
+            Some(std::fs::canonicalize(&path).unwrap()),
+            meta.modified().ok(),
+            Some(meta.len())
+        ),
+        "the first target's stamp is recorded"
+    );
+    h.app.toasts = hjkl_holler::HollerBus::new();
+
+    // Swap the link to the other file: same time, same length, new path.
+    std::fs::remove_file(&path).unwrap();
+    if !hrdr_test_support::symlink_or_skip(&second, &path) {
+        return;
+    }
+    h.app.maybe_reload_config();
+    assert_eq!(
+        h.app.toasts.last_body(),
+        Some(hrdr_app::reload_hot_message(h.app.cfg.unix_style_paths).as_str()),
+        "the swapped link must reload — only its resolved path differs"
+    );
 }
 
 #[tokio::test]
@@ -239,7 +304,7 @@ async fn config_diagnostic_path_style_reload_failures_keep_active_state() {
                     .err()
                     .unwrap();
                 let expected = hrdr_app::reload_invalid_message(&expected);
-                h.app.config_mtime = None;
+                h.app.config_stamp = (None, None, None);
                 if manual {
                     h.submit("/reload").await;
                 } else {
@@ -249,9 +314,14 @@ async fn config_diagnostic_path_style_reload_failures_keep_active_state() {
                 assert_eq!(h.app.cfg.unix_style_paths, active);
                 assert_eq!(h.app.dir, dir);
                 assert_eq!(h.app.bell, bell);
+                let meta = std::fs::metadata(&path).unwrap();
                 assert_eq!(
-                    h.app.config_mtime,
-                    Some(std::fs::metadata(&path).unwrap().modified().unwrap())
+                    h.app.config_stamp,
+                    (
+                        Some(std::fs::canonicalize(&path).unwrap()),
+                        meta.modified().ok(),
+                        Some(meta.len())
+                    )
                 );
                 let diagnostic = if text.contains("sandbox_writable_roots") {
                     let label =
@@ -267,12 +337,17 @@ async fn config_diagnostic_path_style_reload_failures_keep_active_state() {
             }
         }
         std::fs::write(&path, format!("unix_style_paths = {}\n", !active)).unwrap();
-        h.app.config_mtime = None;
+        h.app.config_stamp = (None, None, None);
         h.app.maybe_reload_config();
         assert_eq!(h.app.cfg.unix_style_paths, !active);
+        let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(
-            h.app.config_mtime,
-            Some(std::fs::metadata(&path).unwrap().modified().unwrap())
+            h.app.config_stamp,
+            (
+                Some(std::fs::canonicalize(&path).unwrap()),
+                meta.modified().ok(),
+                Some(meta.len())
+            )
         );
     }
 }
@@ -285,8 +360,7 @@ async fn config_mutation_path_style_tui_forwarding_and_mtime() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     for style in [true, false] {
         h.app.cfg.unix_style_paths = style;
-        h.app.config_mtime = None;
-        h.app.config_len = None;
+        h.app.config_stamp = (None, None, None);
         std::fs::write(&path, b"\xffinvalid UTF-8").unwrap();
         let label = hrdr_tools::display_path(&path, style);
         h.app
@@ -295,34 +369,43 @@ async fn config_mutation_path_style_tui_forwarding_and_mtime() {
             h.app.toasts.last_body(),
             Some(format!("couldn't save 'theme' to config: reading config file {label}").as_str())
         );
-        assert_eq!(h.app.config_mtime, None);
-        assert_eq!(h.app.config_len, None);
+        assert_eq!(h.app.config_stamp, (None, None, None));
         h.app.unpersist_setting("theme");
         assert_eq!(
             h.app.toasts.last_body(),
             Some(format!("couldn't update config: reading config file {label}").as_str())
         );
-        assert_eq!(h.app.config_mtime, None);
-        assert_eq!(h.app.config_len, None);
+        assert_eq!(h.app.config_stamp, (None, None, None));
         assert_eq!(std::fs::read(&path).unwrap(), b"\xffinvalid UTF-8");
 
         std::fs::write(&path, "# preserved\n").unwrap();
         h.app
             .persist_setting("theme", hrdr_agent::ConfigValue::Str(r"C:\value\unchanged"));
         let meta = std::fs::metadata(&path).unwrap();
-        assert_eq!(h.app.config_mtime, Some(meta.modified().unwrap()));
-        assert_eq!(h.app.config_len, Some(meta.len()));
+        assert_eq!(
+            h.app.config_stamp,
+            (
+                Some(std::fs::canonicalize(&path).unwrap()),
+                meta.modified().ok(),
+                Some(meta.len())
+            )
+        );
         h.app.toasts = hjkl_holler::HollerBus::new();
         h.app.maybe_reload_config();
         assert_eq!(h.app.toasts.last_body(), None);
         let doc = hrdr_agent::read_config_file::<serde_json::Value>().unwrap();
         assert_eq!(doc["theme"].as_str(), Some(r"C:\value\unchanged"));
-        h.app.config_mtime = None;
-        h.app.config_len = None;
+        h.app.config_stamp = (None, None, None);
         h.app.unpersist_setting("theme");
         let meta = std::fs::metadata(&path).unwrap();
-        assert_eq!(h.app.config_mtime, Some(meta.modified().unwrap()));
-        assert_eq!(h.app.config_len, Some(meta.len()));
+        assert_eq!(
+            h.app.config_stamp,
+            (
+                Some(std::fs::canonicalize(&path).unwrap()),
+                meta.modified().ok(),
+                Some(meta.len())
+            )
+        );
         h.app.toasts = hjkl_holler::HollerBus::new();
         h.app.maybe_reload_config();
         assert_eq!(h.app.toasts.last_body(), None);

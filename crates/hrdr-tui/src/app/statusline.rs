@@ -307,8 +307,7 @@ pub(super) fn payload_for(app: &App) -> String {
 /// The same [`StatusInputs`](hrdr_app::StatusInputs) and
 /// [`UsageExtras`](hrdr_app::UsageExtras) the custom command's document is built
 /// from, mapped into hudr's input instead of serialised: hudr then derives the
-/// same state its JSON ingester would, without the round trip. The exceptions
-/// (TTFT and the branch fallback) are noted on the mapper in `hudr_status`.
+/// same state its JSON ingester would, without the round trip.
 pub(crate) fn hudr_input(app: &App) -> (hudr::state::HudInput, String) {
     let session = crate::ui::truncate_chars(&app.state().name, 28);
     let (inputs, extras) = frame_inputs(app, &session);
@@ -380,34 +379,42 @@ fn frame_inputs<'a>(
     (inputs, extras)
 }
 
-/// The embedded hudr bar's current render, cached by the payload, width and
-/// override table it was drawn from.
+/// The embedded hudr bar's current render, cached by everything it is a
+/// function of: the payload, the width, hrdr's `[hudr]` table, the frame's
+/// glyph and colour decisions, and the jail state.
 ///
-/// hudr's renderer re-reads its config file and re-detects the terminal's colour
-/// mode, so re-running it for a frame that changed nothing is pure waste: the
-/// cache is what makes "the payload is the staleness signal" cheap. It is
-/// invalidated on a config reload ([`HudrBar::reset`]), which is when hudr's own
-/// file may have moved too.
+/// hudr's renderer reads its config file and resolves its colour mode, so
+/// re-running it for a frame that changed nothing is pure waste: the cache is
+/// what makes "the payload is the staleness signal" cheap. hudr's config
+/// files are watched beside hrdr's own: an event for one drops the key
+/// ([`HudrBar::invalidate`]) and the next frame loads them again, while a
+/// config reload ([`HudrBar::reset`]) drops the notice history too — a
+/// `/reload` is the reader asking for the config again.
 #[derive(Default)]
 pub(crate) struct HudrBar {
     /// The key the cached spans were rendered under; `None` before the first
-    /// render and after a reset.
+    /// render, after a reset and after a config-file event.
     key: Option<HudrKey>,
     line: Vec<Span<'static>>,
-    /// The last problem reported to the reader, so a table hudr keeps rejecting
-    /// is one notice rather than one per frame.
-    notified: Option<String>,
-    /// A problem this frame raised and the reader has not been told yet.
+    /// The problems the last render reported, one per faulty file or rejected
+    /// table, so each is noticed once — not once per frame — and one that goes
+    /// away and comes back is news again.
+    notified: Vec<String>,
+    /// Problems raised this frame and the reader has not been told yet.
     notice: Option<String>,
+    /// How many times hudr's renderer has run: a test counts these instead of
+    /// comparing pointers a freed allocation could hand out again.
+    #[cfg(test)]
+    renders: u64,
 }
 
 /// What a rendered line is a function of. A frame that changes none of these
 /// paints the same spans.
+#[derive(PartialEq)]
 struct HudrKey {
     payload: String,
     width: u16,
-    overrides: Option<toml::Value>,
-    jailed: bool,
+    facts: crate::hudr_status::Facts,
 }
 
 impl HudrBar {
@@ -417,41 +424,61 @@ impl HudrBar {
         *self = Self::default();
     }
 
+    /// Drop only the cached render: the next frame loads hudr's config again,
+    /// but what the reader has already been told stays told — an automatic
+    /// config event says nothing new; `/reload` ([`HudrBar::reset`]) does.
+    pub(crate) fn invalidate(&mut self) {
+        self.key = None;
+    }
+
     /// The spans to paint for this frame, rendering through hudr only when the
-    /// payload, the width, the override table or the jail state moved.
+    /// payload, the width, the override table, the frame's decisions or the
+    /// jail state moved.
     pub(crate) fn line(
         &mut self,
         input: &hudr::state::HudInput,
         payload: String,
         width: u16,
-        overrides: Option<&toml::Value>,
-        jailed: bool,
+        facts: crate::hudr_status::Facts,
     ) -> &[Span<'static>] {
-        let stale = self.key.as_ref().is_none_or(|key| {
-            key.payload != payload
-                || key.width != width
-                || key.overrides.as_ref() != overrides
-                || key.jailed != jailed
-        });
+        let stale = self
+            .key
+            .as_ref()
+            .is_none_or(|key| key.payload != payload || key.width != width || key.facts != facts);
         if stale {
-            let (line, problem) = crate::hudr_status::render(input, overrides, width, jailed);
-            // The bar still renders from the loaded config; only the report is
-            // news, and only the first time.
-            if problem.as_deref() != self.notified.as_deref() {
-                self.notice = problem
-                    .as_deref()
-                    .map(|problem| format!("hudr status bar: {problem}"));
-                self.notified = problem;
-            }
+            let (line, problems) = crate::hudr_status::render(input, width, &facts);
+            self.report(problems);
             self.line = line;
             self.key = Some(HudrKey {
                 payload,
                 width,
-                overrides: overrides.cloned(),
-                jailed,
+                facts,
             });
+            #[cfg(test)]
+            {
+                self.renders += 1;
+            }
         }
         &self.line
+    }
+
+    /// Raise the problems the reader has not been told about yet — each new
+    /// message once — and forget the ones that are gone, so a message that
+    /// returns later is news again. A notice nobody has taken yet survives a
+    /// report with nothing new in it.
+    fn report(&mut self, problems: Vec<String>) {
+        if problems == self.notified {
+            return;
+        }
+        let fresh: Vec<&str> = problems
+            .iter()
+            .map(String::as_str)
+            .filter(|problem| !self.notified.iter().any(|old| old == problem))
+            .collect();
+        if !fresh.is_empty() {
+            self.notice = Some(format!("hudr status bar: {}", fresh.join("; ")));
+        }
+        self.notified = problems;
     }
 
     /// The notice this frame's render raised, if it raised one.
@@ -627,6 +654,8 @@ fn shell_command(command: &str) -> Result<Command, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn text(line: Option<&[Span<'static>]>) -> String {
@@ -636,48 +665,195 @@ mod tests {
             .collect()
     }
 
-    /// The embedded hudr bar is rendered once per (payload, width, overrides):
-    /// an unchanged frame reuses the spans — the same allocation, so hudr's
-    /// renderer did not run again — and a moved key re-renders.
+    /// The embedded hudr bar is rendered once per (payload, width, facts): an
+    /// unchanged frame reuses the cached spans — the render count does not
+    /// move, so hudr's renderer did not run again — and a moved key re-renders.
     #[test]
     fn the_hudr_render_is_cached_until_a_key_component_moves() {
         let mut input = hudr::state::HudInput::default();
         input.model = Some(hudr::state::RawModel::Name("test-model".to_string()));
         input.tokens_in = Some(1_200);
-        let overrides = toml::from_str("color = \"never\"").expect("a valid table");
+        let overrides: toml::Value = toml::from_str("color = \"never\"").expect("a valid table");
+        let facts =
+            |overrides: Option<toml::Value>, glyphs, depth, jailed| crate::hudr_status::Facts {
+                overrides: overrides.map(Arc::new),
+                glyphs,
+                depth,
+                jailed,
+            };
+        let plain = facts(
+            None,
+            hrdr_app::Glyphs::Unicode,
+            hrdr_app::ColorDepth::None,
+            false,
+        );
         let mut bar = HudrBar::default();
 
-        let first = bar
-            .line(&input, "{\"a\":1}".to_string(), 80, None, false)
-            .as_ptr();
-        let same = bar
-            .line(&input, "{\"a\":1}".to_string(), 80, None, false)
-            .as_ptr();
+        bar.line(&input, "{\"a\":1}".to_string(), 80, plain.clone());
+        assert_eq!(bar.renders, 1, "the first frame renders");
+        bar.line(&input, "{\"a\":1}".to_string(), 80, plain.clone());
         assert_eq!(
-            first, same,
+            bar.renders, 1,
             "an unchanged frame reuses the cached render instead of re-running hudr"
         );
 
-        let payload = bar
-            .line(&input, "{\"a\":2}".to_string(), 80, None, false)
-            .as_ptr();
-        assert_ne!(first, payload, "a changed payload re-renders");
-        let width = bar
-            .line(&input, "{\"a\":2}".to_string(), 40, None, false)
-            .as_ptr();
-        assert_ne!(payload, width, "a changed width re-renders");
-        let overridden = bar
-            .line(&input, "{\"a\":2}".to_string(), 40, Some(&overrides), false)
-            .as_ptr();
-        assert_ne!(width, overridden, "a changed override table re-renders");
-        let jailed = bar
-            .line(&input, "{\"a\":2}".to_string(), 40, Some(&overrides), true)
-            .as_ptr();
-        assert_ne!(overridden, jailed, "a jail change re-renders");
+        bar.line(&input, "{\"a\":2}".to_string(), 80, plain.clone());
+        assert_eq!(bar.renders, 2, "a changed payload re-renders");
+        bar.line(&input, "{\"a\":2}".to_string(), 40, plain.clone());
+        assert_eq!(bar.renders, 3, "a changed width re-renders");
+        bar.line(
+            &input,
+            "{\"a\":2}".to_string(),
+            40,
+            facts(
+                Some(overrides.clone()),
+                hrdr_app::Glyphs::Unicode,
+                hrdr_app::ColorDepth::None,
+                false,
+            ),
+        );
+        assert_eq!(bar.renders, 4, "a changed override table re-renders");
+        bar.line(
+            &input,
+            "{\"a\":2}".to_string(),
+            40,
+            facts(
+                Some(overrides.clone()),
+                hrdr_app::Glyphs::Ascii,
+                hrdr_app::ColorDepth::None,
+                false,
+            ),
+        );
+        assert_eq!(bar.renders, 5, "a changed glyph decision re-renders");
+        bar.line(
+            &input,
+            "{\"a\":2}".to_string(),
+            40,
+            facts(
+                Some(overrides.clone()),
+                hrdr_app::Glyphs::Ascii,
+                hrdr_app::ColorDepth::TrueColor,
+                false,
+            ),
+        );
+        assert_eq!(bar.renders, 6, "a changed colour depth re-renders");
+        bar.line(
+            &input,
+            "{\"a\":2}".to_string(),
+            40,
+            facts(
+                Some(overrides),
+                hrdr_app::Glyphs::Ascii,
+                hrdr_app::ColorDepth::TrueColor,
+                true,
+            ),
+        );
+        assert_eq!(bar.renders, 7, "a jail change re-renders");
 
         bar.reset();
         assert!(bar.key.is_none(), "a config reload drops the cached render");
-        assert!(bar.notified.is_none(), "and re-arms the override notice");
+        assert!(bar.notified.is_empty(), "and re-arms the notices");
+    }
+
+    /// An event for hudr's config file re-renders the unchanged payload — the
+    /// config is loaded again — but says nothing: the notice history stands,
+    /// unlike a `/reload` (`reset`), which arms it again.
+    #[test]
+    fn an_event_drops_the_cache_but_keeps_the_notice_history() {
+        let input = hudr::state::HudInput::default();
+        let facts = crate::hudr_status::Facts {
+            // A table hudr rejects: every render reports it once.
+            overrides: Some(Arc::new(
+                toml::from_str("theme = { name = \"nord\" }").expect("a TOML value"),
+            )),
+            glyphs: hrdr_app::Glyphs::Unicode,
+            depth: hrdr_app::ColorDepth::None,
+            jailed: false,
+        };
+        let mut bar = HudrBar::default();
+
+        bar.line(&input, "{\"a\":1}".to_string(), 80, facts.clone());
+        assert_eq!(bar.renders, 1);
+        assert!(
+            bar.take_notice().is_some(),
+            "the rejected table is reported"
+        );
+
+        bar.invalidate();
+        bar.line(&input, "{\"a\":1}".to_string(), 80, facts);
+        assert_eq!(bar.renders, 2, "the event re-renders the unchanged payload");
+        assert_eq!(
+            bar.take_notice(),
+            None,
+            "an automatic event does not say the fault again"
+        );
+    }
+
+    /// No event, no load: frames that changed nothing reuse the cached render,
+    /// so hudr's config files — which only a render reads — are not read again
+    /// behind their back.
+    #[test]
+    fn a_frame_without_an_event_does_not_load_the_config_again() {
+        let input = hudr::state::HudInput::default();
+        let facts = crate::hudr_status::Facts {
+            overrides: None,
+            glyphs: hrdr_app::Glyphs::Unicode,
+            depth: hrdr_app::ColorDepth::None,
+            jailed: false,
+        };
+        let mut bar = HudrBar::default();
+
+        bar.line(&input, "{\"a\":1}".to_string(), 80, facts.clone());
+        assert_eq!(bar.renders, 1, "the first frame loads the config");
+        for _ in 0..3 {
+            bar.line(&input, "{\"a\":1}".to_string(), 80, facts.clone());
+        }
+        assert_eq!(
+            bar.renders, 1,
+            "an unchanged frame does not load the config again"
+        );
+    }
+
+    /// Two faulty files give one joined notice, the same problems again are
+    /// silent, a notice nobody has taken yet survives a report with nothing
+    /// new in it, and `reset` — what `/reload` does — arms it again.
+    #[test]
+    fn a_notice_is_raised_once_and_a_reload_arms_it_again() {
+        let mut bar = HudrBar::default();
+        let both = [
+            "config.toml: unknown key `old`".to_string(),
+            "layout.toml: unknown key `padding`".to_string(),
+        ];
+        let joined = "hudr status bar: config.toml: unknown key `old`; \
+                      layout.toml: unknown key `padding`";
+
+        bar.report(both.to_vec());
+        assert_eq!(
+            bar.take_notice().as_deref(),
+            Some(joined),
+            "two faulty files give one joined notice"
+        );
+
+        bar.report(both.to_vec());
+        assert_eq!(bar.take_notice(), None, "the same again is silent");
+
+        // A report with nothing new in it does not drop a notice not taken yet.
+        bar.reset();
+        bar.report(both.to_vec());
+        bar.report(vec![both[0].clone()]);
+        assert_eq!(
+            bar.take_notice().as_deref(),
+            Some(joined),
+            "a notice nobody has taken yet survives"
+        );
+
+        bar.reset();
+        bar.report(vec![both[0].clone()]);
+        assert_eq!(
+            bar.take_notice().as_deref(),
+            Some("hudr status bar: config.toml: unknown key `old`"),
+            "reset arms it again: /reload says the same fault once more"
+        );
     }
 
     /// A failure — a non-zero exit, a timeout, or an empty line — keeps the last

@@ -55,8 +55,8 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   is [`jail`](sandbox.md#what-jail-does), the session header carries
   `sandbox  jail (read-only, no shell)` beside the other detail rows, `/status`
   prints a `sandbox: <mode>` line in every mode, and the hudr status bar adds
-  hudr's own sandbox segment — placed only where the user's config chose no
-  layout of its own (the native bar already had its badge).
+  hudr's own sandbox segment — unless your config places the segments itself or
+  picks another preset (the native bar already had its badge).
 
 ## Behaviour by design
 
@@ -303,9 +303,15 @@ output, aarch64.
 - **hudr remains the status-row default.** hrdr depends on `hudr` with
   `default-features = false`, builds a typed `HudInput` for the in-process path,
   and keeps hrdr's own `[hudr]` table as raw TOML layered over hudr's config by
-  `hudr::config::Config::apply_value` (hrdr does not duplicate hudr's schema). A
-  hudr row is one row and publishes no click targets; hudr's `wrap` layout is
-  not used yet.
+  `hudr::config::Config::apply_value` (hrdr does not duplicate hudr's schema).
+  The frame's glyph and colour decisions are applied to the loaded config last
+  (`Config::limit_to_ascii`, the frame's colour depth), so the table reaches
+  hudr exactly as written, and the render cache is keyed on the payload, the
+  width, that table, those decisions and the jail state. hudr's config files are
+  watched beside hrdr's own, and an event for one drops the cache for the next
+  frame, which loads them again. A hudr row is one row — of a multi-line hudr
+  layout only its first line is painted — and publishes no click targets; hudr's
+  `wrap` layout is not used yet.
 - **Payload shapes.** The flat keys in the payload are canonical; the nested
   `cost`, `vim`, `subagents` and `quota` shapes are hudr-compatibility keys
   emitted only when their figure is known (`subagents` always, empty at zero).

@@ -390,7 +390,15 @@ impl App {
                 discovered,
             } => self.apply_acp_catalog_result(generation, discovered),
             TurnMsg::ProviderModelsRefreshed => self.rebuild_model_selector_choices(),
-            TurnMsg::ConfigChanged => self.maybe_reload_config(),
+            TurnMsg::ConfigChanged => {
+                // One ping for hrdr's own config and hudr's files alike:
+                // hudr's renderer loads its config again on the next frame,
+                // while hrdr's config is reloaded only when its own stamp
+                // moved. The notice history stands — an automatic event says
+                // nothing again, `/reload` does.
+                self.hudr_bar.invalidate();
+                self.maybe_reload_config();
+            }
             TurnMsg::StatusLine(generation, result) => {
                 // A failure the reader has not been told about becomes a notice:
                 // a command that quietly paints nothing would otherwise look

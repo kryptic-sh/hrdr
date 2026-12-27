@@ -521,9 +521,9 @@ async fn the_native_renderer_draws_the_built_in_bar_and_its_count() {
     );
 }
 
-/// hrdr's `[hudr]` table is layered over hudr's own config: `layout.left`
-/// replaces the segment list, so the row is hudr's render and not the built-in
-/// bar's.
+/// hrdr's `[hudr]` table is layered over hudr's own config: the split
+/// layout's `left` and `right` replace the segment lists, so the row is
+/// hudr's render and not the built-in bar's.
 #[tokio::test]
 async fn a_hudr_override_table_changes_the_row() {
     let mut plain = Harness::new(vec![]).await;
@@ -542,7 +542,7 @@ async fn a_hudr_override_table_changes_the_row() {
         |_| {},
         |ui| {
             ui.hudr = Some(
-                toml::from_str("color = \"never\"\nlayout.left = [\"model\"]")
+                toml::from_str("color = \"never\"\nlayout.left = [\"model\"]\nlayout.right = []")
                     .expect("a valid override table"),
             );
         },
@@ -556,7 +556,7 @@ async fn a_hudr_override_table_changes_the_row() {
     );
     assert!(
         !row.contains('\u{f062}'),
-        "the override replaced layout.left, not merged into it: {row:?}"
+        "the override replaced both sides of the split layout: {row:?}"
     );
     assert_ne!(row, plain_row, "the override changed the line hudr renders");
 }
@@ -575,7 +575,7 @@ async fn a_config_reload_applies_the_hudr_table() {
 
     let ui = hrdr_app::UiConfig {
         hudr: Some(
-            toml::from_str("color = \"never\"\nlayout.left = [\"model\"]")
+            toml::from_str("color = \"never\"\nlayout.left = [\"model\"]\nlayout.right = []")
                 .expect("a valid override table"),
         ),
         ..Default::default()
@@ -590,7 +590,7 @@ async fn a_config_reload_applies_the_hudr_table() {
     );
     assert!(
         !after.contains('\u{f062}'),
-        "the reload replaced the layout, cached render included: {after:?}"
+        "the reload replaced both sides of the split layout, cached render included: {after:?}"
     );
     assert_ne!(after, before);
 }

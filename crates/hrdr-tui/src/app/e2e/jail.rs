@@ -540,7 +540,7 @@ async fn a_config_reload_keeps_the_running_sandbox_and_says_restart_once() {
     // A trusted write session asks for jail: it keeps running write and says
     // the change needs a restart, once for this requested mode.
     std::fs::write(&config_path, "sandbox = \"jail\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(
         h.app.cfg.sandbox,
@@ -573,7 +573,7 @@ async fn a_config_reload_keeps_the_running_sandbox_and_says_restart_once() {
 
     // Changing the file back to write matches the running agent again.
     std::fs::write(&config_path, "sandbox = \"write\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(
         h.app.cfg.sandbox,
@@ -588,7 +588,7 @@ async fn a_config_reload_keeps_the_running_sandbox_and_says_restart_once() {
 
     // Jail again: a fresh change is announced again.
     std::fs::write(&config_path, "sandbox = \"jail\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert!(
         h.app
@@ -796,7 +796,7 @@ async fn a_reload_restart_advice_follows_the_mode_a_restart_would_run() {
         );
 
         std::fs::write(&path, format!("sandbox = \"{}\"\n", final_file.as_str())).unwrap();
-        h.app.config_mtime = None;
+        h.app.config_stamp = (None, None, None);
         h.app.maybe_reload_config();
 
         match expected_restart {
@@ -862,13 +862,13 @@ async fn sandbox_flag_survives_a_normal_reload_but_not_a_forced_jail() {
     // 1. Normal reload with a file sandbox = "write": `cfg.sandbox_flag` stays
     // Some(None), and `sandbox_flag` in the file is refused as an unknown key.
     std::fs::write(&path, "sandbox = \"write\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(h.app.cfg.sandbox_flag, Some(NoneMode));
     assert_eq!(h.app.launch_overrides.sandbox_flag, Some(NoneMode));
 
     std::fs::write(&path, "sandbox_flag = \"write\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(
         h.app.cfg.sandbox_flag,
@@ -900,7 +900,7 @@ async fn sandbox_flag_survives_a_normal_reload_but_not_a_forced_jail() {
     assert_eq!(h.app.cfg.sandbox, hrdr_tools::SandboxMode::Jail);
 
     std::fs::write(&path, "sandbox = \"none\"\n").unwrap();
-    h.app.config_mtime = None;
+    h.app.config_stamp = (None, None, None);
     h.app.maybe_reload_config();
     assert_eq!(h.app.cfg.sandbox_flag, None);
     assert_eq!(h.app.cfg.sandbox, hrdr_tools::SandboxMode::Jail);

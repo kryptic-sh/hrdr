@@ -335,11 +335,13 @@ async fn color_16_maps_every_cell_to_a_base_16_colour() {
     );
 }
 
-/// An ASCII decision forces the chrome's icon set to ASCII and folds
-/// `icons`/`color` into an existing `[hudr]` table.
+/// An ASCII decision draws hudr's row with ASCII icons even where the `[hudr]`
+/// table asks for nerd ones: the frame's decisions are applied to hudr's
+/// config at render time, last of all — and the table itself reaches the
+/// renderer exactly as written, with no pin folded into it.
 #[tokio::test]
-async fn ascii_mode_forces_ascii_icons_and_folds_the_hudr_table() {
-    let h = Harness::build_with_ui(
+async fn ascii_mode_limits_the_hudr_row_and_keeps_the_table_as_written() {
+    let mut h = Harness::build_with_ui(
         vec![],
         50,
         hrdr_tools::SandboxMode::None,
@@ -368,8 +370,18 @@ async fn ascii_mode_forces_ascii_icons_and_folds_the_hudr_table() {
         .expect("the existing table survives")
         .as_table()
         .expect("a table");
-    assert_eq!(table["icons"].as_str(), Some("ascii"));
-    assert_eq!(table["color"].as_str(), Some("never"));
+    assert_eq!(table["icons"].as_str(), Some("nerd"));
+    assert_eq!(table["color"].as_str(), Some("always"));
+
+    let painted = h.render();
+    assert!(
+        painted.contains("mdl:"),
+        "the frame's ASCII limit draws the model icon: {painted:?}"
+    );
+    assert!(
+        !painted.contains('\u{f525}'),
+        "no nerd glyph reaches an ASCII frame: {painted:?}"
+    );
 }
 
 /// A reload resolves the glyph set, colour depth and icon mode again, closes
@@ -418,15 +430,13 @@ async fn a_reload_re_resolves_glyphs_colour_and_icon_set() {
         "an unchanged reload leaves the frame as it is"
     );
 
-    let table = h
-        .app
-        .hudr_overrides
-        .as_ref()
-        .expect("a table is synthesised for the keys the frame decides")
-        .as_table()
-        .expect("a table");
-    assert_eq!(table["icons"].as_str(), Some("ascii"));
-    assert_eq!(table["color"].as_str(), Some("never"));
+    // No table is fabricated for the frame's decisions: they reach hudr's
+    // config at render time, so a reload carries the user's table — none here
+    // — through untouched.
+    assert!(
+        h.app.hudr_overrides.is_none(),
+        "nothing is synthesised where the user wrote no table"
+    );
 
     // Put the process-global gate back where this test found it.
     crate::apply_color_policy(if was_disabled {

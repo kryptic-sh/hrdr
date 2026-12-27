@@ -14,6 +14,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `SessionState` carries a new public field, `hub_id`, holding the id the
   conversation is known to the hub by; a struct literal built without
   `..Default::default()` gains a field to fill in (`crates/hrdr-agent`).
+- **hudr 0.8 renamed three status-bar config keys and keeps no alias for the old
+  names:** `[layout] padding` is now `padding_cols`, `[layout] fallback_width`
+  is `fallback_width_cols`, and a segment's `max_width` (say `[segments.dir]`)
+  is `max_width_cols`. An old name is refused and reported by name — hudr's own
+  config file drops just that key, an old name in hrdr's `[hudr]` table rejects
+  the table — with the new one among the valid keys, so rename it wherever it
+  appears (`crates/hrdr-tui`).
+- **`hrdr_app::watch_config` takes the further files to watch as a second
+  argument and must be called inside a tokio runtime; `hrdr_app::config_mtime`
+  is gone** (`crates/hrdr-app`).
 
 ### Added
 
@@ -39,6 +49,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `SessionState::hub_registration_id` returns the id to register the
   conversation with the hub: its saved `hub_id`, else its session id, minting
   one when it has neither (`crates/hrdr-agent`).
+- **API:** `hrdr_app::file_stamp` returns a file's stamp — the path it resolves
+  to, its modified time and its byte length — which the config poller and the
+  TUI's reload guard compare (`crates/hrdr-app`).
 
 ### Changed
 
@@ -59,9 +72,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   out (`crates/hrdr-app`, `crates/hrdr-tui`).
 - **Jail is visible.** In a jailed session the header carries
   `sandbox  jail (read-only, no shell)`, `/status` prints a `sandbox: <mode>`
-  line in every mode, and the hudr status bar adds hudr's sandbox segment where
-  the user's config sets no layout of its own — the native bar already had its
-  badge (`crates/hrdr-tui`, `crates/hrdr-app`).
+  line in every mode, and the hudr status bar adds hudr's sandbox segment unless
+  your config places the segments itself or picks another preset — the native
+  bar already had its badge (`crates/hrdr-tui`, `crates/hrdr-app`).
 - Two writers no longer share one working tree: whatever `max_write_subagents`
   is set to, a tree takes one writer and the cap counts writers over the whole
   session. Parallel writers need `max_write_subagents` above its default and a
@@ -69,6 +82,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   worktree (`git worktree add`) — along with files that do not overlap. A
   busy-tree refusal now names what helps: wait for the holder's report, or
   create that working tree and pass its path as `cwd`.
+- **The status row renders through hudr 0.8.0.** Its default layout puts model
+  and effort first, then dir, git, sub-agents, background commands and tasks on
+  the left, with tokens in/out, the context gauge and the quota right-aligned —
+  a wide row reads model-first, a narrow one keeps hudr's highest priorities.
+  The payload's git branch reaches the row, where hudr finds no repository of
+  its own, and its TTFT reaches hudr's `ttft` segment (off by default). The row
+  stays one row: of a multi-line hudr layout only its first line is painted.
+  hudr's own `config.toml` and `layout.toml` are watched, so editing either file
+  redraws the row within about two seconds (`crates/hrdr-tui`).
 
 ### Fixed
 
