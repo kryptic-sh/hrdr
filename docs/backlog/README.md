@@ -5,13 +5,13 @@
 - [The hub page asks for the token in every new tab](hub-keep-signed-in.md)
 - [The TUI is unreadable on a light terminal](tui-light-terminal-theme.md)
 - [Tool summaries and the question page hide what matters](tui-tool-lines-and-questions.md)
-- [`!command` shows no output and starts a model turn](user-shell-output.md)
 
 ## Next
 
 - [Move to hudr 0.8.0 and its new layouts](hudr-layout-options.md)
 - [Secondary text in the TUI is too faint](tui-secondary-text-contrast.md)
 - [Small changes to the hub page](hub-page-small-changes.md)
+- [`!command` shows no output and starts a model turn](user-shell-output.md)
 - [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
