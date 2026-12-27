@@ -148,10 +148,10 @@ said twice and no tool of the failed turn runs again.
   sending the last message again could say it twice, so its failures are left
   out. A switch to one does not try the turn either when a tool round came last:
   such a turn would send nothing. Known limit: with a `!command`'s note after
-  that round, only the note is sent. Another: an error that the Anthropic or
-  Codex stream reports inside a 200 has no status, so a refused key there is
-  only recorded, and so is an empty balance unless the stream calls it a rate
-  limit or a server error.
+  that round, only the note is sent and the turn passes as answered. Another: an
+  error that the Anthropic or Codex stream reports inside a 200 has no status,
+  so a refused key there is only recorded, and so is an empty balance unless the
+  stream calls it a rate limit or a server error.
 - **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
   first failure of an outage: an unbroken run of the provider's failures. A turn
   that failed for another reason ends it, and so does any request the model
@@ -174,7 +174,7 @@ said twice and no tool of the failed turn runs again.
   as the last one, since a stop must not start a turn. The hub's cancel request
   stops everything and says so.
 - **A running `!command` does not hold a try back**, since its end starts no
-  turn. What one has printed goes with the next try.
+  turn. What a command that has ended printed goes with the next try.
 - **Meanwhile hrdr asks the model nothing on its own**: no idle nudge, which
   would add a note to the history every time, and no compaction before the
   prompt cache expires. That holds after a 401 and after the 24 hours as well.

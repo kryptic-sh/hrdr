@@ -1425,6 +1425,30 @@ async fn a_running_user_command_does_not_hold_the_retry_back() {
     assert!(h.app.user_command_running(), "it still runs");
 }
 
+/// `Esc` is for the command first, and the screen does not say otherwise.
+#[tokio::test]
+async fn stopping_a_user_command_leaves_the_retry_waiting() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![refused(402)]).await;
+    let due = due_after(&h, 5 * MINUTE);
+    push_background_command(&mut h, 41, "!make", "");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 41,
+        command: "make".to_string(),
+    });
+    let screen = h.render();
+    assert!(screen.contains("Turn failed · next try "), "{screen}");
+    assert!(!screen.contains("Esc twice stops it"), "{screen}");
+
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.user_command_running(), "stopped");
+    assert_eq!(h.app.turn_retry_deadline(), Some(due));
+    assert!(failed_turn(&h).unwrap().next_try_at_ms.is_some());
+    let screen = h.render();
+    assert!(screen.contains("Esc twice stops it"), "{screen}");
+}
+
 #[tokio::test]
 async fn a_hub_that_is_connected_later_hears_of_the_waiting_turn() {
     let _data_home = isolated_data_home();

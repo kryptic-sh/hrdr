@@ -362,10 +362,13 @@ impl App {
                 // A switch made it due at once, and something still holds it.
                 || "Turn failed · about to be tried again".to_string(),
                 |at| {
-                    format!(
-                        "Turn failed · next try {} · Esc twice stops it",
-                        at.strftime("%H:%M")
-                    )
+                    // Esc is for a running `!command` first.
+                    let stop = if self.user_command_running() {
+                        ""
+                    } else {
+                        " · Esc twice stops it"
+                    };
+                    format!("Turn failed · next try {}{stop}", at.strftime("%H:%M"))
                 },
             ));
         }
