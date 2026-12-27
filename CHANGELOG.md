@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`TurnStatsLine` has a new field `verbose`**, which
   `hrdr_app::turn_stats_line` reads to pick between the one-line summary and the
   full statistics line (`crates/hrdr-app`).
+- `SessionState` carries a new public field, `hub_id`, holding the id the
+  conversation is known to the hub by; a struct literal built without
+  `..Default::default()` gains a field to fill in (`crates/hrdr-agent`).
 
 ### Added
 
@@ -31,6 +34,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **API:** `hrdr_agent::TurnStats::round_has_streamed` (`crates/hrdr-agent`).
+- **API:** `hrdr_editor::VimEngine::with_clipboard` takes the clipboard to use
+  (`crates/hrdr-editor`).
+- `SessionState::hub_registration_id` returns the id to register the
+  conversation with the hub: its saved `hub_id`, else its session id, minting
+  one when it has neither (`crates/hrdr-agent`).
 
 ### Changed
 
@@ -80,6 +88,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-llm`).
 - **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
   request (`crates/hrdr-llm`).
+- The first prompt of a TUI session no longer leaves the page on "Offline" with
+  a second entry in the list; `/clear` and `/new` start a new entry
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- The buttons of a question can no longer be pressed once it is answered or
+  over, with a note where it was answered: "Answered here: …", "Answered
+  elsewhere" or "No longer open" (`crates/hrdr-agent/web/hub`).
+- Scrolling up a long conversation no longer jumps: the page moves the scroll
+  position by the same amount as entries measured above the visible area, so the
+  text stays put (`crates/hrdr-agent/web/hub`).
+- A half-written prompt stays with its session when you switch: each session
+  keeps its own draft, restored on switch, and sending a prompt clears only its
+  own session's draft (`crates/hrdr-agent/web/hub`).
+- A failed turn shows its error once: one failure no longer appears twice, as
+  both a notice and the turn's error card (`crates/hrdr-agent/web/hub`).
 
 ## [0.37.0] - 2026-12-27
 

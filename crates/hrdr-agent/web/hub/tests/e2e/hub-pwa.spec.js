@@ -161,7 +161,7 @@ test("renders live transcript, tool cards, ask replies, prompts and cancel", asy
   await expect(page.locator("#active-title")).toContainText("alpha · box");
 
   await page.getByRole("button", { name: "1. A" }).click();
-  await expect(page.locator(".interactive-status")).toHaveText("Selected option #1");
+  await expect(page.locator(".interactive-status")).toHaveText("Answered here: A");
   expect(posts.ask).toEqual([{ option: 0, chat_about_it: false }]);
   await expect(page.locator("#cancel-btn")).toBeVisible();
   await expect(page.locator("#steer-toggle")).toHaveCount(0);
@@ -431,4 +431,149 @@ test("registers the versioned service worker, precaches the built shell and serv
   expect(offlineResults.cssBody).toContain(".sidebar");
   expect(offlineResults.apiResult).toBe("failed");
   await context.setOffline(false);
+});
+
+test("keeps the entry under the reader still while rows above are measured", async ({
+  page,
+}) => {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(String(err)));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") pageErrors.push(msg.text());
+  });
+  // Bearer mode needs a stored token before the session stream runs.
+  await page.addInitScript(() => {
+    sessionStorage.setItem("hrdr_hub_token", "good-token");
+  });
+
+  let streamCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") return respondJson(route, [makeSession()]);
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      if (streamCalls === 1) {
+        return route.fulfill({
+          status: 200,
+          headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+          // Served from a file: 600 frames inline here would make this
+          // spec unreadable.
+          body: fs.readFileSync(
+            path.resolve(path.dirname(fileURLToPath(import.meta.url)), "scroll-stream-body.txt"),
+            "utf8",
+          ),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: "",
+      });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.getByText("short 599")).toBeVisible();
+
+  // Sample every frame: the first visible entry's offset below the viewport
+  // top together with the scroll position.
+  await page.evaluate(() => {
+    window.__samples = [];
+    window.__sampleRaf = null;
+    const el = document.querySelector("#transcript");
+    const sample = () => {
+      const elTop = el.getBoundingClientRect().top;
+      let first = null;
+      for (const row of el.querySelectorAll(".transcript-item")) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom > elTop + 1) {
+          first = row;
+          break;
+        }
+      }
+      window.__samples.push({
+        scrollTop: el.scrollTop,
+        top: first ? first.getBoundingClientRect().top - elTop : null,
+        text: first ? first.textContent.slice(0, 24) : null,
+      });
+      window.__sampleRaf = requestAnimationFrame(sample);
+    };
+    window.__sampleRaf = requestAnimationFrame(sample);
+  });
+
+  // One real wheel gesture, over the transcript itself so its wheel handler
+  // runs. Before it, work out where the gesture will land: the top spacer
+  // carries every row above the window as one sum, the mounted rows carry
+  // their measured heights, and the landing has to sit just inside the
+  // mounted region — readable here, while the rows the gesture pushes into
+  // the window above it are still estimated.
+  const anchorResult = await page.evaluate(() => {
+    const el = document.querySelector("#transcript");
+    const spacerTop =
+      Number.parseFloat(document.querySelector(".transcript-spacer-top").style.height) || 0;
+    const target = spacerTop + 50;
+    const delta = target - el.scrollTop;
+    let cumulative = spacerTop;
+    for (const row of el.querySelectorAll(".transcript-item")) {
+      const height = row.getBoundingClientRect().height;
+      if (cumulative + height > target) {
+        return { delta, anchor: { id: row.dataset.itemId, top: cumulative - target } };
+      }
+      cumulative += height;
+    }
+    return { delta, anchor: null };
+  });
+  const anchor = anchorResult.anchor;
+  expect(anchor).not.toBeNull();
+
+  const box = await page.locator("#transcript").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, anchorResult.delta);
+  // Everything sampled after this marker is measuring only: the wheel's own
+  // scroll is behind it, so every later pair is compared — a correction
+  // applied twice moves the row even though the scroll position changed.
+  await page.evaluate(() => {
+    window.__samples.push({ marker: true });
+  });
+  await page.waitForTimeout(750);
+  await page.evaluate(() => cancelAnimationFrame(window.__sampleRaf));
+
+  // While only measuring happens, the entry under the reader must not move:
+  // a measurement above it that is not compensated shifts it.
+  const jumps = await page.evaluate(() => {
+    const marker = window.__samples.findIndex((s) => s.marker);
+    const samples = window.__samples.slice(marker + 1).filter((s) => s.top !== null);
+    const bad = [];
+    for (let i = 1; i < samples.length; i += 1) {
+      const prev = samples[i - 1];
+      const cur = samples[i];
+      if (Math.abs(cur.top - prev.top) > 4) {
+        bad.push({ prev, cur });
+      }
+    }
+    return bad;
+  });
+  expect(jumps).toEqual([]);
+
+  // The corrections run in the same task as the wheel that triggered them,
+  // between two samples, so the settled layout is what shows a correction
+  // applied twice: the entry the wheel put under the reader must be the one
+  // sitting there now, at the offset the pre-measurement layout gave it.
+  const settled = await page.evaluate(() => {
+    const el = document.querySelector("#transcript");
+    const elTop = el.getBoundingClientRect().top;
+    for (const row of el.querySelectorAll(".transcript-item")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > elTop + 1) {
+        return { id: row.dataset.itemId, top: rect.top - elTop };
+      }
+    }
+    return null;
+  });
+  expect(settled).not.toBeNull();
+  expect(settled.id).toBe(anchor.id);
+  expect(Math.abs(settled.top - anchor.top)).toBeLessThan(4);
+  expect(pageErrors).toEqual([]);
 });

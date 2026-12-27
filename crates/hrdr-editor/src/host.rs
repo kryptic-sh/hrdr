@@ -3,9 +3,9 @@
 //! Mirrors the well-trodden sqeel adapter: the host **owns the viewport** (the
 //! renderer publishes dimensions, the engine writes scroll offsets). Clipboard
 //! writes queue to an outbox that `VimEngine::feed_key` flushes after each key;
-//! reads pull the OS clipboard directly (the same `hjkl_clipboard::get` the
-//! TUI's `/paste` uses — a paste is user-initiated and rare, so it needn't be
-//! cached). Both are synchronous OS calls on the caller's thread.
+//! reads ask the host's clipboard directly (a paste is user-initiated and rare,
+//! so it needn't be cached). Both are synchronous OS calls on the caller's
+//! thread.
 
 use std::time::{Duration, Instant};
 
@@ -25,9 +25,10 @@ pub struct HrdrHost {
 }
 
 impl HrdrHost {
-    pub fn new() -> Self {
+    /// The host on `clipboard`; `None` where there is none.
+    pub fn with_clipboard(clipboard: Option<Clipboard>) -> Self {
         Self {
-            clipboard: Clipboard::new().ok(),
+            clipboard,
             clipboard_outbox: Vec::new(),
             clipboard_notice: None,
             clipboard_failing: false,
@@ -81,12 +82,6 @@ fn clipboard_text(bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes)
         .ok()
         .map(|text| text.replace('\r', ""))
-}
-
-impl Default for HrdrHost {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Host for HrdrHost {
@@ -149,10 +144,7 @@ mod tests {
     /// again until a write has succeeded.
     #[test]
     fn a_missing_clipboard_reports_once_per_run_of_failures() {
-        let mut host = HrdrHost {
-            clipboard: None,
-            ..HrdrHost::new()
-        };
+        let mut host = HrdrHost::with_clipboard(None);
         host.write_clipboard("a".into());
         host.write_clipboard("b".into());
         host.flush_clipboard();

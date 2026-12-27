@@ -7,6 +7,7 @@
     applySessionEvent,
     applyStreamControl,
     applyStreamEnvelope,
+    askOutcomeLabel,
     authFailureMessage,
     authUiState,
     buildAuthHeaders,
@@ -20,8 +21,15 @@
     parseAuthMode,
     planSelection,
     sentBearerAuth,
+    settleAskCards,
     streamHttpAction,
   } from "./lib/stream-core.js";
+  import { createDraftStore } from "./lib/drafts.js";
+  import {
+    createDeferredCorrection,
+    createMicrotaskBatcher,
+    correctionFor,
+  } from "./lib/scroll-correction.js";
   import {
     formatModel,
     groupSessions,
@@ -56,6 +64,9 @@
   let selectedHubSessionId = $state(null);
   let drawerOpen = $state(false);
   let prompt = $state("");
+  // Draft composer text per session id, kept in memory only; `prompt` is the
+  // selected session's draft and is swapped on every selection change.
+  const draftStore = createDraftStore();
   let sending = $state(false);
   let canceling = $state(false);
   let failedTurn = $state("");
@@ -96,14 +107,23 @@
   let userGestureTimer = null;
   let pointerSafetyTimer = null;
   let gestureDirection = "unknown";
+  let touchGestureActive = false;
   let pendingAnchor = null;
   let pendingAnchorTimer = null;
   let programmaticScrollTop = null;
   const activePointers = new Set();
   let activeAssistantId = $state(null);
   let activeReasoningId = $state(null);
+  // Whether this turn's error is already on the page as a card, so a
+  // `turn_end` — or its replay after a reconnect — adds no second one.
+  let turnErrorShown = false;
   const toolItemByKey = new Map();
   const streamCursor = { streamEpoch: "", lastSeq: 0, lastEventId: null };
+  // One correction per microtask batch of measurements, and the deltas a touch
+  // or pointer gesture holds back until the finger lifts.
+  let measureBatchBefore = null;
+  const measureBatcher = createMicrotaskBatcher(flushMeasuredBatch);
+  const gestureCorrection = createDeferredCorrection();
 
   let selectedSession = $derived(
     sessions.find((s) => s.hub_session_id === selectedHubSessionId) || null,
@@ -122,9 +142,7 @@
       (item) => measuredHeights[item.id] ?? WINDOW_ESTIMATE_HEIGHT,
     ),
   );
-  let visibleWindow = $derived(
-    computeWindow(itemHeights, scrollTop, viewportHeight),
-  );
+  let visibleWindow = $derived(computeWindow(itemHeights, scrollTop, viewportHeight));
   let visibleItems = $derived(
     transcriptItems.slice(visibleWindow.start, visibleWindow.end),
   );
@@ -143,6 +161,21 @@
 
   function showToast(msg) {
     toastMessage = msg || "";
+  }
+
+  // Swap the composer draft with the target session's: the current text is
+  // stored under the session it belongs to, then the new session's draft is
+  // restored.
+  function changeSelectedSession(newId) {
+    if (selectedHubSessionId) {
+      draftStore.store(selectedHubSessionId, prompt);
+    } else if (prompt) {
+      // Nothing was selected yet: the text was typed for whatever session
+      // came next, so it becomes that session's draft rather than being lost.
+      draftStore.store(newId, prompt);
+    }
+    selectedHubSessionId = newId;
+    prompt = draftStore.textFor(newId);
   }
 
   function closeDrawer() {
@@ -217,6 +250,12 @@
         : null;
       measuredHeights = {};
       measureEpoch += 1;
+      // The width change invalidates any frame of measurements still waiting
+      // to correct against the old heights, and the deltas a gesture
+      // collected: their sums belong to the heights that are now gone.
+      measureBatcher.cancel();
+      measureBatchBefore = null;
+      gestureCorrection.drop();
       if (anchor && anchor.index >= 0 && anchor.index < transcriptItems.length) {
         pendingAnchor = {
           id: transcriptItems[anchor.index].id,
@@ -260,7 +299,10 @@
       pointerSafetyTimer = null;
     }
     activePointers.clear();
+    touchGestureActive = false;
     userGestureActive = false;
+    // A reset transcript has nothing left to correct for.
+    gestureCorrection.drop();
   }
 
   function clearPointerSafetyTimer() {
@@ -277,7 +319,9 @@
     pointerSafetyTimer = setTimeout(() => {
       pointerSafetyTimer = null;
       activePointers.clear();
+      touchGestureActive = false;
       userGestureActive = false;
+      applyGestureCorrection();
     }, delay);
   }
 
@@ -338,6 +382,7 @@
     const removed = activePointers.delete(key);
     if (removed && activePointers.size === 0) {
       clearPointerSafetyTimer();
+      applyGestureCorrection();
       if (userGestureActive) {
         endUserGestureSoon(150);
       }
@@ -362,6 +407,7 @@
   }
 
   function handleTranscriptTouchStart() {
+    touchGestureActive = true;
     beginUserGesture("unknown");
   }
 
@@ -376,6 +422,8 @@
   }
 
   function handleTranscriptTouchEnd() {
+    touchGestureActive = false;
+    applyGestureCorrection();
     if (userGestureActive) {
       endUserGestureSoon(120);
     }
@@ -490,17 +538,73 @@
     }
   }
 
+  // True while a touch or pointer owns the scroll: a correction then fights
+  // the finger, so it is collected instead of applied.
+  function fingerOnScreen() {
+    return activePointers.size > 0 || touchGestureActive;
+  }
+
+  // Apply the correction a gesture collected, once the finger has lifted.
+  function applyGestureCorrection() {
+    if (fingerOnScreen()) {
+      return;
+    }
+    if (stickToBottom) {
+      gestureCorrection.drop();
+      return;
+    }
+    const delta = gestureCorrection.take();
+    if (delta !== 0 && transcriptEl) {
+      setTranscriptScrollTop(transcriptEl.scrollTop + delta);
+    }
+  }
+
   function handleItemMeasured(id, height) {
     if (!Number.isFinite(height) || height <= 0) return;
     const rounded = Math.round(height * 100) / 100;
     if (measuredHeights[id] === rounded) return;
+    if (!measureBatcher.isPending()) {
+      // One height snapshot per microtask batch of measurements, so the whole
+      // batch corrects once instead of walking the height list per row.
+      measureBatchBefore = stickToBottom ? null : currentItemHeights();
+    }
+    measureBatcher.schedule();
     measuredHeights[id] = rounded;
+    if (stickToBottom) {
+      scheduleStickToBottom();
+    }
+  }
+
+  function flushMeasuredBatch() {
+    const before = measureBatchBefore;
+    measureBatchBefore = null;
+    // While scrolled up, a height change above the first visible entry shifts
+    // everything below it: move the scroll position by the same amount so the
+    // text under the reader stays still, without touching stick-to-bottom.
+    if (before && pendingAnchor === null) {
+      const correction = correctionFor(
+        before,
+        currentItemHeights(),
+        scrollTop,
+        transcriptItems,
+      );
+      if (correction) {
+        if (fingerOnScreen()) {
+          gestureCorrection.add(correction.delta);
+        } else {
+          pendingAnchor = {
+            id: correction.itemId,
+            offset: correction.offset,
+          };
+          // The spacer heights land on the next flush; re-apply after it so the
+          // target is not clamped by the not-yet-grown scroll height.
+          void tick().then(() => applyPendingAnchor());
+        }
+      }
+    }
     applyPendingAnchor();
     if (pendingAnchor) {
       schedulePendingAnchorClear();
-    }
-    if (stickToBottom) {
-      scheduleStickToBottom();
     }
   }
 
@@ -608,9 +712,12 @@
     clearStreamCursor(streamCursor);
     activeAssistantId = null;
     activeReasoningId = null;
+    turnErrorShown = false;
     stickToBottom = true;
     measuredHeights = {};
     measureEpoch += 1;
+    measureBatcher.cancel();
+    measureBatchBefore = null;
     clearPendingAnchor();
     clearUserGesture();
     scrollTop = 0;
@@ -823,6 +930,7 @@
       options: Array.isArray(ev.options) ? ev.options : [],
       status: "",
       pending: false,
+      outcome: null,
     });
   }
 
@@ -849,17 +957,36 @@
       }
       item = transcriptItems.find((candidate) => candidate.id === itemId);
       if (item) {
-        item.status = chatAboutIt
-          ? "Selected: Chat about it"
-          : "Selected option #" + String(optionIdx + 1);
+        const optionText =
+          !chatAboutIt && Number.isInteger(optionIdx)
+            ? String(item.options?.[optionIdx] ?? "")
+            : "Chat about it";
+        item.outcome = "here";
+        item.status = askOutcomeLabel("here", optionText);
+        item.pending = false;
       }
       applyAskReplyResult(sessions, hubSessionId, true);
     } catch (err) {
       if (err.message !== "unauthorized") {
         item = transcriptItems.find((candidate) => candidate.id === itemId);
         if (item) {
+          // A failed reply opens the card again: the question was never
+          // answered, whatever the state said while the reply was in flight.
+          item.outcome = null;
           item.status = "Failed: " + err.message;
           item.pending = false;
+        }
+        // A newer question may be open by now: settle again so the failed
+        // card closes if it is no longer the latest. The state read here is
+        // the session list's, so a close it makes may still be reopened.
+        // Only while this page still shows the session the reply was sent
+        // to: after a switch the cards belong to another session, whose own
+        // stream and list settle them.
+        if (selectedHubSessionId === hubSessionId) {
+          const sess = getSelectedSession();
+          if (sess) {
+            settleAskCards(transcriptItems, sess.run_state, "list");
+          }
         }
       }
     }
@@ -895,11 +1022,18 @@
         activeAssistantId = null;
         activeReasoningId = null;
         failedTurn = "";
+        turnErrorShown = false;
         addItem({ type: "turn-divider", text: "Turn started" });
         const sess = getSelectedSession();
+        // Every list response requested before this event may already be on
+        // its way with a stale run state; drop it whether the state moved or
+        // not.
+        refreshController.invalidate();
         if (sess && applySessionEvent(sess, ev)) {
-          refreshController.invalidate();
           syncSelectedSession();
+        }
+        if (sess) {
+          settleAskCards(transcriptItems, sess.run_state, "stream");
         }
         break;
       }
@@ -965,7 +1099,19 @@
       case "notice": {
         activeAssistantId = null;
         activeReasoningId = null;
-        addItem({ type: "notice", text: String(ev.message || "") });
+        const message = String(ev.message || "");
+        if (message.startsWith("[error]")) {
+          // A failed turn reports its error here and again as the turn_end
+          // error; show it at once as the error card and remember, so the
+          // turn_end adds no second one.
+          addItem({
+            type: "error",
+            text: "Turn error: " + message.replace(/^\[error\]\s*/, ""),
+          });
+          turnErrorShown = true;
+        } else {
+          addItem({ type: "notice", text: message });
+        }
         break;
       }
       case "status_update": {
@@ -974,6 +1120,9 @@
         refreshController.invalidate();
         if (changed) {
           syncSelectedSession();
+        }
+        if (sess) {
+          settleAskCards(transcriptItems, sess.run_state, "stream");
         }
         failedTurn = failedTurnNote(ev);
         if (ev.detail && !failedTurn) {
@@ -989,23 +1138,32 @@
         activeAssistantId = null;
         activeReasoningId = null;
         const sess = getSelectedSession();
+        refreshController.invalidate();
         if (sess && applySessionEvent(sess, ev)) {
-          refreshController.invalidate();
           syncSelectedSession();
         }
         renderAskCard(ev);
+        if (sess) {
+          settleAskCards(transcriptItems, sess.run_state, "stream");
+        }
         break;
       }
       case "turn_end": {
         activeAssistantId = null;
         activeReasoningId = null;
-        if (ev.error) {
+        if (ev.error && !turnErrorShown) {
+          // No notice showed this turn's error, so the turn_end is its only
+          // report; a replay of it after a reconnect finds the memory set.
           addItem({ type: "error", text: "Turn error: " + String(ev.error) });
+          turnErrorShown = true;
         }
         const sess = getSelectedSession();
+        refreshController.invalidate();
         if (sess && applySessionEvent(sess, ev)) {
-          refreshController.invalidate();
           syncSelectedSession();
+        }
+        if (sess) {
+          settleAskCards(transcriptItems, sess.run_state, "stream");
         }
         break;
       }
@@ -1199,7 +1357,7 @@
     if (plan.changed) {
       stopStream();
       clearStreamHalt();
-      selectedHubSessionId = plan.selectedId;
+      changeSelectedSession(plan.selectedId);
       resetTranscript();
     }
     if (plan.action === "clear") {
@@ -1239,6 +1397,17 @@
     } else if (plan.action === "keep") {
       hideTranscriptNotice();
     }
+    // An offline or halted stream knows nothing about the session's state;
+    // pass an empty one so open questions stay as they are. This settles from
+    // the list, which may be stale; a stream event settles again from the
+    // ordered stream.
+    const settleState =
+      plan.action === "offline" || plan.action === "halted"
+        ? ""
+        : plan.session
+          ? plan.session.run_state
+          : "";
+    settleAskCards(transcriptItems, settleState, "list");
   }
 
   function selectSession(hubSessionId) {
@@ -1248,7 +1417,7 @@
       return;
     }
     stopStream();
-    selectedHubSessionId = hubSessionId;
+    changeSelectedSession(hubSessionId);
     showToast("");
     resetTranscript();
     syncSelectedSession();
@@ -1260,8 +1429,14 @@
   }
 
   async function sendPrompt() {
+    // Only the Send button is disabled while a send is in flight; Ctrl+Enter
+    // goes straight here, so a second press during one send must not send again.
+    if (sending) return;
     const hubSessionId = selectedHubSessionId;
-    const text = prompt.trim();
+    // The box's text as it is now, untrimmed: what is sent is its trim, but
+    // what the box must keep if the user types on while the send is in flight.
+    const rawPrompt = prompt;
+    const text = rawPrompt.trim();
     if (!hubSessionId || !text) return;
     const sess = getSelectedSession();
     if (!sess || !isSessionOnline(sess)) {
@@ -1285,9 +1460,23 @@
       if (!resp.ok || data.ok === false) {
         throw new Error(data.error || "HTTP " + resp.status);
       }
-      prompt = "";
-      addItem({ type: "user", text });
-      scheduleStickToBottom();
+      // The sent session's draft is cleared only while it still holds what
+      // was sent: the user may have typed on — or switched away with that
+      // newer text — while this send was in flight.
+      if (draftStore.textFor(hubSessionId) === rawPrompt) {
+        draftStore.clear(hubSessionId);
+      }
+      if (selectedHubSessionId === hubSessionId) {
+        // Clear the box only when the user has not typed on since the send
+        // started; text added while the send was in flight stays.
+        if (prompt === rawPrompt) {
+          prompt = "";
+        }
+        // The transcript belongs to the session that was sent to; a switch
+        // mid-send must not drop the text into another conversation.
+        addItem({ type: "user", text });
+        scheduleStickToBottom();
+      }
       void refreshSessions();
     } catch (err) {
       if (err.message !== "unauthorized") {
@@ -1356,6 +1545,8 @@
     clearStreamHalt();
     stopStream();
     selectedHubSessionId = null;
+    draftStore.reset();
+    prompt = "";
     sessions = [];
     sessionsLoaded = true;
     resetTranscript();

@@ -309,7 +309,7 @@ async fn an_oversized_login_paste_is_capped_too() {
 #[tokio::test]
 async fn vim_esc_and_enter_finish_the_editor_state_first() {
     let mut h = Harness::new(vec![]).await;
-    h.app.editor = Box::new(hrdr_editor::VimEngine::new());
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
     h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
     for c in "ifoo bar".chars() {
@@ -347,7 +347,7 @@ async fn vim_esc_and_enter_finish_the_editor_state_first() {
 #[tokio::test]
 async fn vim_ctrl_d_after_an_operator_does_not_scroll() {
     let mut h = Harness::new(vec![]).await;
-    h.app.editor = Box::new(hrdr_editor::VimEngine::new());
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
     h.app.transcript_height = 20;
     h.app.scroll_offset = 10;
     let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
@@ -416,7 +416,7 @@ async fn an_editor_notice_after_a_key_becomes_a_toast() {
 #[tokio::test]
 async fn vim_undo_brings_back_the_draft_a_recall_replaced() {
     let mut h = Harness::new(vec![]).await;
-    h.app.editor = Box::new(hrdr_editor::VimEngine::new());
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
     h.app.record_history("sent earlier");
     let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
     for c in "idraft".chars() {
@@ -479,7 +479,7 @@ async fn browsing_history_in_vim_keeps_the_draft() {
 #[tokio::test]
 async fn ctrl_d_scrolls_and_never_quits() {
     let mut h = Harness::new(vec![]).await;
-    h.app.editor = Box::new(hrdr_editor::VimEngine::new());
+    h.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
     assert_eq!(
         h.app.editor.mode_label(),
         "NORMAL",

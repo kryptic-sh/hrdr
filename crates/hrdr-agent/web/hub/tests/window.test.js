@@ -8,6 +8,7 @@ import {
   captureAnchor,
   computeWindow,
   scrollTopForAnchor,
+  totalHeightBefore,
   trimmedItemCount,
 } from "../src/lib/window.js";
 
@@ -127,5 +128,19 @@ describe("transcript window helpers", () => {
     expect(anchoredScrollTop(5000, 450, true)).toBe(5000);
     expect(anchoredScrollTop(100, 450, false)).toBe(0);
     expect(anchoredScrollTop(5000, 0, false)).toBe(5000);
+  });
+});
+
+describe("totalHeightBefore", () => {
+  it("sums the heights of the entries before an index", () => {
+    expect(totalHeightBefore([10, 20, 30], 0)).toBe(0);
+    expect(totalHeightBefore([10, 20, 30], 2)).toBe(30);
+    expect(totalHeightBefore([10, 20, 30], 3)).toBe(60);
+  });
+
+  it("clamps out-of-range indexes and treats unmeasured entries as the estimate", () => {
+    expect(totalHeightBefore([10, 20], -5)).toBe(0);
+    expect(totalHeightBefore([10, 20], 99)).toBe(30);
+    expect(totalHeightBefore([10, undefined], 2)).toBe(10 + WINDOW_ESTIMATE_HEIGHT);
   });
 });

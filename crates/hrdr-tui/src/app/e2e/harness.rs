@@ -243,7 +243,7 @@ impl Harness {
 
     /// Swap in the vim editor, in Insert mode, where text is typed.
     pub(super) fn vim_insert(&mut self) {
-        self.app.editor = Box::new(hrdr_editor::VimEngine::new());
+        self.app.editor = Box::new(hrdr_editor::VimEngine::with_clipboard(test_clipboard()));
         self.press(KeyCode::Char('i'));
         assert!(self.app.editor.is_insert());
     }
@@ -704,6 +704,16 @@ pub(super) fn mock_clipboard(
     hjkl_clipboard::backend::mock::MockBackend::new(hjkl_clipboard::BackendKind::Mock, caps)
 }
 
+/// The clipboard every test app starts with: its own empty [`mock_clipboard`],
+/// so a test run never opens — or leaves content in — the machine's real one.
+/// `pub(crate)` because the test-only `App` constructors in `app::startup`
+/// hand it to `new_with_options`.
+pub(crate) fn test_clipboard() -> Option<hjkl_clipboard::Clipboard> {
+    Some(hjkl_clipboard::Clipboard::with_backend(Box::new(
+        mock_clipboard(hjkl_clipboard::Capabilities::all()),
+    )))
+}
+
 /// Put one running detached command into the app's registry — the state the
 /// `shell` tool leaves right after `background: true`.
 pub(super) fn push_background_command(h: &mut Harness, id: u64, label: &str, log: &str) {
@@ -742,6 +752,86 @@ pub(super) fn install_png_clipboard(h: &mut Harness) {
         Ok(png_bytes(64)),
     );
     h.app.clipboard = Some(hjkl_clipboard::Clipboard::with_backend(Box::new(m)));
+}
+
+/// A test app's clipboard — the field's and the vim host's — is the mock
+/// `make_clipboard` builds, never the machine's real one: that one is shared
+/// by every process on the machine, so a set in one test would show in any
+/// other and leave the suite-runner's text behind. `make_clipboard` is what
+/// builds each of them, so a plain app asks it for one clipboard and a vim app
+/// for two (the engine's and the field's).
+#[tokio::test]
+async fn a_test_app_clipboard_is_a_mock_and_make_clipboard_builds_each_one() {
+    // `make_clipboard` runs once per clipboard the app owns.
+    let _env = shared_data_home();
+    let tmp = tempfile::tempdir().expect("temp cwd");
+    let made = std::cell::Cell::new(0);
+    let build = |vim_mode: bool| {
+        let config = AgentConfig {
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            model: "local://test-model".parse().unwrap(),
+            cwd: tmp.path().to_path_buf(),
+            context_window: Some(1000),
+            sandbox: hrdr_tools::SandboxMode::None,
+            ..Default::default()
+        };
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            vim_mode,
+            ..Default::default()
+        };
+        App::new_with_options(config, ui, TEST_LOGO, false, true, || {
+            made.set(made.get() + 1);
+            test_clipboard()
+        })
+        .expect("a test app builds")
+    };
+    let _plain_app = build(false);
+    assert_eq!(
+        made.get(),
+        1,
+        "a plain app's one clipboard comes from make_clipboard"
+    );
+    made.set(0);
+    let _vim_app = build(true);
+    assert_eq!(
+        made.get(),
+        2,
+        "a vim app's two clipboards — the engine's and the field's — come from \
+         make_clipboard"
+    );
+
+    // Both harness kinds start on the mock: `Clipboard::kind()` names the
+    // backend an app really opened.
+    let plain = Harness::new(vec![]).await;
+    assert_eq!(
+        plain
+            .app
+            .clipboard
+            .as_ref()
+            .expect("a test app starts with a clipboard")
+            .kind(),
+        hjkl_clipboard::BackendKind::Mock,
+        "a plain editor's clipboard is the mock, not the machine's"
+    );
+    let vim = Harness::build_with_ui(
+        vec![],
+        50,
+        hrdr_tools::SandboxMode::None,
+        false,
+        |_| {},
+        |ui| ui.vim_mode = true,
+    )
+    .await;
+    assert_eq!(
+        vim.app
+            .clipboard
+            .as_ref()
+            .expect("a test app starts with a clipboard")
+            .kind(),
+        hjkl_clipboard::BackendKind::Mock,
+        "a vim editor's clipboard is the mock, not the machine's"
+    );
 }
 
 /// A live `Harness` holds the data-home lock shared, blocking

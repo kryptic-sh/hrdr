@@ -23,7 +23,15 @@ fn hub_test_app(
         auto_resume,
         ..Default::default()
     };
-    App::new_with_options(config, ui, TEST_LOGO, false, defer_startup_io).unwrap()
+    App::new_with_options(
+        config,
+        ui,
+        TEST_LOGO,
+        false,
+        defer_startup_io,
+        test_clipboard,
+    )
+    .unwrap()
 }
 
 async fn next_auto_resume_loaded(app: &mut App, rx: &mut mpsc::Receiver<TurnMsg>) -> TurnMsg {
@@ -168,9 +176,19 @@ async fn pending_auto_resume_cancelled_by_new_still_runs_deferred_auto_connect()
         app.hub_client.is_some(),
         "/new cancelling a pending auto-resume must still run the deferred auto-connect"
     );
-    let provisional = super::super::messaging::provisional_session_id();
-    hub.wait_registration(|reg| reg.session_id == provisional)
+    // The fresh conversation has no id yet, so the hub gets a random one —
+    // minted here, never derived from the pid, which another process can take.
+    hub.wait_registration(|reg| reg.session_id.starts_with("new-"))
         .await;
+    let registered = hub
+        .latest_registration()
+        .expect("fresh registration")
+        .session_id;
+    assert_ne!(
+        registered,
+        super::super::messaging::provisional_session_id(),
+        "the hub id must not come from the pid"
+    );
     let ids: Vec<String> = hub
         .registrations_rx
         .borrow()
@@ -178,8 +196,8 @@ async fn pending_auto_resume_cancelled_by_new_still_runs_deferred_auto_connect()
         .map(|reg| reg.session_id.clone())
         .collect();
     assert!(
-        ids.iter().all(|id| id == &provisional),
-        "hub must see only the fresh provisional session id, got {ids:?}"
+        ids.iter().all(|id| id == &registered),
+        "hub must see only the fresh session id, got {ids:?}"
     );
 }
 
@@ -1736,7 +1754,7 @@ async fn hub_cancel_discards_output_of_finished_undelivered_user_command() {
 }
 
 #[tokio::test]
-async fn hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end() {
+async fn hub_first_prompt_keeps_the_id_the_connection_registered() {
     use hrdr_agent::hub::{HubEvent, HubRunState};
 
     let mut h = Harness::new(vec![MockReply::Text("hidden done".to_string())]).await;
@@ -1747,17 +1765,28 @@ async fn hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end()
         "fresh session has no durable id"
     );
 
-    let provisional_id = super::super::messaging::provisional_session_id();
+    // The fresh conversation registers under a random hub id, kept for as long
+    // as the conversation lives — never the pid, which another process can take.
+    let registered = hub
+        .latest_registration()
+        .expect("initial registration")
+        .session_id;
+    assert!(registered.starts_with("new-"));
+    assert_ne!(
+        registered,
+        super::super::messaging::provisional_session_id(),
+        "the hub id must not come from the pid"
+    );
+    assert_eq!(h.app.state().hub_id.as_deref(), Some(registered.as_str()));
+
     h.app.launch_hidden("hidden init prompt".to_string());
-    // Wait for the provisional TurnStart upload while the turn is still open;
-    // once Done autosaves, the session switch prunes provisional events, so
-    // this is what makes the old-epoch observation deterministic.
+    // Wait for the TurnStart upload while the turn is still open.
     let start = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnStart)).await;
     assert_eq!(
-        start.session_id, provisional_id,
-        "launch publishes on the provisional session id"
+        start.session_id, registered,
+        "the launch publishes under the id the connection registered"
     );
-    let old_epoch = start.producer_epoch.clone();
+    let epoch = start.producer_epoch.clone();
 
     h.wait_for("hidden turn done", |msg| matches!(msg, TurnMsg::Done(_)))
         .await;
@@ -1769,8 +1798,15 @@ async fn hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end()
         .id
         .clone()
         .expect("autosave minted the real session id");
-    let expected_name = h.app.build_hub_registration().session_name;
-    assert_ne!(real_id, provisional_id);
+    // Read the name from the session's state: `build_hub_registration` mints
+    // and stores an id now, so it is no longer a pure read.
+    let expected_name = h.app.state().name.clone();
+    assert_ne!(real_id, registered);
+    assert_eq!(
+        h.app.state().hub_id.as_deref(),
+        Some(registered.as_str()),
+        "the first prompt keeps the hub id the conversation registered with"
+    );
 
     let mut uploads = Vec::new();
     loop {
@@ -1784,42 +1820,42 @@ async fn hub_hidden_turn_autosave_publishes_real_session_identity_and_turn_end()
             break;
         }
     }
-    let new: Vec<_> = uploads
-        .iter()
-        .filter(|upload| upload.session_id == real_id)
-        .collect();
+    // The session id never changed, so every upload stays on the registered id
+    // under its one producer epoch, with sequence numbers continuing rather
+    // than restarting under a new record.
     assert!(
-        !new.is_empty(),
-        "post-autosave events use the real session id: {uploads:?}"
+        uploads.iter().all(|upload| upload.session_id == registered),
+        "post-autosave events keep the registered id: {uploads:?}"
     );
-    let new_epoch = new[0].producer_epoch.clone();
-    assert_ne!(new_epoch, old_epoch, "new session id resets the epoch");
     assert!(
-        new.iter().all(|upload| upload.producer_epoch == new_epoch),
-        "new-id uploads share one producer epoch"
+        uploads.iter().all(|upload| upload.producer_epoch == epoch),
+        "the same id keeps its producer epoch: {uploads:?}"
     );
-    let seqs: Vec<u64> = new.iter().map(|upload| upload.seq).collect();
+    let seqs: Vec<u64> = uploads.iter().map(|upload| upload.seq).collect();
+    let expected: Vec<u64> = (seqs[0]..=seqs[0] + seqs.len() as u64 - 1).collect();
     assert_eq!(
-        seqs,
-        (1..=new.len() as u64).collect::<Vec<_>>(),
-        "the new epoch's sequence starts at 1"
+        seqs, expected,
+        "the id's sequence continues without a restart"
     );
-    assert!(matches!(
-        new[0].event,
-        HubEvent::StatusUpdate {
-            run_state: HubRunState::Idle,
-            ..
-        }
-    ));
+    assert!(
+        uploads.iter().any(|upload| matches!(
+            upload.event,
+            HubEvent::StatusUpdate {
+                run_state: HubRunState::Idle,
+                ..
+            }
+        )),
+        "the settled turn publishes its idle status: {uploads:?}"
+    );
     let turn_end = uploads.last().expect("turn end upload");
-    assert_eq!(turn_end.session_id, real_id);
     assert_eq!(turn_end.event, HubEvent::TurnEnd { error: None });
-    assert_eq!(turn_end.seq, new.len() as u64);
+    assert_eq!(turn_end.seq, *seqs.last().expect("a last seq"));
 
-    let reg = hub.wait_registration(|reg| reg.session_id == real_id).await;
-    assert_eq!(reg.session_id, real_id);
+    let reg = hub
+        .wait_registration(|reg| reg.session_id == registered && reg.run_state == HubRunState::Idle)
+        .await;
+    assert_eq!(reg.session_id, registered);
     assert_eq!(reg.session_name, expected_name);
-    assert_eq!(reg.run_state, HubRunState::Idle);
     let state_name = h.app.state().name.clone();
     if !state_name.trim().is_empty() {
         assert_eq!(reg.session_name, state_name);
@@ -2014,24 +2050,39 @@ async fn hub_metadata_changes_publish_registration_and_status_update_without_dup
 }
 
 #[tokio::test]
-async fn hub_clear_new_and_resume_publish_provisional_and_adopted_identity() {
-    use hrdr_agent::hub::HubRunState;
+async fn hub_clear_new_resume_and_fork_publish_distinct_conversation_ids() {
+    use hrdr_agent::hub::HubEvent;
 
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![MockReply::Text("hello reply".to_string())]).await;
     let mut hub = TestHub::start().await;
     connect_to_test_hub(&mut h, &mut hub).await;
 
+    // The connection registered the fresh conversation under its own id; the
+    // first prompt mints the file id without changing the hub's id.
+    let first = hub
+        .latest_registration()
+        .expect("initial registration")
+        .session_id;
     h.type_str("hello");
     h.press(KeyCode::Enter);
     h.wait_for("turn done", |msg| matches!(msg, TurnMsg::Done(_)))
         .await;
     h.save_drain().await;
+    let _turn_end = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnEnd { .. })).await;
     let saved_id = h.app.state().id.clone().expect("turn minted session id");
-    let reg = hub
-        .wait_registration(|reg| reg.session_id == saved_id && reg.run_state == HubRunState::Idle)
-        .await;
-    assert_eq!(reg.run_state, HubRunState::Idle);
+    assert_ne!(saved_id, first);
+    let ids: Vec<String> = hub
+        .registrations_rx
+        .borrow()
+        .iter()
+        .map(|reg| reg.session_id.clone())
+        .collect();
+    assert!(
+        ids.iter().all(|id| id == &first),
+        "the first prompt must not re-register the conversation, got {ids:?}"
+    );
+    assert_eq!(h.app.state().hub_id.as_deref(), Some(first.as_str()));
     let dir_name = h
         .app
         .dir_cwd
@@ -2040,28 +2091,30 @@ async fn hub_clear_new_and_resume_publish_provisional_and_adopted_identity() {
         .map(str::to_string)
         .expect("cwd basename");
 
-    // /clear resets to the provisional id and cwd-derived name.
-    let before = hub.registration_count();
+    // /clear starts a new conversation, so the hub sees a fresh id.
     h.submit("/clear").await;
-    let provisional = super::super::messaging::provisional_session_id();
-    hub.wait_registration_count(before + 1).await;
-    let reg = hub.latest_registration().expect("clear registration");
-    assert_eq!(reg.session_id, provisional);
-    assert_eq!(reg.session_name, dir_name);
+    let cleared = hub.wait_registration(|reg| reg.session_id != first).await;
+    assert!(cleared.session_id.starts_with("new-"));
+    assert_eq!(cleared.session_name, dir_name);
+    assert_eq!(
+        h.app.state().hub_id.as_deref(),
+        Some(cleared.session_id.as_str())
+    );
 
-    // /new <name> names the provisional session.
-    let before = hub.registration_count();
+    // /new <name> names another fresh one: twice in one process gives two
+    // different ids, so the old conversation never inherits the new one's.
     h.submit("/new Named Session").await;
-    hub.wait_registration_count(before + 1).await;
-    let reg = hub.latest_registration().expect("new registration");
-    assert_eq!(reg.session_id, provisional);
-    assert_eq!(reg.session_name, "Named Session");
+    let renewed = hub
+        .wait_registration(|reg| reg.session_name == "Named Session")
+        .await;
+    assert_ne!(renewed.session_id, cleared.session_id);
+    assert!(renewed.session_id.starts_with("new-"));
 
-    // /resume adopts the saved session's id and name.
+    // An old file without the field registers with its file id.
     let cwd = h.app.current_cwd();
     let st = hrdr_app::SessionState {
         name: "Resumed Session".into(),
-        cwd,
+        cwd: cwd.clone(),
         model: "local://test-model".parse().unwrap(),
         messages: vec![hrdr_agent::Message::user("resumed hello")],
         ..Default::default()
@@ -2071,11 +2124,141 @@ async fn hub_clear_new_and_resume_publish_provisional_and_adopted_identity() {
     drop(outcome.open_lock);
     h.submit(&format!("/resume {resumed_id}")).await;
     assert_eq!(h.app.state().id.as_deref(), Some(resumed_id.as_str()));
+    assert!(
+        h.app.state().hub_id.is_none(),
+        "a file written before the field has no hub id"
+    );
     let reg = hub
         .wait_registration(|reg| reg.session_id == resumed_id)
         .await;
     assert_eq!(reg.session_id, resumed_id);
     assert_eq!(reg.session_name, "Resumed Session");
+
+    // A saved hub id survives save and resume: the conversation keeps the id
+    // the hub has known it by, not the file's.
+    let kept_hub_id = "new-0123456789abcdef0123456789abcdef".to_string();
+    let st = hrdr_app::SessionState {
+        name: "Kept Hub Id".into(),
+        cwd: cwd.clone(),
+        model: "local://test-model".parse().unwrap(),
+        hub_id: Some(kept_hub_id.clone()),
+        messages: vec![hrdr_agent::Message::user("kept hello")],
+        ..Default::default()
+    };
+    let outcome = hrdr_app::save_session(&st, true).unwrap().unwrap();
+    let kept_file_id = outcome.id.clone();
+    drop(outcome.open_lock);
+    h.submit(&format!("/resume {kept_file_id}")).await;
+    assert_eq!(h.app.state().hub_id.as_deref(), Some(kept_hub_id.as_str()));
+    hub.wait_registration(|reg| reg.session_id == kept_hub_id)
+        .await;
+
+    // A fork is another conversation on the hub: it drops the source's hub id
+    // and registers under its own file id.
+    let source_path = hrdr_app::session_file_path(&cwd, &kept_file_id);
+    let (fork_id, _fork, fork_lock) =
+        hrdr_app::Session::fork(&cwd, &source_path, true).expect("fork of the kept session");
+    drop(fork_lock);
+    assert_ne!(fork_id, kept_hub_id);
+    h.submit(&format!("/resume {fork_id}")).await;
+    assert_eq!(h.app.state().id.as_deref(), Some(fork_id.as_str()));
+    assert!(
+        h.app.state().hub_id.is_none(),
+        "a fork starts without the source's hub id"
+    );
+    hub.wait_registration(|reg| reg.session_id == fork_id).await;
+}
+
+/// A prompt sent over the hub connection reaches the session that connection
+/// registered — the id the page and the hub know, not the session id the first
+/// prompt minted. Commands belong to the connection, not to an address: they
+/// keep working across a `/clear`, where the fresh conversation has registered
+/// its own id on that same connection.
+#[tokio::test]
+async fn a_hub_prompt_for_the_conversation_id_reaches_the_session() {
+    use hrdr_agent::hub::HubCommand;
+
+    let mut h = Harness::new(vec![MockReply::Text("remote ok".to_string())]).await;
+    let mut hub = TestHub::start().await;
+    connect_to_test_hub(&mut h, &mut hub).await;
+
+    // Before the first prompt: the hub id is the only id there is.
+    let hub_id = hub
+        .latest_registration()
+        .expect("initial registration")
+        .session_id;
+    assert!(hub_id.starts_with("new-"));
+
+    let req = hub.send(HubCommand::Prompt {
+        text: "reach me".to_string(),
+    });
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(ok, "the hub-id prompt was accepted: {err:?}");
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert!(
+        bodies[0].contains("reach me"),
+        "the prompt reached the model through the hub id: {}",
+        bodies.join(" | ")
+    );
+
+    // The first turn mints the file id; the hub id stays, so the next
+    // command — signed for the id captured before that prompt — still
+    // reaches this conversation.
+    h.pump().await;
+    h.save_drain().await;
+    let file_id = h.app.state().id.clone().expect("turn minted session id");
+    assert_ne!(file_id, hub_id);
+
+    let req = hub.send_for(
+        &hub_id,
+        HubCommand::Prompt {
+            text: "reach me again".to_string(),
+        },
+    );
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(
+        ok,
+        "the hub-id prompt still lands after the id mint: {err:?}"
+    );
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 2, "one request per prompt");
+    assert!(
+        bodies[1].contains("reach me again"),
+        "the second prompt reached the model: {}",
+        bodies[1]
+    );
+
+    // After /clear the fresh conversation has a hub id of its own; a command
+    // for THAT id reaches the fresh session too. Only a registration /clear
+    // itself brought counts: one from before it names the old conversation.
+    let pre_clear_ids = hub.registration_ids();
+    h.submit("/clear").await;
+    let cleared_id = hub
+        .wait_registration(|reg| !pre_clear_ids.contains(&reg.session_id))
+        .await
+        .session_id;
+    assert!(cleared_id.starts_with("new-"));
+    let req = hub.send_for(
+        &cleared_id,
+        HubCommand::Prompt {
+            text: "reach the fresh one".to_string(),
+        },
+    );
+    let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
+    assert!(
+        ok,
+        "the fresh conversation's hub-id prompt was accepted: {err:?}"
+    );
+    h.pump().await;
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 3, "one request per prompt");
+    assert!(
+        bodies[2].contains("reach the fresh one"),
+        "the prompt reached the fresh conversation's model: {}",
+        bodies[2]
+    );
 }
 
 #[tokio::test]
@@ -2267,12 +2450,33 @@ async fn hub_quit_and_clear_settle_pending_turn_handle_without_running_flag() {
     let mut h = Harness::new(vec![]).await;
     let mut hub = TestHub::start().await;
     connect_to_test_hub(&mut h, &mut hub).await;
+    let left_behind = hub
+        .latest_registration()
+        .expect("initial registration")
+        .session_id;
     h.app.turn_handle = Some(tokio::spawn(async {}));
     assert!(!h.app.running(), "registry reports no running turn");
     h.app.clear_all();
     assert!(h.app.turn_handle.is_none());
-    let end = wait_hub_event(&mut hub, |ev| matches!(ev, HubEvent::TurnEnd { .. })).await;
-    assert_eq!(end.event, HubEvent::TurnEnd { error: None });
+    // The swap drops the cancelled turn's TurnEnd with the old id's queued
+    // events: the conversation left behind goes offline as it stands, and the
+    // fresh conversation never ran a turn, so it must not be settled with one.
+    let cleared = hub
+        .wait_registration(|reg| reg.session_id != left_behind)
+        .await;
+    assert!(cleared.session_id.starts_with("new-"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(300);
+    loop {
+        match tokio::time::timeout_at(deadline, hub.event_rx.recv()).await {
+            Ok(Some(upload)) => assert!(
+                !matches!(upload.event, HubEvent::TurnEnd { .. })
+                    || upload.session_id != cleared.session_id,
+                "the fresh conversation never ran a turn: {upload:?}"
+            ),
+            Ok(None) => panic!("hub event channel closed"),
+            Err(_) => break,
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

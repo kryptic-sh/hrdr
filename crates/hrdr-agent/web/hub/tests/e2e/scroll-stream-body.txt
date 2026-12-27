@@ -1,0 +1,1200 @@
+data: {"seq":1,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 1"},"truncated":false}
+
+data: {"seq":2,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 2"},"truncated":false}
+
+data: {"seq":3,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 3"},"truncated":false}
+
+data: {"seq":4,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 4"},"truncated":false}
+
+data: {"seq":5,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 5 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":6,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 6"},"truncated":false}
+
+data: {"seq":7,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 7"},"truncated":false}
+
+data: {"seq":8,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 8"},"truncated":false}
+
+data: {"seq":9,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 9"},"truncated":false}
+
+data: {"seq":10,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 10 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":11,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 11"},"truncated":false}
+
+data: {"seq":12,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 12"},"truncated":false}
+
+data: {"seq":13,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 13"},"truncated":false}
+
+data: {"seq":14,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 14"},"truncated":false}
+
+data: {"seq":15,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 15 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":16,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 16"},"truncated":false}
+
+data: {"seq":17,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 17"},"truncated":false}
+
+data: {"seq":18,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 18"},"truncated":false}
+
+data: {"seq":19,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 19"},"truncated":false}
+
+data: {"seq":20,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 20 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":21,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 21"},"truncated":false}
+
+data: {"seq":22,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 22"},"truncated":false}
+
+data: {"seq":23,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 23"},"truncated":false}
+
+data: {"seq":24,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 24"},"truncated":false}
+
+data: {"seq":25,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 25 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":26,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 26"},"truncated":false}
+
+data: {"seq":27,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 27"},"truncated":false}
+
+data: {"seq":28,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 28"},"truncated":false}
+
+data: {"seq":29,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 29"},"truncated":false}
+
+data: {"seq":30,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 30 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":31,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 31"},"truncated":false}
+
+data: {"seq":32,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 32"},"truncated":false}
+
+data: {"seq":33,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 33"},"truncated":false}
+
+data: {"seq":34,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 34"},"truncated":false}
+
+data: {"seq":35,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 35 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":36,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 36"},"truncated":false}
+
+data: {"seq":37,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 37"},"truncated":false}
+
+data: {"seq":38,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 38"},"truncated":false}
+
+data: {"seq":39,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 39"},"truncated":false}
+
+data: {"seq":40,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 40 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":41,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 41"},"truncated":false}
+
+data: {"seq":42,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 42"},"truncated":false}
+
+data: {"seq":43,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 43"},"truncated":false}
+
+data: {"seq":44,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 44"},"truncated":false}
+
+data: {"seq":45,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 45 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":46,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 46"},"truncated":false}
+
+data: {"seq":47,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 47"},"truncated":false}
+
+data: {"seq":48,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 48"},"truncated":false}
+
+data: {"seq":49,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 49"},"truncated":false}
+
+data: {"seq":50,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 50 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":51,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 51"},"truncated":false}
+
+data: {"seq":52,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 52"},"truncated":false}
+
+data: {"seq":53,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 53"},"truncated":false}
+
+data: {"seq":54,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 54"},"truncated":false}
+
+data: {"seq":55,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 55 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":56,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 56"},"truncated":false}
+
+data: {"seq":57,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 57"},"truncated":false}
+
+data: {"seq":58,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 58"},"truncated":false}
+
+data: {"seq":59,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 59"},"truncated":false}
+
+data: {"seq":60,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 60 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":61,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 61"},"truncated":false}
+
+data: {"seq":62,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 62"},"truncated":false}
+
+data: {"seq":63,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 63"},"truncated":false}
+
+data: {"seq":64,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 64"},"truncated":false}
+
+data: {"seq":65,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 65 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":66,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 66"},"truncated":false}
+
+data: {"seq":67,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 67"},"truncated":false}
+
+data: {"seq":68,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 68"},"truncated":false}
+
+data: {"seq":69,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 69"},"truncated":false}
+
+data: {"seq":70,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 70 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":71,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 71"},"truncated":false}
+
+data: {"seq":72,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 72"},"truncated":false}
+
+data: {"seq":73,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 73"},"truncated":false}
+
+data: {"seq":74,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 74"},"truncated":false}
+
+data: {"seq":75,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 75 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":76,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 76"},"truncated":false}
+
+data: {"seq":77,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 77"},"truncated":false}
+
+data: {"seq":78,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 78"},"truncated":false}
+
+data: {"seq":79,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 79"},"truncated":false}
+
+data: {"seq":80,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 80 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":81,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 81"},"truncated":false}
+
+data: {"seq":82,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 82"},"truncated":false}
+
+data: {"seq":83,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 83"},"truncated":false}
+
+data: {"seq":84,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 84"},"truncated":false}
+
+data: {"seq":85,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 85 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":86,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 86"},"truncated":false}
+
+data: {"seq":87,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 87"},"truncated":false}
+
+data: {"seq":88,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 88"},"truncated":false}
+
+data: {"seq":89,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 89"},"truncated":false}
+
+data: {"seq":90,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 90 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":91,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 91"},"truncated":false}
+
+data: {"seq":92,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 92"},"truncated":false}
+
+data: {"seq":93,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 93"},"truncated":false}
+
+data: {"seq":94,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 94"},"truncated":false}
+
+data: {"seq":95,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 95 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":96,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 96"},"truncated":false}
+
+data: {"seq":97,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 97"},"truncated":false}
+
+data: {"seq":98,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 98"},"truncated":false}
+
+data: {"seq":99,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 99"},"truncated":false}
+
+data: {"seq":100,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 100 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":101,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 101"},"truncated":false}
+
+data: {"seq":102,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 102"},"truncated":false}
+
+data: {"seq":103,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 103"},"truncated":false}
+
+data: {"seq":104,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 104"},"truncated":false}
+
+data: {"seq":105,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 105 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":106,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 106"},"truncated":false}
+
+data: {"seq":107,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 107"},"truncated":false}
+
+data: {"seq":108,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 108"},"truncated":false}
+
+data: {"seq":109,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 109"},"truncated":false}
+
+data: {"seq":110,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 110 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":111,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 111"},"truncated":false}
+
+data: {"seq":112,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 112"},"truncated":false}
+
+data: {"seq":113,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 113"},"truncated":false}
+
+data: {"seq":114,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 114"},"truncated":false}
+
+data: {"seq":115,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 115 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":116,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 116"},"truncated":false}
+
+data: {"seq":117,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 117"},"truncated":false}
+
+data: {"seq":118,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 118"},"truncated":false}
+
+data: {"seq":119,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 119"},"truncated":false}
+
+data: {"seq":120,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 120 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":121,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 121"},"truncated":false}
+
+data: {"seq":122,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 122"},"truncated":false}
+
+data: {"seq":123,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 123"},"truncated":false}
+
+data: {"seq":124,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 124"},"truncated":false}
+
+data: {"seq":125,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 125 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":126,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 126"},"truncated":false}
+
+data: {"seq":127,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 127"},"truncated":false}
+
+data: {"seq":128,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 128"},"truncated":false}
+
+data: {"seq":129,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 129"},"truncated":false}
+
+data: {"seq":130,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 130 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":131,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 131"},"truncated":false}
+
+data: {"seq":132,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 132"},"truncated":false}
+
+data: {"seq":133,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 133"},"truncated":false}
+
+data: {"seq":134,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 134"},"truncated":false}
+
+data: {"seq":135,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 135 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":136,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 136"},"truncated":false}
+
+data: {"seq":137,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 137"},"truncated":false}
+
+data: {"seq":138,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 138"},"truncated":false}
+
+data: {"seq":139,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 139"},"truncated":false}
+
+data: {"seq":140,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 140 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":141,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 141"},"truncated":false}
+
+data: {"seq":142,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 142"},"truncated":false}
+
+data: {"seq":143,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 143"},"truncated":false}
+
+data: {"seq":144,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 144"},"truncated":false}
+
+data: {"seq":145,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 145 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":146,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 146"},"truncated":false}
+
+data: {"seq":147,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 147"},"truncated":false}
+
+data: {"seq":148,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 148"},"truncated":false}
+
+data: {"seq":149,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 149"},"truncated":false}
+
+data: {"seq":150,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 150 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":151,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 151"},"truncated":false}
+
+data: {"seq":152,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 152"},"truncated":false}
+
+data: {"seq":153,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 153"},"truncated":false}
+
+data: {"seq":154,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 154"},"truncated":false}
+
+data: {"seq":155,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 155 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":156,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 156"},"truncated":false}
+
+data: {"seq":157,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 157"},"truncated":false}
+
+data: {"seq":158,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 158"},"truncated":false}
+
+data: {"seq":159,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 159"},"truncated":false}
+
+data: {"seq":160,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 160 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":161,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 161"},"truncated":false}
+
+data: {"seq":162,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 162"},"truncated":false}
+
+data: {"seq":163,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 163"},"truncated":false}
+
+data: {"seq":164,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 164"},"truncated":false}
+
+data: {"seq":165,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 165 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":166,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 166"},"truncated":false}
+
+data: {"seq":167,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 167"},"truncated":false}
+
+data: {"seq":168,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 168"},"truncated":false}
+
+data: {"seq":169,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 169"},"truncated":false}
+
+data: {"seq":170,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 170 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":171,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 171"},"truncated":false}
+
+data: {"seq":172,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 172"},"truncated":false}
+
+data: {"seq":173,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 173"},"truncated":false}
+
+data: {"seq":174,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 174"},"truncated":false}
+
+data: {"seq":175,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 175 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":176,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 176"},"truncated":false}
+
+data: {"seq":177,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 177"},"truncated":false}
+
+data: {"seq":178,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 178"},"truncated":false}
+
+data: {"seq":179,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 179"},"truncated":false}
+
+data: {"seq":180,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 180 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":181,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 181"},"truncated":false}
+
+data: {"seq":182,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 182"},"truncated":false}
+
+data: {"seq":183,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 183"},"truncated":false}
+
+data: {"seq":184,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 184"},"truncated":false}
+
+data: {"seq":185,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 185 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":186,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 186"},"truncated":false}
+
+data: {"seq":187,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 187"},"truncated":false}
+
+data: {"seq":188,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 188"},"truncated":false}
+
+data: {"seq":189,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 189"},"truncated":false}
+
+data: {"seq":190,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 190 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":191,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 191"},"truncated":false}
+
+data: {"seq":192,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 192"},"truncated":false}
+
+data: {"seq":193,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 193"},"truncated":false}
+
+data: {"seq":194,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 194"},"truncated":false}
+
+data: {"seq":195,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 195 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":196,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 196"},"truncated":false}
+
+data: {"seq":197,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 197"},"truncated":false}
+
+data: {"seq":198,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 198"},"truncated":false}
+
+data: {"seq":199,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 199"},"truncated":false}
+
+data: {"seq":200,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 200 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":201,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 201"},"truncated":false}
+
+data: {"seq":202,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 202"},"truncated":false}
+
+data: {"seq":203,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 203"},"truncated":false}
+
+data: {"seq":204,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 204"},"truncated":false}
+
+data: {"seq":205,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 205 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":206,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 206"},"truncated":false}
+
+data: {"seq":207,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 207"},"truncated":false}
+
+data: {"seq":208,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 208"},"truncated":false}
+
+data: {"seq":209,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 209"},"truncated":false}
+
+data: {"seq":210,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 210 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":211,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 211"},"truncated":false}
+
+data: {"seq":212,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 212"},"truncated":false}
+
+data: {"seq":213,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 213"},"truncated":false}
+
+data: {"seq":214,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 214"},"truncated":false}
+
+data: {"seq":215,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 215 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":216,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 216"},"truncated":false}
+
+data: {"seq":217,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 217"},"truncated":false}
+
+data: {"seq":218,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 218"},"truncated":false}
+
+data: {"seq":219,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 219"},"truncated":false}
+
+data: {"seq":220,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 220 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":221,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 221"},"truncated":false}
+
+data: {"seq":222,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 222"},"truncated":false}
+
+data: {"seq":223,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 223"},"truncated":false}
+
+data: {"seq":224,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 224"},"truncated":false}
+
+data: {"seq":225,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 225 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":226,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 226"},"truncated":false}
+
+data: {"seq":227,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 227"},"truncated":false}
+
+data: {"seq":228,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 228"},"truncated":false}
+
+data: {"seq":229,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 229"},"truncated":false}
+
+data: {"seq":230,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 230 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":231,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 231"},"truncated":false}
+
+data: {"seq":232,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 232"},"truncated":false}
+
+data: {"seq":233,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 233"},"truncated":false}
+
+data: {"seq":234,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 234"},"truncated":false}
+
+data: {"seq":235,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 235 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":236,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 236"},"truncated":false}
+
+data: {"seq":237,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 237"},"truncated":false}
+
+data: {"seq":238,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 238"},"truncated":false}
+
+data: {"seq":239,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 239"},"truncated":false}
+
+data: {"seq":240,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 240 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":241,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 241"},"truncated":false}
+
+data: {"seq":242,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 242"},"truncated":false}
+
+data: {"seq":243,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 243"},"truncated":false}
+
+data: {"seq":244,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 244"},"truncated":false}
+
+data: {"seq":245,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 245 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":246,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 246"},"truncated":false}
+
+data: {"seq":247,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 247"},"truncated":false}
+
+data: {"seq":248,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 248"},"truncated":false}
+
+data: {"seq":249,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 249"},"truncated":false}
+
+data: {"seq":250,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 250 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":251,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 251"},"truncated":false}
+
+data: {"seq":252,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 252"},"truncated":false}
+
+data: {"seq":253,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 253"},"truncated":false}
+
+data: {"seq":254,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 254"},"truncated":false}
+
+data: {"seq":255,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 255 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":256,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 256"},"truncated":false}
+
+data: {"seq":257,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 257"},"truncated":false}
+
+data: {"seq":258,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 258"},"truncated":false}
+
+data: {"seq":259,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 259"},"truncated":false}
+
+data: {"seq":260,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 260 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":261,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 261"},"truncated":false}
+
+data: {"seq":262,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 262"},"truncated":false}
+
+data: {"seq":263,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 263"},"truncated":false}
+
+data: {"seq":264,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 264"},"truncated":false}
+
+data: {"seq":265,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 265 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":266,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 266"},"truncated":false}
+
+data: {"seq":267,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 267"},"truncated":false}
+
+data: {"seq":268,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 268"},"truncated":false}
+
+data: {"seq":269,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 269"},"truncated":false}
+
+data: {"seq":270,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 270 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":271,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 271"},"truncated":false}
+
+data: {"seq":272,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 272"},"truncated":false}
+
+data: {"seq":273,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 273"},"truncated":false}
+
+data: {"seq":274,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 274"},"truncated":false}
+
+data: {"seq":275,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 275 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":276,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 276"},"truncated":false}
+
+data: {"seq":277,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 277"},"truncated":false}
+
+data: {"seq":278,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 278"},"truncated":false}
+
+data: {"seq":279,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 279"},"truncated":false}
+
+data: {"seq":280,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 280 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":281,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 281"},"truncated":false}
+
+data: {"seq":282,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 282"},"truncated":false}
+
+data: {"seq":283,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 283"},"truncated":false}
+
+data: {"seq":284,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 284"},"truncated":false}
+
+data: {"seq":285,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 285 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":286,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 286"},"truncated":false}
+
+data: {"seq":287,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 287"},"truncated":false}
+
+data: {"seq":288,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 288"},"truncated":false}
+
+data: {"seq":289,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 289"},"truncated":false}
+
+data: {"seq":290,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 290 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":291,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 291"},"truncated":false}
+
+data: {"seq":292,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 292"},"truncated":false}
+
+data: {"seq":293,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 293"},"truncated":false}
+
+data: {"seq":294,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 294"},"truncated":false}
+
+data: {"seq":295,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 295 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":296,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 296"},"truncated":false}
+
+data: {"seq":297,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 297"},"truncated":false}
+
+data: {"seq":298,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 298"},"truncated":false}
+
+data: {"seq":299,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 299"},"truncated":false}
+
+data: {"seq":300,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 300 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":301,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 301"},"truncated":false}
+
+data: {"seq":302,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 302"},"truncated":false}
+
+data: {"seq":303,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 303"},"truncated":false}
+
+data: {"seq":304,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 304"},"truncated":false}
+
+data: {"seq":305,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 305 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":306,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 306"},"truncated":false}
+
+data: {"seq":307,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 307"},"truncated":false}
+
+data: {"seq":308,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 308"},"truncated":false}
+
+data: {"seq":309,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 309"},"truncated":false}
+
+data: {"seq":310,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 310 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":311,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 311"},"truncated":false}
+
+data: {"seq":312,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 312"},"truncated":false}
+
+data: {"seq":313,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 313"},"truncated":false}
+
+data: {"seq":314,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 314"},"truncated":false}
+
+data: {"seq":315,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 315 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":316,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 316"},"truncated":false}
+
+data: {"seq":317,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 317"},"truncated":false}
+
+data: {"seq":318,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 318"},"truncated":false}
+
+data: {"seq":319,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 319"},"truncated":false}
+
+data: {"seq":320,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 320 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":321,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 321"},"truncated":false}
+
+data: {"seq":322,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 322"},"truncated":false}
+
+data: {"seq":323,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 323"},"truncated":false}
+
+data: {"seq":324,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 324"},"truncated":false}
+
+data: {"seq":325,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 325 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":326,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 326"},"truncated":false}
+
+data: {"seq":327,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 327"},"truncated":false}
+
+data: {"seq":328,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 328"},"truncated":false}
+
+data: {"seq":329,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 329"},"truncated":false}
+
+data: {"seq":330,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 330 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":331,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 331"},"truncated":false}
+
+data: {"seq":332,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 332"},"truncated":false}
+
+data: {"seq":333,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 333"},"truncated":false}
+
+data: {"seq":334,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 334"},"truncated":false}
+
+data: {"seq":335,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 335 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":336,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 336"},"truncated":false}
+
+data: {"seq":337,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 337"},"truncated":false}
+
+data: {"seq":338,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 338"},"truncated":false}
+
+data: {"seq":339,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 339"},"truncated":false}
+
+data: {"seq":340,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 340 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":341,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 341"},"truncated":false}
+
+data: {"seq":342,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 342"},"truncated":false}
+
+data: {"seq":343,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 343"},"truncated":false}
+
+data: {"seq":344,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 344"},"truncated":false}
+
+data: {"seq":345,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 345 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":346,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 346"},"truncated":false}
+
+data: {"seq":347,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 347"},"truncated":false}
+
+data: {"seq":348,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 348"},"truncated":false}
+
+data: {"seq":349,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 349"},"truncated":false}
+
+data: {"seq":350,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 350 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":351,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 351"},"truncated":false}
+
+data: {"seq":352,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 352"},"truncated":false}
+
+data: {"seq":353,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 353"},"truncated":false}
+
+data: {"seq":354,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 354"},"truncated":false}
+
+data: {"seq":355,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 355 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":356,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 356"},"truncated":false}
+
+data: {"seq":357,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 357"},"truncated":false}
+
+data: {"seq":358,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 358"},"truncated":false}
+
+data: {"seq":359,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 359"},"truncated":false}
+
+data: {"seq":360,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 360 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":361,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 361"},"truncated":false}
+
+data: {"seq":362,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 362"},"truncated":false}
+
+data: {"seq":363,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 363"},"truncated":false}
+
+data: {"seq":364,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 364"},"truncated":false}
+
+data: {"seq":365,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 365 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":366,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 366"},"truncated":false}
+
+data: {"seq":367,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 367"},"truncated":false}
+
+data: {"seq":368,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 368"},"truncated":false}
+
+data: {"seq":369,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 369"},"truncated":false}
+
+data: {"seq":370,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 370 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":371,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 371"},"truncated":false}
+
+data: {"seq":372,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 372"},"truncated":false}
+
+data: {"seq":373,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 373"},"truncated":false}
+
+data: {"seq":374,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 374"},"truncated":false}
+
+data: {"seq":375,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 375 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":376,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 376"},"truncated":false}
+
+data: {"seq":377,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 377"},"truncated":false}
+
+data: {"seq":378,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 378"},"truncated":false}
+
+data: {"seq":379,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 379"},"truncated":false}
+
+data: {"seq":380,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 380 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":381,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 381"},"truncated":false}
+
+data: {"seq":382,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 382"},"truncated":false}
+
+data: {"seq":383,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 383"},"truncated":false}
+
+data: {"seq":384,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 384"},"truncated":false}
+
+data: {"seq":385,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 385 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":386,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 386"},"truncated":false}
+
+data: {"seq":387,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 387"},"truncated":false}
+
+data: {"seq":388,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 388"},"truncated":false}
+
+data: {"seq":389,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 389"},"truncated":false}
+
+data: {"seq":390,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 390 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":391,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 391"},"truncated":false}
+
+data: {"seq":392,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 392"},"truncated":false}
+
+data: {"seq":393,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 393"},"truncated":false}
+
+data: {"seq":394,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 394"},"truncated":false}
+
+data: {"seq":395,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 395 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":396,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 396"},"truncated":false}
+
+data: {"seq":397,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 397"},"truncated":false}
+
+data: {"seq":398,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 398"},"truncated":false}
+
+data: {"seq":399,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 399"},"truncated":false}
+
+data: {"seq":400,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 400 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":401,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 401"},"truncated":false}
+
+data: {"seq":402,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 402"},"truncated":false}
+
+data: {"seq":403,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 403"},"truncated":false}
+
+data: {"seq":404,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 404"},"truncated":false}
+
+data: {"seq":405,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 405 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":406,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 406"},"truncated":false}
+
+data: {"seq":407,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 407"},"truncated":false}
+
+data: {"seq":408,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 408"},"truncated":false}
+
+data: {"seq":409,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 409"},"truncated":false}
+
+data: {"seq":410,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 410 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":411,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 411"},"truncated":false}
+
+data: {"seq":412,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 412"},"truncated":false}
+
+data: {"seq":413,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 413"},"truncated":false}
+
+data: {"seq":414,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 414"},"truncated":false}
+
+data: {"seq":415,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 415 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":416,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 416"},"truncated":false}
+
+data: {"seq":417,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 417"},"truncated":false}
+
+data: {"seq":418,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 418"},"truncated":false}
+
+data: {"seq":419,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 419"},"truncated":false}
+
+data: {"seq":420,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 420 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":421,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 421"},"truncated":false}
+
+data: {"seq":422,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 422"},"truncated":false}
+
+data: {"seq":423,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 423"},"truncated":false}
+
+data: {"seq":424,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 424"},"truncated":false}
+
+data: {"seq":425,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 425 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":426,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 426"},"truncated":false}
+
+data: {"seq":427,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 427"},"truncated":false}
+
+data: {"seq":428,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 428"},"truncated":false}
+
+data: {"seq":429,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 429"},"truncated":false}
+
+data: {"seq":430,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 430 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":431,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 431"},"truncated":false}
+
+data: {"seq":432,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 432"},"truncated":false}
+
+data: {"seq":433,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 433"},"truncated":false}
+
+data: {"seq":434,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 434"},"truncated":false}
+
+data: {"seq":435,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 435 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":436,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 436"},"truncated":false}
+
+data: {"seq":437,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 437"},"truncated":false}
+
+data: {"seq":438,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 438"},"truncated":false}
+
+data: {"seq":439,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 439"},"truncated":false}
+
+data: {"seq":440,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 440 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":441,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 441"},"truncated":false}
+
+data: {"seq":442,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 442"},"truncated":false}
+
+data: {"seq":443,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 443"},"truncated":false}
+
+data: {"seq":444,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 444"},"truncated":false}
+
+data: {"seq":445,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 445 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":446,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 446"},"truncated":false}
+
+data: {"seq":447,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 447"},"truncated":false}
+
+data: {"seq":448,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 448"},"truncated":false}
+
+data: {"seq":449,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 449"},"truncated":false}
+
+data: {"seq":450,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 450 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":451,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 451"},"truncated":false}
+
+data: {"seq":452,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 452"},"truncated":false}
+
+data: {"seq":453,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 453"},"truncated":false}
+
+data: {"seq":454,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 454"},"truncated":false}
+
+data: {"seq":455,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 455 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":456,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 456"},"truncated":false}
+
+data: {"seq":457,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 457"},"truncated":false}
+
+data: {"seq":458,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 458"},"truncated":false}
+
+data: {"seq":459,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 459"},"truncated":false}
+
+data: {"seq":460,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 460 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":461,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 461"},"truncated":false}
+
+data: {"seq":462,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 462"},"truncated":false}
+
+data: {"seq":463,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 463"},"truncated":false}
+
+data: {"seq":464,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 464"},"truncated":false}
+
+data: {"seq":465,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 465 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":466,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 466"},"truncated":false}
+
+data: {"seq":467,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 467"},"truncated":false}
+
+data: {"seq":468,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 468"},"truncated":false}
+
+data: {"seq":469,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 469"},"truncated":false}
+
+data: {"seq":470,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 470 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":471,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 471"},"truncated":false}
+
+data: {"seq":472,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 472"},"truncated":false}
+
+data: {"seq":473,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 473"},"truncated":false}
+
+data: {"seq":474,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 474"},"truncated":false}
+
+data: {"seq":475,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 475 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":476,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 476"},"truncated":false}
+
+data: {"seq":477,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 477"},"truncated":false}
+
+data: {"seq":478,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 478"},"truncated":false}
+
+data: {"seq":479,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 479"},"truncated":false}
+
+data: {"seq":480,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 480 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":481,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 481"},"truncated":false}
+
+data: {"seq":482,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 482"},"truncated":false}
+
+data: {"seq":483,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 483"},"truncated":false}
+
+data: {"seq":484,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 484"},"truncated":false}
+
+data: {"seq":485,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 485 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":486,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 486"},"truncated":false}
+
+data: {"seq":487,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 487"},"truncated":false}
+
+data: {"seq":488,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 488"},"truncated":false}
+
+data: {"seq":489,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 489"},"truncated":false}
+
+data: {"seq":490,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 490 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":491,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 491"},"truncated":false}
+
+data: {"seq":492,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 492"},"truncated":false}
+
+data: {"seq":493,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 493"},"truncated":false}
+
+data: {"seq":494,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 494"},"truncated":false}
+
+data: {"seq":495,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 495 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":496,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 496"},"truncated":false}
+
+data: {"seq":497,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 497"},"truncated":false}
+
+data: {"seq":498,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 498"},"truncated":false}
+
+data: {"seq":499,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 499"},"truncated":false}
+
+data: {"seq":500,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 500 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":501,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 501"},"truncated":false}
+
+data: {"seq":502,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 502"},"truncated":false}
+
+data: {"seq":503,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 503"},"truncated":false}
+
+data: {"seq":504,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 504"},"truncated":false}
+
+data: {"seq":505,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 505 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":506,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 506"},"truncated":false}
+
+data: {"seq":507,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 507"},"truncated":false}
+
+data: {"seq":508,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 508"},"truncated":false}
+
+data: {"seq":509,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 509"},"truncated":false}
+
+data: {"seq":510,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 510 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":511,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 511"},"truncated":false}
+
+data: {"seq":512,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 512"},"truncated":false}
+
+data: {"seq":513,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 513"},"truncated":false}
+
+data: {"seq":514,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 514"},"truncated":false}
+
+data: {"seq":515,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 515 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":516,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 516"},"truncated":false}
+
+data: {"seq":517,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 517"},"truncated":false}
+
+data: {"seq":518,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 518"},"truncated":false}
+
+data: {"seq":519,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 519"},"truncated":false}
+
+data: {"seq":520,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 520 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":521,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 521"},"truncated":false}
+
+data: {"seq":522,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 522"},"truncated":false}
+
+data: {"seq":523,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 523"},"truncated":false}
+
+data: {"seq":524,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 524"},"truncated":false}
+
+data: {"seq":525,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 525 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":526,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 526"},"truncated":false}
+
+data: {"seq":527,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 527"},"truncated":false}
+
+data: {"seq":528,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 528"},"truncated":false}
+
+data: {"seq":529,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 529"},"truncated":false}
+
+data: {"seq":530,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 530 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":531,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 531"},"truncated":false}
+
+data: {"seq":532,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 532"},"truncated":false}
+
+data: {"seq":533,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 533"},"truncated":false}
+
+data: {"seq":534,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 534"},"truncated":false}
+
+data: {"seq":535,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 535 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":536,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 536"},"truncated":false}
+
+data: {"seq":537,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 537"},"truncated":false}
+
+data: {"seq":538,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 538"},"truncated":false}
+
+data: {"seq":539,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 539"},"truncated":false}
+
+data: {"seq":540,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 540 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":541,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 541"},"truncated":false}
+
+data: {"seq":542,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 542"},"truncated":false}
+
+data: {"seq":543,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 543"},"truncated":false}
+
+data: {"seq":544,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 544"},"truncated":false}
+
+data: {"seq":545,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 545 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":546,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 546"},"truncated":false}
+
+data: {"seq":547,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 547"},"truncated":false}
+
+data: {"seq":548,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 548"},"truncated":false}
+
+data: {"seq":549,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 549"},"truncated":false}
+
+data: {"seq":550,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 550 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":551,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 551"},"truncated":false}
+
+data: {"seq":552,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 552"},"truncated":false}
+
+data: {"seq":553,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 553"},"truncated":false}
+
+data: {"seq":554,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 554"},"truncated":false}
+
+data: {"seq":555,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 555 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":556,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 556"},"truncated":false}
+
+data: {"seq":557,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 557"},"truncated":false}
+
+data: {"seq":558,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 558"},"truncated":false}
+
+data: {"seq":559,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 559"},"truncated":false}
+
+data: {"seq":560,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 560 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":561,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 561"},"truncated":false}
+
+data: {"seq":562,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 562"},"truncated":false}
+
+data: {"seq":563,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 563"},"truncated":false}
+
+data: {"seq":564,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 564"},"truncated":false}
+
+data: {"seq":565,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 565 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":566,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 566"},"truncated":false}
+
+data: {"seq":567,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 567"},"truncated":false}
+
+data: {"seq":568,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 568"},"truncated":false}
+
+data: {"seq":569,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 569"},"truncated":false}
+
+data: {"seq":570,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 570 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":571,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 571"},"truncated":false}
+
+data: {"seq":572,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 572"},"truncated":false}
+
+data: {"seq":573,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 573"},"truncated":false}
+
+data: {"seq":574,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 574"},"truncated":false}
+
+data: {"seq":575,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 575 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":576,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 576"},"truncated":false}
+
+data: {"seq":577,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 577"},"truncated":false}
+
+data: {"seq":578,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 578"},"truncated":false}
+
+data: {"seq":579,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 579"},"truncated":false}
+
+data: {"seq":580,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 580 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":581,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 581"},"truncated":false}
+
+data: {"seq":582,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 582"},"truncated":false}
+
+data: {"seq":583,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 583"},"truncated":false}
+
+data: {"seq":584,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 584"},"truncated":false}
+
+data: {"seq":585,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 585 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":586,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 586"},"truncated":false}
+
+data: {"seq":587,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 587"},"truncated":false}
+
+data: {"seq":588,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 588"},"truncated":false}
+
+data: {"seq":589,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 589"},"truncated":false}
+
+data: {"seq":590,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 590 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":591,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 591"},"truncated":false}
+
+data: {"seq":592,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 592"},"truncated":false}
+
+data: {"seq":593,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 593"},"truncated":false}
+
+data: {"seq":594,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 594"},"truncated":false}
+
+data: {"seq":595,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 595 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+
+data: {"seq":596,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 596"},"truncated":false}
+
+data: {"seq":597,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 597"},"truncated":false}
+
+data: {"seq":598,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 598"},"truncated":false}
+
+data: {"seq":599,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"short 599"},"truncated":false}
+
+data: {"seq":600,"stream_epoch":"0123456789abcdef0123456789abcdef","ts":1,"session_id":"sess-a","event":{"kind":"notice","message":"paragraph 600 filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words filler words"},"truncated":false}
+

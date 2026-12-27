@@ -18,7 +18,8 @@ fn deferred_harness(
         ..Default::default()
     };
     let env = shared_data_home();
-    let mut app = App::new_with_options(config, ui, TEST_LOGO, false, true).unwrap();
+    let mut app =
+        App::new_with_options(config, ui, TEST_LOGO, false, true, test_clipboard).unwrap();
     let rx = app.rx.take().expect("fresh app has its receiver");
     Harness {
         app,

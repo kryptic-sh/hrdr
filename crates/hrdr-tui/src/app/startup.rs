@@ -30,15 +30,27 @@ impl App {
         logo: &'static str,
         explicit_model: bool,
     ) -> Result<Self> {
-        Self::new_with_options(config, ui, logo, explicit_model, false)
+        Self::new_with_options(
+            config,
+            ui,
+            logo,
+            explicit_model,
+            false,
+            super::e2e::test_clipboard,
+        )
     }
 
+    /// `make_clipboard` builds each clipboard the app owns (the field, and the
+    /// vim host's when the vim engine is made) — the real one in production,
+    /// a test's own empty mock in tests, so a test run never opens the
+    /// machine's clipboard.
     pub(crate) fn new_with_options(
         mut config: AgentConfig,
         ui: hrdr_app::UiConfig,
         logo: &'static str,
         explicit_model: bool,
         defer_startup_io: bool,
+        make_clipboard: impl Fn() -> Option<Clipboard>,
     ) -> Result<Self> {
         // A new app starts a distinct set of panes but shares this thread's render
         // caches with the prior instance (notably in in-process test/preview hosts).
@@ -141,7 +153,7 @@ impl App {
             });
         }
         let editor: Box<dyn TuiEditorEngine> = if vim_mode {
-            Box::new(VimEngine::new())
+            Box::new(VimEngine::with_clipboard(make_clipboard()))
         } else {
             Box::new(PlainEngine::new())
         };
@@ -260,7 +272,7 @@ impl App {
             switches_in_flight: AtomicU64::new(0),
             config_mtime,
             config_len,
-            clipboard: Clipboard::new().ok(),
+            clipboard: make_clipboard(),
             pending_attachments: Vec::new(),
             paste_seq: 0,
             completion_idx: 0,

@@ -20,6 +20,7 @@ mod host;
 mod plain;
 
 use hjkl_buffer_tui::{BufferView, Gutter};
+use hjkl_clipboard::Clipboard;
 use hjkl_engine::{CoarseMode, Editor, Host, Options};
 // `buffer_selection`/`vim_mode`/`visual_anchor` moved from inherent `Editor`
 // methods into this extension trait (hjkl 0.33.6); bring it into scope to call
@@ -423,12 +424,19 @@ pub struct VimEngine {
 }
 
 impl VimEngine {
+    /// The engine on the machine's real clipboard.
     pub fn new() -> Self {
+        Self::with_clipboard(Clipboard::new().ok())
+    }
+
+    /// The engine on `clipboard` rather than the machine's one — a test hands
+    /// in its own empty mock so a run never touches the real clipboard.
+    pub fn with_clipboard(clipboard: Option<Clipboard>) -> Self {
         // `vim_editor`, not `Editor::new`: the latter installs no discipline,
         // and the first key dispatched to it panics.
         let editor = hjkl_vim::vim_editor(
             hjkl_buffer::View::new(),
-            HrdrHost::new(),
+            HrdrHost::with_clipboard(clipboard),
             Options {
                 shiftwidth: 4,
                 ..Default::default()
@@ -976,12 +984,53 @@ mod vim_tests {
         }
     }
 
+    /// A mock clipboard and the handle that sees its writes — taken before the
+    /// backend is boxed, so a test can assert what reached it.
+    fn mock_clipboard() -> (Clipboard, hjkl_clipboard::backend::mock::MockHandle) {
+        let mock = hjkl_clipboard::backend::mock::MockBackend::new(
+            hjkl_clipboard::BackendKind::Mock,
+            hjkl_clipboard::Capabilities::all(),
+        );
+        let handle = mock.handle();
+        (Clipboard::with_backend(Box::new(mock)), handle)
+    }
+
+    /// A test engine on its own empty mock clipboard — never the machine's
+    /// real one, which every test reaching `VimEngine::new()` would open.
+    fn test_engine() -> VimEngine {
+        VimEngine::with_clipboard(Some(mock_clipboard().0))
+    }
+
+    /// `with_clipboard` wires the engine to the clipboard it is given: a yank
+    /// lands in that mock's `set_calls`, and no other engine sees it.
+    #[test]
+    fn with_clipboard_uses_the_clipboard_it_is_given() {
+        let (clipboard, handle) = mock_clipboard();
+        let mut e = VimEngine::with_clipboard(Some(clipboard));
+        let (other_clipboard, other_handle) = mock_clipboard();
+        let mut other = VimEngine::with_clipboard(Some(other_clipboard));
+
+        // The second engine works too, but never yanks: its clipboard stays empty.
+        type_keys(&mut other, "ibaz");
+        type_keys(&mut e, "ifoo bar");
+        e.feed_key(key(EditorKeyCode::Esc));
+        type_keys(&mut e, "0yiw");
+
+        let calls = handle.set_calls();
+        assert_eq!(calls.len(), 1, "one yank, one write");
+        assert_eq!(calls[0].bytes, b"foo");
+        assert!(
+            other_handle.set_calls().is_empty(),
+            "the yank reached only the clipboard the engine was given"
+        );
+    }
+
     /// Keys reach hjkl's vim FSM: insert, leave insert, then an operator. An
     /// engine built without the vim discipline panics on the first key, while
     /// still reporting NORMAL — which is all a mode-label check can see.
     #[test]
     fn keys_drive_the_vim_fsm() {
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         type_keys(&mut e, "ihi");
         assert!(e.is_insert());
         e.feed_key(key(EditorKeyCode::Esc));
@@ -997,7 +1046,7 @@ mod vim_tests {
     #[test]
     fn a_half_typed_chord_is_not_idle() {
         let enter = key(EditorKeyCode::Enter);
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         type_keys(&mut e, "ifoo bar");
         assert!(!e.is_idle(), "Insert is not idle");
         e.feed_key(key(EditorKeyCode::Esc));
@@ -1026,7 +1075,7 @@ mod vim_tests {
     #[test]
     fn a_search_prompt_draws_below_the_text() {
         use ratatui::{Terminal, backend::TestBackend};
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         type_keys(&mut e, "ifoo bar");
         e.feed_key(key(EditorKeyCode::Esc));
         type_keys(&mut e, "0/ba");
@@ -1063,7 +1112,7 @@ mod vim_tests {
     #[test]
     fn a_long_line_wraps_and_the_cursor_follows() {
         use ratatui::{Terminal, backend::TestBackend};
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         // Gutter "1 " leaves 8 text cells at width 10.
         type_keys(&mut e, "ione two three 国x");
         e.feed_key(key(EditorKeyCode::Esc));
@@ -1091,7 +1140,7 @@ mod vim_tests {
     #[test]
     fn a_draft_taller_than_the_box_keeps_the_cursor_in_view() {
         use ratatui::{Terminal, backend::TestBackend};
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         type_keys(&mut e, "iaaaa bbbb cccc dddd eeee ffff x");
         e.feed_key(key(EditorKeyCode::Esc));
         assert!(e.desired_rows(10, 99) > 3, "taller than the box below");
@@ -1111,7 +1160,7 @@ mod vim_tests {
     #[test]
     fn the_cursor_after_a_tab_lands_on_its_glyph() {
         use ratatui::{Terminal, backend::TestBackend};
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         e.set_content("\tx");
         type_keys(&mut e, "$");
         assert!(e.content().contains('\t'), "{:?}", e.content());
@@ -1128,7 +1177,7 @@ mod vim_tests {
     /// the text would grow by a line each time it is taken out and put back.
     #[test]
     fn content_is_the_text_that_was_put_in() {
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         assert_eq!(e.content(), "", "an untouched buffer");
         for text in ["", "one", "two\nlines", "ends in a newline\n", "\n\n"] {
             e.set_content(text);
@@ -1146,7 +1195,7 @@ mod vim_tests {
     #[test]
     fn the_cursor_is_at_the_end_of_text_that_was_put_in() {
         for put in [VimEngine::set_content, VimEngine::replace_content] {
-            let mut e = VimEngine::new();
+            let mut e = test_engine();
             type_keys(&mut e, "i/th");
             put(&mut e, "über\n/theme ");
             type_keys(&mut e, "x");
@@ -1166,7 +1215,7 @@ mod vim_tests {
     fn a_half_typed_chord_ends_when_the_text_is_replaced() {
         for put in [VimEngine::set_content, VimEngine::replace_content] {
             for (begun, next) in [("v", "d"), ("V", "d"), ("vi", "w"), ("d", "b"), ("3", "x")] {
-                let mut e = VimEngine::new();
+                let mut e = test_engine();
                 type_keys(&mut e, "iabc");
                 e.feed_key(key(EditorKeyCode::Esc));
                 type_keys(&mut e, "0");
@@ -1187,7 +1236,7 @@ mod vim_tests {
 
     #[test]
     fn the_characters_behind_the_cursor_are_counted_across_lines() {
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         assert_eq!(e.chars_after_cursor(), 0, "nothing typed");
         type_keys(&mut e, "ione");
         e.feed_key(key(EditorKeyCode::Enter));
@@ -1211,7 +1260,7 @@ mod vim_tests {
         use ratatui::{Terminal, backend::TestBackend};
 
         for rows in [3, 6] {
-            let mut e = VimEngine::new();
+            let mut e = test_engine();
             let mut terminal = Terminal::new(TestBackend::new(20, 1)).unwrap();
             terminal.draw(|f| e.render(f, f.area())).unwrap();
             type_keys(&mut e, "i");
@@ -1236,7 +1285,7 @@ mod vim_tests {
     /// draft back. `set_content` starts afresh, so there is nothing to undo.
     #[test]
     fn replaced_content_undoes_to_the_previous_draft() {
-        let mut e = VimEngine::new();
+        let mut e = test_engine();
         type_keys(&mut e, "idraft");
         e.feed_key(key(EditorKeyCode::Esc));
         e.replace_content("recalled");

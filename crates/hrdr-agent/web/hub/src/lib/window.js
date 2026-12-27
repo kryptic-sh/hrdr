@@ -124,6 +124,14 @@ export function captureAnchor(itemHeights, scrollTop) {
   return { index, offset: offsets[index] - scroll };
 }
 
+// Total height of the entries before `index`, used to keep the first visible
+// entry in place when entries above it change height.
+export function totalHeightBefore(itemHeights, index) {
+  const { count, offsets } = buildOffsets(itemHeights);
+  const clamped = Math.min(Math.max(Math.floor(Number(index) || 0), 0), count);
+  return offsets[clamped];
+}
+
 export function scrollTopForAnchor(itemHeights, index, offset) {
   const { count, offsets } = buildOffsets(itemHeights);
   if (count === 0 || index < 0 || index >= count) return 0;

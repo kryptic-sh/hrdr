@@ -7,6 +7,7 @@ import {
   applySessionEvent,
   applyStreamControl,
   applyStreamEnvelope,
+  askOutcomeLabel,
   authFailureMessage,
   authUiState,
   buildAuthHeaders,
@@ -21,6 +22,7 @@ import {
   parseStreamCursor,
   planSelection,
   sentBearerAuth,
+  settleAskCards,
   streamHttpAction,
   failedTurnNote,
 } from "../src/lib/stream-core.js";
@@ -657,5 +659,113 @@ describe("failedTurnNote", () => {
     ]) {
       expect(failedTurnNote(ev)).toBe("");
     }
+  });
+});
+
+describe("ask card settling", () => {
+  const ask = (requestId, fields = {}) => ({
+    type: "ask",
+    requestId,
+    status: "",
+    pending: false,
+    outcome: null,
+    ...fields,
+  });
+
+  it("keeps only the latest ask open while the run state waits for an answer", () => {
+    const items = [ask("q1"), { type: "notice", text: "n" }, ask("q2")];
+    expect(settleAskCards(items, "waiting_ask", "stream")).toBe(true);
+    expect(items[0]).toMatchObject({ outcome: "gone", status: "No longer open" });
+    expect(items[2]).toMatchObject({ outcome: null, status: "" });
+    // Settling again with the same state changes nothing.
+    expect(settleAskCards(items, "waiting_ask", "stream")).toBe(false);
+  });
+
+  it("closes the latest ask once the run state moves on", () => {
+    const answeredElsewhere = [ask("q1")];
+    expect(settleAskCards(answeredElsewhere, "running", "stream")).toBe(true);
+    expect(answeredElsewhere[0]).toMatchObject({
+      outcome: "elsewhere",
+      status: "Answered elsewhere",
+    });
+
+    const noLongerOpen = [ask("q1")];
+    expect(settleAskCards(noLongerOpen, "idle", "stream")).toBe(true);
+    expect(noLongerOpen[0]).toMatchObject({
+      outcome: "gone",
+      status: "No longer open",
+    });
+  });
+
+  it("never overwrites a card answered on this page", () => {
+    const items = [
+      ask("q1", { outcome: "here", status: "Answered here: A" }),
+      ask("q2"),
+    ];
+    expect(settleAskCards(items, "running", "stream")).toBe(true);
+    expect(items[0]).toMatchObject({ outcome: "here", status: "Answered here: A" });
+    expect(items[1]).toMatchObject({ outcome: "elsewhere" });
+    expect(settleAskCards(items, "idle", "stream")).toBe(false);
+    expect(items[0]).toMatchObject({ outcome: "here", status: "Answered here: A" });
+  });
+
+  it("leaves every card as it is while the state is unknown", () => {
+    for (const state of ["offline", "", "connecting"]) {
+      const items = [
+        ask("q1", { outcome: "gone", status: "No longer open" }),
+        ask("q2"),
+      ];
+      expect(settleAskCards(items, state, "list"), state).toBe(false);
+      expect(items[0]).toMatchObject({ outcome: "gone", status: "No longer open" });
+      expect(items[1]).toMatchObject({ outcome: null, status: "" });
+    }
+  });
+
+  it("leaves a card whose reply is on its way alone", () => {
+    const items = [ask("q1", { pending: true, status: "Sending reply…" })];
+    expect(settleAskCards(items, "running", "list")).toBe(false);
+    expect(settleAskCards(items, "idle", "list")).toBe(false);
+    // Even a newer question does not take a card its reply is still heading
+    // for.
+    items.push(ask("q2"));
+    expect(settleAskCards(items, "waiting_ask", "stream")).toBe(false);
+    expect(items[0]).toMatchObject({
+      pending: true,
+      outcome: null,
+      status: "Sending reply…",
+    });
+  });
+
+  it("reopens a state-closed card while it is still the latest question", () => {
+    for (const outcome of ["elsewhere", "gone"]) {
+      const items = [ask("q1", { outcome, status: "Answered elsewhere" })];
+      expect(settleAskCards(items, "waiting_ask", "list"), outcome).toBe(true);
+      expect(items[0]).toMatchObject({ outcome: null, status: "" });
+      expect(settleAskCards(items, "waiting_ask", "list"), outcome).toBe(false);
+    }
+  });
+
+  it("keeps a stream-closed card closed through waiting_ask from either source", () => {
+    const items = [ask("q1")];
+    expect(settleAskCards(items, "running", "stream")).toBe(true);
+    expect(items[0]).toMatchObject({ outcome: "elsewhere", final: true });
+    // The stream's close is final: neither a `waiting_ask` from the stream
+    // nor one from the stale list reopens it.
+    expect(settleAskCards(items, "waiting_ask", "stream")).toBe(false);
+    expect(settleAskCards(items, "waiting_ask", "list")).toBe(false);
+    expect(items[0]).toMatchObject({
+      outcome: "elsewhere",
+      status: "Answered elsewhere",
+    });
+  });
+
+  it("derives the label from the outcome", () => {
+    expect(askOutcomeLabel("here", "A")).toBe("Answered here: A");
+    expect(askOutcomeLabel("here", "Chat about it")).toBe(
+      "Answered here: Chat about it",
+    );
+    expect(askOutcomeLabel("elsewhere")).toBe("Answered elsewhere");
+    expect(askOutcomeLabel("gone")).toBe("No longer open");
+    expect(askOutcomeLabel(null)).toBe("");
   });
 });

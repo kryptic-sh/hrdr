@@ -4,7 +4,8 @@ Raised 2026-12-20 (live defect).
 
 **Open:** a hub restart starts a new `stream_epoch` and triggers `Reset` plus
 full replay; the PWA clears its cursor and renders the replay, so events already
-shown before the restart can appear again. There is no transcript-boundary or
+shown before the restart can appear again — a question that was already answered
+and an error card come again too. There is no transcript-boundary or
 deduplication policy for resets.
 
 **What it takes:** decide and implement a reset-boundary/dedupe policy (for

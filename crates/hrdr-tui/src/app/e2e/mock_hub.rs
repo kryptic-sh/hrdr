@@ -11,7 +11,7 @@ pub(super) struct TestHub {
     public_key: String,
     noise_public_key: String,
     fingerprint: String,
-    cmd_tx: mpsc::UnboundedSender<(String, hrdr_agent::hub::HubCommand)>,
+    cmd_tx: mpsc::UnboundedSender<(String, Option<String>, hrdr_agent::hub::HubCommand)>,
     pub(super) ack_rx: mpsc::UnboundedReceiver<(String, bool, Option<String>)>,
     pub(super) event_rx: mpsc::UnboundedReceiver<hrdr_agent::hub::HubEventUpload>,
     pub(super) registrations_rx:
@@ -41,7 +41,7 @@ impl TestHub {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (cmd_tx, mut cmd_rx) =
-            mpsc::unbounded_channel::<(String, hrdr_agent::hub::HubCommand)>();
+            mpsc::unbounded_channel::<(String, Option<String>, hrdr_agent::hub::HubCommand)>();
         let (ack_tx, ack_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (registrations_tx, registrations_rx) =
@@ -98,21 +98,24 @@ impl TestHub {
                         }
                     }
                     maybe_cmd = cmd_rx.recv() => {
-                        let Some((request_id, command)) = maybe_cmd else {
+                        let Some((request_id, session_override, command)) = maybe_cmd else {
                             break;
                         };
-                        let session = loop {
-                            if let Some(session) = reg_rx
-                                .borrow()
-                                .last()
-                                .map(|reg| reg.session_id.clone())
-                            {
-                                break session;
-                            }
-                            if reg_rx.changed().await.is_err() {
-                                reader_task.abort();
-                                return;
-                            }
+                        let session = match session_override {
+                            Some(session) => session,
+                            None => loop {
+                                if let Some(session) = reg_rx
+                                    .borrow()
+                                    .last()
+                                    .map(|reg| reg.session_id.clone())
+                                {
+                                    break session;
+                                }
+                                if reg_rx.changed().await.is_err() {
+                                    reader_task.abort();
+                                    return;
+                                }
+                            },
                         };
                         let signed = SignedHubCommand::new_signed(
                             &key,
@@ -165,17 +168,44 @@ impl TestHub {
         app.cfg.hub = self.config(false);
     }
 
+    /// Sign the command with the newest registration, as the hub would for a
+    /// command that names no address of its own.
     pub(super) fn send(&mut self, command: hrdr_agent::hub::HubCommand) -> String {
         self.next_id += 1;
         let request_id = format!("{:032x}", self.next_id);
         self.cmd_tx
-            .send((request_id.clone(), command))
+            .send((request_id.clone(), None, command))
+            .expect("hub command channel open");
+        request_id
+    }
+
+    /// Sign the command for `session_id` specifically, whatever the newest
+    /// registration says — for a prompt addressed to an id the hub knew
+    /// earlier, or to a conversation that registered after a `/clear`.
+    pub(super) fn send_for(
+        &mut self,
+        session_id: &str,
+        command: hrdr_agent::hub::HubCommand,
+    ) -> String {
+        self.next_id += 1;
+        let request_id = format!("{:032x}", self.next_id);
+        self.cmd_tx
+            .send((request_id.clone(), Some(session_id.to_string()), command))
             .expect("hub command channel open");
         request_id
     }
 
     pub(super) fn latest_registration(&self) -> Option<hrdr_agent::hub::HubSessionRegistration> {
         self.registrations_rx.borrow().last().cloned()
+    }
+
+    /// Every session id a registration has arrived under, in arrival order.
+    pub(super) fn registration_ids(&self) -> Vec<String> {
+        self.registrations_rx
+            .borrow()
+            .iter()
+            .map(|reg| reg.session_id.clone())
+            .collect()
     }
 
     pub(super) fn registration_count(&self) -> usize {
