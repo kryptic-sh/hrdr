@@ -400,6 +400,7 @@ impl App {
                 }
             }
             TurnMsg::Compacted {
+                agent_generation,
                 pane,
                 generation,
                 answered,
@@ -408,6 +409,13 @@ impl App {
                 let Some(latest) = self.settle_compaction(pane, generation) else {
                     return;
                 };
+                if agent_generation != self.agent_generation {
+                    // Of a replaced agent's sub-agent. Only the slot was still
+                    // held, and what waited for it runs now.
+                    self.run_due_input();
+                    self.sync_hub_registration();
+                    return;
+                }
                 self.note_idle_nudge_activity();
                 if latest {
                     self.registry.end_turn(pane.key());

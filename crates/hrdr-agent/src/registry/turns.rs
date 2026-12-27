@@ -1,6 +1,8 @@
 //! A turn on an agent: its start and end, the one driver that runs it, and the
 //! guard that marks the agent idle on every exit.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
@@ -10,6 +12,10 @@ use super::record::close_reasoning_stream;
 use super::{AgentEntry, AgentRegistry};
 use crate::TurnFailure;
 use hrdr_transcript::ERROR_NOTICE_MARKER;
+
+/// The number of the last turn begun, in any registry: a resume into jail replaces
+/// the registry, and a turn of the old one must not pass for one of the new.
+static LAST_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// How a turn ended, for whoever asked for it.
 #[derive(Debug, Default)]
@@ -103,9 +109,10 @@ impl AgentRegistry {
     pub fn begin_turn(&self, key: u64) -> u64 {
         let generation = {
             let mut g = self.turns.lock().unwrap_or_else(|p| p.into_inner());
-            let slot = g.entry(key).or_insert(0);
-            *slot += 1;
-            *slot
+            // Under the lock, so an agent's numbers only rise.
+            let generation = LAST_TURN.fetch_add(1, Ordering::Relaxed) + 1;
+            g.insert(key, generation);
+            generation
         };
         self.update(key, |e| {
             e.running = true;

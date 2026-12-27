@@ -1251,6 +1251,23 @@ async fn a_late_done_does_not_end_the_turn_that_followed() {
     assert!(h.app.turn_handle.is_none());
 }
 
+/// A resume into jail replaces the agent and its registry. The first turn there is
+/// not the one whose end comes late, though it is the first of its agent too.
+#[tokio::test]
+async fn a_late_done_of_a_replaced_agent_does_not_end_the_new_ones_turn() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![MockReply::Text("first answer".to_string())]).await;
+    let done = turn_with_its_end_unhandled(&mut h, "first question").await;
+    // A stop lets go of the handle.
+    h.app.turn_handle = None;
+    h.app.force_jail_agent().expect("jailed");
+
+    h.app.launch_turn();
+    h.app.on_turn_msg(TurnMsg::Done(done));
+    assert!(h.app.running(), "the new agent's turn still runs");
+    assert!(h.app.turn_handle.is_some(), "and can still be cancelled");
+}
+
 /// The failure belongs to the session it happened in, which is still open.
 #[tokio::test]
 async fn a_resume_waits_until_the_end_of_the_turn_is_handled() {

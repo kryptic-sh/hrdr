@@ -776,6 +776,7 @@ async fn a_compaction_the_model_answered_ends_the_outage() {
         let mut h = after_first_turn(vec![refused(402), refused(402)]).await;
         let due = due_after(&h, 5 * MINUTE);
         h.app.on_turn_msg(TurnMsg::Compacted {
+            agent_generation: h.app.agent_generation,
             pane,
             generation: h.app.registry.turn_generation(pane.key()),
             answered,
@@ -1023,6 +1024,53 @@ async fn a_compaction_whose_sub_agent_a_resume_removed_frees_the_slot() {
         !says(&h, "compact"),
         "the session that was resumed was not compacted"
     );
+}
+
+/// In the new registry the ids start over, so another sub-agent can have the pane
+/// of the one that was compacted. A message that waited starts with the end.
+#[tokio::test]
+async fn a_compaction_of_a_replaced_agent_only_frees_the_slot() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+    h.app
+        .mailbox
+        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain(
+            "look at the lathe",
+        )));
+    h.app.force_jail_agent().expect("jailed");
+
+    h.app
+        .registry
+        .register(subagent_entry(SUB.key(), "other".to_string(), false));
+    h.app.registry.begin_turn(SUB.key());
+    h.app.sync_panes();
+    h.app.on_turn_msg(end);
+    assert!(h.app.registry.is_running(SUB.key()), "its own turn runs on");
+    assert!(!says(&h, "compact"), "nothing here was compacted");
+    assert!(h.app.running(), "the message starts its turn");
+    settle(&mut h).await;
+    assert_eq!(
+        count(h._mock.bodies().last().unwrap(), "look at the lathe"),
+        1
+    );
+}
+
+/// The answer to the prompt is refused while a turn runs.
+#[tokio::test]
+async fn a_due_try_waits_for_the_answer_to_a_jailed_resume() {
+    let mut h = after_first_turn(vec![refused(402)]).await;
+    let due = due_after(&h, 5 * MINUTE);
+    h.app.pending_jailed_resume = Some(crate::app::PendingJailedResume::Fork {
+        source_id: "jailed".to_string(),
+        path: h._tmp.path().join("jailed.json"),
+    });
+    h.app.maybe_retry_turn_at(due);
+    assert!(!h.app.running(), "the prompt is open");
+    h.press(KeyCode::Esc);
+    h.app.maybe_retry_turn_at(due);
+    assert!(h.app.running(), "it is answered");
+    settle(&mut h).await;
 }
 
 /// A harness whose first turn failed and whose `/compact` runs.

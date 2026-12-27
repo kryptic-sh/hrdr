@@ -83,6 +83,7 @@ impl App {
             return false;
         };
         let generation = self.registry.begin_turn(id.key());
+        let agent_generation = self.agent_generation;
         let tx = self.tx.clone();
         // Compaction's model calls are recorded on the agent's own registry
         // entry, exactly as a turn's are (see `AgentRegistry::start_turn`) —
@@ -100,6 +101,7 @@ impl App {
             .await;
             let _ = tx
                 .send(TurnMsg::Compacted {
+                    agent_generation,
                     pane: id,
                     generation,
                     answered,

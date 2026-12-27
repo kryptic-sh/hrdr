@@ -302,6 +302,8 @@ impl App {
             || !self.mailbox.is_empty()
             || self.queued_commands() > 0
             || self.held_startup_input.is_some()
+            // The answer is refused while a turn runs.
+            || self.pending_jailed_resume.is_some()
             || self.switch_in_flight()
     }
 

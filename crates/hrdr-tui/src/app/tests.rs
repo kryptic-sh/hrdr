@@ -762,6 +762,7 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
 
     // What the compaction task reports back when it lands.
     app.on_turn_msg(TurnMsg::Compacted {
+        agent_generation: app.agent_generation,
         pane: PaneId(key),
         generation: app.registry.turn_generation(PaneId(key).key()),
         answered: false,
@@ -796,6 +797,7 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
     // A no-op compaction (nothing to summarize) leaves the reading alone:
     // nothing changed, so it is still accurate.
     app.on_turn_msg(TurnMsg::Compacted {
+        agent_generation: app.agent_generation,
         pane: PaneId(key),
         generation: app.registry.turn_generation(PaneId(key).key()),
         answered: false,

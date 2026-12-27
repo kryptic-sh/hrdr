@@ -76,7 +76,11 @@ pub(crate) enum TurnMsg {
     /// that agent: it can have been cancelled, and another turn started, by the
     /// time this is handled. `answered` is whether the model answered a request
     /// of it, which it can have done in a pass that failed or shrank nothing.
+    /// `agent_generation` is `App::agent_generation` when the pass started: a
+    /// resume into jail does not wait for a sub-agent's, and the pane can be
+    /// another sub-agent's afterwards.
     Compacted {
+        agent_generation: u64,
         pane: hrdr_app::PaneId,
         generation: u64,
         answered: bool,

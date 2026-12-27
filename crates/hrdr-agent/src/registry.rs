@@ -78,8 +78,8 @@ type WeakDelegatedBackground = (
 #[derive(Clone)]
 pub struct AgentRegistry {
     entries: Arc<Mutex<Vec<AgentEntry>>>,
-    /// Which turn currently owns each agent, as a monotonic counter bumped by
-    /// [`Self::begin_turn`].
+    /// Which turn currently owns each agent: a number that rises with every
+    /// [`Self::begin_turn`] and is given out once in the process.
     ///
     /// A cancelled turn's [`RunGuard`] does not run at `abort()` — it runs
     /// whenever the runtime next polls the aborted task, which can be *after*
