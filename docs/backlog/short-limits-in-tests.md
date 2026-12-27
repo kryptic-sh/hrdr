@@ -3,8 +3,8 @@
 Raised 2026-12-26.
 
 **Open:** these tests take a short time limit as proof of something else. None
-was seen to go wrong on its own; "shown" ones gave the false result with a child
-started 6 s late.
+was seen to go wrong on its own, except the two marked "seen"; "shown" ones gave
+the false result with a child started 6 s late.
 
 Can pass while the thing they check is broken:
 
@@ -29,11 +29,17 @@ Can fail although nothing is broken:
 - The 5 s waits for the context probe in `e2e/startup.rs`.
 - `e2e/messaging.rs`: messages travel under the shipped 2 s wire `DEADLINE`.
 - Elapsed time read as "did not block": `a_save_without_attachments_…`
-  (`session/tests.rs`, 1 s), `emit_drops_excess_…` (`hrdr-tools`, `lib.rs`, 2 s)
-  and the retired-server check in `lsp.rs` (1 s).
+  (`session/tests.rs`, 1 s; seen, twice on 2026-12-27, up to 2.7 s on a busy
+  machine: fix it first), `permanent_refusal_removes_outbox_file_…`
+  (`messaging/outbox.rs`, 1 s; seen, 1.16 s), `emit_drops_excess_…`
+  (`hrdr-tools`, `lib.rs`, 2 s) and the retired-server check in `lsp.rs` (1 s).
 - `a_symlink_to_a_device_is_refused_without_reading_it` (`file_read.rs`) and the
   `/dev/zero` case of `git_branch` in `hrdr-app`'s `util.rs`: 2 s. A longer
   limit lets a broken guard read `/dev/zero` into memory for longer.
+
+From the review of #48: name the bare `60` in `bounded_call` and the 3000 in the
+`Esc` test, and give the `Esc` test's survivor (4 s) the time that `Grandchild`
+has (10 s).
 
 **What it takes:** a limit of a minute where a wait ends early on success, and
 elsewhere something to observe: the spawn, the mock's requests, the lock.

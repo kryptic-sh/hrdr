@@ -1,7 +1,18 @@
 # Backlog
 
+## Waiting on the owner
+
+- [The hub page asks for the token in every new tab](hub-keep-signed-in.md)
+- [The TUI is unreadable on a light terminal](tui-light-terminal-theme.md)
+- [Tool summaries and the question page hide what matters](tui-tool-lines-and-questions.md)
+- [`!command` shows no output and starts a model turn](user-shell-output.md)
+
 ## Next
 
+- [Move to hudr 0.8.0 and its new layouts](hudr-layout-options.md)
+- [Secondary text in the TUI is too faint](tui-secondary-text-contrast.md)
+- [Small changes to the hub page](hub-page-small-changes.md)
+- [`/paste` inserts nothing](slash-paste-inserts-nothing.md)
 - [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
@@ -56,6 +67,7 @@
 - [Hub client `recv_command` closed-vs-taken states](hub-client-recv-command-closed-vs-taken.md)
 - [Hub: a status for disconnected nodes](hub-disconnected-node-status.md)
 - [Hub transcript: durable history, backfill on connect, bounded initial load and lazy loading](hub-durable-history.md)
+- [More UX points on the hub page](hub-page-ux-points.md)
 - [No reasoning stats when a model emits no reasoning text](hub-reasoning-stats-without-text.md)
 - [Remote slash and `!` command output is not captured remotely](hub-remote-slash-and-shell-output.md)
 - [Hub session-list push stream and an offline-transition signal for open streams](hub-session-list-and-offline-signal.md)
@@ -110,6 +122,7 @@
 
 - [`cargo audit` / `cargo deny` cannot lock `~/.cargo/advisory-db` under `--sandbox write`](cargo-audit-advisory-db-writable-root.md)
 - [Jail: load skills and read the git history](jail-scope.md)
+- [`ProcessGroup` kills by number without checking the leader](process-group-guard-leader-check.md)
 - [A read-only `hrdr run` cannot build or test the project](read-only-run-cannot-run-checks.md)
 - [A read-only run's scratch folder can fill RAM](scratch-folder-uses-ram.md)
 - [`/trust` and `/trust revoke`; no way to answer the trust question mid-session](trust-commands-and-modal.md)
@@ -121,6 +134,7 @@
 - [A fork starts auto-named](fork-starts-auto-named.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
+- [A sub-agent refused at the last moment can leave a file](refused-spawn-leftovers.md)
 - [A resume while the agent lock is busy leaves restored sub-agent runs view-only](restored-subagent-runs-view-only-after-busy-resume.md)
 - [`/resume <name>` takes the text as an id first](resume-takes-an-id-before-a-name.md)
 - [Session search is missing](session-search-missing.md)
@@ -136,21 +150,22 @@
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [hudr status row: compatibility shapes, wrap layout, config refresh, and a panicking runner](hudr-status-row.md)
-- [Move to hudr 0.8.0 and its new layouts](hudr-layout-options.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
 - [Show generation performance stats without verbose mode](tui-perf-stats-without-verbose.md)
+- [Small UX points in the TUI](tui-small-ux-points.md)
 - [Vim mode: Enter scrolls the first line out of the box](vim-box-hides-the-first-line.md)
 - [Vim mode: no cursor when a line exactly fills the box](vim-cursor-hidden-at-full-width.md)
 - [Vim mode — proper support](vim-mode-ux.md)
 
 ## Testing and flakes
 
+- [The hub client's tests repeat one waiting loop](hub-client-test-wait-helper.md)
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
-- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)
+- [Test-only OAuth token-endpoint override](oauth-token-endpoint-override.md)
 - [Tests that a slow machine can turn red, or green for nothing](short-limits-in-tests.md)
 - [One shared env lock for tests](test-env-locks.md)
 - [`two_live_tuis_message_each_other` fails intermittently on Windows CI](two-live-tuis-message-each-other-windows-flake.md)
