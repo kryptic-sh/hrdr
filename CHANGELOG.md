@@ -6,31 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Breaking
-
-- **`TurnStatsLine` has a new field `verbose`**, which
-  `hrdr_app::turn_stats_line` reads to pick between the one-line summary and the
-  full statistics line (`crates/hrdr-app`).
-- `SessionState` carries a new public field, `hub_id`, holding the id the
-  conversation is known to the hub by; a struct literal built without
-  `..Default::default()` gains a field to fill in (`crates/hrdr-agent`).
-- **hudr 0.8 renamed three status-bar config keys and keeps no alias for the old
-  names:** `[layout] padding` is now `padding_cols`, `[layout] fallback_width`
-  is `fallback_width_cols`, and a segment's `max_width` (say `[segments.dir]`)
-  is `max_width_cols`. An old name is refused and reported by name — hudr's own
-  config file drops just that key, an old name in hrdr's `[hudr]` table rejects
-  the table — with the new one among the valid keys, so rename it wherever it
-  appears (`crates/hrdr-tui`).
-- **`hrdr_app::watch_config` takes the further files to watch as a second
-  argument and must be called inside a tokio runtime; `hrdr_app::config_mtime`
-  is gone** (`crates/hrdr-app`).
-- **`hrdr_app::ChatPalette::dim` is now `faint`**, and
-  `hrdr_app::ThemeSlot::Dim` is now `Muted` or `Faint` (`crates/hrdr-app`).
-- `hrdr_tools::BackgroundTask` has new fields `user_command` and `passed`, and
-  `BackgroundCommand` a new field `user_started` (`crates/hrdr-tools`).
-- `hrdr_llm::MessageOrigin` has a new variant `Note`, the origin of a message
-  `Agent::push_user_note` puts into history (`crates/hrdr-llm`).
-
 ### Added
 
 - **A turn that failed because of the provider is started again by itself.**
@@ -49,82 +24,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
-- **API:** `hrdr_agent::TurnStats::round_has_streamed` (`crates/hrdr-agent`).
-- **API:** `hrdr_editor::VimEngine::with_clipboard` takes the clipboard to use
-  (`crates/hrdr-editor`).
-- `SessionState::hub_registration_id` returns the id to register the
-  conversation with the hub: its saved `hub_id`, else its session id, minting
-  one when it has neither (`crates/hrdr-agent`).
-- **API:** `hrdr_app::file_stamp` returns a file's stamp — the path it resolves
-  to, its modified time and its byte length — which the config poller and the
-  TUI's reload guard compare (`crates/hrdr-app`).
-- **API:** `hrdr_tools::OVERFLOW_READ_HINT` and `report_owed_to_model`
-  (`crates/hrdr-tools`), and `AgentRegistry::record_outside_turn`
-  (`crates/hrdr-agent`).
-
-### Changed
-
-- **Secondary text in the TUI is readable.** Tool output, diff context, todos,
-  hints and labels render in `muted` — the theme's dim colour raised to a 4.5:1
-  contrast on every surface it is drawn on, measured as the frame paints it —
-  while borders and the scrollbar keep `faint`; the quit banner's text and a
-  failed tool's output clear the same line.
-- **The hub page puts sessions waiting for you first** — in one "Waiting for
-  you" group on top of the list, on the Sessions button and as `(2) hrdr hub` in
-  the tab title — adds a `↓ New` button while scrolled up, and notes a prompt
-  the session ran as a command
-  (`Ran in the terminal; its output is not shown here yet.`) under it
-  (`crates/hrdr-agent/web/hub`).
-- **`!command` output stands in the transcript and starts no model turn:** the
-  model gets the command and its output with your next message, and `/resume`,
-  `/new` and jailing the session stop a running command or drop its undelivered
-  output, saying which. A running `!command` no longer holds back a peer message
-  or a turn-end nudge (`crates/hrdr-tui`, `crates/hrdr-agent`).
-- **A running turn always shows one working line.** A row below the last
-  message, above the todo and agent panels; it scrolls away with them. It is a
-  spinner naming the phase — `waiting for <model>`, `writing` or `running tools`
-  — with the time since the turn began and `Esc Esc to stop` on the main pane,
-  without `/verbose`; it is one row at every width (the hint drops first, then
-  the model's name), so the layout does not move between phases. With `/verbose`
-  the statistics rows stay while the model works and the short row covers the
-  tool phase (`crates/hrdr-tui`).
-- **An `in_progress` todo no longer spins when nothing is working.** Its mark
-  turns only while a turn runs on the pane's agent and is a still `▸` otherwise,
-  and an idle list no longer keeps the redraw ticker awake (`crates/hrdr-tui`).
-- **The line after a turn is one row by default:** `✓ 4.7s · 240 tokens` (and
-  `1 token` for one). With `/verbose` the full statistics line is unchanged
-  except that a rate measured over less than half a second of generation is left
-  out (`crates/hrdr-app`, `crates/hrdr-tui`).
-- **Jail is visible.** In a jailed session the header carries
-  `sandbox  jail (read-only, no shell)`, `/status` prints a `sandbox: <mode>`
-  line in every mode, and the hudr status bar adds hudr's sandbox segment unless
-  your config places the segments itself or picks another preset — the native
-  bar already had its badge (`crates/hrdr-tui`, `crates/hrdr-app`).
-- Two writers no longer share one working tree: whatever `max_write_subagents`
-  is set to, a tree takes one writer and the cap counts writers over the whole
-  session. Parallel writers need `max_write_subagents` above its default and a
-  working tree each (the main one counts as one) — in a git repository, a git
-  worktree (`git worktree add`) — along with files that do not overlap. A
-  busy-tree refusal now names what helps: wait for the holder's report, or
-  create that working tree and pass its path as `cwd`.
-- **The status row renders through hudr 0.8.0.** Its default layout puts model
-  and effort first, then dir, git, sub-agents, background commands and tasks on
-  the left, with tokens in/out, the context gauge and the quota right-aligned —
-  a wide row reads model-first, a narrow one keeps hudr's highest priorities.
-  The payload's git branch reaches the row, where hudr finds no repository of
-  its own, and its TTFT reaches hudr's `ttft` segment (off by default). The row
-  stays one row: of a multi-line hudr layout only its first line is painted.
-  hudr's own `config.toml` and `layout.toml` are watched, so editing either file
-  redraws the row within about two seconds (`crates/hrdr-tui`).
 
 ### Fixed
 
-- An ACP backend gets the notes hrdr puts into history between turns, such as a
-  cancelled `!command`'s, with its next prompt (`crates/hrdr-agent`).
-- **`/paste` inserts its text again.** The composer is emptied before a slash
-  command runs instead of after it, so what the command puts there — the
-  clipboard's text, or a file path's `@mention` — stays in the input box
-  (`crates/hrdr-tui`).
 - **A message sent in the moment a turn ends starts a turn that keeps running.**
   The end of the first turn could mark the new one idle, so that `Esc` no longer
   stopped it. So could the end of a compaction that was cancelled just before
@@ -137,20 +39,117 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-llm`).
 - **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
   request (`crates/hrdr-llm`).
-- The first prompt of a TUI session no longer leaves the page on "Offline" with
-  a second entry in the list; `/clear` and `/new` start a new entry
-  (`crates/hrdr-agent`, `crates/hrdr-tui`).
-- The buttons of a question can no longer be pressed once it is answered or
-  over, with a note where it was answered: "Answered here: …", "Answered
-  elsewhere" or "No longer open" (`crates/hrdr-agent/web/hub`).
-- Scrolling up a long conversation no longer jumps: the page moves the scroll
-  position by the same amount as entries measured above the visible area, so the
-  text stays put (`crates/hrdr-agent/web/hub`).
-- A half-written prompt stays with its session when you switch: each session
-  keeps its own draft, restored on switch, and sending a prompt clears only its
-  own session's draft (`crates/hrdr-agent/web/hub`).
-- A failed turn shows its error once: one failure no longer appears twice, as
-  both a notice and the turn's error card (`crates/hrdr-agent/web/hub`).
+
+## [0.38.0] - 2026-12-28
+
+### Breaking
+
+- **Three status-bar config keys are renamed with hudr 0.8, and the old names
+  are not accepted:** `[layout] padding` is now `padding_cols`,
+  `[layout] fallback_width` is `fallback_width_cols`, and a segment's
+  `max_width` (say `[segments.dir]`) is `max_width_cols`. An old name is
+  reported: hudr's own config file drops just that key, and in hrdr's `[hudr]`
+  table it rejects the table. Rename it wherever it appears (`crates/hrdr-tui`).
+- **A status-bar layout that sets only `left` now also gets hudr's default right
+  side** (tokens, the context gauge and the quota), so figures you list on the
+  left can show twice. Add `layout.right = []` to hrdr's `[hudr]` table, or
+  `right = []` under `[layout]` in hudr's own config, to keep the row as it was
+  (`crates/hrdr-tui`).
+- **API:** `hrdr_app::watch_config` takes the further files to watch as a second
+  argument and must be called inside a tokio runtime, and
+  `hrdr_app::config_mtime` is gone (`crates/hrdr-app`).
+- **API:** `hrdr_app::ChatPalette::dim` is now `faint`, and
+  `hrdr_app::ThemeSlot::Dim` is replaced by `Muted` and `Faint`
+  (`crates/hrdr-app`).
+- **API:** new public fields, which a struct literal that names every field has
+  to fill in: `hrdr_app::TurnStatsLine::verbose`, `SessionState::hub_id`,
+  `hrdr_tools::BackgroundTask::user_command` and `passed`, and
+  `hrdr_tools::BackgroundCommand::user_started` (`crates/hrdr-app`,
+  `crates/hrdr-agent`, `crates/hrdr-tools`).
+- **API:** `hrdr_llm::MessageOrigin` has a new variant, `Note`, for a message
+  that `Agent::push_user_note` puts into history (`crates/hrdr-llm`,
+  `crates/hrdr-agent`).
+- **API:** the result of `hrdr_tools::start_user_command` is no longer delivered
+  to the model by the agent. The caller delivers it, from the row whose
+  `BackgroundTask::user_command` is set (`crates/hrdr-tools`,
+  `crates/hrdr-agent`).
+
+### Added
+
+- **API:** `hrdr_agent::TurnStats::round_has_streamed`,
+  `SessionState::hub_registration_id` and `AgentRegistry::record_outside_turn`
+  (`crates/hrdr-agent`).
+- **API:** `hrdr_app::file_stamp` (`crates/hrdr-app`),
+  `hrdr_editor::VimEngine::with_clipboard` (`crates/hrdr-editor`),
+  `hrdr_tools::OVERFLOW_READ_HINT`, `hrdr_tools::report_owed_to_model` and
+  `hrdr_tools::sandbox::git_tree_root_resolved` (`crates/hrdr-tools`).
+
+### Changed
+
+- **`!command` output is shown in the transcript and starts no model turn.** The
+  model gets the command and its output with your next message. `/clear`,
+  `/new`, `/resume` and jailing the session stop a running command or drop its
+  undelivered output, and say which. A running `!command` no longer holds back a
+  peer message or a turn-end nudge (`crates/hrdr-tui`, `crates/hrdr-agent`,
+  `crates/hrdr-tools`).
+- **A running turn always shows a working line,** also without `/verbose`: one
+  row below the last message with a spinner, the phase (`waiting for <model>`,
+  `writing` or `running tools`), the time since the turn began and, on the main
+  pane, `Esc Esc to stop`. With `/verbose` the statistics rows show while the
+  model works, and the short row while tools run (`crates/hrdr-tui`).
+- **A working tree takes one writing sub-agent at a time,** whatever
+  `max_write_subagents` says, and the cap counts writers over the whole session.
+  Parallel writers need a higher cap, files that do not overlap and a working
+  tree each inside the working directory, such as a `git worktree` (the main
+  tree counts as one). A refused writer is told what to do (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
+- **Secondary text in the TUI is readable.** Tool output, diff context, todos,
+  hints and labels, reasoning, the quit banner and a failed tool's output are
+  raised to a contrast of 4.5:1 against the theme's own backgrounds (not your
+  terminal's, if that differs), as far as the theme's colours allow (at 16
+  colours fixed terminal colours are used instead); borders and the scrollbar
+  stay faint. A theme needs no new key (`crates/hrdr-tui`, `crates/hrdr-app`).
+- **The status row is drawn by hudr 0.8,** with its new default layout: model
+  and effort, dir, git, sub-agents, background commands and tasks on the left,
+  tokens, the context gauge and the quota on the right. Editing hudr's
+  `config.toml` or `layout.toml` redraws it within about two seconds
+  (`crates/hrdr-tui`).
+- **The line after a turn is short by default:** `✓ 4.7s · 240 tokens`.
+  `/verbose` keeps the full statistics, without a rate measured over less than
+  half a second (`crates/hrdr-app`, `crates/hrdr-tui`).
+- **Jail is visible:** the header of a jailed session says
+  `sandbox  jail (read-only, no shell)`, the hudr status row adds a sandbox
+  segment unless your config places the segments itself or picks another preset,
+  and `/status` names the sandbox mode in every mode (`crates/hrdr-tui`,
+  `crates/hrdr-app`).
+- **The hub page puts sessions that wait for you first,** in a "Waiting for you"
+  group, with their number on the Sessions button and in the tab title. It shows
+  a `↓ New` button while you are scrolled up, and says under a `!command` or
+  `/command` that started no turn that its output is not shown there yet
+  (`crates/hrdr-agent`).
+- **An `in_progress` todo spins only while a turn runs** on the pane's agent,
+  and is a still `▸` otherwise (`crates/hrdr-tui`).
+
+### Fixed
+
+- **`/paste` inserts its text again,** the clipboard's text or a file path's
+  `@mention` (`crates/hrdr-tui`).
+- **A TUI session no longer appears twice on the hub page:** the first prompt
+  left an "Offline" page beside a second entry. `/clear` and `/new` still start
+  a new entry (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **The hub page keeps a half-written prompt with its session** when you switch
+  (`crates/hrdr-agent`).
+- **The hub page no longer jumps while you scroll up a long conversation**
+  (`crates/hrdr-agent`).
+- **The buttons of a question on the hub page stop working once it is answered
+  or over,** and a note says which (`crates/hrdr-agent`).
+- The hub page shows a failed turn's error once, not as both a notice and an
+  error card (`crates/hrdr-agent`).
+- An ACP backend gets the notes hrdr puts into history between turns, such as
+  the one for a cancelled `!command`, with its next prompt
+  (`crates/hrdr-agent`).
+- A config file that is a symlink reloads when its target is edited or the link
+  is pointed at another file (`crates/hrdr-app`, `crates/hrdr-tui`).
 
 ## [0.37.0] - 2026-12-27
 
@@ -11674,7 +11673,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/kryptic-sh/hrdr/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/kryptic-sh/hrdr/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/kryptic-sh/hrdr/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...v0.35.0
