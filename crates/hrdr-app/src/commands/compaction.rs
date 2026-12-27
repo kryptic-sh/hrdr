@@ -36,7 +36,7 @@ pub fn compaction_message(res: &Result<CompactionReport, String>) -> String {
             "{}\n(summary kept; scrollback above is preserved for you)",
             report.notice()
         ),
-        Err(e) => format!("[compact failed] {e}"),
+        Err(e) => format!("{}compact failed: {e}", hrdr_agent::ERROR_NOTICE_MARKER),
     }
 }
 

@@ -22,7 +22,7 @@ mod wire_log;
 pub(crate) use auth::{apply_command_code_session_header, apply_extra_headers};
 pub use backend::{Backend, is_local_host, url_host};
 use backend::{detect_backend, detect_backend_for_model, is_opencode_go};
-pub use errors::{ChatError, ChatErrorKind};
+pub use errors::{CHAT_ENDPOINT_PHRASE, ChatError, ChatErrorKind};
 pub(crate) use errors::{classify_status, error_from_response, truncate_error_text};
 #[cfg(feature = "fuzzing")]
 pub(crate) use fuzz::{fuzz_openai_chunks, fuzz_openai_meta_and_headers};

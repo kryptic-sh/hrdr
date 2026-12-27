@@ -13,17 +13,19 @@ writes every transcript-bearing event, `Notice` included, to the agent's jsonl
 the registry lock), and `Session::load_path` replays that jsonl through the same
 reducer (`load_path_inner`, through `transcript_log::read_transcript`) — so a
 replay renders it as `System`: `AgentEvent::Notice` carries only its text
-(`AgentEvent::Notice(String)`), so neither a severity nor a source survives into
-the replay. Tool failures persist as `EntryKind::Tool { ok: false }`.
-Frontend-originated errors do not: the turn error is a frontend
-`push_entry(Entry::system("[error] …"))` (in `App::on_turn_msg`, into the local
-transcript through `App::push_entry`), save failures are toasts
-(`App::note_save_error`, a warn toast). There is no error store and no panel.
+(`AgentEvent::Notice(String)`), the event has no field for either a severity or
+a source, but the text of a failure carries `ERROR_NOTICE_MARKER`, by which the
+TUI draws it as an error, live and replayed. Tool failures persist as
+`EntryKind::Tool { ok: false }`. The turn error persists as the turn driver's
+`[error]` notice (`AgentRegistry::start_turn`, folded into `Entry::system` like
+any other notice); save failures are toasts (`App::note_save_error`, a warn
+toast). There is no error store and no panel.
 
-Pre-existing turn errors are unrecoverable: `SessionState.transcript` is not
-serialized (`#[serde(default, skip_serializing)]`) and the turn error is pushed
-frontend-only, never recorded as an event. `EntryKind::Notice` is UI and message
-chrome — the startup notices (`App::new_with_options`), the attachment note
+`SessionState.transcript` is not serialized
+(`#[serde(default, skip_serializing)]`); what a resume shows comes from the
+event log's replay, or from the transcript embedded in an older session file
+that has no log. `EntryKind::Notice` is UI and message chrome — the startup
+notices (`App::new_with_options`), the attachment note
 (`App::note_attachments`), `/clear`'s reloaded notice (`clear_all_with`) and the
 refused-default notice (`recover_refused_default`), and the resume-repair
 notices (`SessionState::restored`) — never persisted.

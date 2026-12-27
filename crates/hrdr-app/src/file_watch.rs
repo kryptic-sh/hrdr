@@ -148,8 +148,16 @@ impl FileSnapshot {
     }
 }
 
-/// True if any path component of a relative path belongs to [`WALK_SKIP_DIRS`].
+/// True if any path component of a relative path belongs to [`WALK_SKIP_DIRS`],
+/// or if its final component is one of hrdr's own temp names — the
+/// write-then-rename files `unique_sibling_path` mints (`.config.toml.hrdr-tmp-123-0`).
+/// Those are hrdr's own writes, not the user's: reporting one as a change
+/// would show an atomic save as a `deleted` row for a file that never was the
+/// target.
 pub fn is_watch_skipped_rel(rel: &Path) -> bool {
+    if hrdr_agent::is_hrdr_temp_name(rel) {
+        return true;
+    }
     rel.components().any(|comp| {
         matches!(
             comp,
@@ -160,16 +168,18 @@ pub fn is_watch_skipped_rel(rel: &Path) -> bool {
 }
 
 /// True if `path` should be ignored by the recursive file watcher rooted at
-/// `root`: outside `root`, or containing any [`WALK_SKIP_DIRS`] directory
-/// component (`target`, `.git`, `node_modules`, etc.).
+/// `root`: outside `root`, containing any [`WALK_SKIP_DIRS`] directory
+/// component (`target`, `.git`, `node_modules`, etc.), or one of hrdr's own
+/// temp names (`is_hrdr_temp_name`), which [`is_watch_skipped_rel`] drops too.
 pub fn is_watch_skipped_path(path: &Path, root: &Path) -> bool {
     let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     rel_under_root(path, root, &canonical_root).is_none_or(|rel| is_watch_skipped_rel(&rel))
 }
 
 /// Filter a batch of raw `notify` paths against `root` / `canonical_root`,
-/// dropping anything outside the root or under [`WALK_SKIP_DIRS`] and
-/// deduplicating paths within the batch.
+/// dropping anything outside the root, under [`WALK_SKIP_DIRS`] or named as one
+/// of hrdr's own temp files (`is_hrdr_temp_name`), and deduplicating paths
+/// within the batch.
 pub fn filter_watch_paths(paths: &[PathBuf], root: &Path, canonical_root: &Path) -> Vec<PathBuf> {
     let mut kept = Vec::new();
     let mut seen = HashSet::new();
@@ -1170,6 +1180,81 @@ mod tests {
             &root.join(".github/workflows/ci.yml"),
             root
         ));
+    }
+
+    /// hrdr's own temp files never reach the watcher: the atomic writer
+    /// creates then renames them, so a `deleted` for one is a false alarm —
+    /// while a user's file that merely mentions a tag stays watched, both
+    /// through the batch filter and the single-path check.
+    #[test]
+    fn hrdr_temp_files_are_skipped_but_a_users_own_files_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let canonical = std::fs::canonicalize(root).unwrap();
+
+        assert!(is_watch_skipped_path(
+            &root.join(".config.toml.hrdr-tmp-123-0"),
+            root
+        ));
+        // A user's own file stays watched: one that only mentions the tag…
+        assert!(!is_watch_skipped_path(
+            &root.join("notes.hrdr-tmp.md"),
+            root
+        ));
+        assert!(!is_watch_skipped_path(
+            &root.join(".env.hrdr-tmp-old"),
+            root
+        ));
+        // …one with no leading dot…
+        assert!(!is_watch_skipped_path(&root.join("foo.hrdr-tmp-1-2"), root));
+        // …one with something after the digits…
+        assert!(!is_watch_skipped_path(
+            &root.join(".config.toml.hrdr-tmp-1-2.old"),
+            root
+        ));
+        // …and one carrying a tag hrdr no longer mints.
+        assert!(!is_watch_skipped_path(
+            &root.join("src/.lib.rs.hrdr-stage-9-1"),
+            root
+        ));
+
+        let kept = filter_watch_paths(
+            &[
+                root.join(".secrets.json.hrdr-tmp-7-0"),
+                root.join("notes.hrdr-tmp.md"),
+            ],
+            root,
+            &canonical,
+        );
+        assert_eq!(
+            kept,
+            vec![root.join("notes.hrdr-tmp.md")],
+            "only the user's own file is watched"
+        );
+    }
+
+    /// A rename event names both sides: hrdr's own temp file is dropped, the
+    /// final path the rename lands on stays watched — the atomic save shows
+    /// as a change to the file it wrote, never as a deletion of the temp.
+    #[test]
+    fn a_rename_naming_the_temp_and_the_final_path_keeps_the_final_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let canonical = std::fs::canonicalize(root).unwrap();
+
+        let kept = filter_watch_paths(
+            &[
+                root.join(".config.toml.hrdr-tmp-123-0"),
+                root.join("config.toml"),
+            ],
+            root,
+            &canonical,
+        );
+        assert_eq!(
+            kept,
+            vec![root.join("config.toml")],
+            "the final path is watched, the temp is not"
+        );
     }
 
     #[test]

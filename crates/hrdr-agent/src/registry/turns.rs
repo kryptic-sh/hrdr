@@ -9,6 +9,7 @@ use super::MAIN_KEY;
 use super::record::close_reasoning_stream;
 use super::{AgentEntry, AgentRegistry};
 use crate::TurnFailure;
+use hrdr_transcript::ERROR_NOTICE_MARKER;
 
 /// How a turn ended, for whoever asked for it.
 #[derive(Debug, Default)]
@@ -292,7 +293,9 @@ impl AgentRegistry {
                 for ev in crashed.open_tool_ends(key, error) {
                     on_event(ev);
                 }
-                on_event(crate::AgentEvent::Notice(format!("[error] {error}")));
+                on_event(crate::AgentEvent::Notice(format!(
+                    "{ERROR_NOTICE_MARKER}{error}"
+                )));
                 // `run` only emits `TurnDone` on success; whoever is watching still
                 // needs to know the turn is over.
                 on_event(crate::AgentEvent::TurnDone);

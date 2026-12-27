@@ -807,6 +807,9 @@ fn new_delegation_runtime(
 }
 
 // Re-exports consumers need without reaching into sub-crates.
+/// The phrase a provider's non-2xx diagnostic opens with — re-exported so a
+/// frontend can strip it without a direct `hrdr-llm` dependency.
+pub use hrdr_llm::CHAT_ENDPOINT_PHRASE;
 pub use hrdr_llm::ChatMessage as Message;
 /// The type of [`AgentConfig::retry`] — re-exported so a frontend can name it
 /// (a test pointing an agent at a dead endpoint wants `max_attempts: 1`)
@@ -816,6 +819,9 @@ pub use hrdr_llm::Role as MessageRole;
 /// The models.dev catalog (context windows, price cards, effort levels) —
 /// re-exported so frontends don't need a direct `hrdr-llm` dependency.
 pub use hrdr_llm::catalog;
+/// hrdr's own temp-file names (`.<name>.hrdr-tmp-<pid>-<seq>`) — re-exported
+/// so a frontend can skip them without a direct `hrdr-llm` dependency.
+pub use hrdr_llm::is_hrdr_temp_name;
 /// Whether a reasoning-effort label is a level actually sent as `reasoning_effort`
 /// (`minimal`/`low`/`medium`/`high`) rather than a display-only label.
 pub use hrdr_llm::normalize_effort;

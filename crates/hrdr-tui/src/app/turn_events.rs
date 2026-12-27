@@ -153,11 +153,13 @@ impl App {
                 self.bump_completion_generation();
                 // The turn is over — clear any sub-agents still in the live panel
                 // (an interrupted turn may not have delivered their ToolEnd).
-                if let Some(e) = &err {
-                    self.push_entry(Entry::system(format!("[error] {e}")));
-                    self.note_turn_failed(e, failure);
-                } else {
-                    self.note_turn_succeeded();
+                // No error entry is pushed here: the turn driver already sends
+                // the error as its `[error]` notice (`registry::turns`), and
+                // the transcript replays that record — a second push would put
+                // the same text in twice.
+                match &err {
+                    Some(e) => self.note_turn_failed(e, failure),
+                    None => self.note_turn_succeeded(),
                 }
                 // Flush any remaining debounced watched-file changes before
                 // closing the turn and appending its stats footer.

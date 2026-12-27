@@ -292,7 +292,7 @@ fn hard_link_unsupported(err: &std::io::Error) -> bool {
 async fn create_new_file(path: &Path, content: &str) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
 
-    let tmp = hrdr_llm::unique_sibling_path(path, "hrdr-tmp");
+    let tmp = hrdr_llm::unique_sibling_path(path);
     let _guard = TempFile::new(tmp.clone());
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -365,7 +365,7 @@ async fn write_via_temp(
     // (hence atomic) and unique per call — two concurrent writes to the *same*
     // path must not share a temp name, or one would truncate the other's
     // in-flight file and the renames would race.
-    let tmp = hrdr_llm::unique_sibling_path(path, "hrdr-tmp");
+    let tmp = hrdr_llm::unique_sibling_path(path);
 
     let mut _guard = TempFile::new(tmp.clone());
 

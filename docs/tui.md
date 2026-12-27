@@ -38,6 +38,19 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   2026-12-21). The `App::new` welcome and `/reload`'s header repush
   (`reload_cmd` in `app/commands.rs`) render whatever `/verbose` says; they are
   the other exception to the rule above.
+- **A prompt is drawn literally** (owner, 2026-12-27): the user's own text —
+  markdown markers, `<T>`, asterisks, blank lines and indentation — never the
+  markdown pipeline, and a queued message the same way; only tabs and control
+  characters are rewritten (`expand_tabs`). The model's reply and slash-command
+  output stay markdown.
+- **A failed turn's notice draws as an error.** A system or notice entry
+  starting with `ERROR_NOTICE_MARKER` (`[error] `, `hrdr-transcript`) gets the
+  theme's error colour and the error bar; every producer puts it on — the
+  session's turn, a sub-agent's worker, a replayed error record and a failed
+  `/compact`. Its drawing shortens the text only when a trailing provider JSON
+  body carries a message (`error_display_text`, `hrdr-app`); `/verbose` draws
+  the whole text without the marker. The turn's `Done` pushes no second copy —
+  the turn driver's notice (`AgentRegistry::start_turn`) is the one entry.
 
 ## Behaviour by design
 

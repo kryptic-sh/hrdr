@@ -7,6 +7,14 @@ use super::*;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// A refused request: this HTTP status, with a short body.
+fn refused(status: u16) -> MockReply {
+    MockReply::Error {
+        status,
+        body: r#"{"error":"refused"}"#.to_string(),
+    }
+}
+
 /// Drive the turn to its end, its `Done` handled.
 async fn settle(h: &mut Harness) {
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -77,9 +85,9 @@ fn says(h: &Harness, text: &str) -> bool {
 async fn a_turn_a_provider_failed_is_tried_with_growing_pauses_until_it_succeeds() {
     let _data_home = isolated_data_home();
     let mut h = after_first_turn(vec![
-        MockReply::Refused(402),
-        MockReply::Refused(402),
-        MockReply::Refused(402),
+        refused(402),
+        refused(402),
+        refused(402),
         MockReply::Text("back again".to_string()),
     ])
     .await;
@@ -132,7 +140,7 @@ async fn a_turn_a_provider_failed_is_tried_with_growing_pauses_until_it_succeeds
 #[tokio::test]
 async fn the_session_file_has_the_failure_until_the_session_exits() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     h.save_drain().await;
     let file = saved(&h);
     assert_eq!(
@@ -164,9 +172,9 @@ async fn a_report_and_a_peer_message_are_answered_by_the_retry_and_said_once() {
     let _data_home = isolated_data_home();
     let mut h = after_first_turn(vec![
         MockReply::Text("hi".to_string()),
-        MockReply::Refused(402),
+        refused(402),
         MockReply::Text("read it".to_string()),
-        MockReply::Refused(402),
+        refused(402),
         MockReply::Text("read that too".to_string()),
     ])
     .await;
@@ -220,7 +228,7 @@ async fn a_retry_after_a_tool_round_does_not_run_the_tool_again() {
             name: "shell".to_string(),
             args: r#"{"command":"echo ran >> tool-runs"}"#.to_string(),
         },
-        MockReply::Refused(402),
+        refused(402),
         MockReply::Text("done".to_string()),
     ])
     .await;
@@ -243,13 +251,13 @@ async fn a_retry_that_got_an_answer_before_it_failed_starts_the_pauses_again() {
     }
     let _data_home = isolated_data_home();
     let mut h = after_first_turn(vec![
-        MockReply::Refused(402),
-        MockReply::Refused(402),
+        refused(402),
+        refused(402),
         MockReply::ToolCall {
             name: "shell".to_string(),
             args: r#"{"command":"echo ran"}"#.to_string(),
         },
-        MockReply::Refused(402),
+        refused(402),
     ])
     .await;
     let due = due_after(&h, 5 * MINUTE);
@@ -267,7 +275,7 @@ async fn a_retry_that_got_an_answer_before_it_failed_starts_the_pauses_again() {
 async fn a_refused_request_and_a_refused_key_are_recorded_but_not_on_the_timer() {
     let _data_home = isolated_data_home();
     for (status, screen) in [(400, None), (401, Some("/login or /model tries it again"))] {
-        let mut h = after_first_turn(vec![MockReply::Refused(status)]).await;
+        let mut h = after_first_turn(vec![refused(status)]).await;
         assert_eq!(h.app.turn_retry_deadline(), None, "{status}");
         let failed = failed_turn(&h).expect("recorded").clone();
         assert_eq!((failed.attempts, failed.next_try_at_ms), (1, None));
@@ -285,8 +293,8 @@ async fn a_refused_request_and_a_refused_key_are_recorded_but_not_on_the_timer()
 async fn an_event_during_the_pause_starts_a_turn_and_keeps_the_count() {
     let _data_home = isolated_data_home();
     let mut h = after_first_turn(vec![
-        MockReply::Refused(402),
-        MockReply::Refused(402),
+        refused(402),
+        refused(402),
         MockReply::Text("both read".to_string()),
     ])
     .await;
@@ -307,7 +315,7 @@ async fn an_event_during_the_pause_starts_a_turn_and_keeps_the_count() {
 #[tokio::test]
 async fn esc_twice_stops_it_and_a_draft_does_not() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402), refused(402)]).await;
     h.type_str("a draft");
     due_after(&h, 5 * MINUTE);
     h.press(KeyCode::Esc);
@@ -329,7 +337,7 @@ async fn esc_twice_stops_it_and_a_draft_does_not() {
 #[tokio::test]
 async fn a_stop_holds_for_a_turn_that_is_not_on_the_timer() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(401)]).await;
+    let mut h = after_first_turn(vec![refused(401)]).await;
     h.press(KeyCode::Esc);
     h.press(KeyCode::Esc);
     assert!(says(&h, "The failed turn is not tried again."));
@@ -343,7 +351,7 @@ async fn a_stop_holds_for_a_turn_that_is_not_on_the_timer() {
 #[tokio::test]
 async fn ctrl_c_stops_it_on_an_empty_input_only() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     h.type_str("a draft");
     h.ctrl('c');
     assert!(h.app.turn_retry_armed(), "that cleared the draft");
@@ -357,7 +365,7 @@ async fn ctrl_c_stops_it_on_an_empty_input_only() {
 async fn leaving_vim_insert_mode_does_not_stop_it() {
     let _data_home = isolated_data_home();
     let mut h = Harness::build_with_ui(
-        vec![MockReply::Refused(402)],
+        vec![refused(402)],
         50,
         hrdr_tools::SandboxMode::None,
         false,
@@ -379,12 +387,7 @@ async fn leaving_vim_insert_mode_does_not_stop_it() {
 #[tokio::test]
 async fn a_message_from_the_user_counts_anew() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![
-        MockReply::Refused(402),
-        MockReply::Refused(402),
-        MockReply::Refused(402),
-    ])
-    .await;
+    let mut h = after_first_turn(vec![refused(402), refused(402), refused(402)]).await;
     let due = due_after(&h, 5 * MINUTE);
     h.app.maybe_retry_turn_at(due);
     settle(&mut h).await;
@@ -401,7 +404,7 @@ async fn a_message_from_the_user_counts_anew() {
 async fn a_goal_and_an_init_count_anew() {
     let _data_home = isolated_data_home();
     for command in ["/goal ship it", "/init"] {
-        let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
+        let mut h = after_first_turn(vec![refused(402), refused(402)]).await;
         h.type_str(command);
         h.press(KeyCode::Enter);
         assert!(h.app.running(), "{command}");
@@ -415,7 +418,7 @@ async fn a_goal_and_an_init_count_anew() {
 #[tokio::test]
 async fn cancelling_a_running_retry_ends_the_retries() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     let due = due_after(&h, 5 * MINUTE);
     h.app.maybe_retry_turn_at(due);
     assert!(h.app.running());
@@ -434,7 +437,7 @@ async fn cancelling_a_running_retry_ends_the_retries() {
 #[tokio::test]
 async fn a_resumed_session_does_not_inherit_the_retry() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     let resumed = hrdr_app::SessionState {
         messages: vec![hrdr_agent::Message::user("another question")],
         ..Default::default()
@@ -449,7 +452,7 @@ async fn a_resumed_session_does_not_inherit_the_retry() {
 #[tokio::test]
 async fn a_new_session_has_no_failed_turn() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     h.save_drain().await;
     let left = hrdr_app::session_file_path(
         &h.app.state().cwd,
@@ -473,7 +476,7 @@ async fn a_new_session_has_no_failed_turn() {
 #[tokio::test]
 async fn a_new_session_during_a_save_leaves_no_next_try_in_the_old_file() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     h.save_drain().await;
     let id = h.app.state().id.clone().expect("saved");
     let cwd = h.app.state().cwd.clone();
@@ -509,7 +512,7 @@ async fn a_new_session_during_a_save_leaves_no_next_try_in_the_old_file() {
 #[tokio::test]
 async fn resuming_the_session_just_left_says_that_it_is_still_being_saved() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     h.save_drain().await;
     let id = h.app.state().id.clone().expect("saved");
     let path = hrdr_app::session_file_path(&h.app.state().cwd, &id);
@@ -542,8 +545,8 @@ async fn a_switch_tries_once_at_once_and_a_refused_one_changes_nothing() {
     let _data_home = isolated_data_home();
     for status in [401, 402] {
         let mut h = after_first_turn(vec![
-            MockReply::Refused(status),
-            MockReply::Refused(402),
+            refused(status),
+            refused(402),
             MockReply::Text("hi".to_string()),
         ])
         .await;
@@ -572,10 +575,7 @@ async fn a_switch_tries_once_at_once_and_a_refused_one_changes_nothing() {
 async fn a_login_tries_the_turn_a_refused_key_failed() {
     let _data_home = isolated_data_home();
     let mut h = Harness::build_with(
-        vec![
-            MockReply::Refused(401),
-            MockReply::Text("welcome".to_string()),
-        ],
+        vec![refused(401), MockReply::Text("welcome".to_string())],
         50,
         hrdr_tools::SandboxMode::None,
         false,
@@ -661,11 +661,7 @@ async fn a_switch_to_an_acp_agent_tries_only_what_it_can_be_sent() {
 #[tokio::test]
 async fn the_run_loop_wakes_for_the_retry_and_starts_it() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![
-        MockReply::Refused(402),
-        MockReply::Text("back".to_string()),
-    ])
-    .await;
+    let mut h = after_first_turn(vec![refused(402), MockReply::Text("back".to_string())]).await;
     let due = due_after(&h, 5 * MINUTE);
     h.app.start_due_turns(Instant::now());
     assert!(!h.app.running());
@@ -681,7 +677,7 @@ async fn the_run_loop_wakes_for_the_retry_and_starts_it() {
 #[tokio::test]
 async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     let due = due_after(&h, 5 * MINUTE);
     let late = due + MINUTE;
     let assert_held = |h: &mut Harness, why: &str| {
@@ -740,7 +736,7 @@ async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
 async fn a_queued_compact_runs_before_the_retry() {
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![
-        MockReply::Refused(402),
+        refused(402),
         MockReply::Text("a summary".to_string()),
         MockReply::Text("hi".to_string()),
     ])
@@ -777,7 +773,7 @@ async fn a_compaction_the_model_answered_ends_the_outage() {
         (hrdr_app::PaneId::MAIN, false, 10 * MINUTE),
         (hrdr_app::PaneId(9), true, 10 * MINUTE),
     ] {
-        let mut h = after_first_turn(vec![MockReply::Refused(402), MockReply::Refused(402)]).await;
+        let mut h = after_first_turn(vec![refused(402), refused(402)]).await;
         let due = due_after(&h, 5 * MINUTE);
         h.app.on_turn_msg(TurnMsg::Compacted {
             pane,
@@ -798,7 +794,7 @@ async fn a_real_compaction_reports_its_answer() {
     let _data_home = isolated_data_home();
     for (reply, expected) in [
         (MockReply::Text("a summary".to_string()), true),
-        (MockReply::Refused(402), false),
+        (refused(402), false),
     ] {
         let mut h = Harness::new(vec![reply]).await;
         {
@@ -1031,11 +1027,8 @@ async fn a_compaction_whose_sub_agent_a_resume_removed_frees_the_slot() {
 
 /// A harness whose first turn failed and whose `/compact` runs.
 async fn compacting_after_a_failed_turn() -> Harness {
-    let mut h = after_first_turn(vec![
-        MockReply::Refused(402),
-        MockReply::Text("a summary".to_string()),
-    ])
-    .await;
+    let mut h =
+        after_first_turn(vec![refused(402), MockReply::Text("a summary".to_string())]).await;
     h.type_str("/compact");
     h.press(KeyCode::Enter);
     assert!(h.app.turn_handle_is_compaction(), "the /compact runs");
@@ -1088,7 +1081,7 @@ async fn stopping_what_held_an_overdue_retry_does_not_start_it() {
     drop(held);
     assert_put_off(&mut h).await;
 
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     push_background_command(&mut h, 41, "!make", "");
     h.app.user_shell = Some(crate::app::UserShell {
         bg_id: 41,
@@ -1122,10 +1115,7 @@ async fn hrdr_asks_the_model_nothing_on_its_own_while_the_provider_fails() {
     let _data_home = isolated_data_home();
     for status in [401, 402] {
         let mut h = Harness::build_with(
-            vec![
-                MockReply::Refused(status),
-                MockReply::Text("hi".to_string()),
-            ],
+            vec![refused(status), MockReply::Text("hi".to_string())],
             50,
             hrdr_tools::SandboxMode::None,
             false,
@@ -1250,7 +1240,7 @@ async fn after_first_turn_on_a_hub(replies: Vec<MockReply>) -> (Harness, TestHub
 async fn the_hub_hears_when_the_next_try_is_and_that_it_runs() {
     let _data_home = isolated_data_home();
     let (mut h, mut hub) = after_first_turn_on_a_hub(vec![
-        MockReply::Refused(402),
+        refused(402),
         MockReply::Text("back again".to_string()),
     ])
     .await;
@@ -1278,7 +1268,7 @@ async fn the_hub_hears_when_the_next_try_is_and_that_it_runs() {
 #[tokio::test]
 async fn a_local_stop_takes_the_note_back_from_the_hub() {
     let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
     assert!(next_idle_note(&mut hub).await.is_some());
 
     h.press(KeyCode::Esc);
@@ -1290,7 +1280,7 @@ async fn a_local_stop_takes_the_note_back_from_the_hub() {
 #[tokio::test]
 async fn the_hub_hears_what_a_turn_off_the_timer_waits_for() {
     let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(401)]).await;
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(401)]).await;
     assert_eq!(
         next_idle_note(&mut hub).await.as_deref(),
         Some("failed turn: waits for /login or another model")
@@ -1305,7 +1295,7 @@ async fn the_hub_hears_what_a_turn_off_the_timer_waits_for() {
 
 /// A retry that runs, its status read.
 async fn running_retry_on_a_hub() -> (Harness, TestHub) {
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
     assert!(next_idle_note(&mut hub).await.is_some());
     h.app
         .maybe_retry_turn_at(h.app.turn_retry_deadline().unwrap());
@@ -1349,7 +1339,7 @@ async fn a_flush_during_a_retry_sends_the_hub_no_note() {
 #[tokio::test]
 async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
     let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
     assert!(next_idle_note(&mut hub).await.is_some());
     push_background_command(&mut h, 41, "!make", "");
     h.app.user_shell = Some(crate::app::UserShell {
@@ -1373,7 +1363,7 @@ async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
 #[tokio::test]
 async fn the_hub_hears_that_a_stopped_command_put_the_retry_off() {
     let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![MockReply::Refused(402)]).await;
+    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
     push_background_command(&mut h, 41, "!make", "");
     h.app.user_shell = Some(crate::app::UserShell {
         bg_id: 41,
@@ -1395,7 +1385,7 @@ async fn the_hub_hears_that_a_stopped_command_put_the_retry_off() {
 #[tokio::test]
 async fn a_hub_that_is_connected_later_hears_of_the_waiting_turn() {
     let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![MockReply::Refused(402)]).await;
+    let mut h = after_first_turn(vec![refused(402)]).await;
     let mut hub = TestHub::start().await;
     let note = connect_to_test_hub(&mut h, &mut hub)
         .await
@@ -1408,7 +1398,7 @@ async fn the_hubs_cancel_stops_it_and_says_so() {
     use hrdr_agent::hub::{HubCommand, HubEvent};
 
     let _data_home = isolated_data_home();
-    let mut h = Harness::new(vec![MockReply::Refused(402)]).await;
+    let mut h = Harness::new(vec![refused(402)]).await;
     let mut hub = TestHub::start().await;
     connect_to_test_hub(&mut h, &mut hub).await;
     h.type_str("hello there");

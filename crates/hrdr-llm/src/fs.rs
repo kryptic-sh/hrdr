@@ -1,5 +1,5 @@
 //! A unique, hidden sibling temp path for a crash-safe write-then-atomic-
-//! rename: build the new bytes at `<dir>/.<filename>.<tag>-<pid>-<seq>` next
+//! rename: build the new bytes at `<dir>/.<filename>.hrdr-tmp-<pid>-<seq>` next
 //! to the real target, fsync/write it, then `rename` it over the target.
 //! Same directory keeps the rename intra-filesystem (hence atomic); the
 //! dot-prefix keeps it out of normal directory listings; PID plus a
@@ -26,15 +26,47 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// handed the same sequence number.
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// A unique, hidden sibling path for `target`: `<dir>/.<filename>.<tag>-<pid>-<seq>`,
+/// The tag [`unique_sibling_path`] stamps into the names it mints, so a stray
+/// temp file is recognizable in a directory listing — one spelling, shared by
+/// the minting code and [`is_hrdr_temp_name`], so a name and its recogniser
+/// cannot drift apart.
+const HRDR_TMP_TAG: &str = "hrdr-tmp";
+
+/// A unique, hidden sibling path for `target`: `<dir>/.<filename>.hrdr-tmp-<pid>-<seq>`,
 /// living in `target`'s parent directory so a subsequent `rename` onto
-/// `target` stays on one filesystem. `tag` labels the caller/use-case (e.g.
-/// `hrdr-tmp`, `hrdr-stage`, `hrdr-aside`) so a stray leftover is
-/// recognizable in a directory listing.
-pub fn unique_sibling_path(target: &Path, tag: &str) -> PathBuf {
+/// `target` stays on one filesystem.
+pub fn unique_sibling_path(target: &Path) -> PathBuf {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    target.with_file_name(format!(".{name}.{tag}-{}-{seq}", std::process::id()))
+    target.with_file_name(format!(
+        ".{name}.{HRDR_TMP_TAG}-{}-{seq}",
+        std::process::id()
+    ))
+}
+
+/// True for a path whose final component is one of the names
+/// [`unique_sibling_path`] mints: a leading dot, the target's name, the tag,
+/// then `-{pid}-{seq}` to the end. The file watcher skips these so hrdr's own
+/// write-then-rename never shows up as a change; a user's file is not one —
+/// `notes.hrdr-tmp.md` has no leading dot, `foo.hrdr-tmp-1-2` has no leading
+/// dot either, and `.env.hrdr-tmp-old` has no `-<pid>-<seq>` tail.
+pub fn is_hrdr_temp_name(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let needle = format!(".{HRDR_TMP_TAG}-");
+    rest.match_indices(needle.as_str()).any(|(at, _)| {
+        let Some((pid, seq)) = rest[at + needle.len()..].split_once('-') else {
+            return false;
+        };
+        !pid.is_empty()
+            && !seq.is_empty()
+            && pid.bytes().all(|b| b.is_ascii_digit())
+            && seq.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// `path` with `suffix` appended to its final component, in the same directory:
@@ -166,7 +198,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     // Write to a temp file in the same directory, then rename atomically.
     // tempfile is a dev-dependency only, so the temp name comes from the
     // shared sibling-temp scheme instead.
-    let tmp = unique_sibling_path(path, "hrdr-tmp");
+    let tmp = unique_sibling_path(path);
 
     // `create_new` guarantees we own `tmp`; a failure here means someone else's
     // temp collided, so we must not clean it up. Everything after gets a
@@ -234,8 +266,8 @@ mod tests {
     #[test]
     fn unique_sibling_path_is_unique_hidden_and_colocated() {
         let target = Path::new("/some/dir/models.json");
-        let a = unique_sibling_path(target, "hrdr-tmp");
-        let b = unique_sibling_path(target, "hrdr-tmp");
+        let a = unique_sibling_path(target);
+        let b = unique_sibling_path(target);
 
         assert_ne!(a, b, "concurrent callers must not share a temp name");
         assert_eq!(a.parent(), target.parent());
@@ -244,7 +276,10 @@ mod tests {
         for p in [&a, &b] {
             let name = p.file_name().unwrap().to_string_lossy();
             assert!(name.starts_with('.'), "sibling temp must be hidden: {name}");
-            assert!(name.contains("hrdr-tmp"), "tag must appear in name: {name}");
+            assert!(
+                name.contains(HRDR_TMP_TAG),
+                "tag must appear in name: {name}"
+            );
             assert!(
                 name.contains(&std::process::id().to_string()),
                 "pid must appear in name: {name}"
@@ -252,30 +287,32 @@ mod tests {
         }
     }
 
-    /// Different tags for the same target still produce distinct, correctly
-    /// labeled names — the `staging_path`/`aside_path` two-tags-one-target
-    /// case in `hrdr-tools`' copy staging.
+    /// The recogniser matches every name `unique_sibling_path` mints, and only
+    /// those: a user's file that merely mentions a tag stays a user's file, so
+    /// the watcher never skips it.
     #[test]
-    fn unique_sibling_path_respects_the_tag() {
-        let target = Path::new("/proj/dest.txt");
-        let stage = unique_sibling_path(target, "hrdr-stage");
-        let aside = unique_sibling_path(target, "hrdr-aside");
-
-        assert_ne!(stage, aside);
+    fn temp_names_are_recognised_and_a_users_own_files_are_not() {
+        let target = Path::new("/w/config.toml");
+        let minted = unique_sibling_path(target);
         assert!(
-            stage
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains("hrdr-stage")
+            is_hrdr_temp_name(&minted),
+            "minted name must be recognised: {minted:?}"
         );
-        assert!(
-            aside
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .contains("hrdr-aside")
-        );
+        for user in [
+            "notes.hrdr-tmp.md",
+            ".env.hrdr-tmp-old",
+            "notes.md",
+            ".config.toml.hrdr-tmp-1",
+            ".config.toml.hrdr-tmp-x-1",
+            ".config.toml.backup-1-0",
+            ".a.hrdr-tmp--1",
+            ".a.hrdr-tmp-1-",
+        ] {
+            assert!(
+                !is_hrdr_temp_name(Path::new(user)),
+                "a user's file must not be skipped: {user}"
+            );
+        }
     }
 
     /// The whole point of the helper: a file it creates is readable and writable

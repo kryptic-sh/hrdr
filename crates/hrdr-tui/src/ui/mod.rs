@@ -952,7 +952,8 @@ pub(crate) const BLOCK_PAD_X: usize = 2;
 /// The input pane wears the same horizontal padding as a transcript block.
 const INPUT_PAD_X: usize = BLOCK_PAD_X;
 
-/// The bar drawn down the left edge of the user's own surfaces.
+/// The bar drawn down the left edge of a block that wears one: the user's own
+/// surfaces (the prompt, a queued prompt) and a failed turn's notice.
 pub(crate) const BORDER_BAR: &str = "┃";
 
 /// The visual identity of a transcript block. `bg` is the only thing that
@@ -967,6 +968,9 @@ enum BlockKind {
     Tool,
     /// Slash-command output and system notices (`/diff`, `/sessions`, …).
     Command,
+    /// A failed turn's error notice: the command background with the bar and
+    /// the text in the error colour, so a failure reads as one at a glance.
+    Error,
     /// The per-turn stats line.
     Stats,
     /// A queued user message, awaiting its turn.
@@ -974,10 +978,15 @@ enum BlockKind {
 }
 
 impl BlockKind {
-    /// The bar drawn down the block's left edge, if any. Marks the surfaces that
-    /// are the user's own: the prompt, and a prompt still queued.
+    /// The bar drawn down the block's left edge, if any: the surfaces that
+    /// are the user's own (the prompt, a prompt still queued) in the prompt
+    /// colour, and a failed turn's notice in the error colour.
     fn border(self, theme: &Theme) -> Option<Color> {
-        matches!(self, BlockKind::User | BlockKind::Queued).then_some(theme.prompt_border)
+        match self {
+            BlockKind::User | BlockKind::Queued => Some(theme.prompt_border),
+            BlockKind::Error => Some(theme.error),
+            _ => None,
+        }
     }
 
     /// The block's background. This is the override point: give a kind its own
@@ -987,7 +996,8 @@ impl BlockKind {
             // A tool call is something the user's turn set in motion, so it
             // sits on the prompt's background rather than a surface of its own.
             BlockKind::User | BlockKind::Queued | BlockKind::Tool => theme.user_bg,
-            BlockKind::Command => theme.command_bg,
+            // An error notice is still a notice — only its colour changes.
+            BlockKind::Command | BlockKind::Error => theme.command_bg,
             // The banner, the model's output, and its thinking sit on the
             // terminal's own background — no override, so they read as the page.
             BlockKind::Header | BlockKind::Assistant | BlockKind::Reasoning => Color::Reset,

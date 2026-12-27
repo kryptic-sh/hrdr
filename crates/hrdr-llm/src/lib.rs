@@ -30,13 +30,13 @@ mod types;
 
 #[doc(hidden)]
 pub use client::{
-    Backend, ChatError, ChatErrorKind, ChatStream, Client, ClientWarning, StreamTimeouts,
-    UNNAMED_MODEL, is_anthropic_backend, is_local_host, serve_response, take_client_warning,
-    url_host,
+    Backend, CHAT_ENDPOINT_PHRASE, ChatError, ChatErrorKind, ChatStream, Client, ClientWarning,
+    StreamTimeouts, UNNAMED_MODEL, is_anthropic_backend, is_local_host, serve_response,
+    take_client_warning, url_host,
 };
 pub use fs::{
-    owner_only_options, owner_only_options_no_follow, sibling_with_suffix, unique_sibling_path,
-    write_atomic,
+    is_hrdr_temp_name, owner_only_options, owner_only_options_no_follow, sibling_with_suffix,
+    unique_sibling_path, write_atomic,
 };
 pub use media::{Attachment, AttachmentError, MediaType, TokenTarget, sha256_hex};
 pub use quota::{

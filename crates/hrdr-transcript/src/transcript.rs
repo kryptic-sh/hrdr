@@ -66,6 +66,13 @@ impl PartialEq for Entry {
     }
 }
 
+/// The prefix a system or notice entry carries to be drawn as an error — one
+/// spelling, so the producers and the renderer cannot drift. Every producer
+/// puts it on: the session's turn (`registry::turns`), a sub-agent's worker
+/// (`delegation::worker`), a replayed error record (`transcript_log::error_notice`)
+/// and a failed `/compact` (`compaction_message` in `hrdr-app`).
+pub const ERROR_NOTICE_MARKER: &str = "[error] ";
+
 /// What an [`Entry`] holds. Everything here round-trips through the session
 /// file; expansion state (which tool groups are folded out) is frontend view
 /// state, keyed by the tool-call ids, and never persisted.

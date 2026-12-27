@@ -2,6 +2,7 @@
 //! drives and settles it, and the snapshot it saves.
 
 use super::*;
+use hrdr_transcript::ERROR_NOTICE_MARKER;
 
 /// Where a delegated run's state is snapshotted, and everything about the run
 /// that never changes once it is spawned.
@@ -550,7 +551,10 @@ pub(super) fn spawn_retained_worker(
                         // main turn, so the pane shows why instead of going quiet.
                         // Live only: `close_run_stretch` writes the durable
                         // `Record::Error` that replay folds into the same notice.
-                        usage_live.record_live_notice(live_key, &format!("[error] {error:#}"));
+                        usage_live.record_live_notice(
+                            live_key,
+                            &format!("{ERROR_NOTICE_MARKER}{error:#}"),
+                        );
                     }
                     let retained = match &turn {
                         Ok(()) => match live.continue_or_finish(live_key) {
@@ -674,7 +678,7 @@ pub(super) fn spawn_retained_worker(
             Ok((Err(error), false)) => {
                 // Live only: the durable transcript carries the same error as
                 // `Record::Error` below, so replay shows it once.
-                live_done.record_live_notice(live_key, &format!("[error] {error:#}"));
+                live_done.record_live_notice(live_key, &format!("{ERROR_NOTICE_MARKER}{error:#}"));
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()
                 {
@@ -715,7 +719,7 @@ pub(super) fn spawn_retained_worker(
                 }
                 live_done.record(
                     live_key,
-                    &AgentEvent::Notice(format!("[error] turn crashed: {msg}")),
+                    &AgentEvent::Notice(format!("{ERROR_NOTICE_MARKER}turn crashed: {msg}")),
                 );
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()

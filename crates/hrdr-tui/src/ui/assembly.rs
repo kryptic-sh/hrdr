@@ -1,8 +1,11 @@
 use super::*;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hrdr_agent::EntryId;
+use hrdr_agent::{ERROR_NOTICE_MARKER, EntryId};
+
+use hrdr_app::error_display_text;
 
 use super::tool_group::{
     group_absorbs, is_groupable_tool, tool_call_block, tool_group_end, tool_group_summary_block,
@@ -750,12 +753,16 @@ fn assemble_transcript(
             }
             // A thinking block with no thought in it renders nothing at all.
             EntryKind::Reasoning { text, .. } if text.trim().is_empty() => continue,
-            // A user prompt renders exactly like the model's output — same
-            // markdown, same colors. Only the block's background differs.
+            // A prompt is the user's own text, so it is drawn literally:
+            // every character, blank line and leading space stays — markdown
+            // markers, angle brackets and asterisks included. Only tabs and
+            // control characters are rewritten, as on every other plain-text
+            // surface (`text_lines` → `expand_tabs`); `render_block` wraps
+            // the lines to the width. The model's own reply stays markdown.
             EntryKind::User(text) => {
                 msg_here += 1;
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    markdown_lines(text, &md_theme, BlockKind::User.bg(theme), inner)
+                    text_lines(text, Style::default().fg(md_theme.text))
                 });
                 (BlockKind::User, BodySource::Cached(body))
             }
@@ -838,11 +845,29 @@ fn assemble_transcript(
             }
             // Slash-command output and status notices read like assistant output
             // — same markdown, same colors, no dimming — on their own background.
+            // A failed turn's notice is the exception: its marker picks the
+            // error colour and the bar, and the provider's JSON body is drawn
+            // as the message it carries (`error_display_text`); `/verbose`
+            // draws the whole stored text instead.
             EntryKind::System(text) | EntryKind::Notice(text) => {
+                let error = text.starts_with(ERROR_NOTICE_MARKER);
+                let kind = if error {
+                    BlockKind::Error
+                } else {
+                    BlockKind::Command
+                };
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    markdown_lines(text, &md_theme, BlockKind::Command.bg(theme), inner)
+                    let Some(rest) = text.strip_prefix(ERROR_NOTICE_MARKER) else {
+                        return markdown_lines(text, &md_theme, kind.bg(theme), inner);
+                    };
+                    let shown = if app.verbose {
+                        Cow::Borrowed(rest)
+                    } else {
+                        error_display_text(rest)
+                    };
+                    text_lines(&shown, Style::default().fg(theme.error))
                 });
-                (BlockKind::Command, BodySource::Cached(body))
+                (kind, BodySource::Cached(body))
             }
             // The per-turn stats line belongs to the turn that just ended, so it
             // closes that turn's block rather than opening one of its own.
@@ -1095,7 +1120,9 @@ pub(super) fn transcript_chunks<'a>(
         let bg = BlockKind::Queued.bg(theme);
         let badge = Style::default().fg(Color::Black).bg(theme.warn).bold();
         for msg in &queued {
-            let mut body = markdown_lines(msg, &theme.md_theme(), bg, inner_width(width as usize));
+            // A queued message is the same prompt, shown before its turn:
+            // literal here too, so what is queued reads as what will be sent.
+            let mut body = text_lines(msg, Style::default().fg(theme.md_theme().text));
             body.push(Line::raw(""));
             body.push(Line::from(Span::styled(" Queued ", badge)));
             chunks.push(Chunk::plain(

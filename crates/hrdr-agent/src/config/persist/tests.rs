@@ -253,8 +253,8 @@ mod persistence_tests {
     #[test]
     fn temp_paths_are_unique_and_cleaned_up() {
         let path = std::path::Path::new("/cfg/config.toml");
-        let a = hrdr_llm::unique_sibling_path(path, "hrdr-tmp");
-        let b = hrdr_llm::unique_sibling_path(path, "hrdr-tmp");
+        let a = hrdr_llm::unique_sibling_path(path);
+        let b = hrdr_llm::unique_sibling_path(path);
         assert_ne!(a, b, "concurrent writers must not share a temp path");
         assert_eq!(a.parent(), path.parent(), "temp must be a sibling");
         assert_ne!(a, path.with_extension("toml.tmp"), "no fixed temp name");

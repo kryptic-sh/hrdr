@@ -13,9 +13,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so `VimEngine`'s no longer ends in a newline that nobody typed, and
   `set_content` and `replace_content` move the cursor to the end
   (`crates/hrdr-editor`).
+- `hrdr_llm::unique_sibling_path` takes no tag any more: the temp name's tag is
+  fixed inside the helper (`crates/hrdr-llm`).
 
 ### Added
 
+- **API:** `hrdr_llm::CHAT_ENDPOINT_PHRASE` and `hrdr_llm::is_hrdr_temp_name`
+  (both re-exported from `hrdr_agent`), `hrdr_transcript::ERROR_NOTICE_MARKER`
+  (re-exported from `hrdr_agent`) and `hrdr_app::error_display_text`
+  (`crates/hrdr-llm`, `crates/hrdr-transcript`, `crates/hrdr-agent`,
+  `crates/hrdr-app`).
 - **A turn that failed because of the provider is started again by itself.**
   When the provider is down, unreachable or over its limit, or the balance or a
   spend limit is used up, the TUI tries the turn again after 5, 10 and 20
@@ -32,6 +39,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
+### Changed
+
+- **A prompt is shown literally.** What you type is drawn as plain text —
+  markdown markers, `<T>`, asterisks, blank lines and indentation all kept —
+  instead of being parsed as markdown the way the model's reply is; only tabs
+  and control characters are replaced. A queued message shows the same way
+  (`crates/hrdr-tui`).
 
 ### Fixed
 
@@ -89,6 +104,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`/find ar` searches for "ar".** `Enter` replaced a text that occurs in
   `clear` or in "drop the search" by `clear`, which drops the search. `clear` is
   offered only for its beginning now (`crates/hrdr-app`).
+- **A provider error no longer shows twice, in grey, as raw JSON.** It shows
+  once, in the error colour behind the error bar, shortened to the message its
+  response carries — `401 Unauthorized: Incorrect API key provided` — while
+  `/verbose` draws the whole stored text (`crates/hrdr-tui`, `crates/hrdr-app`).
+- **hrdr's own temp files no longer show as "deleted".** An atomic save writes a
+  temporary file beside the target and renames it into place, and the watcher
+  reported that temporary file — hrdr's own — as deleted, not the target. Those
+  internal names are skipped now, while your own files stay watched
+  (`crates/hrdr-app`, `crates/hrdr-llm`).
 
 ## [0.36.0] - 2026-12-26
 

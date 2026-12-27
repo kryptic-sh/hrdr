@@ -533,3 +533,80 @@ async fn esc_esc_cancels_a_turn_mid_tool_call_and_aborts_the_tool_task() {
     });
     assert!(settled, "the cancelled tool block settled as failed");
 }
+
+/// A failed provider turn shows its error exactly once: the turn driver's
+/// `[error]` notice is the one entry, drawn in the error colour behind the
+/// error bar and shortened to the message its JSON body carries — `/verbose`
+/// draws the whole stored text instead.
+#[tokio::test]
+async fn a_failed_turn_shows_its_error_once_in_error_colour() {
+    let body =
+        r#"{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}"#;
+    let mut h = Harness::new(vec![MockReply::Error {
+        status: 401,
+        body: body.to_string(),
+    }])
+    .await;
+    h.submit("hello").await;
+
+    // Exactly one entry carries the failure — a second push of the same text
+    // (the frontend's own Done handler) would make two.
+    let carrying: Vec<String> = h
+        .app
+        .transcript()
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::System(t) | EntryKind::Notice(t) => Some(t.clone()),
+            _ => None,
+        })
+        .filter(|t| t.contains("Incorrect API key provided"))
+        .collect();
+    assert_eq!(carrying.len(), 1, "the error is shown once: {carrying:?}");
+
+    let screen = h.render();
+    assert!(
+        screen.contains("401 Unauthorized: Incorrect API key provided"),
+        "the readable message is missing:\n{screen}"
+    );
+    assert!(
+        !screen.contains("chat endpoint returned"),
+        "the status preamble is still drawn:\n{screen}"
+    );
+    assert!(
+        !screen.contains("[error]"),
+        "the marker is still drawn:\n{screen}"
+    );
+
+    // Error colour: the bar down the block's left edge, and the message.
+    let buf = h.frame();
+    let y = (0..buf.area.height)
+        .find(|&y| {
+            (0..buf.area.width)
+                .filter_map(|x| buf.cell(Position::new(x, y)).map(|c| c.symbol()))
+                .collect::<String>()
+                .contains("401 Unauthorized")
+        })
+        .unwrap_or_else(|| panic!("no row with the message:\n{screen}"));
+    let bar = buf.cell(Position::new(0, y)).expect("the bar cell");
+    assert_eq!(
+        bar.symbol(),
+        crate::ui::BORDER_BAR,
+        "the error bar is drawn"
+    );
+    assert_eq!(bar.fg, h.app.theme.error, "the bar wears the error colour");
+    let first = buf
+        .cell(Position::new(2, y))
+        .expect("the first content cell");
+    assert_eq!(
+        first.fg, h.app.theme.error,
+        "the message is drawn in the error colour"
+    );
+
+    // /verbose draws the whole stored text instead of the shortening.
+    h.app.verbose = true;
+    let screen = h.render();
+    assert!(
+        screen.contains("chat endpoint returned"),
+        "/verbose should show the whole text:\n{screen}"
+    );
+}
