@@ -6,6 +6,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **A turn that failed because of the provider is started again by itself.**
+  When the provider is down, unreachable or over its limit, or the balance or a
+  spend limit is used up, the TUI tries the turn again after 5, 10 and 20
+  minutes and then every 30, until it has failed for 24 hours without an answer,
+  and without repeating the message. Before, a report or a peer message that
+  arrived during an outage stayed unanswered until the next one. A line above
+  the input says when the next try is, and `Esc` twice, `Ctrl+C` on an empty
+  input or the hub's cancel request stops it; the hub's web page says the same
+  and has a "Don't retry" button. A switch of the model or `/login` tries once
+  at once, also after a refused key, which the timer leaves alone. The idle
+  nudge and the compaction before the prompt cache expires wait meanwhile
+  (`crates/hrdr-tui`, `crates/hrdr-agent`).
+- **The session file says when its last turn failed**, in `failed_turn`: the
+  error, the time, how many turns failed in a row and when the next try is due.
+  A watcher outside could not tell such a session from an idle one
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
+
+### Fixed
+
+- **A message sent in the moment a turn ends starts a turn that keeps running.**
+  The end of the first turn could mark the new one idle, so that `Esc` no longer
+  stopped it. So could the end of a compaction that was cancelled just before
+  (`crates/hrdr-tui`).
+- **`/new` no longer loses the last save of the session it leaves** when an
+  earlier save is still being written (`crates/hrdr-tui`).
+- **An error object inside a Chat Completions stream counts by its HTTP code.**
+  A 400 there that names an optional parameter as unsupported now drops the
+  parameter and sends the request again, as a refused request always did
+  (`crates/hrdr-llm`).
+- **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
+  request (`crates/hrdr-llm`).
+
+## [0.37.0] - 2026-12-27
+
 ### Breaking
 
 - **`hrdr_editor::EditorEngine`** has a new required method,
@@ -23,28 +59,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (re-exported from `hrdr_agent`) and `hrdr_app::error_display_text`
   (`crates/hrdr-llm`, `crates/hrdr-transcript`, `crates/hrdr-agent`,
   `crates/hrdr-app`).
-- **A turn that failed because of the provider is started again by itself.**
-  When the provider is down, unreachable or over its limit, or the balance or a
-  spend limit is used up, the TUI tries the turn again after 5, 10 and 20
-  minutes and then every 30, until it has failed for 24 hours without an answer,
-  and without repeating the message. Before, a report or a peer message that
-  arrived during an outage stayed unanswered until the next one. A line above
-  the input says when the next try is, and `Esc` twice, `Ctrl+C` on an empty
-  input or the hub's cancel request stops it; the hub's web page says the same
-  and has a "Don't retry" button. A switch of the model or `/login` tries once
-  at once, also after a refused key, which the timer leaves alone. The idle
-  nudge and the compaction before the prompt cache expires wait meanwhile
-  (`crates/hrdr-tui`, `crates/hrdr-agent`).
-- **The session file says when its last turn failed**, in `failed_turn`: the
-  error, the time, how many turns failed in a row and when the next try is due.
-  A watcher outside could not tell such a session from an idle one
-  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 - **API:** `AgentHandle::retire` stops everything a replaced agent keeps
   running; `AgentHandle::prune_stale_restored_runs`, `McpClient::shutdown`,
   `LspRegistry::shutdown`, `BackgroundGate::advance`, `BackgroundGate::current`,
   `end_all_process_groups`, `process_groups_ended`, `end_groups_on_shutdown`,
-  `Shutdown` and `ShutdownSignals` are new, and `spawn_group_best_effort` is
-  public (`crates/hrdr-agent`, `crates/hrdr-tools`).
+  `Shutdown`, `ShutdownSignals` and `spawn_group_best_effort` are public
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
 
 ### Changed
 
@@ -56,24 +76,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A message sent in the moment a turn ends starts a turn that keeps running.**
-  The end of the first turn could mark the new one idle, so that `Esc` no longer
-  stopped it. So could the end of a compaction that was cancelled just before
-  (`crates/hrdr-tui`).
-- **`/new` no longer loses the last save of the session it leaves** when an
-  earlier save is still being written (`crates/hrdr-tui`).
-- **An error object inside a Chat Completions stream counts by its HTTP code.**
-  A 400 there that names an optional parameter as unsupported now drops the
-  parameter and sends the request again, as a refused request always did
-  (`crates/hrdr-llm`).
-- **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
-  request (`crates/hrdr-llm`).
-- **Resuming a conversation in jail also shuts down the earlier agent's servers
-  and hooks.** Its MCP servers, with a connect still in progress, its language
+- **Resuming a conversation in jail shuts down the replaced agent's servers and
+  hooks.** Its MCP servers, with a connect still in progress, its language
   servers, those a request still waits on included, its ACP agent, the tool
-  bridge offered to that agent and any `session_start` hook still running are
-  stopped, none of them starts again, and notes about the earlier agent are not
-  shown (`crates/hrdr-tui`, `crates/hrdr-agent`, `crates/hrdr-tools`).
+  bridge offered to that agent and any `session_start` or `turn_end` hook still
+  running are stopped, none of them starts again, and notes about the replaced
+  agent are not shown (`crates/hrdr-tui`, `crates/hrdr-agent`,
+  `crates/hrdr-tools`).
 - **An ACP agent ends with everything it started.** When hrdr closes it, what
   its command started, such as the agent behind an `npx` or script launcher, is
   stopped too (`crates/hrdr-agent`).
@@ -87,10 +96,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `crates/hrdr-tools`).
 - **The commands, hooks, MCP and language servers and ACP agent of `hrdr run`
   and the TUI end with them.** On SIGINT, SIGTERM or SIGHUP, and on Ctrl+C or a
-  console close on Windows, `hrdr run` stops them and then ends by that signal;
-  the TUI does the same on SIGTERM and SIGHUP, and restores the terminal. A
-  signal hrdr was started with ignored stays ignored (`apps/hrdr`,
-  `crates/hrdr-tui`, `crates/hrdr-tools`).
+  console close on Windows, `hrdr run` stops them and then ends as that signal
+  would have ended it; the TUI does the same on SIGTERM, SIGHUP and a console
+  close, and restores the terminal. A signal hrdr was started with ignored stays
+  ignored (`apps/hrdr`, `crates/hrdr-tui`, `crates/hrdr-tools`).
 - **The completion popup works in vim mode.** It opened only after a space, as
   in `/theme `, and a row accepted there was put on a line of its own. It is
   open in Insert mode now, for commands, arguments and `@` mentions. Typing goes
@@ -106,12 +115,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   brought back a history entry in place of what had been typed. A stashed draft
   and the draft of another agent's pane also came back one line longer each time
   (`crates/hrdr-editor`).
-- **`/quit`, `/q`, `:x` and `:exit` quit on the first `Enter`.** The completion
-  popup took them for unfinished names: `Enter` turned `/quit` into `/exit`,
-  `/q` into `/usage` and `:x` into `:fix`, and only a second one ran that. A
-  quit word that is part of a custom command's name, as `:q` can be, had the
-  same trouble. A row picked below the first is still filled in
-  (`crates/hrdr-tui`).
+- **`/quit`, `/q`, `:x` and `:exit` quit on the first `Enter`** (in vim mode,
+  the `Enter` that sends). The completion popup took them for unfinished names:
+  `Enter` turned `/quit` into `/exit`, `/q` into `/usage` and `:x` into `:fix`,
+  and only a second one ran that. A quit word that is part of a custom command's
+  name, as `:q` can be, had the same trouble. A row picked below the first is
+  still filled in (`crates/hrdr-tui`).
 - **A completion row picked with the arrows is forgotten when the text
   changes.** It used to stay picked for the next popup, so that `Enter` or `Tab`
   could fill in a row nobody chose there (`crates/hrdr-tui`).
@@ -133,10 +142,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`/find ar` searches for "ar".** `Enter` replaced a text that occurs in
   `clear` or in "drop the search" by `clear`, which drops the search. `clear` is
   offered only for its beginning now (`crates/hrdr-app`).
-- **A provider error no longer shows twice, in grey, as raw JSON.** It shows
-  once, in the error colour behind the error bar, shortened to the message its
-  response carries — `401 Unauthorized: Incorrect API key provided` — while
-  `/verbose` draws the whole stored text (`crates/hrdr-tui`, `crates/hrdr-app`).
+- **A failed turn no longer shows its error twice, in grey.** It shows once, in
+  the error colour behind the error bar, and a provider's JSON response is
+  shortened to the message it carries —
+  `401 Unauthorized: Incorrect API key provided` — while `/verbose` draws the
+  whole stored text. A failed `/compact` and a sub-agent's replayed failure are
+  drawn the same way (`crates/hrdr-tui`, `crates/hrdr-app`,
+  `crates/hrdr-agent`).
 - **hrdr's own temp files no longer show as "deleted".** An atomic save writes a
   temporary file beside the target and renames it into place, and the watcher
   reported that temporary file — hrdr's own — as deleted, not the target. Those
@@ -11550,7 +11562,8 @@ Together with the block cache, a 2000-entry transcript now draws in **0.39ms**
   more terminals than Shift+Enter); Shift+Enter still works where the terminal
   reports it, and `\`+Enter works everywhere.
 
-[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/kryptic-sh/hrdr/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/kryptic-sh/hrdr/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/kryptic-sh/hrdr/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/kryptic-sh/hrdr/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/kryptic-sh/hrdr/compare/v0.33.0...v0.34.0
