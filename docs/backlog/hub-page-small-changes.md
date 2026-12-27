@@ -15,3 +15,6 @@ Raised 2026-12-27. Approved by the owner the same day. The page is in
 - **Stop while a question is open** (`cancelVisible`), and a way to dismiss it.
 - **A note under a slash command** that its output is not shown here
   ([hub-remote-slash-and-shell-output](hub-remote-slash-and-shell-output.md)).
+- **The same text typed again while the first is being sent** is cleared with it
+  (`sendPrompt` compares texts, not edits). Rare; fix it when the box is next
+  worked on.
