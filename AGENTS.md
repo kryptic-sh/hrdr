@@ -486,6 +486,8 @@ needs two independent ones. With any other reviewer, one is enough.
 - [docs/performance.md](docs/performance.md): before optimizing (measurements
   and declined optimizations are recorded there).
 - [docs/hub.md](docs/hub.md): before changing the hub or the PWA.
+- [docs/known-issues.md](docs/known-issues.md): when a build, a link, a driver
+  or CI fails in a way our code does not explain.
 - [docs/README.md](docs/README.md): before moving or adding a doc; it indexes
   the rest.
 

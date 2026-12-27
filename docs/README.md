@@ -55,6 +55,8 @@ plans and open work are linked at the end of this index.
   compaction.
 - [hub.md](hub.md): the hub PWA's stack, the API's offline behaviour and the
   hub's known limitations.
+- [known-issues.md](known-issues.md): faults met here that we cannot fix
+  ourselves.
 - [messaging.md](messaging.md): session messaging, covering discovery, local and
   cross-machine delivery, signing and trust tiers, and the harnesses it bridges.
 - [peer-comparison.md](peer-comparison.md): hrdr against codex, hermes-agent,

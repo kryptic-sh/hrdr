@@ -58,6 +58,11 @@ const WAIT: Duration = Duration::from_secs(30);
 /// the suite quick.
 const SILENT: Duration = Duration::from_secs(5);
 
+/// How long with no further call before the calls so far count as over. It has
+/// to outlast the poll interval plus [`CONFIG_DEBOUNCE`](hrdr_app::CONFIG_DEBOUNCE):
+/// an event and the next poll can both call back for one change.
+const QUIET: Duration = Duration::from_secs(5);
+
 /// Poll `cond` every 20ms until it holds or `timeout` elapses. Returns whether
 /// it became true. Filesystem-notify delivery is asynchronous and, on macOS
 /// (FSEvents) and Windows or a loaded CI runner, can lag well past a fixed
@@ -77,6 +82,40 @@ fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     cond()
+}
+
+/// Wait until no call has arrived for [`QUIET`], so one still on its way is not
+/// counted as the answer to the next edit.
+fn wait_for_quiet(hits: &AtomicUsize) {
+    let mut seen = hits.load(Ordering::SeqCst);
+    let mut since = Instant::now();
+    let quiet = wait_until(WAIT, || {
+        let now = hits.load(Ordering::SeqCst);
+        if now != seen {
+            seen = now;
+            since = Instant::now();
+        }
+        since.elapsed() >= QUIET
+    });
+    assert!(
+        quiet,
+        "the calls never stopped for {QUIET:?} within {WAIT:?} ({} calls so far)",
+        hits.load(Ordering::SeqCst)
+    );
+}
+
+/// Edit a covered file of a fresh watch and see its calls through, before a
+/// test measures anything. The call proves the watch or poll is live; the quiet
+/// after it gives a late event for the file's creation time to arrive: macOS'
+/// FSEvents may deliver one after the watch has started.
+fn settle(path: &Path, contents: &str, hits: &AtomicUsize) {
+    let before = hits.load(Ordering::SeqCst);
+    std::fs::write(path, contents).unwrap();
+    assert!(
+        wait_until(WAIT, || hits.load(Ordering::SeqCst) > before),
+        "an edit of a covered file must call back while settling the watch"
+    );
+    wait_for_quiet(hits);
 }
 
 /// Writing the config file a few times in quick succession — what an editor
@@ -112,8 +151,8 @@ async fn a_save_burst_collapses_into_far_fewer_reloads() {
         },
         &[],
     );
-    // Let the OS watcher register before touching the file.
-    std::thread::sleep(Duration::from_millis(200));
+    settle(&path, "model = 'settled'\n", &hits);
+    let before = hits.load(Ordering::SeqCst);
 
     const WRITES: usize = 8;
     for i in 0..WRITES {
@@ -123,10 +162,12 @@ async fn a_save_burst_collapses_into_far_fewer_reloads() {
     // Wait for the burst to land at least one reload — however long the OS takes
     // to deliver the events — then let the debouncer settle any tail before
     // reading the final count.
-    let reloaded = wait_until(Duration::from_secs(10), || hits.load(Ordering::SeqCst) >= 1);
+    let reloaded = wait_until(Duration::from_secs(10), || {
+        hits.load(Ordering::SeqCst) > before
+    });
     std::thread::sleep(hrdr_app::CONFIG_DEBOUNCE * 4);
 
-    let n = hits.load(Ordering::SeqCst);
+    let n = hits.load(Ordering::SeqCst) - before;
     assert!(
         reloaded && n >= 1,
         "the burst reloaded the config at least once"
@@ -156,14 +197,18 @@ async fn a_file_write_is_detected_by_the_watcher() {
     })
     .unwrap();
     w.watch(tmp.path(), RecursiveMode::NonRecursive).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    // A late event for the creation above must not count as the write's.
+    wait_for_quiet(&raw);
 
+    let before = raw.load(Ordering::SeqCst);
     std::fs::write(&path, "b\n").unwrap();
 
     // Wait for the event to arrive rather than asserting after a fixed nap:
     // on macOS/Windows or a loaded runner they can be delivered late.
-    let detected = wait_until(Duration::from_secs(10), || raw.load(Ordering::SeqCst) >= 1);
-    let n = raw.load(Ordering::SeqCst);
+    let detected = wait_until(Duration::from_secs(10), || {
+        raw.load(Ordering::SeqCst) > before
+    });
+    let n = raw.load(Ordering::SeqCst) - before;
     assert!(
         detected,
         "writing to a watched file should trigger at least one notify event, got {n} — \
@@ -172,8 +217,7 @@ async fn a_file_write_is_detected_by_the_watcher() {
 }
 
 /// A further file handed to `watch_config` is covered like hrdr's own: an edit
-/// of it calls back. The wait stops at the event, so a passing run costs only
-/// the edit itself.
+/// of it calls back.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_of_a_further_file_calls_back() {
     let _lock = env_lock();
@@ -191,8 +235,7 @@ async fn an_edit_of_a_further_file_calls_back() {
         },
         std::slice::from_ref(&path),
     );
-    // Let the OS watcher register before touching the file.
-    std::thread::sleep(Duration::from_millis(200));
+    settle(&path, "settled\n", &hits);
 
     let before = hits.load(Ordering::SeqCst);
     std::fs::write(&path, "b\n").unwrap();
@@ -205,9 +248,9 @@ async fn an_edit_of_a_further_file_calls_back() {
 }
 
 /// A file whose directory did not exist at the start is polled, so an edit of
-/// it calls back too once the directory and the file are made. The wait for the
-/// first call lands after the file appears, so the second wait measures the
-/// edit alone rather than the appearance it follows.
+/// it calls back too once the directory and the file are made. The calls for
+/// the file's appearance are over before the edit, so the second wait measures
+/// the edit alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_calls_back_after_its_directory_is_made() {
     let _lock = env_lock();
@@ -234,6 +277,8 @@ async fn an_edit_calls_back_after_its_directory_is_made() {
         appeared,
         "the file appearing in its new directory must call back (polling the file)"
     );
+    // A poll between the file's creation and its write sees two changes.
+    wait_for_quiet(&hits);
 
     let before = hits.load(Ordering::SeqCst);
     std::fs::write(&path, "b\n").unwrap();
@@ -268,7 +313,7 @@ async fn an_edit_of_another_name_in_the_same_directory_stays_silent() {
         },
         std::slice::from_ref(&extra),
     );
-    std::thread::sleep(Duration::from_millis(200));
+    settle(&extra, "settled\n", &hits);
 
     let before = hits.load(Ordering::SeqCst);
     std::fs::write(&other, "b\n").unwrap();

@@ -7,9 +7,12 @@ Raised 2026-12-12.
 - The status-line payload carries hudr's compatibility shapes (`cost`, `vim`,
   `subagents`, `quota`) alongside the canonical flat `cost_usd` / `vim_mode` /
   `subagents_*` / `cache_*`, and hrdr can drop the nested compatibility shapes
-  once hudr reads the flat keys. Blocked on hudr (separate project). What it
-  takes: hudr reads flat keys first; then remove the nested shapes in
-  `crates/hrdr-app/src/statusline.rs` and update
+  once hudr reads the flat keys. Blocked on hudr (separate project): 0.8.0 still
+  reads only the nested shapes from JSON. The embedded bar takes typed input
+  (`hudr_status::input`) built from the payload's flat fields and its `quota`,
+  so only a custom command reads the JSON, and `quota` stays until the bar has
+  another source. What it takes: hudr reads flat keys first; then remove the
+  nested shapes in `crates/hrdr-app/src/statusline.rs` and update
   `docs/tui.md#status-line-payload`.
 - One row stays one row: hudr's renderer can lay the bar out over several lines
   (`mode = "wrap"`, `preset = "two-line"`, `[[layout.lines]]`), and

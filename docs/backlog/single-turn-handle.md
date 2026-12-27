@@ -27,13 +27,9 @@ per-pane, which leaves three defects:
   `compaction_turn` names the pane now, so ending that clock there, where the
   generation still matches, is a small fix (tried 2026-12-27, not landed).
 
-**What it takes:** per-agent cancellation state and pane-scoped system lines
-(TUI system lines are main-scoped generally; changing that is a wider call);
-give a sub-agent compaction its own handle, or count `turn_handle` as busy when
-a message is submitted; tests for each. Fixed when host-owned per-agent
-turns/cancel and atomic turn reservation land in
-[agent-seam](../plan/agent-seam.md) slices 1 and 4.3.
-
-**Evidence:** `crates/hrdr-tui/src/app/activity.rs`, `interrupt.rs`,
-`crates/hrdr-agent/src/input_queue.rs`, `App::queue_compaction`,
-`spawn_compaction_for`.
+**What it takes:** per-agent cancellation state and pane-scoped system lines (a
+wider call, since TUI system lines are main-scoped); give a sub-agent compaction
+its own handle, or count `turn_handle` as busy when a message is submitted;
+tests for each. Fixed when [agent-seam](../plan/agent-seam.md) slices 1 and 4.3
+land host-owned per-agent turns. Code: `app/activity.rs`, `app/interrupt.rs`,
+`input_queue.rs`.
