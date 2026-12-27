@@ -237,6 +237,8 @@ async fn enter_never_rewrites_a_fully_typed_name() {
     let registry = hrdr_app::SLASH_COMMANDS.iter().map(|(name, _)| *name);
     for name in registry.chain(once_unknown) {
         let mut h = Harness::new(vec![]).await;
+        // `/paste` fills the box from the machine's own clipboard.
+        h.app.clipboard = None;
         h.type_str(name);
         h.press(KeyCode::Enter);
         // `/exit` leaves the box as it is.
