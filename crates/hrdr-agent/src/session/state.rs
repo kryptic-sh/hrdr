@@ -325,6 +325,13 @@ pub struct SessionState {
     /// The session's file id (stem). Derived from the filename, not stored in it.
     #[serde(skip)]
     pub id: Option<String>,
+    /// The id under which this conversation is known to the hub. Set before the
+    /// first registration when the conversation has no file id yet, so the id
+    /// its first prompt mints does not change the id the hub knows it by;
+    /// dropped with `id` when `/clear`, `/new` or a fork starts a new
+    /// conversation, and kept by a resume of the saved file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_id: Option<String>,
     /// What this agent runs on: the provider AND the model, as ONE value, written
     /// as the single string `provider://model`.
     ///
@@ -442,6 +449,7 @@ impl Default for SessionState {
             read_only: false,
             jailed: false,
             id: None,
+            hub_id: None,
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
             provider_unset: false,
             base_url: String::new(),
@@ -467,6 +475,23 @@ impl Default for SessionState {
 /// no id writes no key.
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// A fresh hub id for a conversation that has no id of its own yet: `new-` plus
+/// 16 random bytes in hex. Random rather than `new-<pid>` because a pid comes
+/// again — another process would inherit the record the first one left.
+fn fresh_hub_id() -> String {
+    use rand::RngExt;
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    let mut out = String::with_capacity(4 + 2 * bytes.len());
+    out.push_str("new-");
+    for byte in bytes {
+        use std::fmt::Write;
+        // Infallible: writing to a String never errors.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 /// Reading a session file, v1 and v2 alike.
@@ -496,6 +521,9 @@ impl<'de> Deserialize<'de> for SessionState {
             read_only: bool,
             #[serde(default)]
             jailed: bool,
+            /// The id this conversation is known to the hub by, when it had one.
+            #[serde(default)]
+            hub_id: Option<String>,
             /// v2: `provider://model`. v1: a bare model id.
             #[serde(default)]
             model: Option<String>,
@@ -584,6 +612,7 @@ impl<'de> Deserialize<'de> for SessionState {
             read_only: raw.read_only,
             jailed: raw.jailed,
             id: None,
+            hub_id: raw.hub_id,
             model,
             provider_unset,
             base_url: raw.base_url,
@@ -676,6 +705,24 @@ pub(super) mod persisted_messages {
 }
 
 impl SessionState {
+    /// The id to register this conversation with the hub: its saved
+    /// [`Self::hub_id`], else its session [`Self::id`]. A conversation with
+    /// neither — fresh, never saved — mints and keeps a random one here, so the
+    /// session id its first prompt mints does not change the id the hub knows
+    /// it by. A conversation with an id but no `hub_id` (a file written before
+    /// this field) keeps registering under that id.
+    pub fn hub_registration_id(&mut self) -> String {
+        if let Some(hub_id) = &self.hub_id {
+            return hub_id.clone();
+        }
+        if let Some(id) = &self.id {
+            return id.clone();
+        }
+        let hub_id = fresh_hub_id();
+        self.hub_id = Some(hub_id.clone());
+        hub_id
+    }
+
     /// The highest id this file carries, of every kind: the saved counter
     /// ([`Self::last_id`]), todos, sub-agent runs and the background tasks that
     /// were running. A resume seeds the session's id counter above it so no new

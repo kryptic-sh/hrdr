@@ -6,6 +6,7 @@ import {
   E2,
   authResponse,
   capturePollTimer,
+  controllableSse,
   controlFrame,
   hangingStreamResponse,
   installFetch,
@@ -98,7 +99,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     await fireEvent.click(askButton);
     await waitFor(() =>
       expect(document.querySelector(".interactive-status")).toHaveTextContent(
-        "Selected option #1",
+        "Answered here: A",
       ),
     );
     const askRequest = requests.find((r) => r.path === "/api/sessions/hs_a/ask/req1");
@@ -142,7 +143,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
     await waitFor(() =>
       expect(document.querySelector(".interactive-status")).toHaveTextContent(
-        "Selected option #1",
+        "Answered here: A",
       ),
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -371,11 +372,168 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     });
 
     render(App);
-    await waitFor(() => expect(screen.getByText("Turn error: boom")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(document.querySelector(".error-card")).toHaveTextContent("boom"),
+    );
     await waitFor(() =>
       expect(document.querySelector("#active-sub")).toHaveTextContent("idle"),
     );
     expect(document.querySelector("#cancel-btn")).toHaveAttribute("hidden");
+  });
+
+  it("shows an error notice at once and lets the turn_end add no second card", async () => {
+    capturePollTimer();
+    const stream = controllableSse();
+    let streamCalls = 0;
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(sseFrame(1, "turn_start") + sseFrame(2, "notice", { message: "[error] boom" }));
+    // The notice is the error card at once, before any turn_end exists.
+    await waitFor(() =>
+      expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
+    );
+    expect(document.querySelectorAll(".error-card").length).toBe(1);
+    expect(screen.queryByText("[error] boom")).not.toBeInTheDocument();
+
+    stream.push(sseFrame(3, "turn_end", { error: "boom" }));
+    await waitFor(() => expect(document.querySelector("#active-sub")).toHaveTextContent("idle"));
+    // The turn_end carried the error the notice already showed: no second card.
+    expect(document.querySelectorAll(".error-card").length).toBe(1);
+  });
+
+  it("shows an error notice while the stream stays open", async () => {
+    capturePollTimer();
+    const stream = controllableSse();
+    let streamCalls = 0;
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(sseFrame(1, "turn_start") + sseFrame(2, "notice", { message: "[error] boom" }));
+    // The stream is never closed and no turn_end comes: the card must be on
+    // the page from the notice alone.
+    await waitFor(() =>
+      expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
+    );
+    expect(document.querySelectorAll(".error-card").length).toBe(1);
+    expect(screen.queryByText("[error] boom")).not.toBeInTheDocument();
+  });
+
+  it("shows two different error notices as two cards", async () => {
+    capturePollTimer();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        return sseResponse([
+          sseFrame(1, "turn_start"),
+          sseFrame(2, "notice", { message: "[error] first" }),
+          sseFrame(3, "notice", { message: "[error] second" }),
+        ]);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    // Neither notice replaces the other: both show as their own card.
+    await waitFor(() =>
+      expect(document.querySelectorAll(".error-card").length).toBe(2),
+    );
+    const cards = Array.from(document.querySelectorAll(".error-card"));
+    expect(cards[0]).toHaveTextContent("Turn error: first");
+    expect(cards[1]).toHaveTextContent("Turn error: second");
+  });
+
+  it("shows each failed turn's own error card", async () => {
+    capturePollTimer();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        return sseResponse([
+          sseFrame(1, "turn_start"),
+          sseFrame(2, "notice", { message: "[error] first" }),
+          sseFrame(3, "turn_start"),
+          sseFrame(4, "notice", { message: "[error] second" }),
+          sseFrame(5, "turn_end", { error: "second" }),
+        ]);
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    // The second turn's `turn_start` clears the memory, so the second failure
+    // shows its own card, and the turn_end adds no third.
+    await waitFor(() =>
+      expect(document.querySelectorAll(".error-card").length).toBe(2),
+    );
+    const cards = Array.from(document.querySelectorAll(".error-card"));
+    expect(cards[0]).toHaveTextContent("Turn error: first");
+    expect(cards[1]).toHaveTextContent("Turn error: second");
+    await waitFor(() => expect(document.querySelector("#active-sub")).toHaveTextContent("idle"));
+    expect(document.querySelectorAll(".error-card").length).toBe(2);
+  });
+
+  it("adds no second card when the turn_end replays after a reconnect", async () => {
+    let streamCalls = 0;
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "running" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        if (streamCalls === 1) {
+          return sseResponse([
+            sseFrame(1, "turn_start"),
+            sseFrame(2, "notice", { message: "[error] boom" }),
+            sseFrame(3, "turn_end", { error: "boom" }),
+          ]);
+        }
+        if (streamCalls === 2) {
+          // The reconnect lost the cursor: the hub replays its tail under a
+          // new epoch, the turn_end included.
+          return sseResponse([
+            controlFrame({
+              type: "reset",
+              stream_epoch: E2,
+              oldest_seq: 1,
+              latest_seq: 1,
+            }),
+            sseFrame(1, "turn_end", { error: "boom" }, E2),
+          ]);
+        }
+        return hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(document.querySelector(".error-card")).toHaveTextContent("Turn error: boom"),
+    );
+    expect(document.querySelectorAll(".error-card").length).toBe(1);
+    // The replayed stream is on the page: its reset notice names the range.
+    await waitFor(
+      () => expect(screen.getByText("stream reset; replaying events 1-1")).toBeInTheDocument(),
+      { timeout: 5000 },
+    );
+    expect(document.querySelectorAll(".error-card").length).toBe(1);
+    expect(screen.queryByText("[error] boom")).not.toBeInTheDocument();
   });
 
   it("renders gap and reset stream controls before applying the new epoch", async () => {
@@ -530,5 +688,844 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(cards[4].querySelector(".tool-pre").textContent).toBe(
       JSON.stringify({ command: "whoami", description: "   \t\n  " }),
     );
+  });
+
+  const twoSessionsFetch = (onPrompt) => (path, init) => {
+    if (path === "/api/auth") return authResponse("bearer");
+    if (path === "/api/sessions") {
+      return jsonResponse([
+        makeSession({ session_name: "alpha" }),
+        makeSession({ hub_session_id: "hs_b", session_name: "beta" }),
+      ]);
+    }
+    if (path === "/api/sessions/hs_a/stream" || path === "/api/sessions/hs_b/stream") {
+      return hangingStreamResponse();
+    }
+    if (path === "/api/sessions/hs_a/prompt") return onPrompt(init);
+    throw new Error("unexpected fetch " + path);
+  };
+
+  async function clickSessionNamed(name) {
+    // The session list arrives with the first refresh; wait for the row the
+    // way the other tests pick a session.
+    let row = null;
+    await waitFor(() => {
+      row = screen.getByRole("button", { name: new RegExp(name) });
+      expect(row).toBeInTheDocument();
+    });
+    return fireEvent.click(row);
+  }
+
+  it("keeps a half-written prompt per session id", async () => {
+    capturePollTimer();
+    installFetch(twoSessionsFetch(() => jsonResponse({ ok: true })));
+
+    render(App);
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toBeTruthy());
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "draft for alpha" } });
+    expect(input).toHaveValue("draft for alpha");
+
+    // Switching stores alpha's draft and restores beta's (empty) one.
+    await clickSessionNamed("beta");
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toHaveValue(""));
+
+    await fireEvent.input(document.querySelector("#prompt-input"), {
+      target: { value: "draft for beta" },
+    });
+
+    // Coming back restores alpha's draft instead of beta's text.
+    await clickSessionNamed("alpha");
+    await waitFor(() =>
+      expect(document.querySelector("#prompt-input")).toHaveValue("draft for alpha"),
+    );
+  });
+
+  it("clears only the sent session's draft when the user switches mid-send", async () => {
+    capturePollTimer();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    const fetchMock = installFetch(
+      twoSessionsFetch(() => promptInFlight.then(() => jsonResponse({ ok: true }))),
+    );
+
+    render(App);
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toBeTruthy());
+    // The composer is disabled until the session list has loaded and a session
+    // is selected; wait for it or the click does nothing and nothing is sent.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "alpha text" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path]) => path === "/api/sessions/hs_a/prompt",
+        ),
+      ).toBe(true),
+    );
+
+    // Switch to beta while alpha's send is still in flight.
+    await clickSessionNamed("beta");
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toHaveValue(""));
+    await fireEvent.input(document.querySelector("#prompt-input"), {
+      target: { value: "beta text" },
+    });
+
+    finishPrompt();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    // Alpha's send completed, but beta's draft must survive it.
+    expect(document.querySelector("#prompt-input")).toHaveValue("beta text");
+
+    // Alpha's own draft was cleared by its send.
+    await clickSessionNamed("alpha");
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toHaveValue(""));
+  });
+
+  it("keeps text typed in the same session while its send is in flight", async () => {
+    capturePollTimer();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    const requests = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") return hangingStreamResponse();
+      if (path === "/api/sessions/hs_a/prompt") {
+        requests.push(JSON.parse(init.body));
+        return promptInFlight.then(() => jsonResponse({ ok: true }));
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "sent text" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toEqual({ text: "sent text" });
+
+    // The user keeps typing while the send is still in flight.
+    await fireEvent.input(input, { target: { value: "sent text plus more" } });
+
+    finishPrompt();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    // The sent text reaches the transcript; what was typed afterwards stays.
+    expect(screen.getByText("sent text")).toBeInTheDocument();
+    expect(document.querySelector("#prompt-input")).toHaveValue(
+      "sent text plus more",
+    );
+  });
+
+  it("keeps text typed after switching away and back during a send", async () => {
+    capturePollTimer();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    const fetchMock = installFetch(
+      twoSessionsFetch(() => promptInFlight.then(() => jsonResponse({ ok: true }))),
+    );
+
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "alpha text" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path]) => path === "/api/sessions/hs_a/prompt",
+        ),
+      ).toBe(true),
+    );
+
+    // Away and back while the send is in flight, then more typing.
+    await clickSessionNamed("beta");
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toHaveValue(""));
+    await clickSessionNamed("alpha");
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toHaveValue("alpha text"));
+    await fireEvent.input(document.querySelector("#prompt-input"), {
+      target: { value: "alpha text plus more" },
+    });
+
+    finishPrompt();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    expect(document.querySelector("#prompt-input")).toHaveValue(
+      "alpha text plus more",
+    );
+  });
+
+  it("keeps a draft typed during a send when the user then switches away", async () => {
+    capturePollTimer();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    const fetchMock = installFetch(
+      twoSessionsFetch(() => promptInFlight.then(() => jsonResponse({ ok: true }))),
+    );
+
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "alpha text" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([path]) => path === "/api/sessions/hs_a/prompt",
+        ),
+      ).toBe(true),
+    );
+
+    // Type on, then leave the session before the send completes: the newer
+    // text is stored as alpha's draft by the switch.
+    await fireEvent.input(input, { target: { value: "alpha text plus more" } });
+    await clickSessionNamed("beta");
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toHaveValue(""));
+
+    finishPrompt();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+
+    // Alpha's draft still holds the text typed during the send.
+    await clickSessionNamed("alpha");
+    await waitFor(() =>
+      expect(document.querySelector("#prompt-input")).toHaveValue(
+        "alpha text plus more",
+      ),
+    );
+  });
+
+  it("empties the box after a send the user did not type over", async () => {
+    capturePollTimer();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") return hangingStreamResponse();
+      if (path === "/api/sessions/hs_a/prompt") return jsonResponse({ ok: true });
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "plain text" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.getByText("plain text")).toBeInTheDocument());
+    expect(document.querySelector("#prompt-input")).toHaveValue("");
+  });
+
+  it("sends one prompt for two Ctrl+Enter presses during one send", async () => {
+    capturePollTimer();
+    let finishPrompt;
+    const promptInFlight = new Promise((resolve) => {
+      finishPrompt = resolve;
+    });
+    const requests = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession()]);
+      if (path === "/api/sessions/hs_a/stream") return hangingStreamResponse();
+      if (path === "/api/sessions/hs_a/prompt") {
+        requests.push(JSON.parse(init.body));
+        return promptInFlight.then(() => jsonResponse({ ok: true }));
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    const input = document.querySelector("#prompt-input");
+    await fireEvent.input(input, { target: { value: "ctrl enter text" } });
+    await fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(requests).toHaveLength(1));
+
+    // The second press arrives while the first send is still in flight: only
+    // the Send button is disabled, so the keydown reaches sendPrompt itself.
+    await fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    finishPrompt();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled(),
+    );
+    expect(requests).toHaveLength(1);
+    expect(screen.getAllByText("ctrl enter text")).toHaveLength(1);
+  });
+
+  it("keeps a draft while its session is missing from the list", async () => {
+    capturePollTimer();
+    const alpha = makeSession({ session_name: "alpha" });
+    const beta = makeSession({
+      hub_session_id: "hs_b",
+      session_id: "sess-b",
+      session_name: "beta",
+    });
+    let onlyBeta = false;
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        return jsonResponse(onlyBeta ? [beta] : [alpha, beta]);
+      }
+      if (path === "/api/sessions/hs_a/stream" || path === "/api/sessions/hs_b/stream") {
+        return hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() => expect(document.querySelector("#prompt-input")).toBeTruthy());
+    await clickSessionNamed("alpha");
+    await fireEvent.input(document.querySelector("#prompt-input"), {
+      target: { value: "draft for alpha" },
+    });
+
+    // The next list leaves alpha out (a hub restart, an evicted entry): the
+    // selection falls to beta, and alpha's draft must not show there.
+    onlyBeta = true;
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() =>
+      expect(document.querySelector("#active-title")).toHaveTextContent("beta"),
+    );
+    expect(document.querySelector("#prompt-input")).toHaveValue("");
+
+    // The list brings alpha back: its draft is still there.
+    onlyBeta = false;
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await clickSessionNamed("alpha");
+    await waitFor(() =>
+      expect(document.querySelector("#prompt-input")).toHaveValue("draft for alpha"),
+    );
+  });
+
+  it("keeps the first card's label through the next question's status and ask", async () => {
+    capturePollTimer();
+    let listCalls = 0;
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        // The boot list lands; a refresh a status update triggers never
+        // answers, so only the stream events settle the cards.
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+        }
+        return new Promise(() => {});
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      sseFrame(1, "ask_prompt", {
+        request_id: "req1",
+        question: "First?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
+
+    // Another page answers question 1: the session runs again.
+    stream.push(sseFrame(2, "status_update", { run_state: "running" }));
+    await waitFor(() => {
+      const first = document.querySelectorAll(".interactive-card")[0];
+      expect(first.querySelector(".interactive-status")).toHaveTextContent(
+        "Answered elsewhere",
+      );
+    });
+
+    // The TUI announces question 2 with a status first…
+    stream.push(
+      sseFrame(3, "status_update", { run_state: "waiting_ask", detail: "asking" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Status (waiting_ask): asking")).toBeInTheDocument(),
+    );
+    // …and in between, card 1 keeps its label and its buttons stay disabled.
+    const first = document.querySelectorAll(".interactive-card")[0];
+    expect(first.querySelector(".interactive-status")).toHaveTextContent(
+      "Answered elsewhere",
+    );
+    for (const button of first.querySelectorAll("button")) {
+      expect(button).toBeDisabled();
+    }
+
+    // Then the ask itself: question 2 opens, card 1 still keeps its label.
+    stream.push(
+      sseFrame(4, "ask_prompt", {
+        request_id: "req2",
+        question: "Second?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
+    const cards = document.querySelectorAll(".interactive-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
+      "Answered elsewhere",
+    );
+    for (const button of cards[0].querySelectorAll("button")) {
+      expect(button).toBeDisabled();
+    }
+    for (const button of cards[1].querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+    stream.close();
+  });
+
+  it("settles a failed reply's card when a newer question is open", async () => {
+    capturePollTimer();
+    let failAsk;
+    const replyResult = new Promise((resolve) => {
+      failAsk = resolve;
+    });
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_a/ask/req1") return replyResult;
+      if (path === "/api/sessions/hs_a/ask/req2") return jsonResponse({ ok: true });
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      sseFrame(1, "ask_prompt", {
+        request_id: "req1",
+        question: "First?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
+
+    // The reply to question 1 stays in flight.
+    await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
+    await waitFor(() => expect(screen.getByText("Sending reply…")).toBeInTheDocument());
+
+    // Question 2 opens while it is in flight.
+    stream.push(
+      sseFrame(2, "ask_prompt", {
+        request_id: "req2",
+        question: "Second?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
+
+    // The reply fails now: the failed card is no longer the latest question,
+    // so it settles instead of reopening beside question 2.
+    failAsk(jsonResponse({ ok: false, error: "nope" }));
+    await waitFor(() => {
+      const cards = document.querySelectorAll(".interactive-card");
+      expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
+        "No longer open",
+      );
+    });
+    const cards = document.querySelectorAll(".interactive-card");
+    expect(cards).toHaveLength(2);
+    for (const button of cards[0].querySelectorAll("button")) {
+      expect(button).toBeDisabled();
+    }
+    for (const button of cards[1].querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+    stream.close();
+  });
+
+  it("leaves the other session's open question alone when a reply fails after a switch", async () => {
+    capturePollTimer();
+    let failAsk;
+    const replyResult = new Promise((resolve) => {
+      failAsk = resolve;
+    });
+    let listCalls = 0;
+    let alphaStreamCalls = 0;
+    let betaStreamCalls = 0;
+    const betaStream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return jsonResponse([
+            makeSession({ session_name: "alpha" }),
+            makeSession({
+              hub_session_id: "hs_b",
+              session_id: "sess-b",
+              session_name: "beta",
+            }),
+          ]);
+        }
+        // The hub lost beta while its last run state was running; the
+        // offline plan keeps the open question as it is.
+        return jsonResponse([
+          makeSession({ session_name: "alpha" }),
+          makeSession({
+            hub_session_id: "hs_b",
+            session_id: "sess-b",
+            session_name: "beta",
+            connected: false,
+            run_state: "running",
+          }),
+        ]);
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        alphaStreamCalls += 1;
+        if (alphaStreamCalls === 1) {
+          return sseResponse([
+            sseFrame(1, "ask_prompt", {
+              request_id: "req1",
+              question: "Alpha?",
+              options: ["A", "B"],
+            }),
+          ]);
+        }
+        return hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_b/stream") {
+        betaStreamCalls += 1;
+        return betaStreamCalls === 1 ? betaStream.response : hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_a/ask/req1") return replyResult;
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    await waitFor(() => expect(screen.getByText("Alpha?")).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
+    await waitFor(() => expect(screen.getByText("Sending reply…")).toBeInTheDocument());
+
+    // Switch to beta while alpha's reply is in flight; beta's question opens.
+    await clickSessionNamed("beta");
+    betaStream.push(
+      sseFrame(1, "ask_prompt", {
+        request_id: "req-b",
+        question: "Beta?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("Beta?")).toBeInTheDocument());
+
+    // A refresh reports beta gone with a stale running state: the offline
+    // plan keeps the open question as it is.
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() =>
+      expect(document.querySelector('[data-kind="offline"]')).toBeInTheDocument(),
+    );
+    expect(document.querySelector("#active-title")).toHaveTextContent("beta");
+
+    // Alpha's reply fails now: the cards on the page are beta's, so alpha's
+    // failure must not settle them from beta's stale state.
+    failAsk(jsonResponse({ ok: false, error: "nope" }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const cards = document.querySelectorAll(".interactive-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent("");
+    for (const button of cards[0].querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+  });
+
+  it("keeps a card answered elsewhere closed while the list settles waiting_ask before the next ask", async () => {
+    capturePollTimer();
+    let listCalls = 0;
+    const listResolvers = [];
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+        }
+        // A refresh a status update starts answers only when the test says
+        // so; its rename marks the response that actually landed.
+        return new Promise((resolve) => listResolvers.push(resolve));
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      sseFrame(1, "ask_prompt", {
+        request_id: "req1",
+        question: "First?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
+
+    // Another page answers question 1: the session runs again and the card
+    // closes on the stream event, which is final.
+    stream.push(sseFrame(2, "status_update", { run_state: "running" }));
+    await waitFor(() => {
+      const first = document.querySelectorAll(".interactive-card")[0];
+      expect(first.querySelector(".interactive-status")).toHaveTextContent(
+        "Answered elsewhere",
+      );
+    });
+
+    // Question 2 opens in the TUI: its status precedes its ask, and the list
+    // refresh both statuses started answers with `waiting_ask` while card 1
+    // is still the latest card on the page.
+    stream.push(
+      sseFrame(3, "status_update", {
+        run_state: "waiting_ask",
+        detail: "asking",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Status (waiting_ask): asking")).toBeInTheDocument(),
+    );
+    // Resolve each refresh the two statuses started: the first response is
+    // dropped for the second status's invalidate and reruns the fetch, so
+    // round after round of resolve-and-flush until the renamed response has
+    // landed (the interval waitFor would poll with is captured above).
+    for (let round = 0; round < 5; round += 1) {
+      while (listResolvers.length > 0) {
+        listResolvers.shift()(
+          jsonResponse([
+            makeSession({ run_state: "waiting_ask", session_name: "renamed" }),
+          ]),
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (
+        document
+          .querySelector("#active-title")
+          .textContent.includes("renamed")
+      ) {
+        break;
+      }
+    }
+    expect(document.querySelector("#active-title")).toHaveTextContent(
+      "renamed",
+    );
+
+    // The list response cannot reopen what the stream closed.
+    const first = document.querySelectorAll(".interactive-card")[0];
+    expect(first.querySelector(".interactive-status")).toHaveTextContent(
+      "Answered elsewhere",
+    );
+    for (const button of first.querySelectorAll("button")) {
+      expect(button).toBeDisabled();
+    }
+
+    // Then the ask itself: question 2 opens beside the still-closed card 1.
+    stream.push(
+      sseFrame(4, "ask_prompt", {
+        request_id: "req2",
+        question: "Second?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
+    const cards = document.querySelectorAll(".interactive-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
+      "Answered elsewhere",
+    );
+    for (const button of cards[1].querySelectorAll("button")) {
+      expect(button).not.toBeDisabled();
+    }
+    stream.close();
+  });
+
+  it("reopens a card the list closed so the open question can still be answered", async () => {
+    capturePollTimer();
+    let listState = "waiting_ask";
+    let streamCalls = 0;
+    const stream = controllableSse();
+    const askReplies = [];
+    installFetch((path, init) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        return jsonResponse([makeSession({ run_state: listState })]);
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      if (path === "/api/sessions/hs_a/ask/req1") {
+        askReplies.push(JSON.parse(init.body));
+        return jsonResponse({ ok: true });
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      sseFrame(1, "ask_prompt", {
+        request_id: "req1",
+        question: "First?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
+
+    // A list response captured before the question opened lands after it and
+    // says running: the list closes a card it cannot know is still open.
+    listState = "running";
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() => {
+      const first = document.querySelectorAll(".interactive-card")[0];
+      expect(first.querySelector(".interactive-status")).toHaveTextContent(
+        "Answered elsewhere",
+      );
+    });
+
+    // The next list says waiting_ask again: the card is open and answerable.
+    listState = "waiting_ask";
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() => {
+      const first = document.querySelectorAll(".interactive-card")[0];
+      expect(first.querySelector(".interactive-status")).toHaveTextContent("");
+      for (const button of first.querySelectorAll("button")) {
+        expect(button).not.toBeDisabled();
+      }
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "1. A" }));
+    await waitFor(() =>
+      expect(
+        document
+          .querySelectorAll(".interactive-card")[0]
+          .querySelector(".interactive-status"),
+      ).toHaveTextContent("Answered here: A"),
+    );
+    expect(askReplies).toEqual([{ option: 0, chat_about_it: false }]);
+    stream.close();
+  });
+
+  it("makes a card final when a stream event agrees with the list's close", async () => {
+    capturePollTimer();
+    let listCalls = 0;
+    let listState = "waiting_ask";
+    let streamCalls = 0;
+    const stream = controllableSse();
+    installFetch((path) => {
+      if (path === "/api/auth") return authResponse("bearer");
+      if (path === "/api/sessions") {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return jsonResponse([makeSession({ run_state: "waiting_ask" })]);
+        }
+        // Every list response after the boot renames the session, so the
+        // title shows which response has actually been applied.
+        return jsonResponse([
+          makeSession({ run_state: listState, session_name: "state-" + listState }),
+        ]);
+      }
+      if (path === "/api/sessions/hs_a/stream") {
+        streamCalls += 1;
+        return streamCalls === 1 ? stream.response : hangingStreamResponse();
+      }
+      throw new Error("unexpected fetch " + path);
+    });
+
+    render(App);
+    stream.push(
+      sseFrame(1, "ask_prompt", {
+        request_id: "req1",
+        question: "First?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("First?")).toBeInTheDocument());
+
+    // A stale list response closes the card: list-closed, not yet final.
+    listState = "running";
+    await fireEvent.click(document.querySelector("#refresh-btn"));
+    await waitFor(() =>
+      expect(document.querySelector("#active-title")).toHaveTextContent(
+        "state-running",
+      ),
+    );
+    expect(
+      document
+        .querySelectorAll(".interactive-card")[0]
+        .querySelector(".interactive-status"),
+    ).toHaveTextContent("Answered elsewhere");
+
+    // The stream then says the same, which makes the close final.
+    stream.push(
+      sseFrame(2, "status_update", { run_state: "running", detail: "moving" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Status (running): moving")).toBeInTheDocument(),
+    );
+
+    // A later `waiting_ask`, from the stream and from the list response it
+    // brings, cannot reopen the card the event finalized.
+    listState = "waiting_ask";
+    stream.push(sseFrame(3, "status_update", { run_state: "waiting_ask" }));
+    await waitFor(() =>
+      expect(document.querySelector("#active-title")).toHaveTextContent(
+        "state-waiting_ask",
+      ),
+    );
+    const first = document.querySelectorAll(".interactive-card")[0];
+    expect(first.querySelector(".interactive-status")).toHaveTextContent(
+      "Answered elsewhere",
+    );
+    for (const button of first.querySelectorAll("button")) {
+      expect(button).toBeDisabled();
+    }
+
+    // Then the ask itself: question 2 opens beside the final card 1.
+    stream.push(
+      sseFrame(4, "ask_prompt", {
+        request_id: "req2",
+        question: "Second?",
+        options: ["A", "B"],
+      }),
+    );
+    await waitFor(() => expect(screen.getByText("Second?")).toBeInTheDocument());
+    const cards = document.querySelectorAll(".interactive-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].querySelector(".interactive-status")).toHaveTextContent(
+      "Answered elsewhere",
+    );
+    stream.close();
   });
 });

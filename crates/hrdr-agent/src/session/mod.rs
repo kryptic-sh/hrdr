@@ -874,6 +874,8 @@ impl Session {
         // the copy under this window's cwd.
         state.name = format!("{base} (fork)");
         state.id = None;
+        // A fork is a new conversation on the hub too: its own id from here on.
+        state.hub_id = None;
         state.cwd = cwd.to_string();
         // A fork copies a live busy session's snapshot; it is a fresh copy, not
         // a crashed/restarted process, so clear in-flight restart markers before

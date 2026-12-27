@@ -105,6 +105,32 @@ export function sseResponse(chunks) {
   };
 }
 
+// A stream the test pushes frames into whenever it wants; it stays open until
+// `close()` is called, so a test can assert on the page between events.
+export function controllableSse() {
+  const encoder = new TextEncoder();
+  let controller = null;
+  const body = new ReadableStream({
+    start(nextController) {
+      controller = nextController;
+    },
+  });
+  return {
+    response: {
+      ok: true,
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body,
+    },
+    push(text) {
+      controller.enqueue(encoder.encode(text));
+    },
+    close() {
+      controller.close();
+    },
+  };
+}
+
 export function installFetch(handler) {
   const fetchMock = vi.fn(async (input, init = {}) => handler(String(input), init));
   vi.stubGlobal("fetch", fetchMock);

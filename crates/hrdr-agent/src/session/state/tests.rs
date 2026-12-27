@@ -383,6 +383,7 @@ mod roundtrip_audit {
             read_only: true,     // ditto — a revive reads the run's scope back off it
             jailed: true,        // ditto — a jailed conversation stays marked on resume
             id: Some("chat".into()), // NOT persisted: it is the file name
+            hub_id: None,        // persisted when set; this audit has no hub conversation
             model: "go://m".parse().unwrap(),
             provider_unset: false,
             base_url: "http://x/v1".into(),
@@ -632,6 +633,79 @@ mod roundtrip_audit {
             "no transcript key in the .json: {json}"
         );
         assert!(back.transcript.is_empty(), "and none comes back from it");
+    }
+
+    /// A conversation with a saved hub id registers under it, whatever the
+    /// file id says: the hub has known it by this id since connect.
+    #[test]
+    fn a_saved_hub_id_wins_over_the_file_id() {
+        let mut st = SessionState {
+            id: Some("chat".into()),
+            hub_id: Some("new-0123456789abcdef0123456789abcdef".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            st.hub_registration_id(),
+            "new-0123456789abcdef0123456789abcdef"
+        );
+    }
+
+    /// A file written before the field has no hub id: the registration falls
+    /// back to the file id the session has always had, and stays there.
+    #[test]
+    fn an_old_file_without_a_hub_id_registers_under_its_file_id() {
+        let mut st = SessionState {
+            id: Some("chat".into()),
+            ..Default::default()
+        };
+        assert_eq!(st.hub_registration_id(), "chat");
+        assert_eq!(st.hub_registration_id(), "chat");
+        assert!(
+            st.hub_id.is_none(),
+            "the fallback never minted a field the file did not carry"
+        );
+    }
+
+    /// A fresh conversation with neither id mints one random hub id and keeps
+    /// it: the id its first prompt mints must not re-register it.
+    #[test]
+    fn a_fresh_conversation_mints_one_hub_id_and_keeps_it() {
+        let mut st = SessionState::default();
+        let first = st.hub_registration_id();
+        assert!(
+            first.starts_with("new-"),
+            "minted, so it cannot collide with a file id: {first}"
+        );
+        assert_eq!(st.hub_registration_id(), first, "kept on later calls");
+        st.id = Some("chat".into());
+        assert_eq!(st.hub_registration_id(), first, "kept over the file id");
+    }
+
+    /// Two fresh conversations get different hub ids: `/clear` twice in one
+    /// process must give two different ids, so no record is shared.
+    #[test]
+    fn two_fresh_conversations_mint_two_different_hub_ids() {
+        let mut first = SessionState::default();
+        let mut second = SessionState::default();
+        assert_ne!(first.hub_registration_id(), second.hub_registration_id());
+    }
+
+    /// The hub id survives a save and a load: it is conversation state, like
+    /// the rest of the file.
+    #[test]
+    fn a_saved_hub_id_round_trips_through_the_session_file() {
+        with_test_env(|_tmp| {
+            let mut st = state("hub", "/home/me/proj");
+            st.hub_id = Some("new-0123456789abcdef0123456789abcdef".into());
+            Session::new(st.clone()).save("hub", true).unwrap();
+            let loaded = Session::load_path(&session_dir("/home/me/proj").join("hub.json"), true)
+                .expect("the session file loads");
+            assert_eq!(
+                loaded.state.hub_id.as_deref(),
+                Some("new-0123456789abcdef0123456789abcdef"),
+                "the hub id is in the file"
+            );
+        });
     }
 
     /// The other half of the audit: the transcript round-trips through the sibling

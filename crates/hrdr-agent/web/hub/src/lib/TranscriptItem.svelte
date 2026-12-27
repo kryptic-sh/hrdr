@@ -63,14 +63,14 @@
         <button
           type="button"
           class="btn"
-          disabled={item.pending}
+          disabled={item.pending || item.outcome}
           onclick={() => onAskReply(item.requestId, idx, false, item.id)}
         >{String(idx + 1)}. {String(optText)}</button>
       {/each}
       <button
         type="button"
         class="btn btn-primary"
-        disabled={item.pending}
+        disabled={item.pending || item.outcome}
         onclick={() => onAskReply(item.requestId, null, true, item.id)}
       >Chat about it</button>
     </div>

@@ -47,12 +47,13 @@ impl App {
     }
 
     /// Build a fresh [`HubSessionRegistration`] snapshot from the active session.
-    pub(super) fn build_hub_registration(&self) -> HubSessionRegistration {
-        let session_id = self
-            .state()
-            .id
-            .clone()
-            .unwrap_or_else(super::messaging::provisional_session_id);
+    ///
+    /// Registers under the conversation's hub id for as long as it lives: the
+    /// saved [`hrdr_agent::SessionState::hub_id`], else the session id, minting
+    /// a fresh hub id when the conversation has neither, so the first prompt's
+    /// session id never re-registers the conversation under a second record.
+    pub(super) fn build_hub_registration(&mut self) -> HubSessionRegistration {
+        let session_id = self.state_mut().hub_registration_id();
         let session_name = if self.state().name.trim().is_empty() {
             self.dir_cwd
                 .file_name()
@@ -85,10 +86,10 @@ impl App {
     /// after this call, so a session-id change is announced before the
     /// `StatusUpdate` naming the new run_state; identical snapshots are skipped.
     pub(super) fn sync_hub_registration(&mut self) {
-        let Some(hub) = &self.hub_client else {
+        if self.hub_client.is_none() {
             self.hub_synced_registration = None;
             return;
-        };
+        }
         let reg = self.build_hub_registration();
         if self.hub_synced_registration.as_ref() == Some(&reg) {
             return;
@@ -96,6 +97,9 @@ impl App {
         if validate_hub_registration(&reg).is_err() {
             return;
         }
+        let Some(hub) = &self.hub_client else {
+            return;
+        };
         hub.update_registration(reg.clone());
         hub.send_event(HubEvent::StatusUpdate {
             run_state: reg.run_state,

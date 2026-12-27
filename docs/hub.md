@@ -46,12 +46,43 @@ harness.
   anchoring (`WINDOW_ESTIMATE_HEIGHT = 72`, `WINDOW_OVERSCAN = 8`,
   `WINDOW_FALLBACK_VIEWPORT = 800`, `MAX_RETAINED_ITEMS = 1000`;
   `overflow-anchor: none` lets explicit stick/trim logic own scroll position,
-  and measured height caches clear on width changes). `npm run bench:transcript`
-  (`scripts/bench-transcript.mjs`, run 2026-12-20, no DOM mount) measured a
-  2000-entry transcript with 20–28 mounted rows; 1300 streaming deltas cost
-  2792.34 ms naive parse-per-delta versus 201.08 ms debounced+cached (67
-  parses), and closed-entry cache lookups over 21 entries/11 calls cost 259.25
-  ms naive versus 22.39 ms cached. The script does not measure bundle sizes.
+  and measured height caches clear on width changes). While scrolled up, a
+  measurement that changes the height of entries above the first visible one
+  moves the scroll position by the same difference (`correctionFor` in
+  `src/lib/scroll-correction.js` computes it for a whole microtask batch of
+  measurements, held back while a finger owns the scroll; `src/App.svelte`
+  re-applies the anchor after the DOM flush), so the text under the reader stays
+  still during wheel and touch scrolls without starting to follow the bottom.
+  `npm run bench:transcript` (`scripts/bench-transcript.mjs`, run 2026-12-20, no
+  DOM mount) measured a 2000-entry transcript with 20–28 mounted rows; 1300
+  streaming deltas cost 2792.34 ms naive parse-per-delta versus 201.08 ms
+  debounced+cached (67 parses), and closed-entry cache lookups over 21
+  entries/11 calls cost 259.25 ms naive versus 22.39 ms cached. The script does
+  not measure bundle sizes.
+- **Ask cards and composer drafts.** A question is open only while it is the
+  session's latest ask and the run state is `waiting_ask` — a status the TUI
+  sends before the next `ask_prompt` and also when something else changes while
+  a question is open; `settleAskCards` in `src/lib/stream-core.js` closes the
+  card as soon as a run state shows the session moved on, disabling its buttons
+  and labelling it "Answered here: …" (answered on this page), "Answered
+  elsewhere" or "No longer open". Who closed decides what reopens it: an answer
+  from this page and a close by the stream are final, a close by the session
+  list may be reopened by a later `waiting_ask` because the list can be stale,
+  and a stream event makes a list-closed card final at any definite state but
+  `waiting_ask` — so two pages on one session both settle correctly. A reply
+  that fails settles the cards again, so the failed card closes at once when a
+  newer question opened while the reply was in flight. The composer keeps one
+  in-memory draft per session id (`createDraftStore` in `src/lib/drafts.js`):
+  switching stores and restores it, a sent prompt clears only its own session's
+  draft, and a draft lives until sign-out — a session missing from one list (a
+  hub restart, an evicted offline entry) keeps its draft for when it returns.
+- **Failed turn errors.** An `[error]` notice shows at once as the turn's error
+  card ("Turn error: …", the marker stripped), and the page remembers for the
+  rest of the turn that the error was shown, so a `turn_end` carrying an error —
+  or the same `turn_end` replayed after a reconnect — adds no second card;
+  without the notice the `turn_end` is the only report and shows the card
+  itself. `turn_start` and a transcript reset clear that memory
+  (`src/App.svelte`).
 
 ## Stream replay
 
@@ -94,6 +125,19 @@ sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
   two machines with the same project/session slug do not overwrite each other;
   `machine` is display metadata only. Child sessions get derived `hc_<hex>` ids
   owned by their parent connection.
+- **A conversation keeps one id on the hub.** A TUI session registers under its
+  saved `hub_id` — or its session id when the file predates that field, so an
+  old session keeps the id it has always had. A session with neither gets a
+  fresh random `new-<hex>` id before its first registration (never the pid,
+  which another process can take again), and the session id its first prompt
+  mints never re-registers it under a second record: the page sees one session
+  from connect to exit. `/clear` and `/new` drop the id, so the next
+  conversation is a new session on the hub — twice in one process gives two
+  different ids — and a fork starts with one of its own; `/resume` takes the
+  loaded session's. A session file copied by hand keeps the hub id, so the copy
+  and the original share one entry when both are open on one machine. The
+  conversation left behind keeps its last registration and goes offline as it
+  stands.
 - **Node auth is fail-closed.** `HubServerConfig.allowed_node_fingerprints` is a
   `HashSet`; an empty allowlist rejects every node, and `hrdr hub` refuses to
   start with no allowed nodes. Add keys with `--allow-node <KEY|FINGERPRINT>`,

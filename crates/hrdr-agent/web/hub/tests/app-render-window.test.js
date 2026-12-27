@@ -6,6 +6,7 @@ import {
   MAX_RETAINED_ITEMS,
   WINDOW_ESTIMATE_HEIGHT,
   WINDOW_FALLBACK_VIEWPORT,
+  captureAnchor,
   computeWindow,
 } from "../src/lib/window.js";
 import {
@@ -1172,11 +1173,19 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
       expect(transcript.scrollTop).toBe(1626);
 
       await vi.advanceTimersByTimeAsync(300);
+      // Prove the 300ms clear ran out: a scroll before the next measurement
+      // only changes the outcome when the pending anchor is gone. A stale one
+      // would restore item-20 at its old offset (1704); the fresh anchor
+      // captured at the new position lands elsewhere (1728).
+      transcript.scrollTop = 1650;
+      transcript.dispatchEvent(new Event("scroll", { bubbles: false }));
+      await tick();
+      expect(transcript.scrollTop).toBe(1650);
       const row17 = document.querySelector('.transcript-item[data-item-id="item-17"]');
       expect(row17).not.toBeNull();
       expect(resizeObserver.triggerFor(row17, 150)).toBe(true);
       await tick();
-      expect(transcript.scrollTop).toBe(1626);
+      expect(transcript.scrollTop).toBe(1728);
     } finally {
       vi.useRealTimers();
     }
@@ -1195,7 +1204,62 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
     expect(row15).not.toBeNull();
     expect(resizeObserver.triggerFor(row15, 150)).toBe(true);
     await tick();
+    // The finger owns the scroll: the pending width anchor is cancelled and
+    // the fresh correction is collected rather than applied under the finger.
     expect(transcript.scrollTop).toBe(1500);
+  });
+
+  it("applies the correction a pointer gesture held back once it ends", async () => {
+    const env = await setupAnchorLifecycleTranscript();
+    const { transcript, resizeObserver, setWidth } = env;
+    setWidth(500);
+    window.dispatchEvent(new Event("resize"));
+    await tick();
+    expect(transcript.scrollTop).toBe(1500);
+
+    transcript.dispatchEvent(pointerEvent("pointerdown", 1));
+    const row15 = document.querySelector('.transcript-item[data-item-id="item-15"]');
+    expect(row15).not.toBeNull();
+    expect(resizeObserver.triggerFor(row15, 150)).toBe(true);
+    await tick();
+    expect(transcript.scrollTop).toBe(1500);
+
+    window.dispatchEvent(pointerEvent("pointerup", 1));
+    await tick();
+    // The finger lifted: the collected difference moves the scroll position
+    // by exactly the growth above the first visible entry.
+    expect(transcript.scrollTop).toBe(1578);
+  });
+
+  it("drops the correction a gesture collected when the width changes", async () => {
+    const env = await setupAnchorLifecycleTranscript();
+    const { transcript, resizeObserver, setWidth } = env;
+    setWidth(500);
+    window.dispatchEvent(new Event("resize"));
+    await tick();
+    expect(transcript.scrollTop).toBe(1500);
+
+    transcript.dispatchEvent(pointerEvent("pointerdown", 1));
+    const row15 = document.querySelector('.transcript-item[data-item-id="item-15"]');
+    expect(row15).not.toBeNull();
+    expect(resizeObserver.triggerFor(row15, 150)).toBe(true);
+    await tick();
+    // The finger owns the scroll: the correction is collected, not applied.
+    expect(transcript.scrollTop).toBe(1500);
+
+    // The width changes while the finger holds it: the collected sums belong
+    // to the heights that are now cleared, so they are dropped. The width
+    // change's own anchor re-positions the scroll on the cleared heights.
+    setWidth(700);
+    window.dispatchEvent(new Event("resize"));
+    await tick();
+    const beforeLift = transcript.scrollTop;
+
+    window.dispatchEvent(pointerEvent("pointerup", 1));
+    await tick();
+    // The lift applies nothing: the stale sum would move the scroll past the
+    // position the width change settled on.
+    expect(transcript.scrollTop).toBe(beforeLift);
   });
 
   it("uses a monotonic fallback key for anonymous tool cards after trim", async () => {
@@ -1226,6 +1290,71 @@ describe("hub PWA markdown, streaming performance and windowing", () => {
         (element) => element.textContent,
       );
       expect(names).toContain("third");
+    });
+  });
+
+  it("keeps the first visible entry in place when rows above it are measured", async () => {
+    capturePollTimer();
+    const stream = controllableSse();
+    const { getStreamCalls } = installSingleStream(stream.response);
+    render(App);
+    await waitFor(() => expect(getStreamCalls()).toBe(1));
+
+    // Every entry measures far above the 72px estimate once its row mounts.
+    const heightsById = {};
+    for (let index = 1; index <= MAX_RETAINED_ITEMS; index += 1) {
+      heightsById["item-" + index] = 300;
+    }
+    mockItemRects(heightsById);
+    const initialFrames = [];
+    for (let seq = 1; seq <= MAX_RETAINED_ITEMS; seq += 1) {
+      initialFrames.push(sseFrame(seq, "notice", { message: "entry " + seq }));
+    }
+    stream.push(frameBody(initialFrames));
+    await waitFor(() =>
+      expect(document.querySelector(".transcript-item")).toHaveTextContent("entry 1"),
+    );
+    // Let the initial mount settle: the rows that measured during it are the
+    // ones already at their real height when the scroll jumps mid-transcript.
+    await flushApp();
+    const initialCount = mountedCount();
+    expect(initialCount).toBeGreaterThan(0);
+
+    const transcript = document.querySelector("#transcript");
+    defineTranscriptGeometry(transcript, {
+      clientHeight: 400,
+      scrollHeight: 100_000,
+      scrollTop: 50_000,
+    });
+    scrollTranscriptUser(transcript, 50_000);
+    await tick();
+
+    // The correction's contract: the entry the reader had at the top stays
+    // at the top, so the scroll position must end up wherever that entry
+    // sits in the final layout — wherever the measurements above it put it.
+    const beforeHeights = Array.from({ length: MAX_RETAINED_ITEMS }, (_, i) =>
+      i < initialCount ? 300 : WINDOW_ESTIMATE_HEIGHT,
+    );
+    const anchor = captureAnchor(beforeHeights, 50_000);
+    expect(anchor).not.toBeNull();
+    await waitFor(() => {
+      // The anchor's place in the final layout: the top spacer carries every
+      // grown row above the window, the mounted rows carry the rest.
+      const topSpacer =
+        Number.parseInt(
+          document.querySelector(".transcript-spacer-top").style.height,
+          10,
+        ) || 0;
+      const rows = Array.from(document.querySelectorAll(".transcript-item"));
+      // Item ids are 1-based (`item-1` is index 0), so the rows before the
+      // anchor are the ones numbered `<= anchor.index`.
+      const above = rows.filter(
+        (row) => Number(row.dataset.itemId.slice("item-".length)) <= anchor.index,
+      ).length;
+      const anchorTop = topSpacer + above * 300;
+      expect(Math.abs(transcript.scrollTop - (anchorTop - anchor.offset))).toBeLessThan(
+        4,
+      );
     });
   });
 });

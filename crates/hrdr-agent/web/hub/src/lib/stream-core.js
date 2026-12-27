@@ -160,6 +160,99 @@ export function planSelection(sessions, selectedId, streamActive, haltedId) {
   return { selectedId: id, session: selected, changed, action };
 }
 
+// The label an ask card's outcome shows; `answeredText` is what was picked
+// when the reply came from this page.
+export function askOutcomeLabel(outcome, answeredText) {
+  if (outcome === "here") {
+    return "Answered here: " + (answeredText || "");
+  }
+  if (outcome === "elsewhere") {
+    return "Answered elsewhere";
+  }
+  if (outcome === "gone") {
+    return "No longer open";
+  }
+  return "";
+}
+
+// Settle the ask cards against the session's run state, which `source` says
+// arrived from: the ordered "stream" or the possibly stale list. What a card
+// IS lives in its `outcome` (`null` while open, else "here", "elsewhere" or
+// "gone") and the label is derived from it — the status text is never read
+// back.
+//
+// Only a definite state settles anything: the latest question closes when the
+// session runs again (`elsewhere`) or the turn is over (`gone`), and an older
+// question is gone as soon as a newer one exists. An offline or unknown state
+// — a dropped node, a halted stream, no session — knows nothing and leaves
+// every card as it is. A card whose reply is on its way owns itself until the
+// answer lands, and an answer from this page is final.
+//
+// A card also remembers whether its close is final: a close by the stream is
+// final (the stream is ordered, so a later `waiting_ask` never reopens it),
+// while a close by the list may be reopened, since the list can be stale. A
+// stream event makes an existing close final at any definite state of the
+// stream but `waiting_ask`, where a list-closed card is reopened instead.
+export function settleAskCards(items, runState, source) {
+  if (!Array.isArray(items)) {
+    return false;
+  }
+  if (
+    runState !== "running" &&
+    runState !== "idle" &&
+    runState !== "waiting_ask"
+  ) {
+    return false;
+  }
+  let latestIndex = -1;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item && item.type === "ask") {
+      latestIndex = index;
+    }
+  }
+  if (latestIndex < 0) {
+    return false;
+  }
+  let changed = false;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (!item || item.type !== "ask") {
+      continue;
+    }
+    if (item.pending || item.outcome === "here") {
+      continue;
+    }
+    const isLatest = index === latestIndex;
+    if (isLatest && runState === "waiting_ask") {
+      if (item.outcome !== null && !item.final) {
+        item.outcome = null;
+        item.status = "";
+        changed = true;
+      }
+      continue;
+    }
+    // A card a state already closed keeps the label it was given; a stream
+    // event makes that close final at any definite state but `waiting_ask`,
+    // only a return to `waiting_ask` reopens a list-closed card.
+    if (item.outcome !== null) {
+      if (source === "stream" && !item.final) {
+        item.final = true;
+        changed = true;
+      }
+      continue;
+    }
+    const outcome = !isLatest || runState === "idle" ? "gone" : "elsewhere";
+    item.outcome = outcome;
+    item.status = askOutcomeLabel(outcome);
+    if (source === "stream") {
+      item.final = true;
+    }
+    changed = true;
+  }
+  return changed;
+}
+
 export function streamHttpAction(status) {
   if (status === 401) {
     return "unauthorized";

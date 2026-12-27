@@ -534,7 +534,10 @@ impl super::App {
         // The registry is what the main pane is rebuilt from, so the reset has to
         // land there too (`Agent::clear` zeroes the agent's own cost counter).
         self.publish_main_agent();
-        self.state_mut().id = None; // detach; next message starts a new session
+        // Detach: the next message starts a new session, on the hub as well —
+        // the next conversation registers under a fresh hub id of its own.
+        self.state_mut().id = None;
+        self.state_mut().hub_id = None;
         // A fresh session mints a fresh sub-agent dir, whose runs number from
         // `000-` again. The pointers of the session we just left (and the
         // registry's copies of them) must not survive into it, or an old run's
