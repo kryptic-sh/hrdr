@@ -81,15 +81,16 @@ pub const DEFAULT_ASK_USER: bool = true;
 pub const DEFAULT_MAX_READONLY_SUBAGENTS: usize = 2;
 /// Default cap on concurrently running write-capable sub-agents.
 ///
-/// **One.** Every sub-agent shares the parent's working tree, so two writers are
-/// two processes editing the same files with nothing between them — one's
-/// formatter run or `git checkout` can undo the other's work mid-flight. The cap
-/// is the only mechanism enforcing that; the disjoint-write-set rule in
+/// **One.** Two writers in one tree are two processes editing the same files
+/// with nothing between them — one's formatter run or `git checkout` can undo
+/// the other's work mid-flight. A tree takes one writer whatever the cap, and
+/// the cap counts writers over all trees; the disjoint-write-set rule in
 /// `delegate.md` is a brief-writing convention, and a convention is not a lock.
 ///
 /// Raise it (`max_write_subagents`, `HRDR_MAX_WRITE_SUBAGENTS`, or the CLI flag)
-/// when the work genuinely partitions and you want the parallelism — that is the
-/// user's call to make, not the model's.
+/// when the work runs in separate trees — parallel writers each need a
+/// worktree — and you want the parallelism: that is the user's call to make,
+/// not the model's.
 pub const DEFAULT_MAX_WRITE_SUBAGENTS: usize = 1;
 
 /// Turns a completed TODO stays in the agent's list before it ages out.
@@ -513,10 +514,11 @@ pub struct AgentConfig {
     /// `HRDR_MAX_READONLY_SUBAGENTS`, `--max-readonly-subagents`). A `task` beyond
     /// the cap is refused with a message telling the model to wait.
     pub max_readonly_subagents: usize,
-    /// Most write-capable sub-agents that may run at once
-    /// (`max_write_subagents`, `HRDR_MAX_WRITE_SUBAGENTS`,
-    /// `--max-write-subagents`). Lower than the read-only cap: they share the
-    /// main agent's working tree.
+    /// Most write-capable sub-agents that may run at once, counted over all
+    /// working trees (`max_write_subagents`, `HRDR_MAX_WRITE_SUBAGENTS`,
+    /// `--max-write-subagents`). Lower than the read-only cap for the defaults
+    /// alone — either cap is the user's to set; a tree takes one writer
+    /// whatever the caps are set to.
     pub max_write_subagents: usize,
     /// Ceiling on ONE attachment (image or PDF), in **base64-encoded** bytes —
     /// the unit every provider states its own limits in, and roughly 4/3 the

@@ -62,7 +62,11 @@ impl SpawnCall {
         cfg: AgentConfig,
         gate: hrdr_tools::BackgroundGate,
     ) -> impl Future<Output = anyhow::Result<String>> + Send + 'static + use<> {
-        let slot = self.slots.acquire(false, 1).expect("a free read-only slot");
+        let tree = slot_tree(&hrdr_tools::canonicalize_nearest(self.dir.path()));
+        let slot = self
+            .slots
+            .acquire(false, Some(1), &tree)
+            .expect("a free read-only slot");
         // The run has a transcript, so it has a pointer to take back.
         let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(
             self.dir.path().join("subagents"),
@@ -88,6 +92,7 @@ impl SpawnCall {
                 live,
                 false,
                 gate,
+                true,
             )
             .await
         }
@@ -192,7 +197,13 @@ async fn a_spawn_records_the_transcript_it_opened() {
         ..Default::default()
     };
     let slots = Arc::new(SubagentSlots::default());
-    let slot = slots.acquire(false, 1).expect("a free read-only slot");
+    let slot = slots
+        .acquire(
+            false,
+            Some(1),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
+        )
+        .expect("a free read-only slot");
     let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
 
     spawn_background(
@@ -213,6 +224,7 @@ async fn a_spawn_records_the_transcript_it_opened() {
         live.clone(),
         false,
         Default::default(),
+        true,
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -238,7 +250,7 @@ async fn a_spawn_records_the_transcript_it_opened() {
     );
     assert_eq!(
         run.cwd,
-        hrdr_tools::canonical_cwd_or_nearest(dir.path()),
+        hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(dir.path())),
         "scoped to the cwd it was spawned with"
     );
     assert!(run.read_only, "a read-only run is recorded as one");
@@ -304,7 +316,13 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
         ..Default::default()
     };
     let slots = Arc::new(SubagentSlots::default());
-    let slot = slots.acquire(false, 1).expect("a free read-only slot");
+    let slot = slots
+        .acquire(
+            false,
+            Some(1),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
+        )
+        .expect("a free read-only slot");
     let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
 
     let ack = spawn_background(
@@ -325,6 +343,7 @@ async fn a_new_subagents_task_id_pane_key_and_transcript_number_are_one_id() {
         live.clone(),
         false,
         Default::default(),
+        true,
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -378,7 +397,13 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
         ..Default::default()
     };
     let slots = Arc::new(SubagentSlots::default());
-    let slot = slots.acquire(false, 1).expect("a free read-only slot");
+    let slot = slots
+        .acquire(
+            false,
+            Some(1),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
+        )
+        .expect("a free read-only slot");
     let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
 
     spawn_background(
@@ -399,6 +424,7 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
         live.clone(),
         false,
         Default::default(),
+        true,
     )
     .await
     .expect("the spawn returns its acknowledgement");
@@ -407,7 +433,7 @@ async fn a_spawn_records_the_canonical_cwd_through_a_symlink() {
     assert_eq!(runs.len(), 1, "the spawn recorded exactly one run");
     assert_eq!(
         runs[0].cwd,
-        hrdr_tools::canonical_cwd_or_nearest(&real),
+        hrdr_tools::plain_spelling(&hrdr_tools::canonicalize_nearest(&real)),
         "the recorded folder is canonical, not the symlink that named it"
     );
 

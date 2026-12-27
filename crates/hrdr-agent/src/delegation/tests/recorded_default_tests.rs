@@ -2226,7 +2226,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
 
     let held = parent_agent
         .subagent_slots
-        .acquire(false, 1)
+        .acquire(false, Some(1), &slot_tree(&parent_agent.ctx.resolved_cwd))
         .expect("the only read-only slot");
     let steer = crate::session_tools::SessionMessageTool {
         live: parent_agent.registry.clone(),
@@ -2282,6 +2282,125 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
         saved_after.state.read_only,
         "the restored run's snapshot records read_only: true"
     );
+}
+
+/// A restored write-capable run waits for its TREE when steered, even with
+/// room left under the cap: another writer holds the same tree, so letting
+/// the continuation in would put two writers in one tree — exactly what the
+/// tree rule exists to prevent. The wait ends when the holder lets go.
+#[tokio::test]
+async fn a_restored_writer_waits_for_its_tree_while_the_cap_has_room() {
+    let server = crate::mock_server::MockServer::start_with_body_hook(
+        vec![crate::mock_server::MockResp::Sse(vec![
+            crate::mock_server::text_chunk("c1", "follow-up complete"),
+            crate::mock_server::stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ])],
+        |_, _| {},
+    )
+    .await;
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = server.base_url();
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-coder",
+        work.path(),
+        &base_url,
+        41,
+        "inspect",
+        "done",
+    );
+    let mut write_record = record.clone();
+    write_record.read_only = false;
+    write_record.allowed_tools = None;
+    write_record.sandbox = hrdr_tools::SandboxMode::Write;
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        // Room for a second writer: what blocks the continuation below is
+        // its tree, not the cap.
+        max_write_subagents: 2,
+        ..Default::default()
+    };
+    let parent_agent = Agent::new(parent_cfg.clone()).unwrap();
+    let (live_key, bg_id) = parent_agent
+        .restore_subagent_run(&parent_cfg, &write_record, &saved, Some(&sub_dir))
+        .expect("a write-capable record restores")
+        .expect("the restored run registers");
+    let restored = parent_agent
+        .registry
+        .with(|v| {
+            v.iter()
+                .find(|e| e.key == live_key)
+                .and_then(|e| e.agent.clone())
+        })
+        .expect("the restored run is live");
+    assert!(
+        !restored.lock().await.read_only(),
+        "the restored run is write-capable"
+    );
+
+    // Another writer holds the run's own tree; the cap still has room.
+    let held = parent_agent
+        .subagent_slots
+        .acquire(true, Some(2), &slot_tree(&parent_agent.ctx.resolved_cwd))
+        .expect("the tree's first writer");
+    assert_eq!(
+        parent_agent.subagent_slots.live(true),
+        1,
+        "one writer live under a cap of two: the cap has room"
+    );
+
+    let steer = crate::session_tools::SessionMessageTool {
+        live: parent_agent.registry.clone(),
+        caller: crate::session_tools::CallerRole::Main,
+        max_attachment_bytes: None,
+    };
+    let ctx = hrdr_tools::ToolContext::new(work.path().to_path_buf());
+    hrdr_tools::Tool::execute(
+        &steer,
+        serde_json::json!({
+            "target": format!("task#{bg_id}"),
+            "message": "write the fix"
+        }),
+        &ctx,
+    )
+    .await
+    .expect("the restored run is steerable");
+    for _ in 0..30 {
+        let ran = parent_agent
+            .ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == bg_id && t.result.is_some());
+        assert!(
+            !ran,
+            "a restored writer must wait for its tree although the cap has room"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    drop(held);
+    let mut settled = false;
+    for _ in 0..300 {
+        if parent_agent
+            .ctx
+            .background_tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == bg_id && t.done && t.result.is_some())
+        {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(settled, "the steered run settles once its tree is free");
 }
 
 fn register_main_for_peer_test(live: &AgentRegistry) -> Arc<Mailbox> {

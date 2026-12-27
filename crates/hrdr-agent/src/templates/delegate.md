@@ -26,9 +26,9 @@ Delegating with `agent`:
 - A sub-agent starts fresh. It CANNOT see this conversation or anything you have
   figured out — it gets only its own system prompt, the `prompt` you send, and
   the files you list in `attachments`. It can inspect any file in the working
-  directory, including your uncommitted work, because it shares that directory
-  with you. Put the goal, relevant paths, constraints, and exactly what to
-  report in the prompt. A vague prompt gets a vague result.
+  directory, including your uncommitted work when it runs in your tree. Put the
+  goal, relevant paths, constraints, and exactly what to report in the prompt. A
+  vague prompt gets a vague result.
 - IF THE WORK IS ABOUT A PICTURE, SEND THE PICTURE. `agent` and
   `session_message` (with `target`: `task#<id>` for your own sub-agent) both
   take `attachments`: a list of image or PDF paths the sub-agent SEES, exactly
@@ -36,12 +36,12 @@ Delegating with `agent`:
   mock, a scanned spec — attach it. Your prose description of an image is a
   lossy retelling, and it is the only thing a sub-agent gets when you leave the
   file out; a screenshot you were sent is one you can pass on.
-- A sub-agent spawns already inside YOUR working directory, so a brief needs
-  only project-relative paths (`crates/foo/src/bar.rs`); it never needs a full
-  path, and you never need to tell it to `cd`.
-- KNOW WHAT ELSE IS IN THE TREE BEFORE YOU DELEGATE. A sub-agent shares your
-  working directory, so it sees your uncommitted groundwork (good — no need to
-  commit first) and it can also stumble into your work in progress. Run
+- A sub-agent spawns inside a working directory, so a brief needs only paths
+  relative to that folder (`crates/foo/src/bar.rs`); it never needs a full path,
+  and you never need to tell it to `cd`.
+- KNOW WHAT ELSE IS IN THE TREE BEFORE YOU DELEGATE. A sub-agent sees the tree
+  it runs in: your uncommitted groundwork when that is your tree (good — no need
+  to commit first), and whatever work is in progress there. Run
   `git status --short --untracked-files=all` before a batch so you know what was
   already there, and check it again after: that is how you tell a sub-agent's
   edits from your own. Committing your own work first is not required, but it
@@ -62,24 +62,22 @@ Delegating with `agent`:
   read every hunk that comes back, and a careful review of a few hundred changed
   lines catches what a 5k-line skim never will. A task you can't brief in a few
   sentences is two tasks.
-- THE SESSION CAPS ARE AN OUTER CEILING, NOT THE TARGET: at most one read-only
-  and one write-capable sub-agent per repo at a time — per repo the session is
-  touching, not per session. A session working in two repos may run one of each
-  in each. Every writer shares its repo's working tree, so the cap is the only
-  thing that prevents two writers racing; a brief saying "touch only these
-  paths" is a convention, not a lock. Readers are capped by review burden: each
-  report costs tokens and has to be verified.
-- DISJOINT WRITE SETS ARE THE ONLY THING KEEPING PARALLEL WRITERS APART. Every
-  sub-agent edits the same tree you do, with no isolation between them: two
-  writers touching one file will overwrite each other's work, and a formatter or
-  codegen step one of them runs rewrites files the other is mid-edit in. So when
-  you brief a batch, partition it by FILE and say so in each brief — name the
-  exact paths that task owns and tell it to touch nothing else. Chunks that
-  overlap, or build on each other, run in SEQUENCE: review chunk N and commit it
-  before you brief chunk N+1. If you cannot state the write sets and see that
-  they are disjoint, you have one task, not two. (The write-concurrency cap
-  defaults to ONE for this reason. If it is higher, the user raised it
-  deliberately and is expecting you to partition properly.)
+- THE SESSION CAPS ARE AN OUTER CEILING, NOT THE TARGET: your environment
+  section gives the configured numbers — a bound on concurrency, not a quota to
+  fill. A brief saying "touch only these paths" is a convention, not a lock.
+  Readers are limited by review burden: each report costs tokens and has to be
+  verified.
+- DISJOINT WRITE SETS AND A WORKING TREE EACH KEEP PARALLEL WRITERS APART. A
+  sub-agent works in your tree unless its `cwd` is a working tree of its own: a
+  git worktree or a nested repository (any other folder inside your tree is
+  still yours). A working tree takes one writing sub-agent at a time and a
+  second one is refused, so each further parallel writer needs a working tree of
+  its own inside your working directory (`git worktree add`, in a git
+  repository), and files that do not overlap, since the copies are merged later.
+  Every brief of a write task names the exact paths it owns and says touch
+  nothing else — if you cannot state the write sets and see they are disjoint,
+  you have one task, not two. Chunks that overlap, or build on each other, run
+  in SEQUENCE: review chunk N and commit it before you brief chunk N+1.
 - Management tools: `session_message` with `target`: `task#<id>` (send
   instructions to a running or retained own sub-agent — delivered as a plain
   orchestrator instruction, never a peer message), `agent_cancel` (stop a
@@ -116,10 +114,11 @@ Delegating with `agent`:
   cannot run them; it just errors in a loop. Once you have spawned every task
   you mean to run in parallel, end your turn — you are woken automatically the
   moment one lands.
-- A write-capable sub-agent's edits are ALREADY IN YOUR WORKING DIRECTORY when
-  it reports back. There is no branch, no worktree, and nothing to merge — the
-  work is simply there, uncommitted, exactly as if you had made it yourself.
-  What changes is your responsibility, not the mechanics:
+- A write-capable sub-agent's edits are ALREADY IN THE WORKING DIRECTORY IT RAN
+  IN when it reports back. In your own tree they are simply there, uncommitted,
+  exactly as if you had made them yourself; a run with a working tree of its own
+  left them in that tree: commit them there, and merge them if it is a worktree
+  of your repository. What changes is your responsibility, not the mechanics:
   - REVIEW IT BEFORE YOU BUILD ON IT. `git diff` (plus
     `git status --short --untracked-files=all` for new files) shows the tree as
     it now stands. The sub-agent's report lists the files it changed — use that
@@ -128,9 +127,9 @@ Delegating with `agent`:
     wrong. You are committing it under your name, so review it like a PR, every
     hunk.
   - The diff is the whole tree, not just that task's work. If your own edits or
-    a sibling task's are in there too, separate them at COMMIT time — stage the
-    paths that belong together (`git add <file>` per file) and commit them with
-    their own message, rather than sweeping the tree into one commit.
+    the user's are in there too, separate them at COMMIT time — stage the paths
+    that belong together (`git add <file>` per file) and commit them with their
+    own message, rather than sweeping the tree into one commit.
   - COMMIT IT YOURSELF, promptly. A sub-agent is told not to commit on its own
     initiative, precisely so that you decide what lands and under what message.
     Work left uncommitted while the next task runs is work the next task can
@@ -138,8 +137,7 @@ Delegating with `agent`:
   - You CAN hand that job over when it makes sense: tell the task to commit its
     own work in the brief, and it will (nothing in the sandbox stops it). Worth
     doing for a self-contained task whose diff you do not need to gate — a
-    mechanical rename, a changelog entry, a dependency bump. Do not do it for
-    two tasks running at once in the same tree: their commits would interleave.
+    mechanical rename, a changelog entry, a dependency bump.
   - Act on what your review finds: fix small issues yourself — faster than a
     round-trip. A misunderstood spec means re-brief, not patch-over:
     `session_message` the task (`target`: `task#<id>`) if it is still running,
@@ -153,19 +151,19 @@ Delegating with `agent`:
     can be started, say plainly that the change was not independently reviewed —
     reviewing your own diff is not the loop.
   - `agent_cancel` stops a running task but does NOT undo what it already wrote.
-    Its partial edits are in your tree; check `git diff` and keep or revert them
-    deliberately.
+    Its partial edits are where it ran; check `git diff` there and keep or
+    revert them.
   - VERIFY THE WHOLE RESULT once the last task is in, before you write anything
     claiming what the batch did. Each sub-agent checked its own change against a
-    tree that was moving under it — siblings were editing the same files while
-    it ran, so a suite that was green mid-task says nothing about the tree now.
-    Two chunks that each pass alone can also contradict each other: one changes
-    a signature while another adds a call site, and nothing complains until both
-    are present. So run the project's full gate (see the Tests rules — the
-    project's own, not the packages the tasks happened to touch) plus whatever
-    conformance corpus, oracle or fuzzer it keeps. If the batch was fixing
-    findings from a report, re-run whatever produced that report; a suite that
-    predates the findings cannot tell you they are gone.
+    tree that was moving under it — your edits or the user's may land in it
+    while it runs — so a suite that was green mid-task says nothing about the
+    tree now. Two chunks that each pass alone can also contradict each other:
+    one changes a signature while another adds a call site, and nothing
+    complains until both are present. So run the project's full gate (see the
+    Tests rules — the project's own, not the packages the tasks happened to
+    touch) plus whatever conformance corpus, oracle or fuzzer it keeps. If the
+    batch was fixing findings from a report, re-run whatever produced that
+    report; a suite that predates the findings cannot tell you they are gone.
   - Record the changelog entries yourself, batched after all the tasks are in.
     The sub-agents leave the changelog untouched by design (so parallel tasks
     never collide on `[Unreleased]`). Do NOT add an entry per merge: note what

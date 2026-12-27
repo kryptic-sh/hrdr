@@ -175,12 +175,19 @@ OS-confined where a backend exists; `tools` narrows the set to an explicit
 allow-list, which on a `read_only` agent can only narrow its read-only set plus
 that shell, never add write tools, and outside `jail` the built-in `grep` tool
 is dropped in favour of searching through `shell` (jail keeps `grep` and has no
-shell). Every sub-agent, read-only or write-capable, works in the main agent's
-working directory: a write sub-agent's edits land in the tree as it makes them,
-reviewable with `git diff` like any other change, and `max_write_subagents`
-defaults to one writer at a time, since writers share the tree. The sandbox
-confines its file tools **and** its shell children the same way as the main
-agent's — see [Sandbox](sandbox-guide.md#sandbox).
+shell). Every sub-agent, read-only or write-capable, works in the working
+directory it was given — the main agent's unless it is given a `cwd`: a write
+sub-agent's edits land there as it makes them, reviewable with `git diff` like
+any other change. A working tree takes one writer at a time and a second one is
+refused, whatever `max_write_subagents` says; the cap counts writers over the
+whole session and defaults to one. Parallel writers need `max_write_subagents`
+above its default AND a working tree each (the main one counts as one), and
+files that do not overlap. A busy-tree refusal names what helps: wait for the
+holder's report — a notification comes when it ends — or create a working tree
+of its own inside the working directory (`git worktree add`, in a git
+repository) and pass its path as `cwd`. The sandbox confines its file tools
+**and** its shell children the same way as the main agent's — see
+[Sandbox](sandbox-guide.md#sandbox).
 
 A profile can also tune the sub-agent's runtime knobs, each inheriting the main
 agent's when omitted: `temperature`, `effort` (`minimal`/`low`/`medium`/`high`),

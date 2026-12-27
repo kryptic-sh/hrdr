@@ -314,9 +314,10 @@ does **not** answer is what a trusted directory's files may then do:
   prefix is legitimate (`rm -rf "$TMPDIR"/*` is ordinary cleanup), and no rail
   separates the two. Recorded as a `PromptOnly` row with that reason.
 - **The sub-agent restore ban is kept deliberately**, now with its reason in
-  `subagent_write.md`: a sub-agent shares the parent's tree and cannot tell the
-  parent's uncommitted work from its own, so the look-at-the-diff-first
-  procedure `write_main.md` gives the main agent is one it cannot actually run.
+  `subagent_write.md`: a sub-agent works in the parent's tree by default and
+  cannot tell uncommitted work of the parent or the user in that tree from its
+  own, so the look-at-the-diff-first procedure `write_main.md` gives the main
+  agent is one it cannot actually run.
 
 ## Guardrails: prompt and rail duplication
 

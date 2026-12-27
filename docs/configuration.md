@@ -30,9 +30,14 @@ compaction_reserved = 16384    # fire at context_window − this many tokens
 compaction_tail_turns = 2      # recent turns kept verbatim through a compaction
 preserve_recent_tokens = 8000  # …bounded by this token budget
 
-# Sub-agents: how many may run at once. Write-capable ones are capped lower —
-# they share the main agent's working tree, so interleaved edits race. An `agent`
-# beyond the cap is refused, and the model is told to wait or do the work itself.
+# Sub-agents: how many may run at once, counted over the whole session; an
+# `agent` beyond the cap is refused until one finishes. A working tree takes
+# one writing sub-agent whatever the cap is: a second one is refused: start
+# it after the first one's report, or give it a working tree of its own inside
+# the working directory (`git worktree add`, in a git repository), passed as
+# `cwd`. So parallel writers need
+# `max_write_subagents` above its default AND a working tree each, the main one
+# counted.
 max_readonly_subagents = 2     # HRDR_MAX_READONLY_SUBAGENTS, --max-readonly-subagents
 max_write_subagents = 1        # HRDR_MAX_WRITE_SUBAGENTS, --max-write-subagents
 

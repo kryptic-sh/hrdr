@@ -241,7 +241,13 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
         ..Default::default()
     };
     let slots = Arc::new(SubagentSlots::default());
-    let slot = slots.acquire(false, 1).expect("a free read-only slot");
+    let slot = slots
+        .acquire(
+            false,
+            Some(1),
+            &slot_tree(&hrdr_tools::canonicalize_nearest(dir.path())),
+        )
+        .expect("a free read-only slot");
     let cell: ChildDirCell = Some(Arc::new(std::sync::Mutex::new(Some(subagents.clone()))));
     // `Envelope::len_bytes` counts `sent` + `display` and not attachments, so the
     // brief's own text past the byte bound is what gets the opening refused.
@@ -265,6 +271,7 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
         live.clone(),
         false,
         Default::default(),
+        true,
     )
     .await
     .expect("the spawn acknowledges the task it started");

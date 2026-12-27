@@ -38,6 +38,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   line in every mode, and the hudr status bar adds hudr's sandbox segment where
   the user's config sets no layout of its own — the native bar already had its
   badge (`crates/hrdr-tui`, `crates/hrdr-app`).
+- Two writers no longer share one working tree: whatever `max_write_subagents`
+  is set to, a tree takes one writer and the cap counts writers over the whole
+  session. Parallel writers need `max_write_subagents` above its default and a
+  working tree each (the main one counts as one) — in a git repository, a git
+  worktree (`git worktree add`) — along with files that do not overlap. A
+  busy-tree refusal now names what helps: wait for the holder's report, or
+  create that working tree and pass its path as `cwd`.
 
 ## [0.37.0] - 2026-12-27
 

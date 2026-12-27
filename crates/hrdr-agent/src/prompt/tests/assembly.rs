@@ -510,19 +510,24 @@ fn write_agents_with_and_without_a_shell_share_everything_but_the_shell_tail() {
     assert!(!says(&without_shell, "Verifying:") && !says(&without_shell, "Shell:"));
 }
 
-/// A write SUB-AGENT is told it shares the parent's working directory: change
-/// only what the task names, never run a tree-wide rewrite, never commit. All
-/// three are the difference between two writers coexisting and one silently
-/// undoing the other. Gated to write sub-agents; the main agent owns the tree
-/// and gets none of it.
+/// A write SUB-AGENT is told where it works: the working directory its
+/// Environment section names — the parent's own tree unless the parent gave it
+/// a worktree of its own — and that the parent or the user may be editing it:
+/// change only what the task names, never run a tree-wide rewrite, never
+/// commit. All three are the difference between two writers coexisting and one
+/// silently undoing the other. Gated to write sub-agents; the main agent owns
+/// the tree and gets none of it.
 #[test]
 fn write_subagent_prompt_states_the_shared_tree_discipline() {
     let tools = ToolRegistry::with_defaults();
     let sub = render_system(&tools, true).unwrap(); // delegated = true
     let main = render_system(&tools, false).unwrap();
     assert!(
-        says(&sub, "SAME directory as the agent that delegated to you"),
-        "the sub-agent is told the tree is shared"
+        says(
+            &sub,
+            "working directory that your Environment section names"
+        ),
+        "the sub-agent is told where it works"
     );
     assert!(
         says(&sub, "Change only what your task names"),
@@ -537,7 +542,10 @@ fn write_subagent_prompt_states_the_shared_tree_discipline() {
         "the report carries the write set, since the tree cannot"
     );
     assert!(
-        !says(&main, "SAME directory as the agent that delegated to you"),
+        !says(
+            &main,
+            "working directory that your Environment section names"
+        ),
         "the main agent owns the tree and gets none of this"
     );
 }
@@ -581,7 +589,8 @@ fn the_delegation_guidance_scopes_and_verifies() {
     // versions of one change that collide at integration.
     assert!(says(&p, "Never work a chunk you have delegated"), "{p}");
     assert!(says(&p, "Delegate a chunk or keep it, never both"), "{p}");
-    // Parallel writers share one tree, so the brief must partition by file.
+    // Parallel writers each need a worktree, and their sets must still
+    // partition by file — separate trees can overlap.
     assert!(says(&p, "DISJOINT WRITE SETS"), "{p}");
     assert!(says(&p, "run in SEQUENCE"), "{p}");
     // Investigate/scope before delegating mechanical work.
@@ -605,9 +614,13 @@ fn the_delegation_guidance_scopes_and_verifies() {
         says(&p, "Break big work into small, self-contained chunks"),
         "{p}"
     );
-    // The sub-agent's edits are already in the tree, so the review is a plain
-    // `git diff` — read like a PR, then committed by the parent.
-    assert!(says(&p, "ALREADY IN YOUR WORKING DIRECTORY"), "{p}");
+    // The sub-agent's edits are already in the directory it ran in, so the
+    // review is a plain `git diff` — read like a PR, then committed by the
+    // parent.
+    assert!(
+        says(&p, "ALREADY IN THE WORKING DIRECTORY IT RAN IN"),
+        "{p}"
+    );
     assert!(says(&p, "review it like a PR, every hunk"), "{p}");
     assert!(
         says(&p, "git status --short --untracked-files=all"),

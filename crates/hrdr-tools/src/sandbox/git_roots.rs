@@ -31,8 +31,9 @@ enum NearestDotGit {
         dot_git: PathBuf,
     },
     /// `<dir>/.git` exists as a dangling symlink or special entry: marks a
-    /// boundary neither helper may climb past.
-    Other,
+    /// boundary neither helper may climb past. `dir` is the entry's owner, so
+    /// the tree identity a slot guard keys still names this tree.
+    Other { dir: PathBuf },
 }
 
 /// Whether `<dir>/.git` is a symlink whose target lies outside `dir` — a
@@ -79,7 +80,9 @@ fn find_nearest_dot_git_in(start: &Path, refuse_symlink_dirs: bool) -> Option<Ne
     for dir in start.ancestors() {
         let dot_git = dir.join(".git");
         if dot_git_leads_out(dir, &dot_git) {
-            return Some(NearestDotGit::Other);
+            return Some(NearestDotGit::Other {
+                dir: dir.to_path_buf(),
+            });
         }
         match std::fs::metadata(&dot_git) {
             Ok(meta) if meta.is_dir() => {
@@ -94,12 +97,18 @@ fn find_nearest_dot_git_in(start: &Path, refuse_symlink_dirs: bool) -> Option<Ne
                     dot_git,
                 });
             }
-            Ok(_) => return Some(NearestDotGit::Other),
+            Ok(_) => {
+                return Some(NearestDotGit::Other {
+                    dir: dir.to_path_buf(),
+                });
+            }
             Err(_) => {
                 // A dangling symlink or unreadable `.git` entry still marks a
                 // boundary: stop rather than climbing past it.
                 if std::fs::symlink_metadata(&dot_git).is_ok() {
-                    return Some(NearestDotGit::Other);
+                    return Some(NearestDotGit::Other {
+                        dir: dir.to_path_buf(),
+                    });
                 }
             }
         }
@@ -280,6 +289,31 @@ pub(super) fn enclosing_git_dir(cwd: &Path) -> Option<PathBuf> {
 /// walk uses the path as given and never resolves it again.
 pub(super) fn enclosing_git_dir_resolved(resolved_cwd: &Path) -> Option<PathBuf> {
     enclosing_git_dir_from(find_nearest_dot_git_resolved(resolved_cwd))
+}
+
+/// The working tree that holds a cwd that is already validated and
+/// canonicalized: the directory owning the nearest `.git` entry at or above it
+/// — a normal checkout's root, or a linked worktree's root through its `.git`
+/// file — or `None` when no `.git` exists in any ancestor, for which the
+/// caller keys the cwd itself. `None` is also what `refuse_symlink_dirs`
+/// returns: the walk does not start when any directory from the cwd upward is
+/// a symlink, so a validated cwd swapped for a link never reaches another
+/// repository's `.git`.
+///
+/// The identity is structural and never reads what a pointer names, so a stale
+/// or malformed `.git` pointer can neither merge two trees (their roots are
+/// different directories) nor split one (every subdirectory walks to the same
+/// owner directory). Whether the pointer is *valid* decides what a worktree
+/// may write, in `git_metadata_from`; it does not decide which tree it is.
+pub fn git_tree_root_resolved(resolved_cwd: &Path) -> Option<PathBuf> {
+    match find_nearest_dot_git_resolved(resolved_cwd) {
+        Some(NearestDotGit::Dir { dot_git, .. }) => {
+            dot_git.parent().map(std::path::Path::to_path_buf)
+        }
+        Some(NearestDotGit::File { repo_root, .. }) => Some(repo_root),
+        Some(NearestDotGit::Other { dir }) => Some(dir),
+        None => None,
+    }
 }
 
 fn enclosing_git_dir_from(found: Option<NearestDotGit>) -> Option<PathBuf> {
