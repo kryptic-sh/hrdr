@@ -146,6 +146,8 @@ impl App {
             usage: self.state().usage.last(),
             cached_tokens: turn.last_cached_tokens,
             reasoning_tokens: turn.last_reasoning_tokens,
+            // Decided at the turn's end: a later `/verbose` toggle must not rewrite it.
+            verbose: self.verbose,
         })
     }
 

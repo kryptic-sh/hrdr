@@ -51,6 +51,12 @@ the probe; `:` is a no-op by design (ex commands are the host's).
   body carries a message (`error_display_text`, `hrdr-app`); `/verbose` draws
   the whole text without the marker. The turn's `Done` pushes no second copy —
   the turn driver's notice (`AgentRegistry::start_turn`) is the one entry.
+- **Jail is said out loud** (owner, 2026-12-27): when the effective sandbox mode
+  is [`jail`](sandbox.md#what-jail-does), the session header carries
+  `sandbox  jail (read-only, no shell)` beside the other detail rows, `/status`
+  prints a `sandbox: <mode>` line in every mode, and the hudr status bar adds
+  hudr's own sandbox segment — placed only where the user's config chose no
+  layout of its own (the native bar already had its badge).
 
 ## Behaviour by design
 
@@ -62,10 +68,27 @@ the probe; `:` is a no-op by design (ex commands are the host's).
 
 - **tok/s excludes tool time.** The generating marker divides streamed tokens by
   _model working time_: `infer_elapsed()` pauses while `tools_running > 0`, and
-  the loader is hidden entirely during a tool call. By design — it reports model
-  speed, not wall-clock throughput. Showing "running tool…" instead of hiding
-  the loader, or tracking wall-clock throughput separately, is a feature, not a
-  fix.
+  the statistics rows hide while a tool call runs — the one-row working line
+  takes their place then, because the turn is still going even though the model
+  is idle. By design: the rate reports model speed, not wall-clock throughput.
+  Tracking wall-clock throughput separately is a feature, not a fix.
+
+- **A running turn always shows one working row** (owner, 2026-12-27), without
+  `/verbose`: as the transcript's last row — it scrolls away when the reader
+  scrolls up — `spinner waiting for <model> · 6s · Esc Esc to stop` until the
+  first token, `spinner writing · …` while text or thinking streams,
+  `spinner running tools · …` while its calls run. The time is wall time since
+  the turn began (the turn clock's `started`), in whole seconds through
+  `human_duration`, and the spinner rides the same clock so it keeps turning
+  while the model's own working clock is frozen on a tool call. The `Esc Esc`
+  hint appears only on the main pane — the chord cancels the main agent's turn
+  (or a `!command`), never a sub-agent's, so offering it there would be a lie.
+  One row at every width: the hint drops first, then the model's name, and the
+  row truncates rather than wraps, so the layout does not move between phases.
+  With `/verbose` the statistics rows stay as they are while the model works;
+  the short row covers the tool phase there too, and compaction's row is
+  unchanged. The redraw ticker runs while the row shows and stops when the turn
+  does.
 
 - `agent_names` is "best-effort under lock" (`hrdr-app` `helpers.rs`): empty
   while a turn holds the agent, so `@name` completion offers no sub-agents

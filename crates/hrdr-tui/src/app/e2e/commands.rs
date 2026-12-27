@@ -166,6 +166,42 @@ async fn an_async_data_commands_output_lands_in_the_popup() {
     assert!(h.app.popup.is_none(), "Esc closes the popup");
 }
 
+/// `/status` names the sandbox mode in every mode — jail included, the one a
+/// screen otherwise looks like any other in.
+#[tokio::test]
+async fn the_status_line_names_the_sandbox_mode_in_every_mode() {
+    let mut cases: Vec<(Harness, &str)> = vec![
+        (Harness::new(vec![]).await, "none"),
+        (
+            Harness::build(vec![], 50, hrdr_tools::SandboxMode::Write, false).await,
+            "write",
+        ),
+        (Harness::jailed(vec![]).await, "jail"),
+    ];
+    // `Harness::read_only_sandbox` is `cfg(unix)` (see its doc), so the read
+    // case is too.
+    #[cfg(unix)]
+    cases.push((Harness::read_only_sandbox().await, "read"));
+
+    for (mut h, mode) in cases {
+        h.type_str("/status");
+        h.press(KeyCode::Enter);
+        loop {
+            let msg = h.rx.recv().await.expect("the status line arrives");
+            h.app.on_turn_msg(msg);
+            if h.app.popup.is_some() {
+                break;
+            }
+        }
+        let popup = h.app.popup.as_ref().expect("the status popup is open");
+        assert!(
+            popup.text.contains(&format!("sandbox: {mode}")),
+            "the {mode} line: {}",
+            popup.text
+        );
+    }
+}
+
 #[tokio::test]
 async fn statusbar_slash_command_updates_state() {
     let _data_home = isolated_data_home();

@@ -85,34 +85,45 @@ async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
         "an offscreen logo must not wake the loop"
     );
 
-    // Existing non-logo animations still enable the same timer wait.
-    for compacting in [true, false] {
-        h.app
-            .registry
-            .update(hrdr_agent::MAIN_KEY, |e| e.compacting = compacting);
-        *h.app.todos.lock().unwrap() = if compacting {
-            Vec::new()
-        } else {
-            vec![hrdr_agent::Todo {
-                id: 1,
-                content: "working".into(),
-                status: "in_progress".into(),
-                evidence: None,
-                waits_on: None,
-            }]
-        };
-        term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
-        assert!(!h.app.logo_visible);
-        assert!(matches!(
-            tokio::time::timeout(
-                deadline,
-                wait_for_event(&h.app, &mut events, &mut h.rx, &mut ticker)
-            )
-            .await
-            .expect("non-logo animation still wakes the loop"),
-            Wake::Animation
-        ));
-    }
+    // Existing non-logo animations still enable the same timer wait: a
+    // compaction does. An `in_progress` todo with no turn behind it does not —
+    // its mark is still now, and a still mark needs no redraw.
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |e| e.compacting = true);
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(!h.app.logo_visible);
+    assert!(matches!(
+        tokio::time::timeout(
+            deadline,
+            wait_for_event(&h.app, &mut events, &mut h.rx, &mut ticker)
+        )
+        .await
+        .expect("a compaction wakes the loop"),
+        Wake::Animation
+    ));
+
+    h.app
+        .registry
+        .update(hrdr_agent::MAIN_KEY, |e| e.compacting = false);
+    *h.app.todos.lock().unwrap() = vec![hrdr_agent::Todo {
+        id: 1,
+        content: "working".into(),
+        status: "in_progress".into(),
+        evidence: None,
+        waits_on: None,
+    }];
+    term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
+    assert!(!h.app.logo_visible);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(ui::SPINNER_FRAME_MS * 3),
+            wait_for_event(&h.app, &mut events, &mut h.rx, &mut ticker),
+        )
+        .await
+        .is_err(),
+        "an idle in_progress todo must not wake the loop"
+    );
     h.app.todos.lock().unwrap().clear();
     h.app.scroll_offset = h.app.max_scroll;
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
@@ -282,6 +293,32 @@ async fn a_new_session_opens_with_the_header_banner() {
     assert!(
         cols.iter().all(|c| *c == cols[0]),
         "detail values are not aligned (value columns {cols:?}):\n{screen}"
+    );
+}
+
+/// A jailed session says so in the header: the mode a reader cannot otherwise
+/// infer from a screen that looks like any other. Every other mode leaves the
+/// row out.
+#[tokio::test]
+async fn a_jailed_session_says_so_in_the_header() {
+    let mut jailed = Harness::jailed(vec![]).await;
+    jailed.app.dir = "/w".into();
+    // The row needs the whole details column: logo + gap + key + value.
+    let mut term = Terminal::new(TestBackend::new(90, 32)).unwrap();
+    term.draw(|f| ui::draw(f, &mut jailed.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("sandbox  jail (read-only, no shell)"),
+        "the jail row renders:\n{screen}"
+    );
+
+    let mut free = Harness::new(vec![]).await;
+    free.app.dir = "/w".into();
+    term.draw(|f| ui::draw(f, &mut free.app)).unwrap();
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        !screen.contains("jail (read-only, no shell)"),
+        "no jail row outside jail:\n{screen}"
     );
 }
 

@@ -19,3 +19,18 @@ mod popup_title_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod truncate_columns_tests {
+    use super::truncate_columns;
+
+    /// A zero-column budget fits nothing, not even the ellipsis: the cut
+    /// returns an empty string rather than a one-column `…` that overruns the
+    /// row it was meant to protect.
+    #[test]
+    fn a_zero_column_budget_returns_an_empty_string() {
+        assert_eq!(truncate_columns("hello", 0), "");
+        assert_eq!(truncate_columns("", 0), "");
+        assert_eq!(truncate_columns("❤️", 0), "");
+    }
+}
