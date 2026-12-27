@@ -76,6 +76,40 @@ harness.
   switching stores and restores it, a sent prompt clears only its own session's
   draft, and a draft lives until sign-out — a session missing from one list (a
   hub restart, an evicted offline entry) keeps its draft for when it returns.
+- **Sessions waiting for you come first.** `groupSessions` puts every session
+  with an open question the page can answer — never a child session, which is
+  view-only (and a sub-agent has no `ask` tool) — into one first block labelled
+  "Waiting for you", in the order it already had; the machine groups follow
+  below it as they were, without the waiting ones, and an empty group is not
+  shown. Each waiting row carries its machine's label once the page shows more
+  than one machine. Group keys are stable ("waiting", else the machine's
+  fingerprint), so a state change re-rows only the session that changed, and the
+  keyboard focus follows that row (`src/lib/row-focus.js`). Each refresh
+  re-anchors to the order on screen (`mergeSessionOrder` in
+  `src/lib/presentation.js`) because the server sorts by last-seen, which moves
+  with every event — only a state change moves a row. A page with nothing
+  selected opens the first session of that block (`planSelection` in
+  `src/lib/stream-core.js`), and their count stands on the Sessions button with
+  a screen-reader sentence and at the front of the tab title as `(2) hrdr hub`,
+  zero showing neither.
+- **A "↓ New" button while scrolled up.** Only while the reader is scrolled up,
+  a new item, or more text or output in one, raises a round button above the
+  composer — output of a tool card higher up raises it too. It jumps to the
+  bottom, and it also goes away when the reader scrolls down themselves or a
+  prompt is sent. A height change alone never raises it, nor does the page's own
+  notice about the connection or the selection (`createNewBelowState` in
+  `src/lib/new-below.svelte.js`). A polite status line says "New messages below"
+  with the button, for screen readers, and a focused button that goes away hands
+  the focus to the transcript (`NewMessagesButton.svelte`).
+- **A note under a slash command.** A prompt the session runs as a command —
+  `!cmd` or `:!cmd` (the TUI treats both as the shell escape), or a first token
+  of `/` plus a command-name word, the TUI's simple shape rule, so
+  `/usr/bin is …` stays text — gets "Ran in the terminal; its output is not
+  shown here yet." under it. The page cannot know the command registry or which
+  commands start a turn (`/init` and `/grill-me` do, and their output streams
+  here), so the note is added only when no turn began during the send and is
+  dropped the moment a turn starts or a newer prompt is sent
+  (`src/lib/command-note.js`).
 - **Failed turn errors.** An `[error]` notice shows at once as the turn's error
   card ("Turn error: …", the marker stripped), and the page remembers for the
   rest of the turn that the error was shown, so a `turn_end` carrying an error —

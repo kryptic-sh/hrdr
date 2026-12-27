@@ -389,7 +389,7 @@ fn materialize_dynamic_body(
             if *open {
                 markdown_lines(
                     text,
-                    &app.theme.md_theme_dim(),
+                    &app.theme.reasoning_md,
                     BlockKind::Reasoning.bg(&app.theme),
                     inner,
                 )
@@ -412,7 +412,7 @@ fn materialize_dynamic_body(
             } else {
                 ("✗", app.theme.error)
             };
-            let dim = Style::default().fg(app.theme.dim);
+            let muted = Style::default().fg(app.theme.muted);
             pack_loader_segments(sections, usize::from(inner))
                 .into_iter()
                 .enumerate()
@@ -421,7 +421,7 @@ fn materialize_dynamic_body(
                     if i == 0 {
                         spans.push(Span::styled(format!("{mark} "), Style::default().fg(color)));
                     }
-                    spans.push(Span::styled(text, dim));
+                    spans.push(Span::styled(text, muted));
                     Line::from(spans)
                 })
                 .collect()
@@ -802,7 +802,7 @@ fn assemble_transcript(
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     markdown_lines(
                         text,
-                        &theme.md_theme_dim(),
+                        &theme.reasoning_md,
                         BlockKind::Reasoning.bg(theme),
                         inner,
                     )
@@ -865,7 +865,7 @@ fn assemble_transcript(
                     } else {
                         error_display_text(rest)
                     };
-                    text_lines(&shown, Style::default().fg(theme.error))
+                    text_lines(&shown, Style::default().fg(theme.error_text))
                 });
                 (kind, BodySource::Cached(body))
             }
@@ -873,7 +873,7 @@ fn assemble_transcript(
             // closes that turn's block rather than opening one of its own.
             EntryKind::Stats(text) => {
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    text_lines(text, Style::default().fg(theme.dim))
+                    text_lines(text, Style::default().fg(theme.muted))
                 });
                 match pending.as_mut() {
                     Some(block) => {

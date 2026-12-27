@@ -62,7 +62,7 @@ pub(crate) struct StatusLine {
     timeout: Duration,
     /// The last good line, parsed from the command's ANSI stdout.
     line: Option<Vec<Span<'static>>>,
-    /// Why the last run produced no line, shown as a dim suffix. Kept across
+    /// Why the last run produced no line, shown as a muted suffix. Kept across
     /// runs so the reader sees it beside the line that is still on screen.
     error: Option<String>,
     /// The failure a notice has already been raised for. One notice per distinct
@@ -151,7 +151,7 @@ impl StatusLine {
     /// Whether the bare failure has to take the row: a command is configured, no
     /// good line has ever landed, and the last run failed. Then there is no line
     /// to keep, and the native bar would report the command as working when it
-    /// is not — so the dim reason is painted in its place.
+    /// is not — so the muted reason is painted in its place.
     pub(crate) fn shows_error(&self) -> bool {
         self.active() && self.line.is_none() && self.error.is_some()
     }

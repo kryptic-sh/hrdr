@@ -13,7 +13,7 @@ use std::rc::Rc;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Entry, EntryKind, HitRect, SelectionSpan, StatusBarMode};
-use crate::theme::Theme;
+use crate::theme::{Theme, lighten_block_bg};
 
 mod assembly;
 mod modals;
@@ -651,7 +651,7 @@ fn draw_scrollbar(f: &mut Frame, app: &App, area: Rect, max_scroll: usize, offse
         .end_symbol(Some("↓"))
         .track_symbol(Some("│"))
         .thumb_symbol("█")
-        .style(Style::default().fg(app.theme.dim));
+        .style(Style::default().fg(app.theme.faint));
     // Scrollbar lives in the rightmost 1-column strip so it never overlaps the
     // transcript content (important for markdown tables whose right-border
     // characters — ┐, ┤, ┘, │ — would otherwise get clobbered by the track).
@@ -737,7 +737,7 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 bits.join(" · "),
-                Style::default().fg(app.theme.dim).bg(app.theme.user_bg),
+                Style::default().fg(app.theme.muted).bg(app.theme.user_bg),
             ))),
             Rect {
                 x: area.x + INPUT_PAD_X as u16,
@@ -759,7 +759,7 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
         Some(label) => {
             let pill = (
                 format!(" ● {label} ● "),
-                bold(Color::White, app.theme.error),
+                bold(app.theme.error_banner_fg, app.theme.error),
             );
             banner_row(f, area, &[pill]);
             (None, None)
@@ -855,7 +855,8 @@ fn slot_color(slot: hrdr_app::ThemeSlot, t: &Theme) -> Color {
     match slot {
         ThemeSlot::User => t.user,
         ThemeSlot::Assistant => t.assistant,
-        ThemeSlot::Dim => t.dim,
+        ThemeSlot::Muted => t.muted,
+        ThemeSlot::Faint => t.faint,
         ThemeSlot::Warn => t.warn,
         ThemeSlot::Success => t.success,
         ThemeSlot::Error => t.error,
@@ -968,8 +969,9 @@ enum BlockKind {
     Tool,
     /// Slash-command output and system notices (`/diff`, `/sessions`, …).
     Command,
-    /// A failed turn's error notice: the command background with the bar and
-    /// the text in the error colour, so a failure reads as one at a glance.
+    /// A failed turn's error notice: the command background with the bar in
+    /// the error colour and the text in [`Theme::error_text`], so a failure
+    /// reads as one at a glance.
     Error,
     /// The per-turn stats line.
     Stats,
@@ -1331,8 +1333,9 @@ fn markdown_lines(
     // version of the block's background. hjkl's default paints the span in
     // reverse video, which puts the block's background behind the glyph and a
     // colour of its own as the glyph — a highlighted block, not a code span.
-    let mut md = md.clone().with_code_span_bg(lighten_block_bg(bg));
-    md.code_span = md.text;
+    // The colour itself comes from the theme (`code_span` is the text colour);
+    // only the background is lifted here.
+    let md = md.clone().with_code_span_bg(lighten_block_bg(bg));
     let mut buf = Vec::new();
     let mut ev_buf: Vec<hjkl_markdown::Event> = Vec::new();
     for ev in hjkl_markdown::parse(&text) {
@@ -1350,26 +1353,6 @@ fn markdown_lines(
         buf.extend(hjkl_markdown_tui::to_lines(&ev_buf, &md, width.max(1)));
     }
     buf
-}
-
-/// The surface an inline code span sits on: the block's own background lifted a
-/// touch toward white, so the span reads as a lighter patch of the block rather
-/// than as a colour of its own.
-///
-/// Only an RGB background can be lifted. A block on the terminal's own
-/// background ([`Color::Reset`], the assistant and reasoning surfaces) and a
-/// named/indexed colour have no components to blend, so both take a fixed dark
-/// surface.
-fn lighten_block_bg(bg: Color) -> Color {
-    const ON_TERMINAL_BG: Color = Color::Rgb(0x32, 0x34, 0x3c);
-    match bg {
-        // ~8% of the way to white, per channel.
-        Color::Rgb(r, g, b) => {
-            let lift = |c: u8| c + (255 - c) / 12;
-            Color::Rgb(lift(r), lift(g), lift(b))
-        }
-        _ => ON_TERMINAL_BG,
-    }
 }
 
 /// The [`BlockKind`] an entry's transcript block wears — the one mapping from
@@ -1422,7 +1405,7 @@ fn thinking_summary_lines(
     wrap_spans(
         vec![
             Span::styled(format!("{mark} "), Style::default().fg(color)),
-            Span::styled(text, Style::default().fg(theme.dim)),
+            Span::styled(text, Style::default().fg(theme.muted)),
         ],
         usize::from(inner),
     )

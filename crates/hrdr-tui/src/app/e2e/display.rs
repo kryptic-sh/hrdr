@@ -446,6 +446,73 @@ async fn a_reload_re_resolves_glyphs_colour_and_icon_set() {
     });
 }
 
+/// The `ui` a reload applies to drop a truecolour session to 16 colours.
+fn sixteen_colors() -> hrdr_app::UiConfig {
+    hrdr_app::UiConfig {
+        color: Some("16".to_string()),
+        ..Default::default()
+    }
+}
+
+/// The derived colours are calculated for one depth, so a reload that changes
+/// it makes the theme again.
+#[tokio::test]
+async fn a_reload_to_16_colours_makes_the_theme_again() {
+    let mut h = Harness::new(vec![]).await;
+    let _gate = crate::color_gate::lock();
+    assert_ne!(h.app.theme.muted, Color::Gray, "truecolour derives an RGB");
+
+    let cfg = h.app.cfg.clone();
+    h.app.apply_runtime_config(&cfg, &sixteen_colors());
+
+    assert_eq!(h.app.color_depth, hrdr_app::ColorDepth::Ansi16);
+    assert_eq!(h.app.theme.muted, Color::Gray);
+}
+
+/// `/theme` previews nothing until a key is pressed, so a reload in that moment
+/// shows the reloaded theme, not the highlighted row.
+#[tokio::test]
+async fn a_reload_before_the_first_preview_shows_the_users_theme() {
+    let mut h = Harness::new(vec![]).await;
+    let _gate = crate::color_gate::lock();
+    let nord = crate::theme::Theme::load(Some("nord"), h.app.color_depth).user;
+    assert_ne!(h.app.theme.user, nord, "the reload changes the theme");
+    h.submit("/theme").await;
+
+    let cfg = h.app.cfg.clone();
+    let ui = hrdr_app::UiConfig {
+        theme: Some("nord".to_string()),
+        ..Default::default()
+    };
+    h.app.apply_runtime_config(&cfg, &ui);
+    assert_eq!(h.app.theme.user, nord);
+
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.theme.user, nord, "nothing to restore over it");
+}
+
+/// With a `/theme` preview on screen, a reload that changes the depth remakes
+/// both the preview and the theme Esc restores.
+#[tokio::test]
+async fn a_reload_under_the_theme_picker_remakes_what_esc_restores() {
+    let mut h = Harness::new(vec![]).await;
+    let _gate = crate::color_gate::lock();
+    let original_user = h.app.theme.user;
+    h.submit("/theme").await;
+    h.type_str("dracula");
+    let preview_user = h.app.theme.user;
+    assert_ne!(preview_user, original_user, "dracula is previewed");
+
+    let cfg = h.app.cfg.clone();
+    h.app.apply_runtime_config(&cfg, &sixteen_colors());
+    assert_eq!(h.app.theme.user, preview_user, "the preview stays");
+    assert_eq!(h.app.theme.muted, Color::Gray, "made for 16 colours");
+
+    h.press(KeyCode::Esc);
+    assert_eq!(h.app.theme.user, original_user, "the original comes back");
+    assert_eq!(h.app.theme.muted, Color::Gray, "made for 16 colours");
+}
+
 /// The repaint flag a reload raises has to reach the *terminal*, not just the
 /// `App`: the frame painted before the reload is cleared before the next one, so
 /// no substituted cell from it survives.

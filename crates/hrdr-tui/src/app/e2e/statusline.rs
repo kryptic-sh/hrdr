@@ -219,7 +219,7 @@ async fn a_status_line_command_replaces_the_native_bar_and_receives_the_payload(
     assert!(v["vim_mode"].is_null(), "no vim mode: {payload}");
 }
 
-/// A command that never produced a line still reports its failure: the dim
+/// A command that never produced a line still reports its failure: the muted
 /// reason takes the status row in place of the native bar, and the reader is told
 /// once through the notice stack rather than being left with a bar that silently
 /// does nothing.

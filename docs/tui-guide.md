@@ -141,8 +141,31 @@ picker over them plus any TOMLs in `~/.config/hrdr/themes/`, live-previewing the
 highlighted theme (Enter applies + persists, Esc restores).
 `--theme <name-or-path>` (or `theme = "..."` in config / `$HRDR_THEME`) sets one
 directly: a built-in name or the path of an hjkl theme TOML (palette + `[ui]`
-styles). hrdr maps the theme's palette onto its chat roles (user, assistant, dim
-chrome, tool/loader accent, success/error), so any hjkl theme works.
+styles). hrdr maps the theme's palette onto its chat roles — user prompt,
+assistant text, `faint` decoration (borders, separators, the scrollbar, rules,
+blank cells and art), `muted` secondary text (tool output, diff context, todos,
+hints, labels, timestamps, system lines), the tool/loader accent, and
+success/error — so any hjkl theme works. `muted` is **calculated**, not looked
+up: the theme's faint colour (or its background, when it names no faint colour)
+is mixed toward its text colour until the pair clears a contrast ratio of 4.5
+(WCAG 2 AA text) on every surface muted text is drawn on — the page background
+plus the block backgrounds — so a user's own theme, light or dark, needs no new
+key to stay readable. A theme that names no colours at all gets the terminal's
+grey for text and `DarkGray` for decoration. A theme without `foreground`, or
+with neither a dim colour nor a background, gets the terminal's grey.
+
+The calculation follows the colour depth the frame is painted at: at 256 colours
+each colour is measured as the palette entry it maps to, while at 16 colours the
+terminal's own names cannot be measured, so the names follow the theme's block
+backgrounds: with all of them dark (every built-in theme) `muted` is `Gray` and
+`faint` `DarkGray`; as soon as one is light (black reads better on it than
+white) `muted` is `DarkGray` and `faint` `Gray`. Error text is `LightRed`, or
+`Red` when the prompt and command blocks, which carry it, are both light. A
+theme whose text colour does not itself reach 4.5 keeps that colour as `muted` —
+the walk never goes past the text colour toward black or white. hrdr paints no
+page of its own: `muted` is measured against the theme's background, so on the
+page the promise holds as far as the terminal's own background is like the
+theme's.
 
 Configuration (CLI flags override env):
 

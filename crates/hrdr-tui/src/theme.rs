@@ -2,24 +2,50 @@
 //!
 //! hrdr reuses hjkl's theme system (a theme TOML with a palette + `[ui]`
 //! styles). The role mapping — which palette entries feed which chat role —
-//! is shared via [`hrdr_app::ChatPalette`]; this module only
-//! converts the resolved RGB roles to ratatui colors.
+//! is shared via [`hrdr_app::ChatPalette`]; this module converts the resolved
+//! RGB roles to ratatui colors **and derives the readable ones** — `muted`,
+//! the error text, the banner's text, the reasoning render theme — from the
+//! final surfaces and the colour depth the frame is painted at, once when the
+//! theme is made ([`contrast`] holds the measurement).
 
 use hjkl_markdown_tui::MdTheme;
 use hrdr_app::ChatPalette;
+use hrdr_app::ColorDepth;
+use hrdr_app::Rgb;
 use ratatui::style::Color;
+
+use crate::contrast;
 
 /// Resolved colors for hrdr's chat surfaces.
 #[derive(Debug, Clone)]
 pub struct Theme {
+    /// The theme's page background, when it names one — the surface the
+    /// banner text is measured against. hrdr paints no page of its own: the
+    /// real page is the terminal's own background (see `docs/tui-guide.md`).
+    #[allow(
+        dead_code,
+        reason = "read by the contrast tests; nothing in a frame paints the page"
+    )]
+    pub background: Option<Color>,
     /// User prompt accent (the `❯` and user text).
     pub user: Color,
     /// User prompt background.
     pub user_bg: Color,
     /// Assistant message text.
     pub assistant: Color,
-    /// Dimmed chrome: reasoning, system lines, stats, borders, hints, scrollbar.
-    pub dim: Color,
+    /// Decoration nobody has to read: borders, separators, the scrollbar,
+    /// rules, blank cells and art. The theme's own dim colour, unchanged
+    /// (except at [`ColorDepth::Ansi16`], where it is the terminal's
+    /// `DarkGray`, or `Gray` when a block is light, so it stays a colour apart
+    /// from [`Self::muted`]).
+    pub faint: Color,
+    /// Secondary text: tool output, diff context, todos, hints, labels,
+    /// timestamps, system lines. Calculated when the theme is made — the
+    /// theme's dim colour (or its background, when it names no dim colour)
+    /// mixed toward its text colour until the pair clears a 4.5:1 contrast
+    /// on every surface it is drawn on, each colour measured as the frame
+    /// will map it to at the depth the theme was made for.
+    pub muted: Color,
     /// Attention color: tool names, the inference loader, the follow button.
     pub warn: Color,
     /// Slash-command output block background.
@@ -30,8 +56,28 @@ pub struct Theme {
     pub prompt_border: Color,
     /// Success marks (tool ✓).
     pub success: Color,
-    /// Error marks (tool ✗) and the quit-confirm banner.
+    /// Error marks (tool ✗, the failed-turn bar) and the quit-confirm banner's
+    /// background. As **text** a failure is [`Self::error_text`]; this is what
+    /// a mark or an icon wears.
     pub error: Color,
+    /// [`Self::error`] as text — a failed tool's output, a failed turn's
+    /// notice, removed diff lines: raised toward [`Self::assistant`] until it
+    /// clears 4.5:1 on the surfaces error text is drawn on (the command and
+    /// tool blocks), measured at the depth the theme was made for. Marks and
+    /// icons keep [`Self::error`].
+    pub error_text: Color,
+    /// The foreground for text drawn **on** [`Self::error`] (the quit banner):
+    /// whichever of the theme's background and white reads better on the
+    /// error colour, walked to the first shade that clears 4.5:1 — computed
+    /// when the theme is made, never while a frame draws.
+    pub error_banner_fg: Color,
+    /// Markdown render theme for reasoning text: every role dimmed by
+    /// [`REASONING_DIM`], then raised toward its undimmed colour until it
+    /// clears 4.5:1 on the surface that role is drawn on — the page (where
+    /// the theme names one) for the text roles and the code block, the code
+    /// span's lifted surface for inline code. The rule is decoration and
+    /// keeps the plain dimming. Computed when the theme is made.
+    pub reasoning_md: MdTheme,
     /// Secondary accent (blue) — extra variety for status-bar sections.
     pub accent: Color,
     /// Tertiary accent (magenta/purple) — extra variety for status-bar sections.
@@ -43,67 +89,276 @@ impl Theme {
     /// `dracula`, …) or an hjkl theme TOML path. When `spec` is `None`,
     /// unknown, or fails to parse, falls back to the baked-in default theme
     /// (Tokyo Night). Resolution lives in [`hrdr_app::load_hjkl_theme`].
-    pub fn load(spec: Option<&str>) -> Self {
-        Self::from_palette(&ChatPalette::load(spec))
+    ///
+    /// The derived colours are calculated for `depth`: a frame is lowered to
+    /// it by `capr::map_colors` after the calculation, so every candidate and
+    /// every surface is measured as the colour it is mapped to. A reload that
+    /// changes the depth makes the theme again.
+    pub fn load(spec: Option<&str>, depth: ColorDepth) -> Self {
+        Self::from_palette(&ChatPalette::load(spec), depth)
     }
 
     /// Apply terminal fallback colors to any palette role that the theme
-    /// omitted. The baked-in default theme defines every role, so these
-    /// only fire for incomplete user themes.
-    fn from_palette(p: &ChatPalette) -> Self {
-        let c = |rgb: Option<(u8, u8, u8)>, fb: Color| {
-            rgb.map(|(r, g, b)| Color::Rgb(r, g, b)).unwrap_or(fb)
-        };
+    /// omitted, then derive the readable colours from the final surfaces —
+    /// the block backgrounds with their fallbacks, plus the page where the
+    /// theme names one — measured as `capr` maps them at `depth`. The
+    /// baked-in default theme defines every role, so the fallbacks only fire
+    /// for incomplete user themes.
+    fn from_palette(p: &ChatPalette, depth: ColorDepth) -> Self {
+        let c =
+            |rgb: Option<Rgb>, fb: Color| rgb.map(|(r, g, b)| Color::Rgb(r, g, b)).unwrap_or(fb);
         let user_bg = c(p.user_bg, Color::Rgb(0, 48, 60));
+        let command_bg = c(p.command_bg, Color::Rgb(32, 34, 58));
+        let stats_bg = c(p.stats_bg, Color::Rgb(25, 27, 43));
+        let background = p.background.map(|(r, g, b)| Color::Rgb(r, g, b));
+        let user = c(p.user, Color::Cyan);
+        let assistant = c(p.assistant, Color::White);
+        let warn = c(p.warn, Color::Yellow);
+        let prompt_border = c(p.prompt_border, Color::Rgb(0xc0, 0x99, 0xff));
+        let success = c(p.success, Color::Green);
+        let error = c(p.error, Color::Red);
+        let accent = c(p.accent, Color::Blue);
+        let accent2 = c(p.accent2, Color::Magenta);
+
+        // The surfaces muted text is drawn on: the page where the theme names
+        // one (hrdr paints none itself) plus the block backgrounds, fallbacks
+        // applied — the colours the frame actually paints.
+        let surfaces: Vec<Rgb> = [p.background, rgb(user_bg), rgb(command_bg), rgb(stats_bg)]
+            .into_iter()
+            .flatten()
+            .collect();
+        // Error text lives inside the command and tool blocks only.
+        let error_surfaces: Vec<Rgb> = [rgb(command_bg), rgb(user_bg)]
+            .into_iter()
+            .flatten()
+            .collect();
+        // Reasoning's page roles sit on the page — the theme's own background,
+        // none at all when it names none — and an inline code span on the
+        // surface the markdown renderer lifts the block background to.
+        let reasoning_page: Vec<Rgb> = p.background.into_iter().collect();
+        let reasoning_span: Vec<Rgb> = rgb(lighten_block_bg(Color::Reset)).into_iter().collect();
+
+        let (faint, muted, error_text, error_banner_fg) = if depth == ColorDepth::Ansi16 {
+            // The terminal picks its own RGB for the names it is given, so
+            // none of this can be measured: the names are fixed by whether a
+            // block is light, muted and faint stay two colours, and the
+            // banner's text falls back to white.
+            // One light block is enough for the greys: the darker pair still
+            // reads better on a dark block than the lighter on a light one.
+            let light = [user_bg, command_bg, stats_bg].into_iter().any(is_light);
+            let (faint, muted) = if light {
+                (Color::Gray, Color::DarkGray)
+            } else {
+                (Color::DarkGray, Color::Gray)
+            };
+            // Not so for the reds, so the dark one takes both of the blocks
+            // that carry error text being light.
+            let error_text = if is_light(user_bg) && is_light(command_bg) {
+                Color::Red
+            } else {
+                Color::LightRed
+            };
+            (faint, muted, error_text, Color::White)
+        } else {
+            (
+                c(p.faint, Color::DarkGray),
+                derive_muted(p, &surfaces, depth),
+                derive_error_text(error, assistant, &error_surfaces, depth),
+                derive_banner_fg(error, background, depth),
+            )
+        };
+        let reasoning_md = md_theme_for(
+            assistant,
+            user,
+            warn,
+            success,
+            |col| reasoning_color(col, &reasoning_page, depth),
+            reasoning_color(assistant, &reasoning_span, depth),
+            // The rule is decoration: plain dimming, never raised.
+            dim_color(faint, REASONING_DIM),
+        );
+
         Self {
-            user: c(p.user, Color::Cyan),
+            background,
+            user,
             user_bg,
-            assistant: c(p.assistant, Color::White),
-            dim: c(p.dim, Color::DarkGray),
-            warn: c(p.warn, Color::Yellow),
-            command_bg: c(p.command_bg, Color::Rgb(32, 34, 58)),
-            stats_bg: c(p.stats_bg, Color::Rgb(25, 27, 43)),
-            prompt_border: c(p.prompt_border, Color::Rgb(0xc0, 0x99, 0xff)),
-            success: c(p.success, Color::Green),
-            error: c(p.error, Color::Red),
-            accent: c(p.accent, Color::Blue),
-            accent2: c(p.accent2, Color::Magenta),
+            assistant,
+            faint,
+            muted,
+            warn,
+            command_bg,
+            stats_bg,
+            prompt_border,
+            success,
+            error,
+            error_text,
+            error_banner_fg,
+            reasoning_md,
+            accent,
+            accent2,
         }
     }
 
     /// Markdown render theme derived from these chat colors, so assistant
-    /// markdown follows the active hjkl theme.
+    /// markdown follows the active hjkl theme. Inline code spans wear the
+    /// text colour itself — the renderer lifts their background, not their
+    /// foreground.
     pub fn md_theme(&self) -> MdTheme {
-        self.md_theme_with(std::convert::identity)
-    }
-
-    /// [`Self::md_theme`] with every role dimmed: reasoning renders with the
-    /// same structure and colors as output, only quieter.
-    pub fn md_theme_dim(&self) -> MdTheme {
-        self.md_theme_with(|c| dim_color(c, REASONING_DIM))
-    }
-
-    /// [`MdTheme::new`] with every role passed through `map`, so adding a
-    /// color to the render theme adds it to both [`Self::md_theme`] and
-    /// [`Self::md_theme_dim`] at once.
-    fn md_theme_with(&self, map: impl Fn(Color) -> Color) -> MdTheme {
-        MdTheme::new(
-            map(self.assistant), // text
-            map(self.user),      // heading1
-            map(self.warn),      // heading 2-6
-            map(self.success),   // inline code span
-            map(self.success),   // code block
-            map(self.user),      // link
-            map(self.warn),      // list bullet
-            map(self.assistant), // bold
-            map(self.assistant), // italic
-            map(self.dim),       // rule
+        md_theme_for(
+            self.assistant,
+            self.user,
+            self.warn,
+            self.success,
+            std::convert::identity,
+            self.assistant,
+            self.faint,
         )
     }
 }
 
 /// How much of a color's brightness reasoning text keeps.
 const REASONING_DIM: f32 = 0.55;
+
+/// Whether a block background is light: black reads better on it than white.
+/// Judged by the theme's own RGB, since the name a 16-colour terminal is given
+/// for a pale tint can be a bright hue rather than a white or a grey.
+fn is_light(block: Color) -> bool {
+    rgb(block).is_some_and(|block| {
+        contrast::contrast_ratio((0, 0, 0), block)
+            > contrast::contrast_ratio((255, 255, 255), block)
+    })
+}
+
+/// `muted`: the theme's own dim colour — or its background, when the theme
+/// names no dim colour — walked toward the text colour until the pair clears
+/// [`contrast::MIN_TEXT_CONTRAST`] on every surface, each colour measured as
+/// it is mapped to at `depth`. A text colour that clears no line keeps itself
+/// (the walk never goes past it toward black or white); without a start or a
+/// text colour, the terminal's grey stands, as a theme that names no colours
+/// at all resolves to.
+fn derive_muted(p: &ChatPalette, surfaces: &[Rgb], depth: ColorDepth) -> Color {
+    let (Some(start), Some(text)) = (p.faint.or(p.background), p.assistant) else {
+        return Color::Gray;
+    };
+    let measured_text = contrast::measured(text, depth);
+    let text_clears = surfaces.iter().all(|s| {
+        contrast::contrast_ratio(measured_text, contrast::measured(*s, depth))
+            >= contrast::MIN_TEXT_CONTRAST
+    });
+    if !text_clears {
+        return Color::Rgb(text.0, text.1, text.2);
+    }
+    let (r, g, b) =
+        contrast::raise_to_contrast(start, text, surfaces, contrast::MIN_TEXT_CONTRAST, depth);
+    Color::Rgb(r, g, b)
+}
+
+/// [`Theme::error`] as text: raised toward the text colour until it clears
+/// the line on the surfaces error text is drawn on, measured at `depth`. A
+/// theme with no error colour or no text colour keeps the colour as it
+/// stands — the terminal's red.
+fn derive_error_text(error: Color, assistant: Color, surfaces: &[Rgb], depth: ColorDepth) -> Color {
+    let (Some(err), Some(text)) = (rgb(error), rgb(assistant)) else {
+        return error;
+    };
+    let (r, g, b) =
+        contrast::raise_to_contrast(err, text, surfaces, contrast::MIN_TEXT_CONTRAST, depth);
+    Color::Rgb(r, g, b)
+}
+
+/// The foreground for text drawn on the error colour (the quit banner):
+/// whichever of the theme's background and white has the higher contrast
+/// against the error colour — both measured as mapped at `depth` — walked
+/// toward whichever of black or white reads best until it clears the line.
+/// A theme that names no background starts at white and is walked from there
+/// the same way; an error colour with no RGB to measure gets plain white.
+fn derive_banner_fg(error: Color, background: Option<Color>, depth: ColorDepth) -> Color {
+    let Some(err) = rgb(error) else {
+        return Color::White;
+    };
+    let white = (255, 255, 255);
+    let dark = (0, 0, 0);
+    let err_m = contrast::measured(err, depth);
+    let white_m = contrast::measured(white, depth);
+    // Whichever of the page and white reads better on the error colour.
+    let pick = match background.and_then(rgb) {
+        Some(bg)
+            if contrast::contrast_ratio(contrast::measured(bg, depth), err_m)
+                >= contrast::contrast_ratio(white_m, err_m) =>
+        {
+            bg
+        }
+        _ => white,
+    };
+    // Both can miss the line; walk the pick toward the extreme that reads best.
+    let dark_m = contrast::measured(dark, depth);
+    let extreme =
+        if contrast::contrast_ratio(dark_m, err_m) >= contrast::contrast_ratio(white_m, err_m) {
+            dark
+        } else {
+            white
+        };
+    let (r, g, b) =
+        contrast::raise_to_contrast(pick, extreme, &[err], contrast::MIN_TEXT_CONTRAST, depth);
+    Color::Rgb(r, g, b)
+}
+
+/// One role of the reasoning render theme: dimmed by [`REASONING_DIM`], then
+/// raised toward the undimmed color until it clears
+/// [`contrast::MIN_TEXT_CONTRAST`] on every surface it is given, measured at
+/// `depth`. Colors without RGB components (the ANSI fallbacks) and
+/// [`ColorDepth::Ansi16`] — whose surfaces are the terminal's to pick —
+/// pass through as the plain dimming; so does an empty surface list.
+fn reasoning_color(c: Color, surfaces: &[Rgb], depth: ColorDepth) -> Color {
+    let dimmed = dim_color(c, REASONING_DIM);
+    if depth == ColorDepth::Ansi16 {
+        return dimmed;
+    }
+    let (Some(start), Some(target)) = (rgb(dimmed), rgb(c)) else {
+        return dimmed;
+    };
+    let (r, g, b) =
+        contrast::raise_to_contrast(start, target, surfaces, contrast::MIN_TEXT_CONTRAST, depth);
+    Color::Rgb(r, g, b)
+}
+
+/// [`MdTheme::new`] over the roles the render theme is built from: the page
+/// roles through `map`, the inline code span as `code_span` (the text colour
+/// itself in the plain theme — only a span's background is lifted), and the
+/// rule as `rule` (decoration, so the reasoning theme keeps the plain
+/// dimming), so the plain and the reasoning themes cannot drift apart when a
+/// role changes.
+fn md_theme_for(
+    assistant: Color,
+    user: Color,
+    warn: Color,
+    success: Color,
+    map: impl Fn(Color) -> Color,
+    code_span: Color,
+    rule: Color,
+) -> MdTheme {
+    MdTheme::new(
+        map(assistant), // text
+        map(user),      // heading1
+        map(warn),      // heading 2-6
+        code_span,      // inline code span
+        map(success),   // code block
+        map(user),      // link
+        map(warn),      // list bullet
+        map(assistant), // bold
+        map(assistant), // italic
+        rule,           // rule
+    )
+}
+
+/// The RGB components of a color, `None` for the named/indexed/Reset ones that
+/// have no measurable value.
+fn rgb(c: Color) -> Option<(u8, u8, u8)> {
+    match c {
+        Color::Rgb(r, g, b) => Some((r, g, b)),
+        _ => None,
+    }
+}
 
 /// Scale an RGB color's brightness by `factor`. Named/indexed terminal colors
 /// have no components to scale, so they pass through unchanged.
@@ -115,9 +370,34 @@ fn dim_color(c: Color, factor: f32) -> Color {
     }
 }
 
+/// The surface an inline code span sits on: the block's own background lifted a
+/// touch toward white, so the span reads as a lighter patch of the block rather
+/// than as a colour of its own. A reasoning block's inline code is drawn on it,
+/// so the theme measures the reasoning code span against
+/// [`lighten_block_bg`] of the reasoning block's background (the terminal's
+/// own, `Color::Reset`).
+///
+/// Only an RGB background can be lifted. A block on the terminal's own
+/// background ([`Color::Reset`], the assistant and reasoning surfaces) and a
+/// named/indexed colour have no components to blend, so both take a fixed dark
+/// surface.
+pub(crate) fn lighten_block_bg(bg: Color) -> Color {
+    const ON_TERMINAL_BG: Color = Color::Rgb(0x32, 0x34, 0x3c);
+    match bg {
+        // ~8% of the way to white, per channel.
+        Color::Rgb(r, g, b) => {
+            let lift = |c: u8| c + (255 - c) / 12;
+            Color::Rgb(lift(r), lift(g), lift(b))
+        }
+        _ => ON_TERMINAL_BG,
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
-        Self::load(None)
+        // TrueColor: the default is for tests and previews, which paint the
+        // frame's own colours; a running terminal loads at its real depth.
+        Self::load(None, ColorDepth::TrueColor)
     }
 }
 
@@ -132,27 +412,70 @@ mod theme_tests {
         }
     }
 
+    /// A theme built from fixture TOML at `depth`, loaded through the same
+    /// `Theme::load` a user's file takes.
+    fn fixture(toml: &str, depth: ColorDepth) -> Theme {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.toml");
+        std::fs::write(&path, toml).unwrap();
+        Theme::load(Some(path.to_str().unwrap()), depth)
+    }
+
+    /// The two colours as `capr::map_colors` leaves them in a painted cell —
+    /// the frame's own lowering, read back in the fixed RGB of the palette
+    /// the depth maps to.
+    fn painted(fg: Color, bg: Color, depth: ColorDepth) -> (Rgb, Rgb) {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::{Position, Rect};
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
+        let cell = buf.cell_mut(Position::new(0, 0)).unwrap();
+        cell.fg = fg;
+        cell.bg = bg;
+        capr::map_colors(&mut buf, depth);
+        let cell = buf.cell(Position::new(0, 0)).unwrap();
+        let rgb = |c: Color| match c {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Indexed(index) => capr::xterm_rgb(index),
+            other => panic!("expected a measurable colour, got {other:?}"),
+        };
+        (rgb(cell.fg), rgb(cell.bg))
+    }
+
+    /// `fg` on `bg` as the frame paints them at `depth`, asserted against the
+    /// AA text line.
+    fn clears(name: &str, what: &str, fg: Color, bg: Color, depth: ColorDepth) {
+        let (fg, bg) = painted(fg, bg, depth);
+        let ratio = contrast::contrast_ratio(fg, bg);
+        assert!(
+            ratio >= contrast::MIN_TEXT_CONTRAST,
+            "{name} at {depth:?}: {what} {fg:?} on {bg:?} is {ratio:.2}"
+        );
+    }
+
     /// A baked-in theme name resolves — the picker's specs go through the
     /// same `Theme::load` as paths do. (Each bundled TOML's parse/coverage is
     /// tested in `hrdr_app::themes`.)
     #[test]
     fn a_builtin_name_loads_its_own_palette() {
-        let dracula = Theme::load(Some("dracula"));
+        let dracula = Theme::load(Some("dracula"), ColorDepth::TrueColor);
         assert_eq!(hex(dracula.user), "#8be9fd", "dracula cyan");
         assert_eq!(hex(dracula.error), "#ff5555", "dracula red");
         // An unknown name falls back to the default (Tokyo Night).
-        let fallback = Theme::load(Some("no-such-theme"));
+        let fallback = Theme::load(Some("no-such-theme"), ColorDepth::TrueColor);
         assert_eq!(hex(fallback.user), "#7dcfff", "tokyonight cyan");
     }
 
     /// Every chat role resolves to its Tokyo Night (night) value — i.e. the
-    /// bundled theme really is the theme in force, not a fallback.
+    /// bundled theme really is the theme in force, not a fallback. `muted` is
+    /// the one role that is not looked up (it is derived when the theme is
+    /// made), so it is asserted in the contrast tests below instead.
     #[test]
     fn every_role_resolves_to_a_tokyo_night_color() {
         let t = Theme::default();
         assert_eq!(hex(t.user), "#7dcfff", "cyan");
         assert_eq!(hex(t.assistant), "#c0caf5", "fg");
-        assert_eq!(hex(t.dim), "#565f89", "comment");
+        assert_eq!(hex(t.faint), "#565f89", "comment");
         assert_eq!(hex(t.warn), "#e0af68", "yellow");
         assert_eq!(hex(t.success), "#9ece6a", "green");
         assert_eq!(hex(t.error), "#f7768e", "red");
@@ -175,4 +498,398 @@ mod theme_tests {
         let t = Theme::default();
         assert_ne!(t.accent, t.accent2, "accent2 fell back to accent");
     }
+
+    /// `faint` keeps the theme's own dim colour — the split into `faint` and
+    /// `muted` changed what is drawn with it, never the colour itself.
+    #[test]
+    fn faint_keeps_the_themes_own_dim_colour() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            let hjkl = hrdr_app::load_hjkl_theme(Some(name));
+            let source = hjkl
+                .ui
+                .gutter
+                .map(|c| (c.r, c.g, c.b))
+                .or_else(|| hjkl.palette.get("comment").map(|c| (c.r, c.g, c.b)))
+                .unwrap_or_else(|| panic!("{name}: the theme names no dim colour"));
+            let theme = Theme::load(Some(name), ColorDepth::TrueColor);
+            assert_eq!(rgb(theme.faint), Some(source), "{name}");
+        }
+    }
+
+    /// The rule is decoration: the reasoning theme keeps it at the plain
+    /// dimmed faint colour instead of raising it like the text roles.
+    #[test]
+    fn the_reasoning_rule_is_the_dimmed_faint_colour_in_every_builtin_theme() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            let t = Theme::load(Some(name), ColorDepth::TrueColor);
+            assert_eq!(
+                t.reasoning_md.rule,
+                dim_color(t.faint, REASONING_DIM),
+                "{name}"
+            );
+        }
+    }
+
+    /// For every built-in theme, at TrueColor and at 256 colours: each
+    /// derived colour reaches 4.5:1 on each surface it is drawn on, measured
+    /// as `capr::map_colors` leaves the pair in a painted cell — the contrast
+    /// the reader actually gets, not the one the raw RGB suggests.
+    #[test]
+    fn every_builtin_theme_reads_at_contrast_at_truecolour_and_256() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+                let t = Theme::load(Some(name), depth);
+
+                // `muted` on every surface it is drawn on: the page (measured
+                // as the theme's own background — the terminal's is unknown
+                // here) and the block backgrounds.
+                for surface in [
+                    t.background,
+                    Some(t.user_bg),
+                    Some(t.command_bg),
+                    Some(t.stats_bg),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    clears(name, "muted", t.muted, surface, depth);
+                }
+                // The readable error colour on the blocks error text is drawn
+                // in — the tool and command blocks, and the /diff output.
+                clears(name, "error text", t.error_text, t.command_bg, depth);
+                clears(name, "error text", t.error_text, t.user_bg, depth);
+                // The banner's text on the error colour it sits on.
+                clears(name, "banner text", t.error_banner_fg, t.error, depth);
+                // Every raised reasoning role on the page, and the reasoning
+                // code span on the surface the markdown renderer lifts the
+                // block background to. The rule is decoration.
+                if let Some(page) = t.background {
+                    let md = &t.reasoning_md;
+                    for (role, fg) in [
+                        ("reasoning text", md.text),
+                        ("reasoning heading 1", md.heading1),
+                        ("reasoning heading", md.heading),
+                        ("reasoning link", md.link),
+                        ("reasoning list bullet", md.list_bullet),
+                        ("reasoning bold", md.bold),
+                        ("reasoning italic", md.italic),
+                        ("reasoning code block", md.code_block),
+                    ] {
+                        clears(name, role, fg, page, depth);
+                    }
+                }
+                clears(
+                    name,
+                    "reasoning code span",
+                    t.reasoning_md.code_span,
+                    lighten_block_bg(Color::Reset),
+                    depth,
+                );
+            }
+        }
+    }
+
+    /// At 16 colours the named colours are the terminal's own and cannot be
+    /// measured, so the derived colours are fixed names. Every built-in theme's
+    /// blocks are dark: grey for text, DarkGray for decoration (two colours
+    /// that stay two) and the light red for error text.
+    #[test]
+    fn at_ansi16_the_derived_colours_are_the_terminals_names() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            let t = Theme::load(Some(name), ColorDepth::Ansi16);
+            assert_eq!(t.muted, Color::Gray, "{name}");
+            assert_eq!(t.faint, Color::DarkGray, "{name}");
+            assert_ne!(t.muted, t.faint, "{name}");
+            assert_eq!(t.error_text, Color::LightRed, "{name}");
+        }
+    }
+
+    /// A light block turns the greys round: the darker one for text, the
+    /// lighter one for decoration. Cream and pastel blocks count, and so does
+    /// one light block beside fallback ones. Error text takes the darker red
+    /// only when both of the blocks that carry it are light.
+    #[test]
+    fn at_ansi16_light_blocks_take_the_darker_names() {
+        for (label, toml, red) in [
+            ("light", LIGHT_THEME, Color::Red),
+            ("light-without-dim", LIGHT_THEME_WITHOUT_DIM, Color::Red),
+            ("cream", CREAM_THEME, Color::Red),
+            ("one-light-block", ONE_LIGHT_BLOCK_THEME, Color::LightRed),
+        ] {
+            let t = fixture(toml, ColorDepth::Ansi16);
+            assert_eq!(t.muted, Color::DarkGray, "{label}");
+            assert_eq!(t.faint, Color::Gray, "{label}");
+            assert_eq!(t.error_text, red, "{label}");
+        }
+    }
+
+    /// Secondary text and decoration never share a colour: whatever the depth
+    /// maps them to, `muted` is a readable colour and `faint` the theme's own
+    /// dim one (or the terminal's names at 16 colours). Compared as the frame
+    /// paints them — two raw colours the depth maps to one palette entry are
+    /// one colour to the reader.
+    #[test]
+    fn muted_and_faint_differ_in_every_builtin_theme() {
+        assert!(!hrdr_app::BUILTIN_THEMES.is_empty(), "the list is real");
+        for (name, _) in hrdr_app::BUILTIN_THEMES {
+            for depth in [
+                ColorDepth::TrueColor,
+                ColorDepth::Ansi256,
+                ColorDepth::Ansi16,
+            ] {
+                let t = Theme::load(Some(name), depth);
+                let painted = |c: Color| match rgb(c) {
+                    Some(measurable) => {
+                        let m = contrast::measured(measurable, depth);
+                        Color::Rgb(m.0, m.1, m.2)
+                    }
+                    None => c,
+                };
+                assert_ne!(painted(t.muted), painted(t.faint), "{name} at {depth:?}");
+            }
+        }
+    }
+
+    /// A theme that names no colours at all resolves to the terminal's own
+    /// pair: grey for text, DarkGray for decoration.
+    #[test]
+    fn a_theme_with_no_colours_falls_back_to_the_terminals_pair() {
+        let t = Theme::from_palette(&ChatPalette::default(), ColorDepth::TrueColor);
+        assert_eq!(t.muted, Color::Gray);
+        assert_eq!(t.faint, Color::DarkGray);
+        assert_eq!(t.background, None, "it names no background either");
+    }
+
+    /// A theme with no `comment`/`gutter` starts at the background instead and
+    /// walks toward the text colour: a light theme (white page, dark text)
+    /// still gets a readable `muted`, darker than the page it started from.
+    #[test]
+    fn a_light_theme_without_a_dim_colour_starts_at_the_background() {
+        let t = fixture(LIGHT_THEME_WITHOUT_DIM, ColorDepth::TrueColor);
+        assert_eq!(t.faint, Color::DarkGray, "the fixture names no dim colour");
+        let background =
+            rgb(t.background.expect("the fixture names a page")).expect("the page is RGB");
+        let muted = rgb(t.muted).expect("muted is RGB");
+        assert_ne!(muted, background, "the walk moved off the page");
+        for surface in [
+            t.background,
+            Some(t.user_bg),
+            Some(t.command_bg),
+            Some(t.stats_bg),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            clears(
+                "light-without-dim",
+                "muted",
+                t.muted,
+                surface,
+                ColorDepth::TrueColor,
+            );
+        }
+        // Toward the text, never away from it: darker than the white page.
+        let sum = |(r, g, b): Rgb| i32::from(r) + i32::from(g) + i32::from(b);
+        assert!(
+            sum(muted) < sum(background),
+            "muted walked from the page toward the text"
+        );
+    }
+
+    /// A theme whose own text colour does not reach the line keeps it as
+    /// `muted`: the walk stops at the text colour and never goes past it
+    /// toward black or white.
+    #[test]
+    fn a_theme_with_a_weak_text_colour_keeps_it_as_muted() {
+        let t = fixture(WEAK_TEXT_THEME, ColorDepth::TrueColor);
+        let text = rgb(t.assistant).expect("the text is RGB");
+        let page = rgb(t.background.expect("the fixture names a page")).expect("RGB");
+        assert!(
+            contrast::contrast_ratio(text, page) < contrast::MIN_TEXT_CONTRAST,
+            "the fixture's text really does miss the line"
+        );
+        assert_eq!(t.muted, t.assistant, "muted is the text colour itself");
+    }
+
+    /// A light theme works the same way as a dark one: `muted` mixes toward
+    /// the (dark) text colour, never toward white, so it lands below the
+    /// faint grey instead of above it — and must actually move, since the
+    /// faint grey is unreadable on a white page.
+    #[test]
+    fn a_light_theme_reaches_text_contrast_by_mixing_toward_its_text() {
+        let t = fixture(LIGHT_THEME, ColorDepth::TrueColor);
+        let faint = rgb(t.faint).expect("the fixture names a dim colour");
+        let muted = rgb(t.muted).expect("muted is RGB");
+        let background = rgb(t.background.expect("the fixture names a page")).expect("RGB");
+        assert!(
+            contrast::contrast_ratio(faint, background) < contrast::MIN_TEXT_CONTRAST,
+            "the fixture's faint grey really is unreadable on white"
+        );
+        assert_ne!(muted, faint, "the raise moved the colour");
+        for surface in [
+            t.background,
+            Some(t.user_bg),
+            Some(t.command_bg),
+            Some(t.stats_bg),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            clears("light", "muted", t.muted, surface, ColorDepth::TrueColor);
+        }
+        // Mixed toward the text, not away from it: darker than the faint grey.
+        let sum = |(r, g, b): Rgb| i32::from(r) + i32::from(g) + i32::from(b);
+        assert!(
+            sum(muted) < sum(faint),
+            "muted is darker than faint on a light theme"
+        );
+    }
+
+    /// On a light theme no raised reasoning role may read worse than the plain
+    /// dimmed colour it comes from, on the surface that role is drawn on — the
+    /// page for the text roles and the code block, the lifted span for inline
+    /// code — and the text role itself reaches the AA line on the page.
+    #[test]
+    fn light_theme_reasoning_roles_read_no_worse_than_the_dimmed_colours() {
+        for (label, toml) in [
+            ("light", LIGHT_THEME),
+            ("light-without-dim", LIGHT_THEME_WITHOUT_DIM),
+        ] {
+            let t = fixture(toml, ColorDepth::TrueColor);
+            let page = t.background.expect("the fixture names a page");
+            let lifted = lighten_block_bg(Color::Reset);
+            let roles: [(&str, Color, Color, Color); 9] = [
+                ("text", t.reasoning_md.text, t.assistant, page),
+                ("heading1", t.reasoning_md.heading1, t.user, page),
+                ("heading", t.reasoning_md.heading, t.warn, page),
+                ("code block", t.reasoning_md.code_block, t.success, page),
+                ("link", t.reasoning_md.link, t.user, page),
+                ("list bullet", t.reasoning_md.list_bullet, t.warn, page),
+                ("bold", t.reasoning_md.bold, t.assistant, page),
+                ("italic", t.reasoning_md.italic, t.assistant, page),
+                ("code span", t.reasoning_md.code_span, t.assistant, lifted),
+            ];
+            for (role, raised, source, surface) in roles {
+                let dimmed = dim_color(source, REASONING_DIM);
+                // A named colour has no components to measure, and passes
+                // through the raise unchanged — it equals its own dimming.
+                let (Some(fg), Some(d_fg)) = (rgb(raised), rgb(dimmed)) else {
+                    assert_eq!(
+                        raised, dimmed,
+                        "{label}: reasoning {role} changed a named colour"
+                    );
+                    continue;
+                };
+                let bg = rgb(surface).expect("the surface is RGB");
+                let got = contrast::contrast_ratio(fg, bg);
+                let want = contrast::contrast_ratio(d_fg, bg);
+                assert!(
+                    got + 1e-9 >= want,
+                    "{label}: reasoning {role} {fg:?} on {bg:?} is {got:.2}, \
+                     below the plain dimmed colour's {want:.2}"
+                );
+            }
+            clears(
+                label,
+                "reasoning text",
+                t.reasoning_md.text,
+                page,
+                ColorDepth::TrueColor,
+            );
+        }
+    }
+
+    /// A theme that names no page background is measured on the surfaces it
+    /// does have — the block backgrounds — and still clears the line there.
+    #[test]
+    fn a_theme_without_a_background_is_measured_on_the_surfaces_it_has() {
+        let t = fixture(THEME_WITHOUT_BACKGROUND, ColorDepth::TrueColor);
+        assert!(t.background.is_none(), "the fixture names no background");
+        for surface in [t.user_bg, t.command_bg, t.stats_bg] {
+            clears("no-page", "muted", t.muted, surface, ColorDepth::TrueColor);
+        }
+    }
+
+    /// A light theme: white page, near-black text, a faint grey that cannot be
+    /// read on it.
+    const LIGHT_THEME: &str = r##"
+[palette]
+bg = "#ffffff"
+fg = "#202124"
+comment = "#9aa0a6"
+bg_user = "#f1f3f4"
+bg_command = "#e8eaed"
+bg_stats = "#f8f9fa"
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+gutter = "$comment"
+"##;
+
+    /// The same light theme with no `comment`/`gutter`: `muted` has to start
+    /// at the background instead.
+    const LIGHT_THEME_WITHOUT_DIM: &str = r##"
+[palette]
+bg = "#ffffff"
+fg = "#202124"
+bg_user = "#f1f3f4"
+bg_command = "#e8eaed"
+bg_stats = "#f8f9fa"
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+"##;
+
+    /// Pale tinted blocks, which a 16-colour terminal is given bright hues for.
+    const CREAM_THEME: &str = r##"
+[palette]
+bg_user = "#f4f0d9"
+bg_command = "#fdf6e3"
+bg_stats = "#e0f2fe"
+"##;
+
+    /// A light theme that names one block; the others take the dark fallbacks.
+    const ONE_LIGHT_BLOCK_THEME: &str = r##"
+[palette]
+bg_command = "#fdf6e3"
+"##;
+
+    /// A light theme whose text colour itself misses the line on white:
+    /// `muted` must be that colour, not a walk past it.
+    const WEAK_TEXT_THEME: &str = r##"
+[palette]
+bg = "#ffffff"
+fg = "#777777"
+comment = "#555555"
+bg_user = "#ffffff"
+bg_command = "#ffffff"
+bg_stats = "#ffffff"
+
+[ui]
+background = "$bg"
+foreground = "$fg"
+gutter = "$comment"
+"##;
+
+    /// A dark theme with the page background removed: the block backgrounds
+    /// are all the surfaces muted text is drawn on.
+    const THEME_WITHOUT_BACKGROUND: &str = r##"
+[palette]
+bg = "#16161e"
+fg = "#c0caf5"
+comment = "#565f89"
+bg_user = "#1e2030"
+bg_command = "#24283b"
+bg_stats = "#222436"
+
+[ui]
+foreground = "$fg"
+gutter = "$comment"
+"##;
 }

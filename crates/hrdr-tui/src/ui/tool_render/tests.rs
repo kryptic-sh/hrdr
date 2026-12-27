@@ -64,6 +64,41 @@ mod block_tests {
         }
     }
 
+    /// A failed call's output is the error's text and wears the readable error
+    /// colour, whatever body its tool would draw on success.
+    #[test]
+    fn a_failed_calls_output_wears_the_error_text_colour() {
+        let t = Theme::load(Some("nord"), hrdr_app::ColorDepth::TrueColor);
+        assert_ne!(t.error_text, t.error, "nord raises its red for text");
+        for (name, args) in [
+            ("write", r#"{"path":"a.txt","content":"body"}"#),
+            ("shell", r#"{"command":"false"}"#),
+            ("edit", r#"{"path":"a.txt"}"#),
+        ] {
+            let lines = tool_lines(
+                &t,
+                true,
+                name,
+                args,
+                "Error: it broke",
+                ToolState {
+                    ok: false,
+                    done: true,
+                    frame: "",
+                    detail_open: false,
+                },
+                80,
+            );
+            let output = lines
+                .iter()
+                .find(|line| text(line) == "Error: it broke")
+                .unwrap_or_else(|| panic!("{name}: the output renders"));
+            for span in &output.spans {
+                assert_eq!(span.style.fg, Some(t.error_text), "{name}");
+            }
+        }
+    }
+
     /// Ratatui measures a `\t` as one cell and draws nothing, so tab-indented
     /// text clumps against the margin. Every path that turns raw bytes into a
     /// block-body span must expand tabs first.
@@ -359,10 +394,15 @@ mod block_tests {
     }
 
     /// `edit` colors its result as a unified diff: additions in success green,
-    /// deletions in error red.
+    /// deletions in error red. Nord, where the readable error text differs
+    /// from the mark's error colour — Tokyo Night's two are one colour.
     #[test]
     fn edit_tool_colors_the_patch() {
-        let t = Theme::default();
+        let t = Theme::load(Some("nord"), hrdr_app::ColorDepth::TrueColor);
+        assert_ne!(
+            t.error_text, t.error,
+            "nord's error text is raised off the error colour"
+        );
         let args = r#"{"path":"a.rs","old_string":"a","new_string":"b"}"#;
         let lines = tool_lines(
             &t,
@@ -380,7 +420,7 @@ mod block_tests {
         );
         assert!(text(&lines[0]).contains("edit a.rs"));
         let color = |i: usize| lines[i].spans[0].style.fg;
-        assert_eq!(color(2), Some(t.error), "deletion is red");
+        assert_eq!(color(2), Some(t.error_text), "deletion is red");
         assert_eq!(color(3), Some(t.success), "addition is green");
     }
 
@@ -388,7 +428,11 @@ mod block_tests {
     /// renders even while the block is collapsed, colored as a unified diff.
     #[test]
     fn replace_tool_renders_its_patch_while_collapsed() {
-        let t = Theme::default();
+        let t = Theme::load(Some("nord"), hrdr_app::ColorDepth::TrueColor);
+        assert_ne!(
+            t.error_text, t.error,
+            "nord's error text is raised off the error colour"
+        );
         let lines = tool_lines(
             &t,
             true,
@@ -407,7 +451,11 @@ mod block_tests {
         assert!(rows.len() > 1, "not collapsed to one line: {rows:?}");
         assert!(rows[0].contains("replace"), "the name leads: {rows:?}");
         assert_eq!(rows[2], "-a", "the deletion is shown: {rows:?}");
-        assert_eq!(lines[2].spans[0].style.fg, Some(t.error), "deletion red");
+        assert_eq!(
+            lines[2].spans[0].style.fg,
+            Some(t.error_text),
+            "deletion red"
+        );
         assert_eq!(
             lines[3].spans[0].style.fg,
             Some(t.success),
@@ -420,31 +468,43 @@ mod block_tests {
     /// `+N/-N` pair splits so the two counts read at a glance.
     #[test]
     fn diff_headers_and_summary_are_colored_by_side() {
-        let t = Theme::default();
-        assert_eq!(diff_line_color("--- a/x.rs", &t), t.error, "old file red");
+        let t = Theme::load(Some("nord"), hrdr_app::ColorDepth::TrueColor);
+        assert_ne!(
+            t.error_text, t.error,
+            "nord's error text is raised off the error colour"
+        );
+        assert_eq!(
+            diff_line_color("--- a/x.rs", &t),
+            t.error_text,
+            "old file red"
+        );
         assert_eq!(
             diff_line_color("+++ b/x.rs", &t),
             t.success,
             "new file green"
         );
-        assert_eq!(diff_line_color(" context", &t), t.dim, "context stays dim");
+        assert_eq!(diff_line_color(" context", &t), t.muted, "context is muted");
 
         let spans = split_add_remove(
             "edit applied: +131/-0 lines across 1 hunks",
-            t.dim,
+            t.muted,
             &t,
             Color::Reset,
         );
         let joined: String = spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(joined, "edit applied: +131/-0 lines across 1 hunks");
-        assert_eq!(spans[0].style.fg, Some(t.dim), "the lead is the line color");
+        assert_eq!(
+            spans[0].style.fg,
+            Some(t.muted),
+            "the lead is the line color"
+        );
         assert_eq!(spans[1].style.fg, Some(t.success), "+131 is green");
         assert_eq!(
             spans[2].style.fg,
-            Some(t.dim),
+            Some(t.muted),
             "the slash is the line color"
         );
-        assert_eq!(spans[3].style.fg, Some(t.error), "-0 is red");
+        assert_eq!(spans[3].style.fg, Some(t.error_text), "-0 is red");
 
         // A hunk header's `-1,2 +3,4` has no slash between counts: whole line.
         let hunk = split_add_remove("@@ -1,2 +3,4 @@", t.user, &t, Color::Reset);
@@ -456,7 +516,11 @@ mod block_tests {
     /// color — header and indented rows — and ends where the diff resumes.
     #[test]
     fn lsp_diagnostics_block_renders_in_error_color() {
-        let t = Theme::default();
+        let t = Theme::load(Some("nord"), hrdr_app::ColorDepth::TrueColor);
+        assert_ne!(
+            t.error_text, t.error,
+            "nord's error text is raised off the error colour"
+        );
         let result = concat!(
             "Replaced 1 occurrence(s) in a.rs\n",
             "[lsp] 1 error in a.rs:\n",
@@ -470,10 +534,14 @@ mod block_tests {
             .map(|l| diff_line_spans(l, &t, Color::Reset, &mut in_lsp))
             .collect();
         let fg = |i: usize| lines[i][0].style.fg;
-        assert_eq!(fg(0), Some(t.dim), "the replaced line is dim");
-        assert_eq!(fg(1), Some(t.error), "the [lsp] header is error-colored");
-        assert_eq!(fg(2), Some(t.error), "a diagnostic row is too");
-        assert_eq!(fg(3), Some(t.error), "the --- header resumes red");
+        assert_eq!(fg(0), Some(t.muted), "the replaced line is muted");
+        assert_eq!(
+            fg(1),
+            Some(t.error_text),
+            "the [lsp] header is error-colored"
+        );
+        assert_eq!(fg(2), Some(t.error_text), "a diagnostic row is too");
+        assert_eq!(fg(3), Some(t.error_text), "the --- header resumes red");
         assert_eq!(fg(4), Some(t.success), "the +++ header is green");
         assert_eq!(lines[4].len(), 1, "the resumed diff is not lsp-colored");
     }

@@ -246,7 +246,7 @@ pub enum DiffLineKind {
     Add,
     /// Removed line: error red.
     Remove,
-    /// Unclassified context: dim.
+    /// Unclassified context: muted.
     Meta,
 }
 

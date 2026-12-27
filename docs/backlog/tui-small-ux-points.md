@@ -26,3 +26,5 @@ its own.
   prints regular expressions before the reasons; **`/tools`** prints the whole
   text for the model; **`/find`** counts blocks, not hits; `history 1/8` stays
   after the box is cleared; `@s` ranks a `.pyc` file near `slug.py`.
+- **Context gauge:** the unfilled part has text on `faint` (3.83:1 with
+  tokyonight at truecolour; at 16 colours it is white on `DarkGray`).

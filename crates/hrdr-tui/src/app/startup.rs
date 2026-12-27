@@ -71,7 +71,6 @@ impl App {
             })
         };
         let vim_mode = ui.vim_mode;
-        let theme = Theme::load(ui.theme.as_deref());
         let dir = display_dir_with_style(&config.cwd, config.unix_style_paths);
         let cwd_for_commands = config.cwd.clone();
         let context_window = config.context_window;
@@ -87,6 +86,9 @@ impl App {
             statusline::StatusLine::new(ui.statusline_command.clone(), ui.statusline_interval_secs);
         let glyphs = ui.glyphs();
         let color_depth = ui.color_depth();
+        // The theme's derived colours are measured at the depth the frame is
+        // painted at, so both are resolved together.
+        let theme = Theme::load(ui.theme.as_deref(), color_depth);
         let icon_mode = icon_mode_for(&ui, glyphs);
         let hudr_overrides = ui.hudr.clone().map(Arc::new);
         let base_url = config.base_url.clone();

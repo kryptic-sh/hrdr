@@ -295,7 +295,7 @@ output, aarch64.
   Windows), parses ANSI SGR output into spans, enforces a 2 s timeout that kills
   the command's process tree, and refreshes on turn/usage/sub-agent/cwd/session
   changes, resize, and `statusline_interval_secs` (default 1; `0` = events
-  only). A failing command keeps its last successful line with a dim
+  only). A failing command keeps its last successful line with a muted
   `status line failed` marker, or paints the reason when it never produced one.
   While a custom command renders the line there are no hit rects (the clickable
   `bg N` count belongs to the native bar); select-to-copy still works through

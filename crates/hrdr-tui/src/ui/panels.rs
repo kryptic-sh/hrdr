@@ -146,9 +146,9 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
     let push_todo = |lines: &mut Vec<Line<'static>>, t: &hrdr_tools::TodoItem| {
         let (mark, color) = match t.status.as_str() {
             "completed" => ("✓", app.theme.success),
-            "cancelled" => ("✗", app.theme.dim),
+            "cancelled" => ("✗", app.theme.muted),
             "in_progress" => (frame, app.theme.warn),
-            _ => (" ", app.theme.dim),
+            _ => (" ", app.theme.muted),
         };
         lines.push(Line::from(Span::styled(
             truncate_columns(&todo_row(t, mark), inner),
@@ -171,7 +171,7 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         };
         lines.push(Line::from(Span::styled(
             truncate_columns(&label, inner),
-            Style::default().fg(app.theme.dim).bg(bg),
+            Style::default().fg(app.theme.muted).bg(bg),
         )));
         hits.push((lines.len() - 1, RowHit::ToggleAllTodos));
     }
@@ -193,7 +193,7 @@ fn todo_lines(app: &App, width: usize) -> Option<PanelBody> {
         };
         lines.push(Line::from(Span::styled(
             truncate_columns(&label, inner),
-            Style::default().fg(app.theme.dim).bg(bg),
+            Style::default().fg(app.theme.muted).bg(bg),
         )));
         hits.push((lines.len() - 1, RowHit::ToggleDoneTodos));
     }
@@ -317,7 +317,7 @@ fn background_lines(app: &App, width: usize) -> Option<PanelBody> {
         let more = rows.len() - shown;
         lines.push(Line::from(Span::styled(
             truncate_columns(&format!("… {more} more"), inner),
-            Style::default().fg(app.theme.dim).bg(bg),
+            Style::default().fg(app.theme.muted).bg(bg),
         )));
         hits.push((shown, RowHit::BackgroundList));
     }

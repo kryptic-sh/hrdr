@@ -125,6 +125,11 @@ fn status_role_style(role: hrdr_app::StatusRole, t: &Theme) -> Style {
     if let Some(bg) = spec.bg {
         style = style.bg(slot_color(bg, t));
     }
+    // At 16 colours a theme's text colour can map to a name that barely shows
+    // on the terminal's dark grey.
+    if style.bg == Some(Color::DarkGray) {
+        style = style.fg(Color::White);
+    }
     if spec.bold {
         style = style.add_modifier(Modifier::BOLD);
     }
@@ -185,7 +190,7 @@ pub(super) fn draw_statusbar(
     let width = area.width as usize;
     let inner = inner_width(width) as usize;
     if let Some(line) = app.status_line.line() {
-        let spans = custom_status_spans(line, app.status_line.error(), inner, t.dim);
+        let spans = custom_status_spans(line, app.status_line.error(), inner, t.muted);
         // The same block chrome the native bar wears, so the row sits exactly
         // where it did and select-to-copy reads the painted cells.
         f.render_widget(
@@ -200,7 +205,7 @@ pub(super) fn draw_statusbar(
         return;
     }
     if let Some(reason) = app.status_line.error() {
-        let spans = custom_status_spans(&[], Some(reason), inner, t.dim);
+        let spans = custom_status_spans(&[], Some(reason), inner, t.muted);
         f.render_widget(
             Paragraph::new(render_block(
                 vec![Line::from(spans)],
@@ -299,7 +304,7 @@ fn status_truncate_line_split(
     let mut right_spans: Vec<Span<'static>> = Vec::new();
     for (i, (_, ss)) in right.iter().enumerate() {
         if i > 0 {
-            right_spans.push(Span::styled(" │ ", Style::default().fg(t.dim)));
+            right_spans.push(Span::styled(" │ ", Style::default().fg(t.faint)));
         }
         right_spans.extend(ss.iter().cloned());
     }
@@ -350,7 +355,7 @@ fn status_truncate_line(
             continue;
         }
         if !first {
-            spans.push(Span::styled(" │ ", Style::default().fg(t.dim)));
+            spans.push(Span::styled(" │ ", Style::default().fg(t.faint)));
             col += STATUS_SEP_W;
         }
         placed.push(PlacedSection {
@@ -366,7 +371,7 @@ fn status_truncate_line(
     if truncated {
         let used: usize = spans.iter().map(Span::width).sum();
         if used + 2 <= width {
-            spans.push(Span::styled(" …", Style::default().fg(t.dim)));
+            spans.push(Span::styled(" …", Style::default().fg(t.faint)));
         }
     }
     (Line::from(spans), placed)
@@ -397,7 +402,7 @@ fn status_wrap_lines(
             cur_w = 0;
         }
         if !cur.is_empty() {
-            cur.push(Span::styled(" │ ", Style::default().fg(t.dim)));
+            cur.push(Span::styled(" │ ", Style::default().fg(t.faint)));
             cur_w += STATUS_SEP_W;
         }
         placed.push(PlacedSection {
@@ -480,7 +485,7 @@ fn splash_grid(art: &str, theme: &Theme, anchor: std::time::Instant) -> Vec<Vec<
         rows,
         cols,
     };
-    let blank = (' ', Style::default().fg(theme.dim));
+    let blank = (' ', Style::default().fg(theme.faint));
     let mut grid = vec![vec![blank; cols as usize]; rows as usize];
     let rgb = |Rgb(r, g, b): Rgb| Color::Rgb(r, g, b);
     for cell in splash.cells(layout) {
@@ -488,7 +493,7 @@ fn splash_grid(art: &str, theme: &Theme, anchor: std::time::Instant) -> Vec<Vec<
             continue;
         };
         let style = match cell.kind {
-            CellKind::Art => Style::default().fg(theme.dim),
+            CellKind::Art => Style::default().fg(theme.faint),
             CellKind::Trail { age } => Style::default().fg(rgb(default_trail_color(age))),
             CellKind::Cursor => Style::default().fg(theme.user).bold(),
         };
@@ -527,7 +532,7 @@ pub(super) fn header_lines(
 
     // The details column, beside the logo. Every row is a `key value` pair on
     // the same two columns, so the values line up down the block.
-    let key = Style::default().fg(theme.dim);
+    let key = Style::default().fg(theme.muted);
     let val = Style::default().fg(theme.assistant);
     let mut details: Vec<Vec<Span<'static>>> = Vec::new();
     let mut field = |name: &str, value: String, style: Style| {
@@ -602,14 +607,14 @@ pub(super) fn custom_status_spans(
     line: &[Span<'static>],
     error: Option<&str>,
     inner: usize,
-    dim: Color,
+    muted: Color,
 ) -> Vec<Span<'static>> {
     let Some(reason) = error else {
         return truncate_spans(line.to_vec(), inner);
     };
     let marker = Span::styled(
         format!(" status line failed ({reason})"),
-        Style::default().fg(dim),
+        Style::default().fg(muted),
     );
     let mut spans = truncate_spans(line.to_vec(), inner.saturating_sub(marker.width()));
     spans.push(marker);
