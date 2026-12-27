@@ -2,7 +2,7 @@
 
 2026-12-26.
 
-**Open:** three gaps met while driving coders and reviewers with `hrdr run`
+**Open:** gaps met while driving coders and reviewers with `hrdr run`
 (`run_headless` in `apps/hrdr/src/headless.rs`):
 
 - **A failed tool call prints only `✗ <tool>`.** The reason is in
@@ -17,5 +17,11 @@
   session to resume. Saving the session is part of the session seam
   ([agent-seam](../plan/agent-seam.md)); until then, a last request for a
   summary when the run is asked to stop would keep the work.
+- **A run whose answer never came ends as a success.** The model used up the
+  output limit with reasoning alone: the run printed "response truncated at the
+  output limit" and ended with `completed` and exit 0. Either go on once, or an
+  exit code of its own.
+- **A usage limit ends the run at once** (429, exit 5), although the message
+  names the time when it resets.
 
 Related: [headless-review-ergonomics](headless-review-ergonomics.md).
