@@ -1604,6 +1604,7 @@ version = "0.38.0"
 dependencies = [
  "jiff",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,8 +1,7 @@
 use super::{EndpointId, Listener, UserDirectory, storage};
+use hrdr_transcript::Harness;
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::io::{self, Read};
-use std::str::FromStr;
 
 pub const MAX_RECORD_BYTES: usize = 32 * 1024;
 pub const MAX_DIRECTORY_ENTRIES: usize = 4096;
@@ -10,85 +9,6 @@ pub const MAX_SESSION_ID_BYTES: usize = 256;
 pub const MAX_SESSION_NAME_BYTES: usize = 1024;
 pub const MAX_WORKING_DIRECTORY_BYTES: usize = 4096;
 const VERSION: u32 = 2;
-
-/// Agent harness identity for cross-harness messaging.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Harness {
-    #[default]
-    Hrdr,
-    Claude,
-    Codex,
-    Agy,
-}
-
-/// How a peer harness receives inbound peer messages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryShape {
-    /// The harness can wake a running or idle session immediately.
-    Wake,
-    /// The harness drains queued peer messages at the next prompt boundary.
-    PromptBoundary,
-}
-
-impl Harness {
-    /// Canonical wire string for this harness.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Hrdr => "hrdr",
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Agy => "agy",
-        }
-    }
-
-    /// Whether peers of this harness wake immediately or drain at a prompt boundary.
-    pub const fn delivery_shape(self) -> DeliveryShape {
-        match self {
-            Self::Hrdr | Self::Codex => DeliveryShape::Wake,
-            Self::Claude | Self::Agy => DeliveryShape::PromptBoundary,
-        }
-    }
-}
-
-impl fmt::Display for Harness {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Harness {
-    type Err = io::Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "hrdr" => Ok(Self::Hrdr),
-            "claude" => Ok(Self::Claude),
-            "codex" => Ok(Self::Codex),
-            "agy" => Ok(Self::Agy),
-            _ => Err(invalid(
-                "unsupported harness; expected one of: hrdr, claude, codex, agy",
-            )),
-        }
-    }
-}
-
-impl DeliveryShape {
-    /// Canonical wire string for this delivery shape.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Wake => "wake",
-            Self::PromptBoundary => "prompt_boundary",
-        }
-    }
-}
-
-impl fmt::Display for DeliveryShape {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
 
 /// Public discovery metadata only; never put credentials or message contents here.
 /// These records are untrusted candidates, not evidence of a live session.

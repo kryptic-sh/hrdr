@@ -802,7 +802,6 @@ fn descriptor_v1_is_rejected_and_harness_round_trips_cleanly() {
         assert_eq!(encoded["harness"], harness.as_str());
         let decoded: SessionDescriptor = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, desc);
-        assert_eq!(harness.as_str().parse::<Harness>().unwrap(), harness);
     }
 
     // A v1 descriptor (without `harness` or with `version: 1`) must be rejected.
@@ -824,16 +823,4 @@ fn descriptor_v1_is_rejected_and_harness_round_trips_cleanly() {
         "harness": "hrdr",
     });
     assert!(serde_json::from_value::<SessionDescriptor>(v1_with_harness).is_err());
-
-    // Delivery shapes match Plan 10's wake vs prompt-boundary split.
-    assert_eq!(Harness::Hrdr.delivery_shape(), DeliveryShape::Wake);
-    assert_eq!(Harness::Codex.delivery_shape(), DeliveryShape::Wake);
-    assert_eq!(
-        Harness::Claude.delivery_shape(),
-        DeliveryShape::PromptBoundary
-    );
-    assert_eq!(Harness::Agy.delivery_shape(), DeliveryShape::PromptBoundary);
-    assert_eq!(DeliveryShape::Wake.as_str(), "wake");
-    assert_eq!(DeliveryShape::PromptBoundary.as_str(), "prompt_boundary");
-    assert!("unknown".parse::<Harness>().is_err());
 }

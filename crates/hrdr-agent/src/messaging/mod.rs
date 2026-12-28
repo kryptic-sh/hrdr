@@ -32,7 +32,7 @@ pub use discovery::{
     PeerStatus, PresenceBeacon, PresenceBroadcaster, PresenceHandle, PresenceListener, probe_peers,
 };
 use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
-pub use hrdr_tools::local_ipc::{DeliveryShape, Harness};
+pub use hrdr_transcript::{DeliveryShape, Harness};
 pub use identity::{
     CONTENT_TYPE_SESSION_RENAME, ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL,
     DEFAULT_CHILD_CERT_TTL_SECS, DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE,

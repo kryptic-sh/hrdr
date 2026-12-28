@@ -168,8 +168,6 @@ refactor of its own, apart from moves and behavioural changes.
    - `crates/hrdr-tools/src/sandbox/backend_windows.rs` — "separate slice —
      until then"
    - `crates/hrdr-tools/src/sandbox/tests.rs` — "the slice-3/5/6 trap"
-   - `crates/hrdr-tools/src/local_ipc/registration_tests.rs` — "Plan 10's wake
-     vs prompt-boundary split"
    - `docs/testing.md` — "the slice's tests ran on"
 
 9. **Typed errors: no slice.** Per `docs/architecture.md` no crate is a library

@@ -14,8 +14,16 @@
 extern crate hrdr_test_support;
 
 mod event;
+mod harness;
+mod peer;
+mod record;
 mod transcript;
 pub mod wrapper;
 
 pub use event::TranscriptEvent;
+pub use harness::{DeliveryShape, Harness};
+pub use peer::PeerIdentity;
+pub use record::{
+    EndStatus, Line, Record, TranscriptCost, delta_len, error_notice, fold_lines, merge,
+};
 pub use transcript::*;
