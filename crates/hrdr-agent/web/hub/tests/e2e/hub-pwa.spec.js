@@ -683,3 +683,101 @@ test('"↓ New" appears while scrolled up, jumps to the bottom and goes away', a
     .toBeLessThan(4);
   expect(pageErrors).toEqual([]);
 });
+
+test("collapses tool calls, colours diffs and keeps question actions usable", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem("hrdr_hub_token", "good-token");
+  });
+  const replyBodies = [];
+  const frames = [
+    sseFrame(1, "tool_start", {
+      id: "s1",
+      name: "shell",
+      args: JSON.stringify({ command: "echo hello" }),
+    }),
+    sseFrame(2, "tool_output", { id: "s1", chunk: "hello\n" }),
+    sseFrame(3, "tool_end", { id: "s1", name: "shell", ok: true, result: "hello\n" }),
+    sseFrame(4, "tool_start", {
+      id: "e1",
+      name: "edit",
+      args: JSON.stringify({ path: "a.txt", old_string: "old", new_string: "new" }),
+    }),
+    sseFrame(5, "tool_end", {
+      id: "e1",
+      name: "edit",
+      ok: true,
+      result: "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    }),
+    sseFrame(6, "ask_prompt", {
+      request_id: "req1",
+      question: "Pick one",
+      options: ["A", "B"],
+    }),
+  ];
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "idle" })]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body: frames.join(""),
+      });
+    }
+    if (pathname === "/api/sessions/hs_a/ask/req1") {
+      replyBodies.push(JSON.parse(request.postData() || "{}"));
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".tool-card")).toHaveCount(2);
+  const cards = page.locator(".tool-card");
+  await expect(cards.nth(0)).not.toHaveAttribute("open");
+  await expect(cards.nth(0).locator(".tool-headline")).toHaveText("echo hello");
+  await expect(cards.nth(0).locator(".tool-head")).toContainText("shell");
+  await cards.nth(0).locator("summary").click();
+  await expect(cards.nth(0)).toHaveAttribute("open");
+  const outputPres = cards
+    .nth(0)
+    .locator(".tool-pre")
+    .filter({ hasText: /^hello/ });
+  await expect(outputPres).toHaveCount(1);
+  await expect(outputPres).toHaveText(/^hello/);
+  await expect(cards.nth(1).locator(".diff-add")).toHaveCSS(
+    "color",
+    "rgb(63, 185, 80)",
+  );
+  await expect(cards.nth(1).locator(".diff-remove")).toHaveCSS(
+    "color",
+    "rgb(248, 81, 73)",
+  );
+
+  const ask = page.locator(".interactive-card");
+  const buttons = ask.locator(".interactive-actions .btn");
+  await expect(buttons).toHaveCount(4);
+  const boxes = await buttons.evaluateAll((els) =>
+    els.map((el) => ({
+      width: el.getBoundingClientRect().width,
+      top: el.getBoundingClientRect().top,
+    })),
+  );
+  expect(new Set(boxes.map((box) => Math.round(box.width))).size).toBe(1);
+  for (let i = 1; i < boxes.length; i += 1) {
+    expect(boxes[i].top).toBeGreaterThan(boxes[i - 1].top);
+  }
+  await expect(page.getByRole("button", { name: "Chat about it" })).not.toHaveClass(
+    /btn-primary/,
+  );
+  await expect(page.locator("#cancel-btn")).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(ask.locator(".interactive-status")).toHaveText("Dismissed");
+  expect(replyBodies).toEqual([{ option: null, chat_about_it: false }]);
+});

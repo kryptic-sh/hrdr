@@ -8,7 +8,6 @@
 
 ## Next
 
-- [Small changes to the hub page](hub-page-small-changes.md)
 - [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)

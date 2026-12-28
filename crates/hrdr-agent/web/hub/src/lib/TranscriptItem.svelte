@@ -1,7 +1,20 @@
 <script>
   import MarkdownText from "./MarkdownText.svelte";
+  import {
+    shellOutputText,
+    toolDiffLines,
+    toolErrorTail,
+    toolHeadline,
+  } from "./tool-display.js";
 
   let { item, onAskReply, streaming = false } = $props();
+
+  let headline = $derived(item.headline || toolHeadline(item.name, item.args));
+  let errorTail = $derived(toolErrorTail(item));
+  let diff = $derived(toolDiffLines(item));
+  let shellOutput = $derived(
+    item.name === "shell" ? shellOutputText(item) : null,
+  );
 </script>
 
 {#if item.type === "turn-divider"}
@@ -18,42 +31,54 @@
     </div>
   </details>
 {:else if item.type === "tool"}
-  <div class="tool-card">
-    <div class="tool-head">
-      <span class="tool-name">{item.name || "tool"}</span>
-      {#if item.headline}
-        <span class="tool-headline">{item.headline}</span>
-      {/if}
-      <span class={"tool-badge " + item.status}>
-        {item.status === "running" ? "running" : item.status === "ok" ? "ok" : "error"}
+  <details class="tool-card">
+    <summary class="tool-head">
+      <span class="tool-summary-line">
+        <span class="tool-name">{item.name || "tool"}</span>
+        {#if headline}
+          <span class="tool-headline">{headline}</span>
+        {/if}
+        <span class={"tool-badge " + item.status}>
+          {item.status === "running" ? "running" : item.status === "ok" ? "ok" : "error"}
+        </span>
       </span>
-    </div>
+      {#if errorTail}
+        <span class="tool-error-tail">{errorTail}</span>
+      {/if}
+    </summary>
     {#if item.args !== null && item.args !== undefined}
-      {#if item.headline}
-        <details class="tool-section tool-args">
-          <summary class="tool-label">Args</summary>
-          <pre class="tool-pre">{item.args}</pre>
-        </details>
-      {:else}
+      <div class="tool-section">
+        <div class="tool-label">Args</div>
+        <pre class="tool-pre">{item.args}</pre>
+      </div>
+    {/if}
+    {#if item.name === "shell"}
+      {#if shellOutput !== null}
         <div class="tool-section">
-          <div class="tool-label">Args</div>
-          <pre class="tool-pre">{item.args}</pre>
+          <div class="tool-label">Output</div>
+          <pre class="tool-pre">{shellOutput}</pre>
+        </div>
+      {/if}
+    {:else}
+      {#if item.output !== null && item.output !== undefined}
+        <div class="tool-section">
+          <div class="tool-label">Output</div>
+          <pre class="tool-pre">{item.output}</pre>
+        </div>
+      {/if}
+      {#if diff}
+        <div class="tool-section">
+          <div class="tool-label">Diff</div>
+          <pre class="tool-pre tool-diff">{#each diff as line, index (index)}<span class={"diff-line diff-" + line.kind}>{line.text}</span>{/each}</pre>
+        </div>
+      {:else if item.result !== null && item.result !== undefined}
+        <div class="tool-section">
+          <div class="tool-label">Result</div>
+          <pre class="tool-pre">{item.result}</pre>
         </div>
       {/if}
     {/if}
-    {#if item.output !== null && item.output !== undefined}
-      <div class="tool-section">
-        <div class="tool-label">Output</div>
-        <pre class="tool-pre">{item.output}</pre>
-      </div>
-    {/if}
-    {#if item.result !== null && item.result !== undefined}
-      <div class="tool-section">
-        <div class="tool-label">Result</div>
-        <pre class="tool-pre">{item.result}</pre>
-      </div>
-    {/if}
-  </div>
+  </details>
 {:else if item.type === "ask"}
   <div class="interactive-card">
     <div class="interactive-title">Question</div>
@@ -69,10 +94,16 @@
       {/each}
       <button
         type="button"
-        class="btn btn-primary"
+        class="btn"
         disabled={item.pending || item.outcome}
         onclick={() => onAskReply(item.requestId, null, true, item.id)}
       >Chat about it</button>
+      <button
+        type="button"
+        class="btn"
+        disabled={item.pending || item.outcome}
+        onclick={() => onAskReply(item.requestId, null, false, item.id)}
+      >Dismiss</button>
     </div>
     <div class="interactive-status">{item.status}</div>
   </div>

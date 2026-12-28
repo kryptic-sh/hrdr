@@ -25,6 +25,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
+### Changed
+
+- **The hub page collapses each tool call to one line** naming the tool and its
+  target (path, pattern, shell description or command), opened by a tap: a shell
+  call shows its output once, a failure keeps its last lines visible, and
+  `edit`/`replace` render a coloured diff. Question cards stack full-width
+  buttons with a neutral "Chat about it" and a Dismiss action, Stop/Cancel stays
+  available while a question is open, and re-typing the same prompt while a send
+  is in flight no longer loses it (`crates/hrdr-agent`).
+
 ### Fixed
 
 - **A message sent in the moment a turn ends starts a turn that keeps running.**

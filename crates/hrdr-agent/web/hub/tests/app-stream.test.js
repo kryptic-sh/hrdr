@@ -183,7 +183,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     expect(chatButton).not.toBeDisabled();
     expect(screen.getByRole("button", { name: "1. A" })).not.toBeDisabled();
     expect(document.querySelector("#active-sub")).toHaveTextContent("waiting_ask");
-    expect(document.querySelector("#cancel-btn")).toHaveAttribute("hidden");
+    expect(document.querySelector("#cancel-btn")).not.toHaveAttribute("hidden");
   });
 
   it("sends a plain prompt to a running turn, clears input and reports cancel failures", async () => {
@@ -617,7 +617,7 @@ describe("Svelte hub PWA stream rendering and actions", () => {
       (node) => node.textContent,
     );
     expect(names).toEqual(["shell", "read"]);
-    expect(document.querySelector(".tool-headline")).toBeNull();
+    expect(document.querySelector(".tool-headline")).toHaveTextContent("echo hi");
     expect(screen.getByText('{"command":"echo hi"}')).toBeInTheDocument();
     expect(screen.getByText("r0 r1 r2")).toBeInTheDocument();
     expect(screen.getByText("r3 r4")).toBeInTheDocument();
@@ -669,19 +669,17 @@ describe("Svelte hub PWA stream rendering and actions", () => {
     await waitFor(() => expect(document.querySelectorAll(".tool-card").length).toBe(5));
     const cards = Array.from(document.querySelectorAll(".tool-card"));
     expect(cards[0].querySelector(".tool-headline")).toHaveTextContent("a[2Jb");
-    const details = cards[0].querySelector("details.tool-args");
-    expect(details).not.toBeNull();
-    expect(details.open).toBe(false);
-    expect(details.querySelector(".tool-pre")).toHaveTextContent('"command":"cargo test"');
+    expect(cards[0].querySelector(".tool-pre")).toHaveTextContent('"command":"cargo test"');
+    expect(cards[0].open).toBe(false);
     expect(cards[2].querySelector(".tool-headline")).toHaveTextContent("x".repeat(60));
-    expect(cards[1].querySelector(".tool-headline")).toBeNull();
-    expect(cards[1].querySelector("details.tool-args")).toBeNull();
+    expect(cards[1].querySelector(".tool-headline")).toHaveTextContent("ls");
     expect(cards[1].querySelector(".tool-pre")).toHaveTextContent('{"command":"ls"}');
     for (const card of [cards[3], cards[4]]) {
-      expect(card.querySelector(".tool-headline")).toBeNull();
-      expect(card.querySelector("details.tool-args")).toBeNull();
+      expect(card.querySelector(".tool-headline")).not.toBeNull();
       expect(card.querySelector(".tool-label")).toHaveTextContent("Args");
     }
+    expect(cards[3].querySelector(".tool-headline")).toHaveTextContent("date");
+    expect(cards[4].querySelector(".tool-headline")).toHaveTextContent("whoami");
     expect(cards[3].querySelector(".tool-pre").textContent).toBe(
       JSON.stringify({ command: "date", description: "" }),
     );

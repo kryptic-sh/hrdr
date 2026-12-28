@@ -45,11 +45,11 @@
     machineGroupLabel,
     mergeSessionOrder,
     sessionMeta,
-    shellDescription,
     statusClass,
     waitingAnnouncement,
     waitingSessionCount,
   } from "./lib/presentation.js";
+  import { toolHeadline } from "./lib/tool-display.js";
   import {
     WINDOW_ESTIMATE_HEIGHT,
     WINDOW_FALLBACK_VIEWPORT,
@@ -80,6 +80,13 @@
   // Draft composer text per session id, kept in memory only; `prompt` is the
   // selected session's draft and is swapped on every selection change.
   const draftStore = createDraftStore();
+  // Monotonic edit revision, bumped on every user edit of the composer. A send
+  // clears the draft only while its revision still matches the one it sent, so
+  // re-typing the same text while a send is in flight is kept rather than
+  // mistaken for the sent draft.
+  let draftRevision = 0;
+  let promptRevision = 0;
+  const draftRevisions = new Map();
   let sending = $state(false);
   let canceling = $state(false);
   let failedTurn = $state("");
@@ -148,11 +155,17 @@
   let authUi = $derived(authUiState(authMode, Boolean(token)));
   let isOffline = $derived(!isSessionOnline(selectedSession));
   let isRunning = $derived(!isOffline && selectedSession?.run_state === "running");
+  let isWaitingAsk = $derived(
+    !isOffline && selectedSession?.run_state === "waiting_ask",
+  );
   let promptDisabled = $derived(!selectedSession || isOffline);
   let waitingTurn = $derived(
     !isOffline && selectedSession?.run_state === "idle" ? failedTurn : "",
   );
-  let cancelVisible = $derived(Boolean(selectedSession) && (isRunning || Boolean(waitingTurn)));
+  let cancelVisible = $derived(
+    Boolean(selectedSession) &&
+      (isRunning || isWaitingAsk || Boolean(waitingTurn)),
+  );
   let sessionGroups = $derived(groupSessions(sessions));
   let sessionListEl = $state(null);
   $effect.pre(() => {
@@ -197,13 +210,28 @@
   function changeSelectedSession(newId) {
     if (selectedHubSessionId) {
       draftStore.store(selectedHubSessionId, prompt);
+      draftRevisions.set(selectedHubSessionId, promptRevision);
     } else if (prompt) {
       // Nothing was selected yet: the text was typed for whatever session
       // came next, so it becomes that session's draft rather than being lost.
       draftStore.store(newId, prompt);
+      draftRevisions.set(newId, promptRevision);
     }
     selectedHubSessionId = newId;
     prompt = draftStore.textFor(newId);
+    promptRevision = draftRevisions.get(newId) ?? 0;
+  }
+
+  function handlePromptInput() {
+    draftRevision += 1;
+    promptRevision = draftRevision;
+  }
+
+  function draftRevisionFor(hubSessionId) {
+    if (hubSessionId === selectedHubSessionId) {
+      return promptRevision;
+    }
+    return draftRevisions.get(hubSessionId) ?? 0;
   }
 
   function closeDrawer() {
@@ -1003,12 +1031,13 @@
       }
       item = transcriptItems.find((candidate) => candidate.id === itemId);
       if (item) {
+        const dismissed = optionIdx === null && !chatAboutIt;
         const optionText =
-          !chatAboutIt && Number.isInteger(optionIdx)
+          !dismissed && !chatAboutIt && Number.isInteger(optionIdx)
             ? String(item.options?.[optionIdx] ?? "")
             : "Chat about it";
         item.outcome = "here";
-        item.status = askOutcomeLabel("here", optionText);
+        item.status = dismissed ? "Dismissed" : askOutcomeLabel("here", optionText);
         item.pending = false;
       }
       applyAskReplyResult(sessions, hubSessionId, true);
@@ -1120,9 +1149,7 @@
         if (ev.args) {
           entry.args = String(ev.args);
         }
-        if (ev.name === "shell") {
-          entry.headline = shellDescription(entry.args);
-        }
+        entry.headline = toolHeadline(entry.name, entry.args);
         break;
       }
       case "tool_output": {
@@ -1148,6 +1175,7 @@
           entry.result = String(ev.result);
           newBelow.note(stickToBottom);
         }
+        entry.headline = toolHeadline(entry.name, entry.args);
         break;
       }
       case "notice": {
@@ -1490,6 +1518,7 @@
     // The box's text as it is now, untrimmed: what is sent is its trim, but
     // what the box must keep if the user types on while the send is in flight.
     const rawPrompt = prompt;
+    const sentRevision = promptRevision;
     const text = rawPrompt.trim();
     if (!hubSessionId || !text) return;
     const sess = getSelectedSession();
@@ -1515,16 +1544,18 @@
       if (!resp.ok || data.ok === false) {
         throw new Error(data.error || "HTTP " + resp.status);
       }
-      // The sent session's draft is cleared only while it still holds what
-      // was sent: the user may have typed on — or switched away with that
-      // newer text — while this send was in flight.
-      if (draftStore.textFor(hubSessionId) === rawPrompt) {
+      // The sent session's draft is cleared only while its revision is the
+      // one that was sent: the user may have typed on — even the same text
+      // again — or switched away with newer text while this send was in flight.
+      if (draftRevisionFor(hubSessionId) === sentRevision) {
         draftStore.clear(hubSessionId);
+        draftRevisions.delete(hubSessionId);
       }
       if (selectedHubSessionId === hubSessionId) {
-        // Clear the box only when the user has not typed on since the send
-        // started; text added while the send was in flight stays.
-        if (prompt === rawPrompt) {
+        // Clear the box only when the user has not edited since the send
+        // started; text typed while the send was in flight stays, including
+        // the same text re-typed.
+        if (promptRevision === sentRevision) {
           prompt = "";
         }
         // The transcript belongs to the session that was sent to; a switch
@@ -1613,7 +1644,9 @@
     stopStream();
     selectedHubSessionId = null;
     draftStore.reset();
+    draftRevisions.clear();
     prompt = "";
+    promptRevision = 0;
     refreshController.invalidate();
     sessions = [];
     sessionsLoaded = true;
@@ -1888,6 +1921,7 @@
           placeholder="Send a prompt to this session…"
           disabled={promptDisabled}
           bind:value={prompt}
+          oninput={handlePromptInput}
           onkeydown={handlePromptKeydown}
         ></textarea>
         <div class="composer-footer">
