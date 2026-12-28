@@ -709,7 +709,7 @@ impl Session {
                     cost
                 };
                 if let Some(cost) = cost {
-                    cost.apply_to(&mut session.state.usage);
+                    crate::transcript_log::apply_to(cost, &mut session.state.usage);
                 }
             }
             // The rounds committed since the last full save (see

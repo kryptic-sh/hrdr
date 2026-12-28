@@ -94,10 +94,10 @@ stays with each renderer. "Hub-only" is network-stack state.
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
 - **Core:** `Record`, `EndStatus`, `TranscriptCost` (minus `apply_to`, which
-  reaches into `AgentUsage`), `Record::from_event`, `Record::as_event`,
-  `Record::timestamp`, the coalescing rule `merge`/`delta_len` (which deltas
-  fold to the same transcript as their concatenation), and the parse-skip-fold
-  loop `fold_lines`.
+  reaches into `AgentUsage`; `from_event`, which names `AgentEvent`, also stays
+  in `hrdr-agent`), `Record::as_transcript`, `Record::timestamp`, the coalescing
+  rule `merge`/`delta_len` (which deltas fold to the same transcript as their
+  concatenation), and the parse-skip-fold loop `fold_lines`.
 - **Storage:** `TranscriptLog` (exclusive `create`, resuming `append`, the
   `COALESCE_BYTES`/`COALESCE_AGE` buffer, `append_line`'s whole-line-or-rollback
   write, the `torn` flag, flush on `Drop`), `append_all`, `ends_mid_line`

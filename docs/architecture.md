@@ -211,9 +211,9 @@ Windows-only backend in real use.
   shared.
 
 - **`AgentEvent` is matched in two places** — `transcript.rs`'s shared
-  `apply_event` fold and `transcript_log.rs`'s `Record::from_event` projection —
-  but they build different artifacts (live TUI transcript vs serializable
-  record). Not a fork.
+  `apply_event` fold and `transcript_log.rs`'s `from_event` projection — but
+  they build different artifacts (live TUI transcript vs serializable record).
+  Not a fork.
 
 - **`lsp.rs` and `mcp/client.rs` spawn without `proc::spawn_group`.** They hold
   `Option<ProcessGroup>` in long-lived fields, rely on the guard's `Drop` with

@@ -816,7 +816,7 @@ fn fork_copies_content_into_a_new_locked_session_leaving_the_source_alone() {
         // session would have: a sibling `orig.jsonl` the fork must carry.
         let mut log = crate::transcript_log::TranscriptLog::create(&sdir, "orig").unwrap();
         log.write(
-            &crate::transcript_log::Record::from_event(&crate::AgentEvent::Text(
+            &crate::transcript_log::from_event(&crate::AgentEvent::Text(
                 "the conversation so far".into(),
             ))
             .unwrap(),

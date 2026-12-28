@@ -96,7 +96,7 @@ pub(super) fn close_reasoning_stream(e: &mut AgentEntry) {
 pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
     let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for ev in to_write {
-        match crate::transcript_log::Record::from_event(ev) {
+        match crate::transcript_log::from_event(ev) {
             Some(rec) => w.write(&rec),
             None => w.flush(),
         }

@@ -14,7 +14,11 @@ use crate::{Envelope, Origin};
 /// the queued ones (`None`).
 pub(crate) fn pending_display(envelope: &Envelope) -> Option<String> {
     match &envelope.from {
-        Origin::Peer(sender, kind) => Some(sender.presentation(&envelope.body.display, *kind)),
+        Origin::Peer(sender, kind) => Some(crate::peer::presentation(
+            sender,
+            &envelope.body.display,
+            *kind,
+        )),
         Origin::System => None,
         _ => Some(envelope.body.display.clone()),
     }

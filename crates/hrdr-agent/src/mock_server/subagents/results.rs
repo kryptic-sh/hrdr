@@ -432,11 +432,14 @@ async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry
     let (_path, records) = read_events(ts_dir.path());
     let replayed: Vec<String> = records
         .iter()
-        .filter_map(transcript_log::Record::as_event)
-        .filter_map(|ev| match ev {
-            AgentEvent::Notice(n) if n.contains("cost budget exhausted") => Some(n),
-            _ => None,
+        .filter_map(|rec| match rec {
+            transcript_log::Record::Error { msg, .. } => Some(transcript_log::error_notice(msg)),
+            _ => rec.as_transcript().and_then(|ev| match ev {
+                hrdr_transcript::TranscriptEvent::Notice(n) => Some(n.to_string()),
+                _ => None,
+            }),
         })
+        .filter(|n| n.contains("cost budget exhausted"))
         .collect();
     assert_eq!(
         replayed, live_errors,

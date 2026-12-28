@@ -9,10 +9,11 @@
 //! is a [`Record`] and the time it was logged. The record is a complete
 //! serializable projection of that agent's `AgentEvent` stream — tool calls
 //! keep their full args and results, so the record shows exactly which files
-//! and paths a tool touched — and on read each `Record` maps back to an
-//! `AgentEvent` and folds through the SAME [`crate::apply_event`] reducer the
-//! live panes use. So a durable transcript renders identically to the run it
-//! recorded, whichever agent produced it.
+//! and paths a tool touched — and on read each `Record` maps back to a
+//! `TranscriptEvent` and folds through the SAME
+//! [`hrdr_transcript::apply_event`] reducer the live panes use. So a durable
+//! transcript renders identically to the run it recorded, whichever agent
+//! produced it.
 //!
 //! Persistence is best-effort: every write error is swallowed, because writing a
 //! transcript must never break the run it is recording. A brand-new, never-saved
@@ -192,118 +193,120 @@ impl TranscriptCost {
     pub fn cost_usd(self) -> f64 {
         self.cost_micro_usd as f64 / MICRO_USD_PER_USD
     }
+}
 
-    /// Bring a loaded session's counters up to this figure. The transcript is
-    /// written at every call that moves the total while the snapshot is written
-    /// only at a save, so the transcript is normally ahead; but a torn final
-    /// line is skipped on read, leaving an earlier total that the snapshot may
-    /// already have passed. Within one file the total only grows (`/clear`
-    /// starts a new session), so the larger of the two is the true one, and the
-    /// floor mark is set if either says so.
-    pub fn apply_to(self, usage: &mut crate::AgentUsage) {
-        usage.cost_usd = usage.cost_usd.max(self.cost_usd());
-        usage.cost_partial |= self.cost_partial;
+/// Bring a loaded session's counters up to `cost`'s figure. The transcript is
+/// written at every call that moves the total while the snapshot is written
+/// only at a save, so the transcript is normally ahead; but a torn final line
+/// is skipped on read, leaving an earlier total that the snapshot may already
+/// have passed. Within one file the total only grows (`/clear` starts a new
+/// session), so the larger of the two is the true one, and the floor mark is
+/// set if either says so.
+pub fn apply_to(cost: TranscriptCost, usage: &mut crate::AgentUsage) {
+    usage.cost_usd = usage.cost_usd.max(cost.cost_usd());
+    usage.cost_partial |= cost.cost_partial;
+}
+
+/// Project a live agent event onto the transcript record to persist, if any.
+/// The write side of the sub-agent transcript: keeps tool args and results
+/// intact. Bulky bookkeeping (`Usage`, `History`) and non-transcript signals
+/// (`TurnDone`, `TodoUpdated`) are dropped.
+///
+/// A free function rather than a `Record` method because it names
+/// [`crate::AgentEvent`], which stays in `hrdr-agent`.
+pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
+    use crate::AgentEvent;
+    match ev {
+        AgentEvent::Reasoning(t) => Some(Record::Reasoning { text: t.clone() }),
+        AgentEvent::Text(t) => Some(Record::Text { chunk: t.clone() }),
+        AgentEvent::ToolStart { id, name, args } => Some(Record::ToolStart {
+            id: id.clone(),
+            name: name.clone(),
+            args: args.clone(),
+        }),
+        AgentEvent::ToolOutput { id, chunk } => Some(Record::ToolOutput {
+            id: id.clone(),
+            chunk: chunk.clone(),
+        }),
+        AgentEvent::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } => Some(Record::ToolEnd {
+            id: id.clone(),
+            name: name.clone(),
+            result: result.clone(),
+            ok: *ok,
+        }),
+        AgentEvent::Notice(n) => Some(Record::Notice { msg: n.clone() }),
+        AgentEvent::PeerDelivered { sender, text } => Some(Record::PeerDelivered {
+            sender: sender.clone(),
+            text: text.clone(),
+        }),
+        AgentEvent::PeerRelayed { from, to, text } => Some(Record::PeerRelayed {
+            from: from.clone(),
+            to: to.clone(),
+            text: text.clone(),
+        }),
+        AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
+        AgentEvent::Usage { .. }
+        | AgentEvent::Quota(_)
+        | AgentEvent::History(_)
+        | AgentEvent::TodoUpdated(_)
+        | AgentEvent::TurnDone => None,
     }
 }
 
 impl Record {
-    /// Project a live agent event onto the transcript record to persist, if any.
-    /// The write side of the sub-agent transcript: keeps tool args and results
-    /// intact. Bulky bookkeeping (`Usage`, `History`) and non-transcript signals
-    /// (`TurnDone`, `TodoUpdated`) are dropped.
-    pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
-        use crate::AgentEvent;
-        match ev {
-            AgentEvent::Reasoning(t) => Some(Record::Reasoning { text: t.clone() }),
-            AgentEvent::Text(t) => Some(Record::Text { chunk: t.clone() }),
-            AgentEvent::ToolStart { id, name, args } => Some(Record::ToolStart {
-                id: id.clone(),
-                name: name.clone(),
-                args: args.clone(),
-            }),
-            AgentEvent::ToolOutput { id, chunk } => Some(Record::ToolOutput {
-                id: id.clone(),
-                chunk: chunk.clone(),
-            }),
-            AgentEvent::ToolEnd {
-                id,
-                name,
-                result,
-                ok,
-            } => Some(Record::ToolEnd {
-                id: id.clone(),
-                name: name.clone(),
-                result: result.clone(),
-                ok: *ok,
-            }),
-            AgentEvent::Notice(n) => Some(Record::Notice { msg: n.clone() }),
-            AgentEvent::PeerDelivered { sender, text } => Some(Record::PeerDelivered {
-                sender: sender.clone(),
-                text: text.clone(),
-            }),
-            AgentEvent::PeerRelayed { from, to, text } => Some(Record::PeerRelayed {
-                from: from.clone(),
-                to: to.clone(),
-                text: text.clone(),
-            }),
-            AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
-            AgentEvent::Usage { .. }
-            | AgentEvent::Quota(_)
-            | AgentEvent::History(_)
-            | AgentEvent::TodoUpdated(_)
-            | AgentEvent::TurnDone => None,
-        }
-    }
-
-    /// Map this record back to the `AgentEvent` the shared reducer expects, if
-    /// it carries transcript content. The read side of the sub-agent transcript.
+    /// This record as the transcript event the shared reducer expects, if it
+    /// carries transcript content — borrowed, not cloned. The read side of the
+    /// sub-agent transcript.
     ///
     /// `Start` opens the folded transcript with the task as a user turn
     /// (`Steered`), matching the live path (`delegation/worker.rs` records the prompt as
-    /// a `Steered` event before the run). `Error` surfaces as a `Notice`. `End`
-    /// is pure framing and folds to nothing.
-    pub fn as_event(&self) -> Option<crate::AgentEvent> {
-        use crate::AgentEvent;
+    /// a `Steered` event before the run). `End` is pure framing and folds to
+    /// nothing. `Error` also folds to `None` here, because its notice carries
+    /// the [`hrdr_transcript::ERROR_NOTICE_MARKER`] built onto the stored bare
+    /// text — an owned `String` that a borrowing event cannot hold — so its
+    /// caller folds it separately through `error_notice` (see `fold_lines`).
+    pub fn as_transcript(
+        &self,
+    ) -> Option<hrdr_transcript::TranscriptEvent<'_, crate::PeerIdentity>> {
+        use hrdr_transcript::TranscriptEvent;
         match self {
-            Record::Start { prompt, .. } => Some(AgentEvent::Steered(prompt.clone())),
-            Record::Reasoning { text } => Some(AgentEvent::Reasoning(text.clone())),
-            Record::Text { chunk } => Some(AgentEvent::Text(chunk.clone())),
-            Record::ToolStart { id, name, args } => Some(AgentEvent::ToolStart {
-                id: id.clone(),
-                name: name.clone(),
-                args: args.clone(),
-            }),
-            Record::ToolOutput { id, chunk } => Some(AgentEvent::ToolOutput {
-                id: id.clone(),
-                chunk: chunk.clone(),
-            }),
+            Record::Start { prompt, .. } => Some(TranscriptEvent::Steered(prompt)),
+            Record::Reasoning { text } => Some(TranscriptEvent::Reasoning(text)),
+            Record::Text { chunk } => Some(TranscriptEvent::Text(chunk)),
+            Record::ToolStart { id, name, args } => {
+                Some(TranscriptEvent::ToolStart { id, name, args })
+            }
+            Record::ToolOutput { id, chunk } => Some(TranscriptEvent::ToolOutput { id, chunk }),
             Record::ToolEnd {
                 id,
                 name,
                 result,
                 ok,
-            } => Some(AgentEvent::ToolEnd {
-                id: id.clone(),
-                name: name.clone(),
-                result: result.clone(),
+            } => Some(TranscriptEvent::ToolEnd {
+                id,
+                name,
+                result,
                 ok: *ok,
             }),
-            Record::Notice { msg } => Some(AgentEvent::Notice(msg.clone())),
-            Record::PeerDelivered { sender, text } => Some(AgentEvent::PeerDelivered {
-                sender: sender.clone(),
-                text: text.clone(),
-            }),
-            Record::PeerRelayed { from, to, text } => Some(AgentEvent::PeerRelayed {
-                from: from.clone(),
-                to: to.clone(),
-                text: text.clone(),
-            }),
-            Record::Steered { text } => Some(AgentEvent::Steered(text.clone())),
+            Record::Notice { msg } => Some(TranscriptEvent::Notice(msg)),
+            Record::PeerDelivered { sender, text } => {
+                Some(TranscriptEvent::PeerDelivered { sender, text })
+            }
+            Record::PeerRelayed { from, to, text } => {
+                Some(TranscriptEvent::PeerRelayed { from, to, text })
+            }
+            Record::Steered { text } => Some(TranscriptEvent::Steered(text)),
             // The durable `Error` stores the bare failure text; the marker is
-            // put on here, where the record folds into a notice, so replay
-            // draws it as an error exactly like the live one.
-            Record::Error { msg, .. } => Some(AgentEvent::Notice(error_notice(msg))),
-            Record::End { .. } | Record::Cost(_) => None,
+            // put on where the record folds into a notice, so replay draws it
+            // as an error exactly like the live one. That build is an owned
+            // `String`, which a borrowing event cannot hold: the caller
+            // (fold_lines) folds this case itself.
+            Record::Error { .. } | Record::End { .. } | Record::Cost(_) => None,
         }
     }
 
@@ -323,7 +326,7 @@ impl Record {
 /// The notice text a [`Record::Error`] folds to: the stored text with the
 /// error marker on it, so replay draws it as an error like the live notice —
 /// unless the text already carries the marker, which then keeps just the one.
-fn error_notice(msg: &str) -> String {
+pub(crate) fn error_notice(msg: &str) -> String {
     if msg.starts_with(hrdr_transcript::ERROR_NOTICE_MARKER) {
         msg.to_string()
     } else {
@@ -860,7 +863,8 @@ fn is_start_record_line(line: &[u8]) -> bool {
 /// Read the newest `target_turns` turns from an uncompressed `.jsonl`
 /// transcript by scanning backward in `REVERSE_READ_CHUNK_BYTES` chunks for
 /// `Record::Start` boundaries, then folding `prefix_end_offset..file_len`
-/// through the same [`crate::apply_event`] reducer as `read_transcript`.
+/// through the same [`hrdr_transcript::apply_event`] reducer as
+/// `read_transcript`.
 ///
 /// When fewer than `target_turns` `Start` records exist (or none are found),
 /// `prefix_end_offset` is `0` and the entire file is folded.
@@ -1023,9 +1027,19 @@ fn fold_lines(
             cost = Some(c);
             continue;
         }
-        // Each record folds through the shared event reducer.
-        if let Some(ev) = rec.as_event() {
-            crate::apply_event(&mut entries, &ev);
+        // Each record folds through the shared event reducer. `Record::Error`
+        // stores bare text that the marker is added to here, so its notice is
+        // owned and cannot come out of `as_transcript`.
+        if let Record::Error { msg, .. } = &rec {
+            let notice = error_notice(msg);
+            hrdr_transcript::apply_event::<crate::PeerIdentity>(
+                &mut entries,
+                &hrdr_transcript::TranscriptEvent::Notice(&notice),
+            );
+            continue;
+        }
+        if let Some(ev) = rec.as_transcript() {
+            hrdr_transcript::apply_event(&mut entries, &ev);
         }
     }
     (entries, skipped, cost)
@@ -1052,7 +1066,7 @@ pub(crate) fn fuzz_record_line(line: &str) {
             serde_json::from_str::<Record>(&reencoded).expect("re-encoded Record must deserialize"),
             rec
         );
-        let _ = rec.as_event();
+        let _ = rec.as_transcript();
         let _ = rec.timestamp();
     }
 }
@@ -1257,10 +1271,10 @@ mod tests {
         let mut t = TranscriptLog::create(dir.path(), "004-main").unwrap();
 
         // Written order: user turn, assistant reply, a tool call (args + result).
-        t.write(&Record::from_event(&AgentEvent::Steered("audit the config".into())).unwrap());
-        t.write(&Record::from_event(&AgentEvent::Text("looking now".into())).unwrap());
+        t.write(&from_event(&AgentEvent::Steered("audit the config".into())).unwrap());
+        t.write(&from_event(&AgentEvent::Text("looking now".into())).unwrap());
         t.write(
-            &Record::from_event(&AgentEvent::ToolStart {
+            &from_event(&AgentEvent::ToolStart {
                 id: "call-1".into(),
                 name: "read".into(),
                 args: r#"{"path":"config.toml"}"#.into(),
@@ -1268,7 +1282,7 @@ mod tests {
             .unwrap(),
         );
         t.write(
-            &Record::from_event(&AgentEvent::ToolEnd {
+            &from_event(&AgentEvent::ToolEnd {
                 id: "call-1".into(),
                 name: "read".into(),
                 result: "port = 8080".into(),
@@ -1998,10 +2012,7 @@ mod tests {
         let path = dir.path().join("012-fold.jsonl");
         {
             let mut t = TranscriptLog::append(&path).unwrap();
-            write_together(
-                &mut t,
-                events.iter().map(|ev| Record::from_event(ev).unwrap()),
-            );
+            write_together(&mut t, events.iter().map(|ev| from_event(ev).unwrap()));
             // No explicit flush: the writer going out of scope owes the file its
             // last buffered deltas, and that is exactly a run ending mid-stream.
         }
@@ -2496,7 +2507,7 @@ mod tests {
             if let Ok(rec) = serde_json::from_str::<Record>(&line) {
                 let reencoded = serde_json::to_string(&rec).unwrap();
                 assert_eq!(serde_json::from_str::<Record>(&reencoded).unwrap(), rec);
-                let _ = rec.as_event();
+                let _ = rec.as_transcript();
                 let _ = rec.timestamp();
             }
         }
@@ -2633,21 +2644,23 @@ mod tests {
             to: "task#2".into(),
             text: "check line 42".into(),
         };
-        let rec = Record::from_event(&ev).expect("PeerRelayed projects to a Record");
+        let rec = from_event(&ev).expect("PeerRelayed projects to a Record");
         let json = serde_json::to_string(&rec).unwrap();
         assert!(json.contains(r#""t":"peer_relayed""#), "got {json}");
         let back: Record = serde_json::from_str(&json).unwrap();
         assert_eq!(back, rec);
 
-        let replayed = back.as_event().expect("Record maps back to AgentEvent");
+        let replayed = back
+            .as_transcript()
+            .expect("Record maps back to TranscriptEvent");
         assert!(matches!(
             &replayed,
-            crate::AgentEvent::PeerRelayed { from, to, text }
-                if from == "task#1" && to == "task#2" && text == "check line 42"
+            hrdr_transcript::TranscriptEvent::PeerRelayed { from, to, text }
+                if *from == "task#1" && *to == "task#2" && *text == "check line 42"
         ));
 
         let mut transcript = Vec::new();
-        crate::apply_event(&mut transcript, &replayed);
+        hrdr_transcript::apply_event(&mut transcript, &replayed);
         assert_eq!(transcript.len(), 1);
         assert!(matches!(
             &transcript[0].kind,
@@ -2884,13 +2897,13 @@ mod tests {
     fn record_from_event_keeps_tool_args_and_drops_bookkeeping() {
         use super::Record;
         assert_eq!(
-            Record::from_event(&AgentEvent::Text("hi".into())),
+            from_event(&AgentEvent::Text("hi".into())),
             Some(Record::Text { chunk: "hi".into() })
         );
         // The complete projection keeps the tool call's id AND args, so the
         // on-disk record shows which paths the tool touched.
         assert_eq!(
-            Record::from_event(&AgentEvent::ToolStart {
+            from_event(&AgentEvent::ToolStart {
                 id: "x".into(),
                 name: "bash".into(),
                 args: r#"{"command":"ls /tmp"}"#.into(),
@@ -2903,14 +2916,11 @@ mod tests {
         );
         // Reasoning is now recorded too (it's transcript content).
         assert_eq!(
-            Record::from_event(&AgentEvent::Reasoning("hmm".into())),
+            from_event(&AgentEvent::Reasoning("hmm".into())),
             Some(Record::Reasoning { text: "hmm".into() })
         );
         // Bulky bookkeeping is dropped.
-        assert_eq!(Record::from_event(&AgentEvent::TurnDone), None);
-        assert_eq!(
-            Record::from_event(&AgentEvent::History(Arc::new(Vec::new()))),
-            None
-        );
+        assert_eq!(from_event(&AgentEvent::TurnDone), None);
+        assert_eq!(from_event(&AgentEvent::History(Arc::new(Vec::new()))), None);
     }
 }

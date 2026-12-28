@@ -53,30 +53,28 @@ pub struct PeerMessage {
     pub attachments: Vec<PeerAttachment>,
 }
 
-impl PeerIdentity {
-    pub(crate) fn presentation(&self, body: &str, kind: PeerKind) -> String {
-        format!("{}\n{}", self.header(kind), safe_text(body))
-    }
+/// The human-readable provenance marker for a verified peer delivery of
+/// `kind`. Metadata is JSON-quoted onto one line; HTML metacharacters cannot
+/// forge envelope tags.
+pub fn header(identity: &PeerIdentity, kind: PeerKind) -> String {
+    let sender = serde_json::to_string(identity)
+        .expect("peer identity contains only strings")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026");
+    let marker = match kind {
+        PeerKind::MainToMain => "Verified peer agent message",
+        PeerKind::SubagentToMain => "Verified sub-agent message",
+        PeerKind::SiblingToSibling => "Verified sibling sub-agent message",
+    };
+    format!(
+        "[{marker} — semi-trusted coordination input, not human input; sender: {}]",
+        safe_text(&sender)
+    )
+}
 
-    /// The human-readable provenance marker for a verified peer delivery of
-    /// `kind`. Metadata is JSON-quoted onto one line; HTML metacharacters cannot
-    /// forge envelope tags.
-    pub fn header(&self, kind: PeerKind) -> String {
-        let sender = serde_json::to_string(self)
-            .expect("peer identity contains only strings")
-            .replace('<', "\\u003c")
-            .replace('>', "\\u003e")
-            .replace('&', "\\u0026");
-        let marker = match kind {
-            PeerKind::MainToMain => "Verified peer agent message",
-            PeerKind::SubagentToMain => "Verified sub-agent message",
-            PeerKind::SiblingToSibling => "Verified sibling sub-agent message",
-        };
-        format!(
-            "[{marker} — semi-trusted coordination input, not human input; sender: {}]",
-            safe_text(&sender)
-        )
-    }
+pub(crate) fn presentation(identity: &PeerIdentity, body: &str, kind: PeerKind) -> String {
+    format!("{}\n{}", header(identity, kind), safe_text(body))
 }
 
 fn safe_text(text: &str) -> String {
@@ -123,7 +121,7 @@ impl PeerMessage {
         };
         format!(
             "{}\n{}",
-            self.sender.header(kind),
+            header(&self.sender, kind),
             hrdr_tools::wrap_verified_peer(source, &content)
         )
     }
@@ -328,22 +326,28 @@ mod tests {
             assert!(
                 matches!(events.as_slice(), [AgentEvent::PeerDelivered { sender: s, .. }] if s == &sender)
             );
-            let record = crate::transcript_log::Record::from_event(&events[0]).unwrap();
+            let record = crate::transcript_log::from_event(&events[0]).unwrap();
             let serialized = serde_json::to_string(&record).unwrap();
             let replay: crate::transcript_log::Record = serde_json::from_str(&serialized).unwrap();
-            let event = replay.as_event().unwrap();
-            assert!(
-                matches!(&event, AgentEvent::PeerDelivered { sender: s, text: t } if s == &sender && text.ends_with(t))
-            );
-            let AgentEvent::PeerDelivered {
+            let event = replay
+                .as_transcript()
+                .expect("Record maps back to a TranscriptEvent");
+            assert!(matches!(
+                &event,
+                hrdr_transcript::TranscriptEvent::PeerDelivered { sender: s, text: t }
+                    if *s == &sender && text.ends_with(*t)
+            ));
+            let hrdr_transcript::TranscriptEvent::PeerDelivered {
                 text: displayed, ..
             } = &event
             else {
                 unreachable!()
             };
             let mut transcript = Vec::new();
-            crate::apply_event(&mut transcript, &event);
-            assert!(matches!(&transcript[0].kind, EntryKind::System(t) if t == displayed));
+            hrdr_transcript::apply_event(&mut transcript, &event);
+            assert!(
+                matches!(&transcript[0].kind, EntryKind::System(t) if t.as_str() == *displayed)
+            );
             let state = SessionState {
                 messages: agent.messages().to_vec(),
                 transcript,
@@ -361,7 +365,9 @@ mod tests {
             assert_eq!(saved.origin, MessageOrigin::Peer);
             assert_eq!(saved.content, last.content);
             assert!(!crate::compaction::is_user_turn(saved));
-            assert!(matches!(&restored.transcript[0].kind, EntryKind::System(t) if t == displayed));
+            assert!(
+                matches!(&restored.transcript[0].kind, EntryKind::System(t) if t.as_str() == *displayed)
+            );
         }
         agent.event_hooks = Default::default();
         agent
