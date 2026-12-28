@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The hub page collapses each tool call to one line** naming the tool and its
+  target (path, pattern, shell description or command), opened by a tap: a shell
+  call shows its output once, a failure keeps its last lines visible, and
+  `edit`/`replace` render a coloured diff. Question cards stack full-width
+  buttons with a neutral "Chat about it" and a Dismiss action, Stop/Cancel stays
+  available while a question is open, and re-typing the same prompt while a send
+  is in flight no longer loses it (`crates/hrdr-agent`).
+
 ## [0.38.0] - 2026-12-28
 
 ### Breaking
