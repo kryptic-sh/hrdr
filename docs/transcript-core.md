@@ -77,13 +77,16 @@ stays with each renderer. "Hub-only" is network-stack state.
   `transcript_to_text`; tool classification `tool_display`, `ToolDisplay`,
   `ToolBody`, `extract_shell_command`, `arg_details`, `detail_value` and
   `read_args_summary`.
-- **Changes on the way in:** the reducer reads the wall clock
-  (`Timestamp::now()` in `Entry::now`, `apply_event`'s `ToolStart` arm and
-  `finish_open_reasoning_at`), which panics in a browser (see
-  [the clock](#the-clock-is-an-input)); `tool_display` formats paths through
-  `hrdr_tools::display_path`, which picks separators by `cfg!(windows)`, the
-  platform of the process doing the rendering, where it has to be the platform
-  of the machine the agent ran on.
+- **Changes on the way in:** the reducer built in `hrdr-transcript` no longer
+  reads the wall clock — `apply_event` stamps from the event's own `seq` and
+  `at_ms`, and `finish_open_reasoning_at` measures thinking time from the
+  thought's `first_at_ms` to the next event's `at_ms`. What still reads it here:
+  `Entry::now`, the thin `hrdr_agent::apply_event` wrapper, which stamps the
+  current time and a scan-derived sequence until the per-agent stamp source
+  replaces it, and `hrdr_agent::finish_open_reasoning`; `tool_display` formats
+  paths through `hrdr_tools::display_path`, which picks separators by
+  `cfg!(windows)`, the platform of the process doing the rendering, where it has
+  to be the platform of the machine the agent ran on.
 - **Replaced:** `EntryId` (a process-global `AtomicU64`, never persisted) by a
   stable key; see [identity](#stable-identity-and-time).
 - **Bespoke:** `content_hash`, `kind_hash`, `refresh_hash` and
@@ -97,6 +100,15 @@ stays with each renderer. "Hub-only" is network-stack state.
   `Record::timestamp`, `merge`/`delta_len`, `fold_lines`, `Line`, `error_notice`
   (`record.rs`), `PeerIdentity` (`peer.rs`), and `Harness`/`DeliveryShape`
   (`harness.rs`).
+- **Built (2026-12-29):** the stamped core types `Event { seq, at_ms, body }`,
+  `EventBody`, `AgentRef` (`Main`, or `Sub(SubagentId)`),
+  `EntryKey { agent, seq }` and `SubagentId` (`event.rs`); the clock-free
+  `apply_event` and its stored-line path (`transcript.rs`), which fill `seq`,
+  `first_at_ms` and the wire `time` from the event's stamps; and
+  `finish_open_reasoning_at`, which measures a thought's `took_ms` from its
+  `first_at_ms` to the next event's `at_ms`. A legacy line, or a pre-seq `Line`
+  whose `at_ms` is only the log-arrival time, carries no canonical stamp and
+  folds with `took_ms` `None`.
 
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
@@ -365,9 +377,12 @@ Owner, 2026-12-21:
   between the TUI and the hub.
 - **Every transcript record persists a per-agent sequence and a unix-millisecond
   time** ([stable identity and time](#stable-identity-and-time)). This reverses
-  the earlier rule that `took_ms` is display-only. Partly built: the log lines
-  have the time, stamped at the log. Older files without them show no thinking
-  time (no migration before 1.0).
+  the earlier rule that `took_ms` is display-only. Partly built: the core
+  `Event`/`AgentRef`/`EntryKey`/`SubagentId` types and the clock-free reducer
+  with stamp-based thinking time are in `hrdr-transcript`, and log lines carry
+  the time stamped at the log; the sequence on the lines, stamping at the source
+  and the time in the hub and panes are not built yet, so legacy and pre-seq
+  files show no thinking time (no migration before 1.0).
 - **Activity sections:** `edit` and `replace` keep breaking a section and render
   in full, since their diffs are the point of those calls; the summary counts
   distinct paths for the built-in file tools and calls for everything else (MCP
@@ -375,13 +390,19 @@ Owner, 2026-12-21:
 
 ## Stable identity and time
 
-**Built so far (2026-12-26):** every line of the JSONL log carries `at_ms`, a
-unix-millisecond time, and a coalesced line has its first delta's. It is stamped
-by `TranscriptLog::write` when the record reaches the log, not where the event
-is produced, and it is a field of the line (`Line`), not of `Record`, so no
-reader sees it. **Not built:** the sequence number, stamping at the source, the
-time in the hub and the panes, keys made from them, and thinking time computed
-from them.
+**Built so far (2026-12-29):** `hrdr-transcript` holds the stamped core event
+and identity types — `Event { seq, at_ms, body }`, `AgentRef`, `EntryKey` and
+`SubagentId` — and a clock-free reducer: `apply_event` fills an entry's `seq`,
+`first_at_ms` and wire `time` from the event's own stamps, and
+`finish_open_reasoning_at` measures a thought's `took_ms` from its opening
+`first_at_ms` to the next event's `at_ms`. Every line of the JSONL log carries
+`at_ms`, a unix-millisecond time, and a coalesced line has its first delta's; it
+is stamped by `TranscriptLog::write` when the record reaches the log, not where
+the event is produced, and it is a field of the line (`Line`), not of `Record`.
+That `at_ms` is a log-arrival time without a sequence, so it is not a canonical
+stamp: a legacy or pre-seq log file folds with `took_ms` `None`. **Not built:**
+the sequence number on the log lines, stamping at the source, the time in the
+hub and the panes, and wiring `EntryKey` into panes to replace `EntryId`.
 
 Decided for the extraction (owner, 2026-12-21): every canonical event gets a
 per-agent sequence number and a unix-millisecond time where it is produced,

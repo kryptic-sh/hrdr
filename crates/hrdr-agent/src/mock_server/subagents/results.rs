@@ -435,7 +435,7 @@ async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry
         .filter_map(|rec| match rec {
             transcript_log::Record::Error { msg, .. } => Some(transcript_log::error_notice(msg)),
             _ => rec.as_transcript().and_then(|ev| match ev {
-                hrdr_transcript::TranscriptEvent::Notice(n) => Some(n.to_string()),
+                hrdr_transcript::EventBody::Notice(n) => Some(n),
                 _ => None,
             }),
         })

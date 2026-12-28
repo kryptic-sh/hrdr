@@ -330,7 +330,7 @@ fn a_live_runs_saved_pointer_is_not_restored_beside_it() {
     live.register(entry(1));
     live.update(1, |e| {
         e.transcript_dir = Some(dir.clone());
-        e.transcript_stem = Some(stem.clone());
+        e.transcript_stem = Some(crate::SubagentId::new(stem.clone()));
     });
 
     let record = crate::PersistedSubagentRun {
@@ -904,7 +904,7 @@ fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
         live.update(key, |e| {
             e.bg_id = Some(key);
             e.transcript_dir = Some(dir.to_path_buf());
-            e.transcript_stem = Some(stem.to_string());
+            e.transcript_stem = Some(crate::SubagentId::new(stem.to_string()));
         });
     };
 
@@ -2925,4 +2925,72 @@ fn discarding_recorded_runs_keeps_an_adopted_list() {
         .map(|r| r.transcript_stem)
         .collect();
     assert_eq!(stems, ["adopted"]);
+}
+
+/// `agent_ref` names the main entry as `Main` and each sub-agent by its
+/// durable transcript stem; an unregistered key has no name.
+#[test]
+fn agent_ref_maps_main_and_subagent_entries() {
+    let live = AgentRegistry::new();
+    assert_eq!(live.agent_ref(MAIN_KEY), None);
+
+    live.register(entry(MAIN_KEY));
+    live.register(entry(1));
+    live.update(1, |e| {
+        e.transcript_stem = Some(crate::SubagentId::new("000-explore"));
+    });
+
+    assert_eq!(live.agent_ref(MAIN_KEY), Some(crate::AgentRef::Main));
+    assert_eq!(
+        live.agent_ref(1),
+        Some(crate::AgentRef::Sub(crate::SubagentId::new("000-explore")))
+    );
+    assert_eq!(live.agent_ref(99), None);
+    assert_eq!(
+        live.with(|v| v.iter().find(|e| e.key == 1).and_then(|e| e.agent_ref())),
+        Some(crate::AgentRef::Sub(crate::SubagentId::new("000-explore")))
+    );
+}
+
+/// A non-main row that never got a transcript stem has no durable identity:
+/// `agent_ref` reports `None` rather than panicking.
+#[test]
+fn a_non_main_entry_without_a_stem_has_no_agent_ref() {
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    assert_eq!(live.agent_ref(1), None);
+    assert_eq!(
+        live.with(|v| v.iter().find(|e| e.key == 1).and_then(|e| e.agent_ref())),
+        None
+    );
+}
+
+/// Restoring a saved run gives it a fresh registry key while keeping its
+/// persisted transcript stem as the durable `SubagentId`.
+#[test]
+fn restore_keeps_the_persisted_stem_as_subagent_id_under_a_new_key() {
+    let live = AgentRegistry::new();
+    let record = crate::PersistedSubagentRun {
+        spawn_bg_id: 9,
+        label: "explorer".into(),
+        transcript_dir: "runs".into(),
+        transcript_stem: "007-explore".into(),
+        ..Default::default()
+    };
+    let key = live
+        .register_restored_run(record, Vec::new(), crate::AgentUsage::default())
+        .expect("a new restored row registers");
+    assert_ne!(key, 9, "the restore mints a new key, not the old task id");
+    assert_eq!(
+        live.agent_ref(key),
+        Some(crate::AgentRef::Sub(crate::SubagentId::new("007-explore")))
+    );
+    let stored = live
+        .with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .and_then(|e| e.transcript_stem.clone())
+        })
+        .expect("the restored row keeps its stem");
+    assert_eq!(stored.as_str(), "007-explore");
 }

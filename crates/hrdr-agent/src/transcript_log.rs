@@ -9,8 +9,8 @@
 //! is a [`Record`] and the time it was logged. The record is a complete
 //! serializable projection of that agent's `AgentEvent` stream — tool calls
 //! keep their full args and results, so the record shows exactly which files
-//! and paths a tool touched — and on read each `Record` maps back to a
-//! `TranscriptEvent` and folds through the SAME
+//! and paths a tool touched — and on read each `Record` maps back to an
+//! [`hrdr_transcript::EventBody`] and folds through the SAME
 //! [`hrdr_transcript::apply_event`] reducer the live panes use. So a durable
 //! transcript renders identically to the run it recorded, whichever agent
 //! produced it.
@@ -621,7 +621,7 @@ pub fn read_transcript_tail(
         let prefix_end_offset = tail_start_offset.unwrap_or(0);
         file.seek(SeekFrom::Start(prefix_end_offset))?;
         let lines = text_lines_from_reader(&mut file, crate::session::MAX_SESSION_FILE_BYTES);
-        let (entries, _, cost) = fold_lines(lines);
+        let (entries, _, cost) = fold_lines(lines, jiff::Timestamp::now());
         (entries, prefix_end_offset, cost)
     };
     // The total is the last `cost` line in the file. When the folded tail has
@@ -712,7 +712,7 @@ pub fn read_transcript_prefix(path: &Path, end_offset: u64) -> std::io::Result<V
     let file = File::open(path)?;
     let bounded = file.take(end_offset);
     let lines = text_lines_from_reader(bounded, crate::session::MAX_SESSION_FILE_BYTES);
-    Ok(fold_lines(lines).0)
+    Ok(fold_lines(lines, jiff::Timestamp::now()).0)
 }
 
 /// Read a sub-agent transcript file and fold it into a Vec<Entry> using the
@@ -734,7 +734,7 @@ pub(crate) fn read_transcript_with_cost(
     let Some(lines) = text_lines(path) else {
         return (Vec::new(), None);
     };
-    let (entries, _, cost) = fold_lines(lines);
+    let (entries, _, cost) = fold_lines(lines, jiff::Timestamp::now());
     (entries, cost)
 }
 
@@ -747,7 +747,7 @@ fn fold_transcript(path: &Path) -> (Vec<crate::Entry>, usize) {
     let Some(lines) = text_lines(path) else {
         return (Vec::new(), 0);
     };
-    let (entries, skipped, _) = fold_lines(lines);
+    let (entries, skipped, _) = fold_lines(lines, jiff::Timestamp::now());
     (entries, skipped)
 }
 
@@ -766,16 +766,19 @@ pub(crate) fn fuzz_record_line(line: &str) {
 
 #[cfg(feature = "fuzzing")]
 pub(crate) fn fuzz_jsonl_bytes(bytes: &[u8], max_bytes: u64) {
-    let _ = fold_lines(text_lines_from_reader(
-        std::io::Cursor::new(bytes),
-        max_bytes,
-    ));
+    let _ = fold_lines(
+        text_lines_from_reader(std::io::Cursor::new(bytes), max_bytes),
+        jiff::Timestamp::UNIX_EPOCH,
+    );
 }
 
 #[cfg(feature = "fuzzing")]
 pub(crate) fn fuzz_zst_bytes(bytes: &[u8], max_bytes: u64) {
     if let Ok(dec) = zstd::stream::read::Decoder::new(std::io::Cursor::new(bytes)) {
-        let _ = fold_lines(text_lines_from_reader(dec, max_bytes));
+        let _ = fold_lines(
+            text_lines_from_reader(dec, max_bytes),
+            jiff::Timestamp::UNIX_EPOCH,
+        );
     }
 }
 
@@ -786,9 +789,9 @@ mod tests {
     use std::sync::Arc;
 
     /// Folded kinds with `Reasoning::took_ms` normalised: a closed reasoning
-    /// block derives its duration from the wall clock, so two folds of one
-    /// stream differ there by however long apart they ran. Compare that a
-    /// duration was recorded, not the milliseconds.
+    /// block derives its duration from the event stamps, so two folds of one
+    /// stream can differ there. Compare that a duration was recorded, not the
+    /// milliseconds.
     fn normalised_kinds<'a>(
         entries: impl IntoIterator<Item = &'a crate::Entry>,
     ) -> Vec<crate::EntryKind> {
@@ -798,6 +801,25 @@ mod tests {
                 crate::EntryKind::Reasoning { text, took_ms } => crate::EntryKind::Reasoning {
                     text: text.clone(),
                     took_ms: took_ms.map(|_| 0),
+                },
+                kind => kind.clone(),
+            })
+            .collect()
+    }
+
+    /// Folded kinds with a reasoning block's `took_ms` dropped entirely: a
+    /// pre-seq log `Line` carries no canonical stamp and folds `took_ms` `None`,
+    /// while the live reducer stamps its events and measures the duration, so a
+    /// fold of the log is compared with the event stream on content alone.
+    fn kinds_ignoring_took_ms<'a>(
+        entries: impl IntoIterator<Item = &'a crate::Entry>,
+    ) -> Vec<crate::EntryKind> {
+        entries
+            .into_iter()
+            .map(|e| match &e.kind {
+                crate::EntryKind::Reasoning { text, .. } => crate::EntryKind::Reasoning {
+                    text: text.clone(),
+                    took_ms: None,
                 },
                 kind => kind.clone(),
             })
@@ -1497,6 +1519,28 @@ mod tests {
             normalised_kinds(&timed_entries),
             normalised_kinds(&untimed_entries)
         );
+        let took_ms = |entries: &[crate::Entry]| -> Vec<Option<u64>> {
+            entries
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    crate::EntryKind::Reasoning { took_ms, .. } => Some(*took_ms),
+                    _ => None,
+                })
+                .collect()
+        };
+        let timed_took = took_ms(&timed_entries);
+        let untimed_took = took_ms(&untimed_entries);
+        assert!(!timed_took.is_empty(), "the fixture has a thinking block");
+        assert_eq!(timed_took.len(), untimed_took.len());
+        assert!(
+            timed_took.iter().all(Option::is_none),
+            "a Line's at_ms is the log-arrival time, without seq: no thinking \
+             duration: {timed_took:?}"
+        );
+        assert!(
+            untimed_took.iter().all(Option::is_none),
+            "untimed legacy log leaves took_ms unset: {untimed_took:?}"
+        );
         assert_eq!(timed_cost, Some(TranscriptCost::from_usd(0.5, true)));
         assert_eq!(timed_cost, untimed_cost);
         assert_eq!(
@@ -1678,8 +1722,8 @@ mod tests {
         }
         let got = read_transcript(&path);
         assert_eq!(
-            normalised_kinds(&got),
-            normalised_kinds(&want),
+            kinds_ignoring_took_ms(&got),
+            kinds_ignoring_took_ms(&want),
             "same fold, fewer lines"
         );
     }
@@ -2244,15 +2288,22 @@ mod tests {
 
         let replayed = back
             .as_transcript()
-            .expect("Record maps back to TranscriptEvent");
+            .expect("Record maps back to an EventBody");
         assert!(matches!(
             &replayed,
-            hrdr_transcript::TranscriptEvent::PeerRelayed { from, to, text }
-                if *from == "task#1" && *to == "task#2" && *text == "check line 42"
+            hrdr_transcript::EventBody::PeerRelayed { from, to, text }
+                if from == "task#1" && to == "task#2" && text == "check line 42"
         ));
 
         let mut transcript = Vec::new();
-        hrdr_transcript::apply_event(&mut transcript, &replayed);
+        hrdr_transcript::apply_event(
+            &mut transcript,
+            &hrdr_transcript::Event {
+                seq: 1,
+                at_ms: 1_000,
+                body: replayed,
+            },
+        );
         assert_eq!(transcript.len(), 1);
         assert!(matches!(
             &transcript[0].kind,

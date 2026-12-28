@@ -284,6 +284,16 @@ impl AgentRegistry {
         self.with(|v| v.push(entry));
     }
 
+    /// The stable transcript identity of the agent at `key`, when it is
+    /// registered and has one.
+    pub fn agent_ref(&self, key: u64) -> Option<crate::AgentRef> {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .and_then(AgentEntry::agent_ref)
+        })
+    }
+
     /// Register the session's own agent, so it is an entry in the registry like
     /// every delegated one — same record, same counters, same chrome.
     ///

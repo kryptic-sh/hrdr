@@ -1,6 +1,6 @@
 //! `hrdr-transcript` — hrdr's transcript model, shared by every frontend.
 //!
-//! The [`Entry`] model, the reducer that folds [`TranscriptEvent`]s into it
+//! The [`Entry`] model, the reducer that folds stamped [`Event`]s into it
 //! ([`apply_event`]), and the queries over a transcript. Pure data and rules:
 //! no file, network, terminal or DOM access, so the same code builds natively
 //! and for `wasm32-unknown-unknown`.
@@ -20,7 +20,7 @@ mod record;
 mod transcript;
 pub mod wrapper;
 
-pub use event::TranscriptEvent;
+pub use event::{AgentRef, EntryKey, Event, EventBody, SubagentId};
 pub use harness::{DeliveryShape, Harness};
 pub use peer::PeerIdentity;
 pub use record::{

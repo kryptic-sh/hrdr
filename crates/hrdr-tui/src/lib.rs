@@ -1275,7 +1275,7 @@ mod retention_tests {
             pinned: false,
             transcript: None,
             transcript_dir: Some(dir.to_path_buf()),
-            transcript_stem: Some("000-held".to_string()),
+            transcript_stem: Some(hrdr_agent::SubagentId::new("000-held")),
             restored: None,
             retention: Default::default(),
             peer_access: false,

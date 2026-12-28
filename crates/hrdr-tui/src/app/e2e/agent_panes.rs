@@ -1210,7 +1210,7 @@ async fn releasing_a_finished_subagent_while_viewing_main_closes_its_pane_and_re
     );
     entry.bg_id = Some(7);
     entry.transcript_dir = Some(dir.path().to_path_buf());
-    entry.transcript_stem = Some(stem.to_string());
+    entry.transcript_stem = Some(hrdr_agent::SubagentId::new(stem));
     h.app.registry.register(entry);
     h.app
         .registry
@@ -1330,7 +1330,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
     entry.bg_id = Some(9);
     entry.label = "audit".to_string();
     entry.transcript_dir = Some(dir.path().to_path_buf());
-    entry.transcript_stem = Some(stem.to_string());
+    entry.transcript_stem = Some(hrdr_agent::SubagentId::new(stem));
     h.app.registry.register(entry);
     h.app
         .registry

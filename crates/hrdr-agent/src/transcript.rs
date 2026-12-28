@@ -3,44 +3,59 @@
 //! its reducer, and classifies tool calls for display.
 
 use crate::AgentEvent;
+pub use hrdr_transcript::Event;
 pub(crate) use hrdr_transcript::finish_open_reasoning_at;
 pub use hrdr_transcript::{
-    ERROR_NOTICE_MARKER, Entry, EntryId, EntryKind, TranscriptEvent, TranscriptMutation, find_hits,
-    finish_open_reasoning, settle_interrupted_entries, settle_restored_entries,
-    settle_restored_entries_with_reason, time_from_system, time_from_unix, transcript_to_text,
+    AgentRef, ERROR_NOTICE_MARKER, Entry, EntryId, EntryKey, EntryKind, EventBody, SubagentId,
+    TranscriptMutation, find_hits, settle_interrupted_entries, settle_restored_entries,
+    settle_restored_entries_with_reason, time_from_system, time_from_unix, time_from_unix_ms,
+    transcript_to_text,
 };
+
+/// Current wall-clock time in unix milliseconds.
+pub(crate) fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
 
 impl AgentEvent {
     /// This event as the transcript sees it, or `None` for an event that adds
     /// no row: usage and quota reports, history saves, TODO updates and the end
     /// of a turn.
-    pub fn as_transcript(&self) -> Option<TranscriptEvent<'_, crate::PeerIdentity>> {
+    pub fn as_transcript(&self) -> Option<EventBody> {
         Some(match self {
-            AgentEvent::Reasoning(t) => TranscriptEvent::Reasoning(t),
-            AgentEvent::Text(t) => TranscriptEvent::Text(t),
-            AgentEvent::ToolStart { id, name, args } => {
-                TranscriptEvent::ToolStart { id, name, args }
-            }
-            AgentEvent::ToolOutput { id, chunk } => TranscriptEvent::ToolOutput { id, chunk },
+            AgentEvent::Reasoning(t) => EventBody::Reasoning(t.clone()),
+            AgentEvent::Text(t) => EventBody::Text(t.clone()),
+            AgentEvent::ToolStart { id, name, args } => EventBody::ToolStart {
+                id: id.clone(),
+                name: name.clone(),
+                args: args.clone(),
+            },
+            AgentEvent::ToolOutput { id, chunk } => EventBody::ToolOutput {
+                id: id.clone(),
+                chunk: chunk.clone(),
+            },
             AgentEvent::ToolEnd {
                 id,
                 name,
                 result,
                 ok,
-            } => TranscriptEvent::ToolEnd {
-                id,
-                name,
-                result,
+            } => EventBody::ToolEnd {
+                id: id.clone(),
+                name: name.clone(),
+                result: result.clone(),
                 ok: *ok,
             },
-            AgentEvent::Notice(t) => TranscriptEvent::Notice(t),
-            AgentEvent::PeerDelivered { sender, text } => {
-                TranscriptEvent::PeerDelivered { sender, text }
-            }
-            AgentEvent::PeerRelayed { from, to, text } => {
-                TranscriptEvent::PeerRelayed { from, to, text }
-            }
-            AgentEvent::Steered(t) => TranscriptEvent::Steered(t),
+            AgentEvent::Notice(t) => EventBody::Notice(t.clone()),
+            AgentEvent::PeerDelivered { sender, text } => EventBody::PeerDelivered {
+                sender: sender.clone(),
+                text: text.clone(),
+            },
+            AgentEvent::PeerRelayed { from, to, text } => EventBody::PeerRelayed {
+                from: from.clone(),
+                to: to.clone(),
+                text: text.clone(),
+            },
+            AgentEvent::Steered(t) => EventBody::Steered(t.clone()),
             AgentEvent::Usage { .. }
             | AgentEvent::Quota(_)
             | AgentEvent::History(_)
@@ -51,15 +66,34 @@ impl AgentEvent {
 }
 
 /// Fold an agent event into a transcript through the shared reducer
-/// ([`hrdr_transcript::apply_event`]). An event that adds no row still settles
-/// an open reasoning block, as every event but `Reasoning` does.
+/// ([`hrdr_transcript::apply_event`]), stamping transcript-bearing events with
+/// the current wall-clock time and a sequence derived by scanning the
+/// transcript for its highest `seq` plus one. Scanning for `max + 1` is a
+/// transitional stopgap until the per-agent stamp source replaces it; an event
+/// that adds no row still settles an open reasoning block.
 pub fn apply_event(transcript: &mut Vec<Entry>, ev: &AgentEvent) -> TranscriptMutation {
+    let at_ms = now_ms();
     match ev.as_transcript() {
-        Some(ev) => hrdr_transcript::apply_event(transcript, &ev),
+        Some(body) => {
+            let seq = transcript
+                .iter()
+                .filter_map(|e| e.seq)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            hrdr_transcript::apply_event(transcript, &Event { seq, at_ms, body })
+        }
         None => TranscriptMutation {
-            earliest_dirty: finish_open_reasoning_at(transcript),
+            earliest_dirty: finish_open_reasoning_at(transcript, Some(at_ms)),
         },
     }
+}
+
+/// Close the still-streaming reasoning block at the tail of the transcript
+/// against the current wall clock. Compatibility wrapper for callers that
+/// settle an open thought outside the reducer.
+pub fn finish_open_reasoning(transcript: &mut [Entry]) {
+    let _ = finish_open_reasoning_at(transcript, Some(now_ms()));
 }
 
 /// Extract the `command` field from a JSON tool-args string, if any.
@@ -581,7 +615,8 @@ mod apply_event_tests {
         ];
 
         for event in events {
-            let mut transcript = vec![Entry::reasoning("thought")];
+            let mut transcript = Vec::new();
+            apply_event(&mut transcript, &AgentEvent::Reasoning("thought".into()));
             assert_eq!(
                 apply_event(&mut transcript, &event).earliest_dirty,
                 Some(0),

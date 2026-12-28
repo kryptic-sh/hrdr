@@ -22,3 +22,17 @@ fn resolve_subagent_dir_reads_the_cell() {
     let full: ChildDirCell = Some(Arc::new(Mutex::new(Some(PathBuf::from("/x/y")))));
     assert_eq!(resolve_child_dir(&full), Some(PathBuf::from("/x/y")));
 }
+
+#[test]
+fn mint_without_a_transcript_dir_still_mints_a_unique_subagent_id() {
+    let ids = hrdr_tools::SessionIds::new();
+    let (seq, stem, log) = mint_subagent_run(&ids, None, "Explore the repo");
+    assert!(log.is_none(), "no dir means no transcript file");
+    assert_eq!(seq, 1);
+    assert_eq!(stem.as_str(), "001-explore-the-repo");
+    let (next_seq, next_stem, next_log) = mint_subagent_run(&ids, None, "Explore the repo");
+    assert!(next_log.is_none());
+    assert_eq!(next_seq, 2);
+    assert_eq!(next_stem.as_str(), "002-explore-the-repo");
+    assert_ne!(stem, next_stem);
+}

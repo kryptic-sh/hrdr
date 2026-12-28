@@ -729,7 +729,10 @@ fn apply_replayed(
     };
     match ev {
         AgentEvent::ToolOutput { id, .. } if delegated(id).is_some() => TranscriptMutation {
-            earliest_dirty: crate::transcript::finish_open_reasoning_at(transcript),
+            earliest_dirty: crate::transcript::finish_open_reasoning_at(
+                transcript,
+                Some(crate::transcript::now_ms()),
+            ),
         },
         AgentEvent::ToolEnd { id, name, ok, .. } if delegated(id).is_some() => apply_event(
             transcript,
@@ -871,6 +874,7 @@ mod tests {
     #[test]
     fn replayed_delegated_output_still_settles_reasoning() {
         let mut transcript = vec![Entry::reasoning("thought")];
+        transcript[0].first_at_ms = Some(crate::transcript::now_ms() - 500);
         let delegations = vec![("task-id".to_string(), "review · model".to_string())];
 
         let mutation = apply_replayed(

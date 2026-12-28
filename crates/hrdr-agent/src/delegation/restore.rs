@@ -257,7 +257,9 @@ impl Agent {
             v.iter().any(|e| {
                 e.agent.is_some()
                     && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
-                    && e.transcript_stem.as_deref() == Some(record.transcript_stem.as_str())
+                    && e.transcript_stem
+                        .as_ref()
+                        .is_some_and(|s| s.as_str() == record.transcript_stem)
             })
         });
         if already_live {
@@ -381,7 +383,7 @@ impl Agent {
             pinned: false,
             transcript: Some(Arc::clone(&transcript)),
             transcript_dir: Some(record.transcript_dir.clone()),
-            transcript_stem: Some(record.transcript_stem.clone()),
+            transcript_stem: Some(crate::SubagentId::new(record.transcript_stem.clone())),
             restored: Some(Arc::new(RestoredRun {
                 record: record.clone(),
                 history: saved.state.transcript.clone(),

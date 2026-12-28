@@ -80,12 +80,12 @@ refactors already weighed and declined.
   main agent because it is the same code.
 
 - **The transcript model lives in `hrdr-transcript`** (`Entry`, `EntryKind`, the
-  `apply_event` reducer over `TranscriptEvent`, the transcript queries): a pure
-  crate that also builds for wasm32. hrdr-agent re-exports it and folds
-  `AgentEvent`s into it through `AgentEvent::as_transcript`. `hrdr-transcript`'s
-  `wrapper` module is the only place that writes or strips the
-  `<untrusted-content-…>`, `<verified-agent-message-…>` and `<session_lists>`
-  framing; `hrdr-tools` generates the nonces.
+  `apply_event` reducer over stamped `Event`/`EventBody`, the transcript
+  queries): a pure crate that also builds for wasm32. hrdr-agent re-exports it
+  and folds `AgentEvent`s into it through `AgentEvent::as_transcript`.
+  `hrdr-transcript`'s `wrapper` module is the only place that writes or strips
+  the `<untrusted-content-…>`, `<verified-agent-message-…>` and
+  `<session_lists>` framing; `hrdr-tools` generates the nonces.
 
 ## Terminal-only
 

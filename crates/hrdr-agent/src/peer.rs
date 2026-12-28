@@ -316,22 +316,30 @@ mod tests {
             let replay: crate::transcript_log::Record = serde_json::from_str(&serialized).unwrap();
             let event = replay
                 .as_transcript()
-                .expect("Record maps back to a TranscriptEvent");
+                .expect("Record maps back to an EventBody");
             assert!(matches!(
                 &event,
-                hrdr_transcript::TranscriptEvent::PeerDelivered { sender: s, text: t }
-                    if *s == &sender && text.ends_with(*t)
+                hrdr_transcript::EventBody::PeerDelivered { sender: s, text: t }
+                    if s == &sender && text.ends_with(t.as_str())
             ));
-            let hrdr_transcript::TranscriptEvent::PeerDelivered {
+            let hrdr_transcript::EventBody::PeerDelivered {
                 text: displayed, ..
             } = &event
             else {
                 unreachable!()
             };
+            let displayed = displayed.clone();
             let mut transcript = Vec::new();
-            hrdr_transcript::apply_event(&mut transcript, &event);
+            hrdr_transcript::apply_event(
+                &mut transcript,
+                &hrdr_transcript::Event {
+                    seq: 1,
+                    at_ms: 1_000,
+                    body: event,
+                },
+            );
             assert!(
-                matches!(&transcript[0].kind, EntryKind::System(t) if t.as_str() == *displayed)
+                matches!(&transcript[0].kind, EntryKind::System(t) if t.as_str() == displayed.as_str())
             );
             let state = SessionState {
                 messages: agent.messages().to_vec(),
@@ -351,7 +359,7 @@ mod tests {
             assert_eq!(saved.content, last.content);
             assert!(!crate::compaction::is_user_turn(saved));
             assert!(
-                matches!(&restored.transcript[0].kind, EntryKind::System(t) if t.as_str() == *displayed)
+                matches!(&restored.transcript[0].kind, EntryKind::System(t) if t.as_str() == displayed.as_str())
             );
         }
         agent.event_hooks = Default::default();

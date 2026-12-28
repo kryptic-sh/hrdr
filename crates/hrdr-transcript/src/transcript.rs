@@ -9,7 +9,8 @@
 //! exactly these entries, so a resume restores what was on screen without a
 //! lossy rebuild from the chat messages.
 
-use crate::TranscriptEvent;
+use crate::event::StoredStamp;
+use crate::{AgentRef, EntryKey, Event, EventBody};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -47,9 +48,17 @@ impl Default for EntryId {
 pub struct Entry {
     #[serde(flatten)]
     pub kind: EntryKind,
-    /// When this entry was added, stored as unix seconds.
+    /// When this entry was opened (from `first_at_ms` when stamped);
+    /// serialized as whole unix seconds.
     #[serde(with = "unix_time")]
     pub time: Timestamp,
+    /// The per-agent sequence number of the event that opened this entry, when
+    /// it came from a stamped event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// Unix milliseconds of the event that opened this entry, when stamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_at_ms: Option<i64>,
     /// Precomputed hash of the content fields that affect rendering (excludes
     /// timestamps and `took_ms`).
     /// Computed on construction and refreshed on mutation. Never serialized.
@@ -62,6 +71,8 @@ pub struct Entry {
 
 impl PartialEq for Entry {
     fn eq(&self, other: &Self) -> bool {
+        // `seq` and `first_at_ms` are excluded as stamp metadata, like `id` and
+        // `content_hash`, so equality compares content (`kind` and `time`).
         self.kind == other.kind && self.time == other.time
     }
 }
@@ -122,6 +133,8 @@ impl Entry {
         Self {
             kind,
             time: Timestamp::now(),
+            seq: None,
+            first_at_ms: None,
             content_hash,
             id: EntryId::fresh(),
         }
@@ -133,6 +146,8 @@ impl Entry {
         Self {
             kind,
             time,
+            seq: None,
+            first_at_ms: None,
             content_hash,
             id: EntryId::fresh(),
         }
@@ -141,6 +156,12 @@ impl Entry {
     /// This entry's stable process-local identity.
     pub fn id(&self) -> EntryId {
         self.id
+    }
+
+    /// The stable identity of this entry within `agent`'s transcript, when it
+    /// opened from a stamped event.
+    pub fn key(&self, agent: AgentRef) -> Option<EntryKey> {
+        self.seq.map(|seq| EntryKey { agent, seq })
     }
 
     /// The banner that opens a new session.
@@ -254,22 +275,20 @@ impl Entry {
 /// finish these now, so a still-running one would spin its spinner forever: a
 /// tool call settles as failed, a thought settles as ended.
 ///
-/// A thought's duration is *not* measured here, because this runs where the
-/// entry's own timestamp does not mean what [`finish_open_reasoning`] needs it
-/// to mean. On the jsonl fold the entry is rebuilt with [`Entry::now`] — the
-/// durable line has a time (`at_ms`), but the fold reads only its
-/// `crate::Record`, which has none for a thought — so its
-/// `time` is when it was folded, and `now - time` would be an elapsed measured
-/// from the resume; on an older session file with an embedded transcript the
-/// `time` is the original one, and the same subtraction yields days. So the
-/// stamped `took_ms` is a placeholder zero rather than a measurement, chosen
-/// the same way the tool arm picks `ok: false`: it puts the block in its
-/// settled form (`✓ Thought for 0s`) instead of inventing a plausible number.
+/// A thought's duration is *not* measured here: any still-open thought is
+/// marked ended with a placeholder zero, chosen the same way the tool arm picks
+/// `ok: false`, so the block renders in its settled form (`✓ Thought for 0s`)
+/// rather than inventing a duration. [`crate::fold_lines`] stamps
+/// `first_at_ms` from a canonical `(seq, at_ms)` line stamp and closes a thought
+/// it sees end, so `took_ms: None` reaches this arm only for a thought still
+/// open at EOF or one folded from a legacy or pre-seq line without a canonical
+/// stamp. The zero is what stops those restored thoughts from spinning.
 ///
-/// A caller that still has the live entries — where `time` is the real open
-/// time — settles the thought with [`finish_open_reasoning`] *first*; the
-/// `None` guard here then skips it, and this arm is left for the blocks whose
-/// duration genuinely cannot be recovered.
+/// A caller that still has the live entries — where `first_at_ms` is the real
+/// open time — settles the thought with [`finish_open_reasoning_at`] /
+/// `finish_open_reasoning` first; this only fills `Some(0)` on
+/// `Reasoning { took_ms: None, .. }`, leaving already-settled `Some(_)` entries
+/// untouched, for the blocks whose duration genuinely cannot be recovered.
 pub fn settle_restored_entries(entries: &mut [Entry]) {
     settle_restored_entries_with_reason(entries, None);
 }
@@ -333,6 +352,12 @@ fn settle_open_entries(
 /// date (which `as i64` would do), nor panic.
 pub fn time_from_unix(secs: i64, fallback: Timestamp) -> Timestamp {
     Timestamp::from_second(secs).unwrap_or(fallback)
+}
+
+/// A unix-millisecond timestamp, falling back to `fallback` for a value `jiff`
+/// can't represent.
+pub fn time_from_unix_ms(ms: i64, fallback: Timestamp) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or(fallback)
 }
 
 /// A `SystemTime` as a [`Timestamp`]. The agent domain uses `SystemTime` for
@@ -429,23 +454,50 @@ impl TranscriptMutation {
     }
 }
 
-/// Fold an agent event into a transcript. The shared reducer behind every pane —
-/// the main agent's stream and a sub-agent's stream are assembled by the same
-/// rules, so a sub-agent's view reads exactly like the main one.
+/// Fold a stamped canonical event into a transcript. The shared reducer behind
+/// every pane — the main agent's stream and a sub-agent's stream are assembled
+/// by the same rules, so a sub-agent's view reads exactly like the main one.
 ///
 /// Events without their own transcript row can still settle an open reasoning
 /// block. The returned boundary is the earliest entry whose rendering may have
-/// changed.
-pub fn apply_event<S>(
+/// changed. The reducer never reads the wall clock: a new entry's time and a
+/// thought's duration come from the events' own stamps.
+pub fn apply_event(transcript: &mut Vec<Entry>, event: &Event) -> TranscriptMutation {
+    apply_body(
+        transcript,
+        &event.body,
+        StoredStamp {
+            seq: Some(event.seq),
+            at_ms: Some(event.at_ms),
+        },
+        Timestamp::UNIX_EPOCH,
+    )
+}
+
+/// Fold one stored event through the same reducer, carrying the optional stamp
+/// a legacy line may lack. An absent time falls back to `fallback_time` for the
+/// entry's wire timestamp while leaving `first_at_ms` and `took_ms` unset.
+pub(crate) fn apply_stored_event(
     transcript: &mut Vec<Entry>,
-    ev: &TranscriptEvent<'_, S>,
+    body: &EventBody,
+    stamp: StoredStamp,
+    fallback_time: Timestamp,
+) -> TranscriptMutation {
+    apply_body(transcript, body, stamp, fallback_time)
+}
+
+fn apply_body(
+    transcript: &mut Vec<Entry>,
+    body: &EventBody,
+    stamp: StoredStamp,
+    fallback_time: Timestamp,
 ) -> TranscriptMutation {
     let mut mutation = TranscriptMutation::default();
-    if !matches!(ev, TranscriptEvent::Reasoning(_)) {
-        mutation.include(finish_open_reasoning_at(transcript));
+    if !matches!(body, EventBody::Reasoning(_)) {
+        mutation.include(finish_open_reasoning_at(transcript, stamp.at_ms));
     }
-    match ev {
-        TranscriptEvent::Text(t) => {
+    match body {
+        EventBody::Text(t) => {
             if !t.is_empty()
                 && let Some((index, last)) = transcript
                     .iter_mut()
@@ -460,11 +512,15 @@ pub fn apply_event<S>(
                 }
             } else if !t.is_empty() {
                 let index = transcript.len();
-                transcript.push(Entry::assistant(*t));
+                transcript.push(opened_entry(
+                    EntryKind::Assistant(t.clone()),
+                    stamp,
+                    fallback_time,
+                ));
                 mutation.include(Some(index));
             }
         }
-        TranscriptEvent::Reasoning(t) => {
+        EventBody::Reasoning(t) => {
             if !t.is_empty()
                 && let Some((index, last)) = transcript.iter_mut().enumerate().last()
                 && let EntryKind::Reasoning {
@@ -477,26 +533,34 @@ pub fn apply_event<S>(
                 mutation.include(Some(index));
             } else if !t.is_empty() {
                 let index = transcript.len();
-                transcript.push(Entry::reasoning(*t));
+                transcript.push(opened_entry(
+                    EntryKind::Reasoning {
+                        text: t.clone(),
+                        took_ms: None,
+                    },
+                    stamp,
+                    fallback_time,
+                ));
                 mutation.include(Some(index));
             }
         }
-        TranscriptEvent::ToolStart { id, name, args } => {
+        EventBody::ToolStart { id, name, args } => {
             let index = transcript.len();
-            transcript.push(Entry::at(
+            transcript.push(opened_entry(
                 EntryKind::Tool {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    args: args.to_string(),
+                    id: id.clone(),
+                    name: name.clone(),
+                    args: args.clone(),
                     result: String::new(),
                     ok: true,
                     done: false,
                 },
-                Timestamp::now(),
+                stamp,
+                fallback_time,
             ));
             mutation.include(Some(index));
         }
-        TranscriptEvent::ToolOutput { id, chunk } => {
+        EventBody::ToolOutput { id, chunk } => {
             if !chunk.is_empty()
                 && let Some((index, entry)) = open_tool(transcript, id)
                 && let EntryKind::Tool { result, .. } = &mut entry.kind
@@ -506,7 +570,7 @@ pub fn apply_event<S>(
                 mutation.include(Some(index));
             }
         }
-        TranscriptEvent::ToolEnd {
+        EventBody::ToolEnd {
             id,
             result,
             ok,
@@ -520,30 +584,56 @@ pub fn apply_event<S>(
                     ..
                 } = &mut entry.kind
             {
-                *r = result.to_string();
+                *r = result.clone();
                 *o = *ok;
                 *done = true;
                 entry.refresh_hash();
                 mutation.include(Some(index));
             }
         }
-        TranscriptEvent::Notice(text) | TranscriptEvent::PeerDelivered { text, .. } => {
+        EventBody::Notice(text) | EventBody::PeerDelivered { text, .. } => {
             let index = transcript.len();
-            transcript.push(Entry::system(*text));
+            transcript.push(opened_entry(
+                EntryKind::System(text.clone()),
+                stamp,
+                fallback_time,
+            ));
             mutation.include(Some(index));
         }
-        TranscriptEvent::PeerRelayed { from, to, text } => {
+        EventBody::PeerRelayed { from, to, text } => {
             let index = transcript.len();
-            transcript.push(Entry::notice(format!("[peer DM {from} → {to}] {text}")));
+            transcript.push(opened_entry(
+                EntryKind::Notice(format!("[peer DM {from} → {to}] {text}")),
+                stamp,
+                fallback_time,
+            ));
             mutation.include(Some(index));
         }
-        TranscriptEvent::Steered(sent) => {
+        EventBody::Steered(sent) => {
             let index = transcript.len();
-            transcript.push(Entry::user(*sent));
+            transcript.push(opened_entry(
+                EntryKind::User(sent.clone()),
+                stamp,
+                fallback_time,
+            ));
             mutation.include(Some(index));
         }
     }
     mutation
+}
+
+/// An entry opened by a stamped or legacy event: the stamp fills `seq`,
+/// `first_at_ms` and the wire `time` when present, and leaves them unset when
+/// the event carried none.
+fn opened_entry(kind: EntryKind, stamp: StoredStamp, fallback_time: Timestamp) -> Entry {
+    let time = stamp
+        .at_ms
+        .map(|ms| time_from_unix_ms(ms, fallback_time))
+        .unwrap_or(fallback_time);
+    let mut entry = Entry::at(kind, time);
+    entry.seq = stamp.seq;
+    entry.first_at_ms = stamp.at_ms;
+    entry
 }
 
 /// The still-open tool entry with `id`, searched from the end (a tool id is
@@ -559,50 +649,36 @@ fn open_tool<'a>(transcript: &'a mut [Entry], id: &str) -> Option<(usize, &'a mu
 }
 
 /// Close the still-streaming reasoning block at the tail of the transcript,
-/// stamping how long it was open. A no-op when the tail is anything else.
+/// stamping how long it was open from its opening `first_at_ms` to `at_ms`.
+/// A no-op when the tail is anything else, and `None` when nothing changed.
 ///
 /// The tail is the whole search because only a reasoning block can be open, and
 /// any event that is not `Reasoning` closes it on its way through
 /// [`apply_event`] — so an open thought is either last, or already closed.
 ///
-/// Normally the reducer calls this, which is why it is measured here at all:
-/// every agent's thinking time is then computed the same way, wherever its
-/// events were folded. It is public for the one caller that has to close a
-/// block the reducer never will — a cancelled turn, where the next event that
-/// would have closed it is never coming, but the entry is still the live one
-/// the stream built, so its `time` is a genuine open time.
-pub fn finish_open_reasoning(transcript: &mut [Entry]) {
-    let _ = finish_open_reasoning_at(transcript);
-}
-
-/// [`finish_open_reasoning`], returning the index of the entry it settled, or
-/// `None` when the tail was not an open thought.
-pub fn finish_open_reasoning_at(transcript: &mut [Entry]) -> Option<usize> {
+/// A legacy unstamped entry (`first_at_ms` absent) or a call with no `at_ms`
+/// leaves `took_ms` as `None` and reports no change — there is no placeholder
+/// duration. Zero and backward clocks clamp to `0`.
+pub fn finish_open_reasoning_at(transcript: &mut [Entry], at_ms: Option<i64>) -> Option<usize> {
     let (index, entry) = transcript.iter_mut().enumerate().last()?;
-    // How long the block was open, from its own timestamp. The reducer stamps this
-    // because the reducer is what closes the block: every agent's thinking time is
-    // then measured the same way, wherever its events were folded. It used to be a
-    // `0` placeholder that the TUI overwrote afterwards with a real elapsed — which
-    // only worked for the agent whose events that frontend happened to fold, so a
-    // delegated agent's reasoning block always read as instant.
-    let opened_at = entry.time;
-    if let EntryKind::Reasoning {
+    let first_at_ms = entry.first_at_ms;
+    let EntryKind::Reasoning {
         took_ms: took @ None,
         ..
     } = &mut entry.kind
-    {
-        let ms = Timestamp::now().duration_since(opened_at).as_millis();
-        *took = Some(ms.max(0) as u64);
-        return Some(index);
-    }
-    None
+    else {
+        return None;
+    };
+    let (Some(start), Some(end)) = (first_at_ms, at_ms) else {
+        return None;
+    };
+    *took = Some(end.saturating_sub(start).max(0) as u64);
+    Some(index)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    type Event<'a> = TranscriptEvent<'a, ()>;
 
     /// The interrupt's settle keeps running exactly the calls the predicate
     /// names — a parked one — and settles every other open call as failed.
@@ -650,6 +726,42 @@ mod tests {
         assert!(txt.contains("[welcome]"));
         assert!(!txt.contains("thinking")); // reasoning dropped
         assert!(!txt.ends_with('\n')); // trailing whitespace trimmed
+    }
+
+    /// A stamped entry's `seq` and `first_at_ms` round-trip, and an unstamped
+    /// one omits both.
+    #[test]
+    fn a_stamped_entry_round_trips_its_sequence_and_opening_time() {
+        let mut entry = Entry::at(
+            EntryKind::Assistant("hello".into()),
+            time_from_unix(1_700_000_000, Timestamp::UNIX_EPOCH),
+        );
+        entry.seq = Some(7);
+        entry.first_at_ms = Some(1_700_000_000_123);
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains(r#""seq":7"#), "got {json}");
+        assert!(
+            json.contains(r#""first_at_ms":1700000000123"#),
+            "got {json}"
+        );
+        let parsed: Entry = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.seq, Some(7));
+        assert_eq!(parsed.first_at_ms, Some(1_700_000_000_123));
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+        assert_eq!(parsed, entry);
+
+        let plain = Entry::at(
+            EntryKind::User("hi".into()),
+            time_from_unix(1_700_000_000, Timestamp::UNIX_EPOCH),
+        );
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(
+            !json.contains(r#""seq""#) && !json.contains(r#""first_at_ms""#),
+            "an unstamped entry omits both fields: {json}"
+        );
+        let parsed: Entry = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.seq, None);
+        assert_eq!(parsed.first_at_ms, None);
     }
 
     #[test]
@@ -706,25 +818,45 @@ mod tests {
     #[test]
     fn tool_end_recomputes_the_full_kind_hash() {
         let mut transcript = Vec::new();
+        let ev = |seq, body| Event {
+            seq,
+            at_ms: 1_000,
+            body,
+        };
         apply_event(
             &mut transcript,
-            &Event::ToolStart {
-                id: "t1",
-                name: "shell",
-                args: r#"{"command":"ls"}"#,
-            },
+            &ev(
+                1,
+                EventBody::ToolStart {
+                    id: "t1".into(),
+                    name: "shell".into(),
+                    args: r#"{"command":"ls"}"#.into(),
+                },
+            ),
         );
-        for chunk in ["line 1\n", "line 2\n", "line 3"] {
-            apply_event(&mut transcript, &Event::ToolOutput { id: "t1", chunk });
+        for (seq, chunk) in [(2, "line 1\n"), (3, "line 2\n"), (4, "line 3")] {
+            apply_event(
+                &mut transcript,
+                &ev(
+                    seq,
+                    EventBody::ToolOutput {
+                        id: "t1".into(),
+                        chunk: chunk.into(),
+                    },
+                ),
+            );
         }
         apply_event(
             &mut transcript,
-            &Event::ToolEnd {
-                id: "t1",
-                name: "shell",
-                result: "line 1\nline 2\nline 3\n",
-                ok: true,
-            },
+            &ev(
+                5,
+                EventBody::ToolEnd {
+                    id: "t1".into(),
+                    name: "shell".into(),
+                    result: "line 1\nline 2\nline 3\n".into(),
+                    ok: true,
+                },
+            ),
         );
         let e = transcript.last().unwrap();
         assert!(matches!(&e.kind, EntryKind::Tool { done: true, .. }));
@@ -780,6 +912,8 @@ mod tests {
             let parsed: Entry = serde_json::from_str(line).unwrap();
             assert_eq!(&parsed, entry);
             assert_eq!(&serde_json::to_string(&parsed).unwrap(), line);
+            assert_eq!(parsed.seq, None, "legacy line has no sequence");
+            assert_eq!(parsed.first_at_ms, None, "legacy line has no stamp");
         }
     }
 }
@@ -788,28 +922,38 @@ mod tests {
 mod apply_event_tests {
     use super::*;
 
-    type Event<'a> = TranscriptEvent<'a, ()>;
+    fn ev(seq: u64, at_ms: i64, body: EventBody) -> Event {
+        Event { seq, at_ms, body }
+    }
 
-    fn tool_start<'a>(id: &'a str, name: &'a str) -> Event<'a> {
-        Event::ToolStart {
-            id,
-            name,
-            args: "{}",
-        }
+    fn tool_start(seq: u64, at_ms: i64, id: &str, name: &str) -> Event {
+        ev(
+            seq,
+            at_ms,
+            EventBody::ToolStart {
+                id: id.into(),
+                name: name.into(),
+                args: "{}".into(),
+            },
+        )
     }
 
     #[test]
     fn empty_tool_output_does_not_dirty_an_open_tool() {
         let mut transcript = Vec::new();
-        apply_event(&mut transcript, &tool_start("tool", "shell"));
+        apply_event(&mut transcript, &tool_start(1, 1_000, "tool", "shell"));
 
         assert_eq!(
             apply_event(
                 &mut transcript,
-                &Event::ToolOutput {
-                    id: "tool",
-                    chunk: "",
-                },
+                &ev(
+                    2,
+                    1_010,
+                    EventBody::ToolOutput {
+                        id: "tool".into(),
+                        chunk: "".into(),
+                    },
+                ),
             )
             .earliest_dirty,
             None
@@ -817,53 +961,84 @@ mod apply_event_tests {
         assert_eq!(
             apply_event(
                 &mut transcript,
-                &Event::ToolOutput {
-                    id: "missing",
-                    chunk: "",
-                },
+                &ev(
+                    3,
+                    1_020,
+                    EventBody::ToolOutput {
+                        id: "missing".into(),
+                        chunk: "".into(),
+                    },
+                ),
             )
             .earliest_dirty,
             None
         );
 
-        let mut reasoning = vec![Entry::reasoning("thought")];
+        let mut thought = Entry::reasoning("thought");
+        thought.first_at_ms = Some(1_000);
+        let mut reasoning = vec![thought];
         assert_eq!(
             apply_event(
                 &mut reasoning,
-                &Event::ToolOutput {
-                    id: "missing",
-                    chunk: "",
-                },
+                &ev(
+                    4,
+                    1_030,
+                    EventBody::ToolOutput {
+                        id: "missing".into(),
+                        chunk: "".into(),
+                    },
+                ),
             )
             .earliest_dirty,
             Some(0),
             "the empty chunk still settles open reasoning"
         );
+        assert!(matches!(
+            &reasoning[0].kind,
+            EntryKind::Reasoning {
+                took_ms: Some(30),
+                ..
+            }
+        ));
     }
 
     #[test]
     fn reducer_reports_earliest_visible_change() {
-        let mut transcript = vec![Entry::reasoning("thought")];
+        let mut thought = Entry::reasoning("thought");
+        thought.first_at_ms = Some(900);
+        let mut transcript = vec![thought];
         assert_eq!(
-            apply_event(&mut transcript, &Event::Text("answer")).earliest_dirty,
+            apply_event(
+                &mut transcript,
+                &ev(2, 1_000, EventBody::Text("answer".into()))
+            )
+            .earliest_dirty,
             Some(0),
             "settling the thought precedes the appended answer"
         );
         assert_eq!(
-            apply_event(&mut transcript, &Event::Text(" more")).earliest_dirty,
+            apply_event(
+                &mut transcript,
+                &ev(3, 1_100, EventBody::Text(" more".into()))
+            )
+            .earliest_dirty,
             Some(1)
         );
         assert_eq!(
-            apply_event(&mut transcript, &tool_start("tool", "shell")).earliest_dirty,
+            apply_event(&mut transcript, &tool_start(4, 1_200, "tool", "shell")).earliest_dirty,
             Some(2)
         );
         assert_eq!(
             apply_event(
                 &mut transcript,
-                &Event::ToolOutput {
-                    id: "tool",
-                    chunk: "out"
-                }
+                &ev(
+                    5,
+                    1_300,
+                    EventBody::ToolOutput {
+                        id: "tool".into(),
+                        chunk: "out".into(),
+                    }
+                )
             )
             .earliest_dirty,
             Some(2)
@@ -871,22 +1046,34 @@ mod apply_event_tests {
         assert_eq!(
             apply_event(
                 &mut transcript,
-                &Event::ToolEnd {
-                    id: "tool",
-                    name: "shell",
-                    result: "done",
-                    ok: true,
-                }
+                &ev(
+                    6,
+                    1_400,
+                    EventBody::ToolEnd {
+                        id: "tool".into(),
+                        name: "shell".into(),
+                        result: "done".into(),
+                        ok: true,
+                    }
+                )
             )
             .earliest_dirty,
             Some(2)
         );
         assert_eq!(
-            apply_event(&mut transcript, &Event::Notice("notice")).earliest_dirty,
+            apply_event(
+                &mut transcript,
+                &ev(7, 1_500, EventBody::Notice("notice".into()))
+            )
+            .earliest_dirty,
             Some(3)
         );
         assert_eq!(
-            apply_event(&mut transcript, &Event::Steered("steer")).earliest_dirty,
+            apply_event(
+                &mut transcript,
+                &ev(8, 1_600, EventBody::Steered("steer".into()))
+            )
+            .earliest_dirty,
             Some(4)
         );
     }
@@ -894,10 +1081,10 @@ mod apply_event_tests {
     #[test]
     fn text_coalesces_and_an_empty_delta_opens_nothing() {
         let mut t = Vec::new();
-        apply_event(&mut t, &Event::Text(""));
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Text("".into())));
         assert!(t.is_empty(), "an empty delta must not open an entry");
-        apply_event(&mut t, &Event::Text("he"));
-        apply_event(&mut t, &Event::Text("llo"));
+        apply_event(&mut t, &ev(2, 1_000, EventBody::Text("he".into())));
+        apply_event(&mut t, &ev(3, 1_010, EventBody::Text("llo".into())));
         assert_eq!(t.len(), 1);
         assert!(matches!(&t[0].kind, EntryKind::Assistant(s) if s == "hello"));
     }
@@ -905,25 +1092,33 @@ mod apply_event_tests {
     #[test]
     fn a_tool_call_opens_streams_and_closes() {
         let mut t = Vec::new();
-        apply_event(&mut t, &tool_start("c1", "bash"));
+        apply_event(&mut t, &tool_start(1, 1_000, "c1", "bash"));
         apply_event(
             &mut t,
-            &Event::ToolOutput {
-                id: "c1",
-                chunk: "partial",
-            },
+            &ev(
+                2,
+                1_100,
+                EventBody::ToolOutput {
+                    id: "c1".into(),
+                    chunk: "partial".into(),
+                },
+            ),
         );
         assert!(
             matches!(&t[0].kind, EntryKind::Tool { result, done: false, .. } if result == "partial")
         );
         apply_event(
             &mut t,
-            &Event::ToolEnd {
-                id: "c1",
-                name: "bash",
-                result: "final",
-                ok: false,
-            },
+            &ev(
+                3,
+                1_200,
+                EventBody::ToolEnd {
+                    id: "c1".into(),
+                    name: "bash".into(),
+                    result: "final".into(),
+                    ok: false,
+                },
+            ),
         );
         assert!(
             matches!(&t[0].kind, EntryKind::Tool { result, done: true, ok: false, .. } if result == "final")
@@ -932,12 +1127,13 @@ mod apply_event_tests {
 
     #[test]
     fn a_steered_message_becomes_a_user_turn_in_the_pane() {
-        // This is what makes a sub-agent view a conversation rather than a log:
-        // what you send it shows up in its transcript, where you said it.
         let mut t = Vec::new();
-        apply_event(&mut t, &Event::Text("working"));
-        apply_event(&mut t, &Event::Steered("actually, stop"));
-        apply_event(&mut t, &Event::Text("ok"));
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Text("working".into())));
+        apply_event(
+            &mut t,
+            &ev(2, 1_100, EventBody::Steered("actually, stop".into())),
+        );
+        apply_event(&mut t, &ev(3, 1_200, EventBody::Text("ok".into())));
         let kinds: Vec<&EntryKind> = t.iter().map(|e| &e.kind).collect();
         assert!(matches!(kinds[0], EntryKind::Assistant(s) if s == "working"));
         assert!(matches!(kinds[1], EntryKind::User(s) if s == "actually, stop"));
@@ -950,17 +1146,17 @@ mod apply_event_tests {
     #[test]
     fn reasoning_closes_when_anything_else_arrives() {
         let mut t = Vec::new();
-        apply_event(&mut t, &Event::Reasoning("hmm"));
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Reasoning("hmm".into())));
         assert!(matches!(
             &t[0].kind,
             EntryKind::Reasoning { took_ms: None, .. }
         ));
-        apply_event(&mut t, &Event::Text("answer"));
+        apply_event(&mut t, &ev(2, 1_250, EventBody::Text("answer".into())));
         assert!(
             matches!(
                 &t[0].kind,
                 EntryKind::Reasoning {
-                    took_ms: Some(_),
+                    took_ms: Some(250),
                     ..
                 }
             ),
@@ -970,20 +1166,15 @@ mod apply_event_tests {
 
     /// An empty reasoning delta must not split a streamed reply into one block
     /// per chunk.
-    ///
-    /// Regression: a Qwen3-style backend keeps emitting `reasoning_content: ""`
-    /// on every content chunk once it has stopped thinking (providers that omit
-    /// the field deserialize to `None` and never reach here). Each empty delta
-    /// used to push a `Reasoning` entry that rendered as nothing but sat at the
-    /// tail of the transcript, so the next `Text` could not coalesce — the reply
-    /// came out as `#8 assistant`, `#9 assistant`, … one header per token group,
-    /// with the prose sliced across them.
     #[test]
     fn an_empty_reasoning_delta_does_not_split_the_reply() {
         let mut t = Vec::new();
+        let mut seq = 0;
         for fragment in ["I'll ", "audit ", "the codebase."] {
-            apply_event(&mut t, &Event::Reasoning(""));
-            apply_event(&mut t, &Event::Text(fragment));
+            seq += 1;
+            apply_event(&mut t, &ev(seq, 1_000, EventBody::Reasoning("".into())));
+            seq += 1;
+            apply_event(&mut t, &ev(seq, 1_000, EventBody::Text(fragment.into())));
         }
         assert_eq!(
             t.len(),
@@ -999,13 +1190,151 @@ mod apply_event_tests {
     #[test]
     fn a_non_empty_reasoning_delta_still_starts_its_own_block() {
         let mut t = Vec::new();
-        apply_event(&mut t, &Event::Text("before"));
-        apply_event(&mut t, &Event::Reasoning("thinking"));
-        apply_event(&mut t, &Event::Text("after"));
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Text("before".into())));
+        apply_event(
+            &mut t,
+            &ev(2, 1_100, EventBody::Reasoning("thinking".into())),
+        );
+        apply_event(&mut t, &ev(3, 1_200, EventBody::Text("after".into())));
         let kinds: Vec<&EntryKind> = t.iter().map(|e| &e.kind).collect();
         assert_eq!(kinds.len(), 3);
         assert!(matches!(kinds[0], EntryKind::Assistant(s) if s == "before"));
         assert!(matches!(kinds[1], EntryKind::Reasoning { text, .. } if text == "thinking"));
         assert!(matches!(kinds[2], EntryKind::Assistant(s) if s == "after"));
+    }
+
+    #[test]
+    fn stamped_events_set_entry_fields_and_measure_thinking() {
+        let mut t = Vec::new();
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Reasoning("hmm".into())));
+        apply_event(&mut t, &ev(2, 1_250, EventBody::Text("answer".into())));
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].seq, Some(1));
+        assert_eq!(t[0].first_at_ms, Some(1_000));
+        assert_eq!(t[0].time.as_millisecond(), 1_000);
+        assert!(matches!(
+            &t[0].kind,
+            EntryKind::Reasoning {
+                took_ms: Some(250),
+                ..
+            }
+        ));
+        assert_eq!(t[1].seq, Some(2));
+        assert_eq!(t[1].first_at_ms, Some(1_250));
+        assert_eq!(t[1].time.as_millisecond(), 1_250);
+    }
+
+    #[test]
+    fn coalescing_keeps_the_opening_stamp() {
+        let mut t = Vec::new();
+        apply_event(&mut t, &ev(1, 1_000, EventBody::Reasoning("a".into())));
+        apply_event(&mut t, &ev(2, 1_100, EventBody::Reasoning("b".into())));
+        apply_event(&mut t, &ev(3, 1_200, EventBody::Text("x".into())));
+        apply_event(&mut t, &ev(4, 1_300, EventBody::Text("y".into())));
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].seq, Some(1));
+        assert_eq!(t[0].first_at_ms, Some(1_000));
+        assert_eq!(t[0].time.as_millisecond(), 1_000);
+        assert!(matches!(
+            &t[0].kind,
+            EntryKind::Reasoning {
+                text,
+                took_ms: Some(200)
+            } if text == "ab"
+        ));
+        assert_eq!(t[1].seq, Some(3));
+        assert_eq!(t[1].first_at_ms, Some(1_200));
+        assert_eq!(t[1].time.as_millisecond(), 1_200);
+        assert!(matches!(&t[1].kind, EntryKind::Assistant(s) if s == "xy"));
+    }
+
+    #[test]
+    fn backward_and_zero_clocks_clamp_thinking_time() {
+        for (start, end) in [(2_000, 1_500), (2_000, 2_000)] {
+            let mut t = Vec::new();
+            apply_event(&mut t, &ev(1, start, EventBody::Reasoning("hmm".into())));
+            apply_event(&mut t, &ev(2, end, EventBody::Text("answer".into())));
+            assert!(matches!(
+                &t[0].kind,
+                EntryKind::Reasoning {
+                    took_ms: Some(0),
+                    ..
+                }
+            ));
+        }
+        let mut extreme = Vec::new();
+        apply_event(
+            &mut extreme,
+            &ev(1, i64::MIN, EventBody::Reasoning("hmm".into())),
+        );
+        apply_event(
+            &mut extreme,
+            &ev(2, i64::MAX, EventBody::Text("answer".into())),
+        );
+        assert!(matches!(
+            &extreme[0].kind,
+            EntryKind::Reasoning {
+                took_ms: Some(9_223_372_036_854_775_807),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn legacy_unstamped_entries_keep_no_duration() {
+        let mut entries = vec![Entry::reasoning("legacy")];
+        assert_eq!(finish_open_reasoning_at(&mut entries, Some(5_000)), None);
+        assert!(matches!(
+            &entries[0].kind,
+            EntryKind::Reasoning { took_ms: None, .. }
+        ));
+        let mut timed = vec![Entry::reasoning("timed")];
+        timed[0].first_at_ms = Some(1_000);
+        assert_eq!(finish_open_reasoning_at(&mut timed, None), None);
+        assert!(matches!(
+            &timed[0].kind,
+            EntryKind::Reasoning { took_ms: None, .. }
+        ));
+    }
+
+    #[test]
+    fn entry_key_names_the_agent_and_sequence() {
+        let mut t = Vec::new();
+        apply_event(&mut t, &ev(7, 1_000, EventBody::Text("hi".into())));
+        assert_eq!(
+            t[0].key(AgentRef::Main),
+            Some(EntryKey {
+                agent: AgentRef::Main,
+                seq: 7
+            })
+        );
+        let sub = AgentRef::Sub(crate::SubagentId::new("003-task"));
+        assert_eq!(t[0].key(sub.clone()), Some(EntryKey { agent: sub, seq: 7 }));
+        assert_eq!(Entry::assistant("plain").key(AgentRef::Main), None);
+    }
+
+    #[test]
+    fn stamped_fold_is_deterministic_with_future_timestamps() {
+        let future_ms = 4_102_444_800_000; // 2100-01-01T00:00:00Z
+        let run = || {
+            let mut t = Vec::new();
+            apply_event(&mut t, &ev(1, future_ms, EventBody::Reasoning("a".into())));
+            apply_event(&mut t, &ev(2, future_ms + 500, EventBody::Text("b".into())));
+            t
+        };
+        let a = run();
+        let b = run();
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+        assert_eq!(a[0].time.as_millisecond(), future_ms);
+        assert!(matches!(
+            &a[0].kind,
+            EntryKind::Reasoning {
+                took_ms: Some(500),
+                ..
+            }
+        ));
     }
 }
