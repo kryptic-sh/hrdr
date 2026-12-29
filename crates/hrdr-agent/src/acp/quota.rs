@@ -7,7 +7,7 @@
 //! seconds. A value that does not parse is dropped, never guessed.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::fmt::temporal::SpanParser;
@@ -125,7 +125,7 @@ pub struct AcpQuota {
     tier: Option<String>,
     client: Arc<AcpClient>,
     billing: super::AcpBilling,
-    session_cost: BTreeMap<String, f64>,
+    cost: Arc<Mutex<super::cost::AcpCostTracker>>,
 }
 
 impl AcpQuota {
@@ -133,13 +133,13 @@ impl AcpQuota {
         tier: Option<String>,
         client: Arc<AcpClient>,
         billing: super::AcpBilling,
-        session_cost: BTreeMap<String, f64>,
+        cost: Arc<Mutex<super::cost::AcpCostTracker>>,
     ) -> Self {
         Self {
             tier,
             client,
             billing,
-            session_cost,
+            cost,
         }
     }
 
@@ -153,7 +153,12 @@ impl AcpQuota {
             pools: status.map(|s| s.pools),
             error: None,
             billing: Some(self.billing),
-            session_cost: self.session_cost.clone(),
+            session_cost: self
+                .cost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .totals()
+                .clone(),
         }
     }
 
@@ -167,6 +172,26 @@ impl AcpQuota {
             error: error.map(|err| err.to_string()),
             ..self.cached()
         }
+    }
+}
+
+/// The live ACP session's usage source, kept on the agent beside its turn lock
+/// and shared with its [`crate::AgentHandle`], so `/usage` and the status bar
+/// read and refresh it without waiting on a running turn.
+#[derive(Clone, Default)]
+pub(crate) struct AcpQuotaSlot(Arc<Mutex<Option<AcpQuota>>>);
+
+impl AcpQuotaSlot {
+    pub(crate) fn get(&self) -> Option<AcpQuota> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(crate) fn set(&self, quota: Option<AcpQuota>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = quota;
+    }
+
+    pub(crate) fn clear(&self) {
+        self.set(None);
     }
 }
 

@@ -121,14 +121,15 @@ Verified against the tree on 2026-12-21.
   opens the page at once and starts `spawn_provider_usage_refresh`; `r` calls
   `refresh_provider_usage`. `live_oauth_quota` takes `quota` from a
   ChatGPT-OAuth pane, preferring the active pane, then the main pane, then the
-  sub-agents in order, and `collect_live_acp_quota` takes `Agent::acp_quota` per
-  idle pane with `try_lock` (the first pane on a provider keeps it). The refresh
-  runs the collection on what each ACP connection holds while it asks every
-  agent for a fresh snapshot at once (`acp::quota::refresh_acp_quota`), then
-  fills their cards with the answers (`apply_acp_refresh`), so it takes one
+  sub-agents in order, and `collect_live_acp_quota` reads each pane's live ACP
+  quota handle from its `AgentHandle` without the agent's lock (the first pane
+  on a provider keeps it), so a busy pane still contributes its connection. The
+  refresh runs the collection on what each ACP connection holds while it asks
+  every agent for a fresh snapshot at once (`acp::quota::refresh_acp_quota`),
+  then fills their cards with the answers (`apply_acp_refresh`), so it takes one
   timeout however many agents there are. `focused_provider_quota` feeds the
   status-line `quota` map (the focused pane's live `rate_limits`, else the pools
-  of its live `quota`, else those of its idle agent's live ACP snapshot
+  of its live `quota`, else those of its agent's live ACP snapshot
   (`focused_quota_billing`), else its cached pools; pools become buckets through
   `hrdr_app::quota_from_pools`, a meter keyed by its meter id unless an earlier
   meter took the id, and then by `pool/meter`, and a meter of an unavailable
@@ -414,10 +415,14 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
     pool's `meters`, are required), empties it, so quota reads as unknown, as
     the RFD asks; a `quota/status` that times out leaves it as it was. A refresh
     that fails (`AcpQuota::refresh`) reports its error next to whatever the slot
-    still holds. The slot lives with the connection, and `Agent::acp_quota` (the
-    session's tier and its connection) is what `/usage` and the status bar read.
-    A running turn holds the agent's lock, so a push that arrives mid-turn shows
-    on the bar when the turn ends.
+    still holds. The slot lives with the connection. The agent publishes its
+    tier, connection and cost tracker into a lock-free `AcpQuota` handle on
+    `AgentHandle` whenever its ACP session opens or is replaced, and clears it
+    on `clear()`, a resume handover, `set_cwd()`, a model switch away from that
+    ACP server (to a native provider or another ACP server), a broken transport
+    and retirement. `/usage` and the status bar read that handle, so a
+    `quota/status_update` arriving mid-turn reaches the bar at once and a busy
+    pane still contributes its connection to a `/usage` refresh.
   - The wire structs keep ACP's names and map onto `QuotaPool` / `QuotaMeter`:
     `resetsAt` (RFC 3339) becomes Unix seconds, and `window` (an ISO 8601
     duration, parsed with jiff's `SpanParser`) becomes the seconds the span

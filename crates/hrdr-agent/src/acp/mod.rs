@@ -2693,7 +2693,7 @@ mod tests {
             Some("Max".to_string()),
             Arc::clone(&client),
             AcpBilling::Subscription,
-            BTreeMap::new(),
+            Arc::new(Mutex::new(cost::AcpCostTracker::default())),
         );
         let live = quota.refresh().await;
         assert!(live.error.is_some(), "the closed transport is reported");
@@ -2777,11 +2777,21 @@ mod tests {
         let sources = BTreeMap::from([
             (
                 "a".to_string(),
-                AcpQuota::new(None, Arc::clone(&a), AcpBilling::Metered, BTreeMap::new()),
+                AcpQuota::new(
+                    None,
+                    Arc::clone(&a),
+                    AcpBilling::Metered,
+                    Arc::new(Mutex::new(cost::AcpCostTracker::default())),
+                ),
             ),
             (
                 "b".to_string(),
-                AcpQuota::new(None, Arc::clone(&b), AcpBilling::Metered, BTreeMap::new()),
+                AcpQuota::new(
+                    None,
+                    Arc::clone(&b),
+                    AcpBilling::Metered,
+                    Arc::new(Mutex::new(cost::AcpCostTracker::default())),
+                ),
             ),
         ]);
         let refreshed = timeout(Duration::from_secs(2), quota::refresh_acp_quota(sources))

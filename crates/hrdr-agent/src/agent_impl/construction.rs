@@ -755,6 +755,7 @@ impl Agent {
             allow_unpriced: config.allow_unpriced,
             event_hooks,
             acp_session: None,
+            acp_quota: Default::default(),
             pending_acp_resume: None,
             acp_client_override: None,
         })

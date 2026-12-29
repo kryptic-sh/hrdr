@@ -145,6 +145,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A mid-turn ACP `quota/status_update` reaches the status bar at once**, and a
+  busy pane still contributes its live ACP connection to a `/usage` refresh. The
+  live `AcpQuota` handle is now kept beside the agent's lock on `AgentHandle`
+  and read without `try_lock`, and cleared when the ACP session is replaced,
+  cleared, switched away from or retired (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
 - **A failed ACP model probe no longer caches an empty model list**, so an ACP
   provider whose probe failed is probed again when `/model` reopens and its
   models appear (`crates/hrdr-tui`).

@@ -744,6 +744,9 @@ pub struct Agent {
     /// Lazily initialized on the first turn and reused while `(spec, cwd)`
     /// matches; dropped on provider switch, `clear()`, `set_cwd()`, or drop.
     acp_session: Option<acp::session::AcpSession>,
+    /// The live ACP session's quota source, shared with [`AgentHandle`] so the
+    /// status bar and `/usage` read and refresh it without the agent's lock.
+    acp_quota: acp::quota::AcpQuotaSlot,
     /// Persisted remote ACP session binding restored from a saved
     /// [`SessionState`] and awaiting reattachment on the next ACP turn via
     /// `session/resume` or `session/load`.

@@ -230,7 +230,7 @@ impl Agent {
             self.pending_acp_resume = None;
         }
         if self.acp_session.as_ref().is_some_and(|s| s.cwd != cwd) {
-            self.acp_session = None;
+            self.set_acp_session(None);
         }
         let mode = self.ctx.sandbox.mode;
         self.ctx.set_cwd(cwd);

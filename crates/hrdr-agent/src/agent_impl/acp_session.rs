@@ -7,7 +7,7 @@ impl Agent {
     /// `tokio::io::duplex` transport) to be used when initializing the next ACP
     /// session instead of spawning an external binary.
     pub fn set_acp_client(&mut self, client: Arc<acp::AcpClient>) {
-        self.acp_session = None;
+        self.set_acp_session(None);
         self.acp_client_override = Some(client);
     }
 
@@ -15,8 +15,28 @@ impl Agent {
     /// [`SessionState`]) to reattach on the next ACP turn. Clears any live ACP
     /// session so the next turn reconnects against the bound session.
     pub fn set_acp_session_binding(&mut self, binding: Option<PersistedAcpSession>) {
-        self.acp_session = None;
+        self.set_acp_session(None);
         self.pending_acp_resume = binding;
+    }
+
+    /// Replace the live ACP session and publish its quota source into the slot
+    /// shared with the agent's handle, or clear the slot when the session goes.
+    pub(crate) fn set_acp_session(&mut self, session: Option<acp::session::AcpSession>) {
+        self.acp_quota.set(session.as_ref().map(|s| {
+            acp::AcpQuota::new(
+                s.tier.clone(),
+                Arc::clone(&s.client),
+                s.spec.billing,
+                Arc::clone(&s.cost),
+            )
+        }));
+        self.acp_session = session;
+    }
+
+    /// The slot holding the live ACP session's quota source, readable without
+    /// this agent's lock.
+    pub(crate) fn acp_quota_slot(&self) -> acp::quota::AcpQuotaSlot {
+        self.acp_quota.clone()
     }
 
     /// Return the current remote ACP session binding for persistence: the live
@@ -49,14 +69,7 @@ impl Agent {
     /// quota snapshot — or `None` when no live ACP session is open. The returned
     /// handle reads and refreshes the quota without this agent's lock.
     pub fn acp_quota(&self) -> Option<acp::AcpQuota> {
-        self.acp_session.as_ref().map(|s| {
-            acp::AcpQuota::new(
-                s.tier.clone(),
-                Arc::clone(&s.client),
-                s.spec.billing,
-                s.reported_cost(),
-            )
-        })
+        self.acp_quota.get()
     }
 
     /// Return the slash commands advertised by the active ACP session via

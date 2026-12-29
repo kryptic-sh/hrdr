@@ -49,7 +49,7 @@ impl Agent {
         // gateway would group two unrelated conversations together.
         self.session_id = new_prompt_cache_key();
         self.client.set_session_id(Some(self.session_id.clone()));
-        self.acp_session = None;
+        self.set_acp_session(None);
         self.pending_acp_resume = None;
     }
 
@@ -75,7 +75,7 @@ impl Agent {
     /// signed Anthropic thinking blocks a pending `tool_use` needs — is installed
     /// verbatim.
     pub fn set_messages(&mut self, messages: Vec<ChatMessage>) {
-        self.acp_session = None;
+        self.set_acp_session(None);
         self.messages = Arc::new(messages);
         // `refresh_system` re-gathers `AGENTS.md` and so recomputes
         // `project_docs_changed`. That flag means "a *new* conversation (`/new`)

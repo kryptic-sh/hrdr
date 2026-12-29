@@ -1236,6 +1236,166 @@ async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
     }
 }
 
+/// A `quota/status_update` pushed while a turn holds the agent's lock still
+/// reaches the status bar and a `/usage` collection immediately: the live
+/// quota handle is read without the agent's lock.
+#[tokio::test]
+async fn a_mid_turn_quota_push_reaches_the_status_bar_and_usage_collection() {
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+
+    async fn read_request<R: AsyncBufRead + Unpin>(reader: &mut R) -> serde_json::Value {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).await.expect("read") > 0);
+        serde_json::from_str(line.trim()).expect("JSON-RPC request")
+    }
+
+    async fn send_json<W: AsyncWrite + Unpin>(writer: &mut W, value: &serde_json::Value) {
+        let mut bytes = serde_json::to_vec(value).expect("serialize");
+        bytes.push(b'\n');
+        writer.write_all(&bytes).await.expect("write");
+        writer.flush().await.expect("flush");
+    }
+
+    fn snapshot(used_percent: u64) -> serde_json::Value {
+        serde_json::json!({
+            "pools": [{
+                "poolId": "plan",
+                "label": "Plan usage",
+                "state": "available",
+                "meters": [{
+                    "meterId": "five_hour",
+                    "label": "5-hour limit",
+                    "usedPercent": used_percent,
+                    "window": "PT5H",
+                    "resetsAt": "2099-10-06T18:00:00Z",
+                    "status": "ok"
+                }]
+            }]
+        })
+    }
+
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.model = "claude-acp://opus".parse().expect("a model ref")
+    })
+    .await;
+    let (c2s_client, c2s_server) = tokio::io::duplex(64 * 1024);
+    let (s2c_server, s2c_client) = tokio::io::duplex(64 * 1024);
+    let client = Arc::new(hrdr_agent::acp::AcpClient::from_io(
+        tokio::io::BufReader::new(s2c_client),
+        c2s_client,
+    ));
+    h.app.agent.try_lock().expect("idle").set_acp_client(client);
+
+    let (push_tx, push_rx) = tokio::sync::oneshot::channel::<()>();
+    let (pushed_tx, pushed_rx) = tokio::sync::oneshot::channel::<()>();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let mut server_in = tokio::io::BufReader::new(c2s_server);
+        let mut server_out = s2c_server;
+
+        let init = read_request(&mut server_in).await;
+        assert_eq!(init["method"], "initialize");
+        send_json(
+            &mut server_out,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "quota": {} }
+                }
+            }),
+        )
+        .await;
+
+        let quota = read_request(&mut server_in).await;
+        assert_eq!(quota["method"], "quota/status");
+        send_json(
+            &mut server_out,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": quota["id"],
+                "result": snapshot(10)
+            }),
+        )
+        .await;
+
+        let new = read_request(&mut server_in).await;
+        assert_eq!(new["method"], "session/new");
+        send_json(
+            &mut server_out,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": new["id"],
+                "result": {
+                    "sessionId": "sess-midturn",
+                    "models": {
+                        "currentModelId": "opus",
+                        "availableModels": [{ "modelId": "opus", "name": "Opus" }]
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_request(&mut server_in).await;
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json(
+            &mut server_out,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+
+        push_rx.await.expect("the test asks for the mid-turn push");
+        send_json(
+            &mut server_out,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "quota/status_update",
+                "params": snapshot(42)
+            }),
+        )
+        .await;
+        pushed_tx.send(()).expect("the push was written");
+        stop_rx.await.expect("the test ends");
+    });
+
+    h.submit("how much is left?").await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while h.app.focused_provider_usage_badge().as_deref() != Some("5-hour limit 10%") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first snapshot reaches the bar");
+
+    let guard = h.app.agent.try_lock().expect("the agent is idle");
+    push_tx.send(()).expect("trigger the push");
+    pushed_rx.await.expect("the update was written");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while h.app.focused_provider_usage_badge().as_deref() != Some("5-hour limit 42%") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a mid-turn push reaches the status bar while the agent lock is held");
+
+    let sources = h.app.collect_live_acp_quota();
+    let source = sources
+        .get("claude-acp")
+        .expect("the busy pane still contributes its live ACP connection");
+    let pools = source.cached().pools.expect("the pushed snapshot");
+    assert_eq!(pools[0].meters[0].used_pct, Some(42.0));
+
+    drop(guard);
+    stop_tx.send(()).expect("stop the server");
+    server.await.expect("server task clean");
+}
+
 /// An OpenCode Go pane refused for a spent limit shows it in the status line's
 /// `quota` map, on the native bar's badge and on the `go` card of an open
 /// `/usage` page as the refusal arrives — not on Zen's card, which shares Go's

@@ -266,7 +266,7 @@ impl Agent {
             .as_ref()
             .is_some_and(|s| Some(&s.spec) != resolved.acp())
         {
-            self.acp_session = None;
+            self.set_acp_session(None);
         }
         if self.pending_acp_resume.as_ref().is_some_and(|saved| {
             resolved.acp().map(|s| s.name.as_str()) != Some(saved.provider.as_str())

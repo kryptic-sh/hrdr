@@ -29,7 +29,7 @@ impl Agent {
     {
         if self.servers.is_retired() {
             // The session kept from before goes, its tool bridge with it.
-            self.acp_session = None;
+            self.set_acp_session(None);
         }
         self.ensure_not_retired()?;
         let requested_model = self.resolved.reference().model().to_string();
@@ -45,7 +45,7 @@ impl Agent {
                     .session_set_model(&session.session_id, &requested_model)
                     .await
                 {
-                    self.acp_session = None;
+                    self.set_acp_session(None);
                     return Err(err.into());
                 }
                 session.model_id = Some(requested_model);
@@ -59,7 +59,7 @@ impl Agent {
 
         // Different provider spec or cwd: tear down any prior session before
         // starting a new one.
-        self.acp_session = None;
+        self.set_acp_session(None);
         let client = match self.acp_client_override.take() {
             Some(injected) => injected,
             None => Arc::new(acp::AcpClient::spawn(
@@ -230,7 +230,7 @@ impl Agent {
                 .await?;
             model_id = Some(requested_model);
         }
-        self.acp_session = Some(acp::session::AcpSession {
+        self.set_acp_session(Some(acp::session::AcpSession {
             spec: spec.clone(),
             cwd: self.ctx.cwd.clone(),
             client: Arc::clone(&client),
@@ -243,7 +243,7 @@ impl Agent {
                 reported_cost,
             ))),
             _mcp_bridge: mcp_bridge,
-        });
+        }));
         Ok((client, session_id, is_new))
     }
 
@@ -576,7 +576,7 @@ impl Agent {
             (Err(err), None) => {
                 // Drop a broken ACP transport/subprocess so the next turn
                 // starts fresh instead of reusing a dead handle.
-                self.acp_session = None;
+                self.set_acp_session(None);
                 self.record_failed_acp_turn_cost(cost_usd, on_event);
                 return Err(err.into());
             }

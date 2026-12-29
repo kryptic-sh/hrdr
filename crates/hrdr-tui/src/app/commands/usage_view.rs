@@ -134,10 +134,12 @@ impl super::App {
         }
     }
 
-    /// Every idle pane's live ACP session, by canonical provider name (the
-    /// first pane on a provider keeps it): the source `/usage` asks for a fresh
-    /// quota snapshot and falls back to the tier from.
-    fn collect_live_acp_quota(
+    /// Every pane's live ACP session, by canonical provider name (the first
+    /// pane on a provider keeps it): the source `/usage` asks for a fresh quota
+    /// snapshot and falls back to the tier from. Read from the agent handle's
+    /// lock-free quota slot, so a pane with a turn in flight still contributes
+    /// its connection.
+    pub(in crate::app) fn collect_live_acp_quota(
         &self,
     ) -> std::collections::BTreeMap<String, hrdr_agent::acp::AcpQuota> {
         let mut sources = std::collections::BTreeMap::new();
@@ -156,12 +158,11 @@ impl super::App {
         sources
     }
 
-    /// `pane`'s live ACP session, read from its agent when idle: a running
-    /// turn holds the lock, and its quota shows once the turn ends.
+    /// `pane`'s live ACP session, read from its agent handle without the agent's
+    /// lock: a push that arrives during a running turn reaches the bar as it
+    /// lands.
     fn live_acp_quota(&self, pane: &hrdr_app::Pane) -> Option<hrdr_agent::acp::AcpQuota> {
-        let agent = self.agent_for(pane.id)?;
-        let guard = agent.try_lock()?;
-        guard.acp_quota()
+        self.agent_for(pane.id)?.acp_quota()
     }
 
     /// The focused pane's quota-bearing billing for the status bar: its live
@@ -200,7 +201,7 @@ impl super::App {
     ///
     /// Prefers the focused pane's own live `rate_limits`, then the pools of
     /// its own live quota report (a ChatGPT/Codex response's), then its quota
-    /// pools from [`Self::focused_quota_billing`] (the idle agent's live ACP
+    /// pools from [`Self::focused_quota_billing`] (its agent's live ACP
     /// snapshot, else the cached pools for that same provider). Pools become
     /// buckets through [`hrdr_app::quota_from_pools`]: each meter keyed by its
     /// meter id unless an earlier meter took the id, and then by `pool/meter`.

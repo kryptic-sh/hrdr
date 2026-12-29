@@ -167,6 +167,9 @@ struct HandleInner {
     /// The agent's canonical-event counter, cached beside the mutex so the
     /// registry entry and out-of-band producers share it without locking.
     stamp: Arc<crate::StampSource>,
+    /// The live ACP session's quota source, shared with the agent so it can be
+    /// read and refreshed without waiting for a running turn's lock.
+    acp_quota: crate::acp::quota::AcpQuotaSlot,
 }
 
 impl AgentHandle {
@@ -177,6 +180,7 @@ impl AgentHandle {
         let servers = agent.servers.clone();
         let lsp = agent.own_lsp.clone();
         let stamp = agent.stamp_source();
+        let acp_quota = agent.acp_quota_slot();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
@@ -187,6 +191,7 @@ impl AgentHandle {
                 servers,
                 lsp,
                 stamp,
+                acp_quota,
             }),
         }
     }
@@ -195,6 +200,14 @@ impl AgentHandle {
     /// lock so out-of-band records share its sequence.
     pub fn stamp_source(&self) -> Arc<crate::StampSource> {
         Arc::clone(&self.inner.stamp)
+    }
+
+    /// The agent's live ACP quota source, readable without taking the agent
+    /// lock: a `quota/status_update` arriving mid-turn is visible at once and a
+    /// `/usage` refresh still finds the busy pane's connection. `None` when no
+    /// live ACP session is open.
+    pub fn acp_quota(&self) -> Option<crate::acp::AcpQuota> {
+        self.inner.acp_quota.get()
     }
 
     /// Stop every piece of background work of an agent that is being replaced
@@ -219,6 +232,7 @@ impl AgentHandle {
     /// of the agent, which is dropped with its last handle.
     pub fn retire(&self) {
         // First: what is starting up on the agent gives up at this.
+        self.inner.acp_quota.clear();
         self.inner.servers.shut_down();
         if let Some(lsp) = &self.inner.lsp {
             lsp.shutdown();
@@ -393,6 +407,9 @@ impl AgentHandle {
     /// a pending clear stays ahead of it, and process-scoped work stays in order.
     pub fn hand_over(&self, handover: AgentHandover) {
         let carries_cwd = handover.cwd.is_some();
+        // A resume supersedes the conversation whose live ACP quota would
+        // otherwise stay readable until the handover lands.
+        self.inner.acp_quota.clear();
         let mut pending = self.pending_guard();
         let ops = std::mem::take(&mut pending.ops);
         let mut kept = Self::supersede_conversation(ops, true);
@@ -441,6 +458,9 @@ impl AgentHandle {
         clear: impl FnOnce(&mut Agent) -> bool + Send + 'static,
         queued: impl FnOnce(&mut Agent) + Send + 'static,
     ) -> Option<bool> {
+        // `/new` supersedes the conversation at once, even when the clear waits
+        // behind a running turn: its live ACP quota must not linger.
+        self.inner.acp_quota.clear();
         let mut pending = self.pending_guard();
         let ops = std::mem::take(&mut pending.ops);
         let mut kept = Self::supersede_conversation(ops, false);
@@ -590,6 +610,143 @@ mod tests {
 
     fn handle() -> AgentHandle {
         AgentHandle::new(Agent::new(AgentConfig::default()).unwrap())
+    }
+
+    /// An agent on a custom ACP provider, with a second ACP provider and a
+    /// native one to switch to.
+    fn acp_test_agent() -> Agent {
+        let mut cfg = AgentConfig {
+            model: "acp-a://model-a".parse().expect("a model ref"),
+            subagents: false,
+            memory: false,
+            ..AgentConfig::default()
+        };
+        cfg.providers.insert(
+            "acp-a".to_string(),
+            crate::ProviderConfig {
+                kind: Some(crate::ProviderProtocol::Acp),
+                command: Some("never-spawned".to_string()),
+                ..Default::default()
+            },
+        );
+        cfg.providers.insert(
+            "acp-b".to_string(),
+            crate::ProviderConfig {
+                kind: Some(crate::ProviderProtocol::Acp),
+                command: Some("never-spawned".to_string()),
+                ..Default::default()
+            },
+        );
+        cfg.providers.insert(
+            "native-test".to_string(),
+            crate::ProviderConfig {
+                base_url: "http://127.0.0.1:1/v1".to_string(),
+                remote: Some(false),
+                ..Default::default()
+            },
+        );
+        Agent::new(cfg).expect("construct ACP test agent")
+    }
+
+    /// A live ACP session over an in-memory transport, with its tier set.
+    fn live_acp_session(name: &str) -> crate::acp::session::AcpSession {
+        let (c2s_client, _c2s_server) = tokio::io::duplex(1024);
+        let (_s2c_server, s2c_client) = tokio::io::duplex(1024);
+        let client = Arc::new(crate::acp::AcpClient::from_io(
+            tokio::io::BufReader::new(s2c_client),
+            c2s_client,
+        ));
+        crate::acp::session::AcpSession {
+            spec: crate::acp::AcpServerSpec {
+                name: name.to_string(),
+                command: "never-spawned".to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                billing: crate::acp::AcpBilling::Subscription,
+            },
+            cwd: std::env::current_dir().expect("cwd"),
+            client,
+            session_id: "sess-live".to_string(),
+            model_id: None,
+            modes: None,
+            tier: Some("Max".to_string()),
+            available_commands: Vec::new(),
+            cost: Arc::new(Mutex::new(crate::acp::cost::AcpCostTracker::default())),
+            _mcp_bridge: None,
+        }
+    }
+
+    /// The handle exposes a live ACP session's quota while a turn holds the
+    /// agent lock, and `/new` clears it at once even when queued behind that
+    /// turn.
+    #[tokio::test]
+    async fn the_handle_quota_is_readable_mid_turn_and_new_clears_it() {
+        let handle = AgentHandle::new(acp_test_agent());
+        let mut guard = handle.lock().await;
+        assert!(handle.acp_quota().is_none());
+        guard.set_acp_session(Some(live_acp_session("acp-a")));
+        let quota = handle
+            .acp_quota()
+            .expect("visible while the turn holds the agent lock");
+        assert_eq!(quota.cached().tier.as_deref(), Some("Max"));
+
+        assert!(
+            handle
+                .clear_or_queue(
+                    |a| {
+                        a.clear();
+                        true
+                    },
+                    |a| a.clear(),
+                )
+                .is_none(),
+            "the clear queues behind the held lock"
+        );
+        assert!(
+            handle.acp_quota().is_none(),
+            "/new clears the live ACP quota even while the turn is in flight"
+        );
+        drop(guard);
+        let _ = handle.lock().await;
+    }
+
+    /// Switching from an ACP provider to another ACP server or to a native
+    /// provider clears the live quota handle, as does a resume handover.
+    #[tokio::test]
+    async fn switching_away_from_an_acp_session_clears_the_quota_handle() {
+        let handle = AgentHandle::new(acp_test_agent());
+
+        {
+            let mut guard = handle.lock().await;
+            guard.set_acp_session(Some(live_acp_session("acp-a")));
+            assert!(handle.acp_quota().is_some());
+            guard
+                .set_model_ref("acp-b://model-a".parse().expect("acp-b model"))
+                .expect("switch to another ACP provider");
+            assert!(
+                handle.acp_quota().is_none(),
+                "ACP A -> ACP B clears the old connection's quota"
+            );
+            guard.set_acp_session(Some(live_acp_session("acp-b")));
+            guard
+                .set_model_ref("native-test://model-a".parse().expect("native model"))
+                .expect("switch to native");
+            assert!(
+                handle.acp_quota().is_none(),
+                "ACP -> native clears the quota"
+            );
+        }
+
+        {
+            let mut guard = handle.lock().await;
+            guard.set_acp_session(Some(live_acp_session("acp-a")));
+            assert!(handle.acp_quota().is_some());
+            handle.hand_over(AgentHandover::new().with_messages(vec![Message::user("resume")]));
+            assert!(
+                handle.acp_quota().is_none(),
+                "a resume handover clears the previous session's quota at once"
+            );
+        }
     }
 
     /// The handle's cwd is readable while a turn holds the agent lock, so a
