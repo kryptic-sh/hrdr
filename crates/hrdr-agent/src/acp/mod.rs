@@ -9,6 +9,7 @@ pub(crate) mod mcp_bridge;
 pub mod protocol;
 pub mod quota;
 pub(crate) mod session;
+pub(crate) mod tools;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;

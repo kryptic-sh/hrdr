@@ -4,61 +4,26 @@
 
 extern crate hrdr_test_support;
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hrdr_agent::acp::{AcpClient, builtin_acp_presets};
+use common::{
+    acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
+};
+use hrdr_agent::acp::builtin_acp_presets;
 use hrdr_agent::{
     Agent, AgentConfig, AgentEvent, BUILTIN_PROVIDERS, Envelope, Mailbox, McpServerConfig,
-    ModelRef, PeerIdentity, PeerMessage, PersistedAcpSession, Steer, builtin_provider,
+    PeerIdentity, PeerMessage, PersistedAcpSession, Steer, builtin_provider,
 };
 use hrdr_llm::Role;
 use hrdr_tools::{AskQueue, AskReply, SandboxMode};
 use serde_json::{Value, json};
 use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
-
-fn make_duplex_pair() -> (
-    Arc<AcpClient>,
-    BufReader<tokio::io::ReadHalf<DuplexStream>>,
-    tokio::io::WriteHalf<DuplexStream>,
-) {
-    let (c2s_client, c2s_server) = tokio::io::duplex(64 * 1024);
-    let (s2c_server, s2c_client) = tokio::io::duplex(64 * 1024);
-    let client = Arc::new(AcpClient::from_io(BufReader::new(s2c_client), c2s_client));
-    let (server_read, _) = tokio::io::split(c2s_server);
-    let (_, server_write) = tokio::io::split(s2c_server);
-    (client, BufReader::new(server_read), server_write)
-}
-
-async fn read_json_line<R: AsyncBufRead + Unpin>(reader: &mut R) -> Option<Value> {
-    let mut line = String::new();
-    let n = reader.read_line(&mut line).await.expect("read json line");
-    if n == 0 {
-        return None;
-    }
-    Some(serde_json::from_str(line.trim()).expect("valid json"))
-}
-
-async fn send_json_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) {
-    let mut bytes = serde_json::to_vec(value).expect("serialize json");
-    bytes.push(b'\n');
-    writer.write_all(&bytes).await.expect("write json line");
-    writer.flush().await.expect("flush json line");
-}
-
-fn acp_agent_config(model: &str, sandbox: SandboxMode) -> AgentConfig {
-    AgentConfig {
-        model: model.parse::<ModelRef>().expect("valid model ref"),
-        sandbox,
-        session_sandbox: sandbox,
-        subagents: false,
-        memory: false,
-        ..Default::default()
-    }
-}
 
 /// A jailed agent on a custom ACP provider whose command does not exist: a
 /// broken spawn gate must not start a developer's installed agent.
@@ -75,55 +40,6 @@ fn jailed_acp_agent_config() -> AgentConfig {
         },
     );
     cfg
-}
-
-async fn handle_init_and_session_new<R, W>(
-    server_in: &mut R,
-    server_out: &mut W,
-    session_id: &str,
-    current_model: &str,
-) where
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let init = read_json_line(server_in).await.expect("initialize request");
-    assert_eq!(init["method"], "initialize");
-    send_json_line(
-        server_out,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": init["id"],
-            "result": {
-                "protocolVersion": 1,
-                "agentCapabilities": {},
-                "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
-            }
-        }),
-    )
-    .await;
-
-    let created = read_json_line(server_in)
-        .await
-        .expect("session/new request");
-    assert_eq!(created["method"], "session/new");
-    send_json_line(
-        server_out,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": created["id"],
-            "result": {
-                "sessionId": session_id,
-                "models": {
-                    "currentModelId": current_model,
-                    "availableModels": [
-                        { "modelId": current_model, "name": current_model },
-                        { "modelId": "model-b", "name": "Model B" }
-                    ]
-                }
-            }
-        }),
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -314,12 +230,16 @@ async fn acp_agent_turn_streams_events_persists_history_and_reuses_session_on_mo
     );
     assert!(events.iter().any(|e| matches!(
         e,
-        AgentEvent::ToolStart { id, name, .. } if id == "call-1" && name == "Read Cargo.toml"
+        AgentEvent::ToolStart { id, name, args }
+            if id == "call-1"
+                && name == "read"
+                && args.contains("\"path\":\"Cargo.toml\"")
+                && args.contains("\"title\":\"Read Cargo.toml\"")
     )));
     assert!(events.iter().any(|e| matches!(
         e,
-        AgentEvent::ToolEnd { id, result, ok: true, .. }
-            if id == "call-1" && result == "workspace ok"
+        AgentEvent::ToolEnd { id, name, result, ok: true, .. }
+            if id == "call-1" && name == "read" && result == "workspace ok"
     )));
     assert!(events.iter().any(|e| matches!(
         e,
@@ -1966,10 +1886,13 @@ async fn acp_agent_syncs_plan_commands_modes_tool_diffs_and_set_mode() {
     // 1. Plan populated agent.todos() and emitted TodoUpdated.
     let todos = agent.todos().lock().unwrap().clone();
     assert_eq!(todos.len(), 3);
+    assert_eq!(todos[0].id, 1);
     assert_eq!(todos[0].content, "Read file");
     assert_eq!(todos[0].status, "completed");
+    assert_eq!(todos[1].id, 2);
     assert_eq!(todos[1].content, "Apply patch");
     assert_eq!(todos[1].status, "in_progress");
+    assert_eq!(todos[2].id, 3);
     assert_eq!(todos[2].content, "Verify");
     assert_eq!(todos[2].status, "pending");
     assert!(
@@ -1990,14 +1913,24 @@ async fn acp_agent_syncs_plan_commands_modes_tool_diffs_and_set_mode() {
     assert_eq!(modes.available_modes.len(), 3);
 
     // 4. ToolCall locations fallback and ToolCallUpdate diff rendering.
+    let tc_diff_start = events
+        .iter()
+        .find_map(|e| match e {
+            AgentEvent::ToolStart { id, name, args } if id == "tc-diff" => {
+                Some((name.clone(), args.clone()))
+            }
+            _ => None,
+        })
+        .expect("tc-diff ToolStart");
+    assert_eq!(tc_diff_start.0, "tool");
+    let tc_diff_args: Value = serde_json::from_str(&tc_diff_start.1).expect("tc-diff args is JSON");
+    assert_eq!(tc_diff_args["title"], "Edit");
+    assert_eq!(tc_diff_args["locations"], "src/app.rs:7");
     assert!(events.iter().any(|e| matches!(
         e,
-        AgentEvent::ToolStart { id, args, .. } if id == "tc-diff" && args == "src/app.rs:7"
-    )));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        AgentEvent::ToolEnd { id, result, ok: true, .. }
+        AgentEvent::ToolEnd { id, name, result, ok: true, .. }
             if id == "tc-diff"
+                && name == "tool"
                 && result.contains("--- a/src/app.rs")
                 && result.contains("-old line")
                 && result.contains("+new line")

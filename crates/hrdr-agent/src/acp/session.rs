@@ -262,7 +262,8 @@ pub(crate) fn format_acp_tool_output(
 }
 
 /// Format file path(s) from an ACP tool call's `locations` array for display in
-/// native tool cards when `rawInput` is absent or empty.
+/// tool args: read/edit path fallback, grep `path` hint, and the `locations`
+/// detail row (or the bare args string when the args object is empty).
 pub(crate) fn format_acp_locations(locations: &[Value]) -> String {
     let mut paths = Vec::new();
     for loc in locations {
@@ -280,36 +281,6 @@ pub(crate) fn format_acp_locations(locations: &[Value]) -> String {
         }
     }
     paths.join(", ")
-}
-
-/// Convert ACP `SessionUpdate::Plan` entries into `hrdr` [`hrdr_tools::TodoItem`]s.
-pub(crate) fn acp_plan_entries_to_todos(entries: &[Value]) -> Vec<hrdr_tools::TodoItem> {
-    let mut todos = Vec::new();
-    for entry in entries {
-        let Some(content) = entry
-            .get("content")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        let status = match entry.get("status").and_then(Value::as_str) {
-            Some("in_progress") => "in_progress",
-            Some("completed") => "completed",
-            Some("cancelled") => "cancelled",
-            _ => "pending",
-        };
-        let id = (todos.len() as u64) + 1;
-        todos.push(hrdr_tools::TodoItem {
-            content: content.to_string(),
-            id,
-            status: status.to_string(),
-            evidence: None,
-            waits_on: None,
-        });
-    }
-    todos
 }
 
 #[cfg(test)]
@@ -362,24 +333,5 @@ mod tests {
             format_acp_locations(&locations),
             "src/main.rs:12, README.md"
         );
-    }
-
-    #[test]
-    fn acp_plan_entries_convert_to_numbered_todo_items() {
-        let entries = vec![
-            json!({ "content": "Inspect code", "status": "completed" }),
-            json!({ "content": "Edit handler", "status": "in_progress" }),
-            json!({ "content": "Run checks", "status": "pending" }),
-            json!({ "content": "   ", "status": "pending" }),
-        ];
-        let todos = acp_plan_entries_to_todos(&entries);
-        assert_eq!(todos.len(), 3);
-        assert_eq!(todos[0].id, 1);
-        assert_eq!(todos[0].content, "Inspect code");
-        assert_eq!(todos[0].status, "completed");
-        assert_eq!(todos[1].id, 2);
-        assert_eq!(todos[1].status, "in_progress");
-        assert_eq!(todos[2].id, 3);
-        assert_eq!(todos[2].status, "pending");
     }
 }

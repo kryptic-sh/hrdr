@@ -153,6 +153,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **ACP tool calls use canonical tool categories and ACP plans keep stable todo
+  ids.** An ACP `ToolCall`/`ToolCallUpdate` `kind` maps to hrdr's tool name
+  (`read`, `edit`, `grep`, `shell`, `fetch`, `think`, `switch_mode`, `tool`, or
+  the ASCII-lowercased unknown kind). The first event naming a call fixes its
+  canonical name and display args so `ToolStart`/`ToolEnd` agree; `title` is
+  only a display label. Args are shaped for `tool_display` and the hub PWA:
+  object `rawInput` preserved, shell string as `command`, non-blank read/edit
+  string as `path`, other non-null non-object values under `input` (`null`
+  omitted); shell `title` as description, read/edit path from the first location
+  with a non-blank path plus all locations, grep `path` when a pattern exists,
+  and `title`/`locations` fallbacks (including title headlines for
+  read/write/edit/replace and grep/find). ACP `Plan` updates reconcile by
+  trimmed content, mirroring the agent's statuses verbatim (parallel
+  `in_progress` entries are kept), preserving matched `id` and `evidence` plus
+  `waits_on` only while the entry remains open (cleared on
+  `completed`/`cancelled` and self-waits), minting new ids from the session
+  `SessionIds` counter and giving duplicate entries distinct ids
+  (`crates/hrdr-agent`).
 - **`hrdr mcp` can spawn its detached session owner after the binary is replaced
   in place.** On Linux `/proc/self/exe` then ends in ` (deleted)`, whose spawn
   failed with `ENOENT`. The owner now starts from the stripped install path when

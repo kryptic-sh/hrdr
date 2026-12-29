@@ -157,32 +157,46 @@ fn arg_str(v: &serde_json::Value, key: &str) -> Option<String> {
     v.get(key)?.as_str().map(String::from)
 }
 
+/// Tool-args path keys tried in order, led by `path`. Shared with ACP args
+/// shaping; the hub PWA keeps its own list in sync.
+pub(crate) const TOOL_PATH_ARG_KEYS: [&str; 7] = [
+    "path",
+    "file_path",
+    "filepath",
+    "file",
+    "filename",
+    "file_name",
+    "path_to_file",
+];
+
 /// Classify a tool call for display: what goes on the header line, and how the
 /// detail area is rendered. Falls back to a truncated args preview + plain text
 /// for tools with no special treatment (including MCP tools).
 pub fn tool_display(name: &str, args: &str, unix_style_paths: bool) -> ToolDisplay {
     let v: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
-    let path = arg_str(&v, "path").or_else(|| {
-        matches!(name, "read" | "write" | "edit")
-            .then(|| {
-                [
-                    "file_path",
-                    "filepath",
-                    "file",
-                    "filename",
-                    "file_name",
-                    "path_to_file",
-                ]
-                .iter()
-                .find_map(|key| arg_str(&v, key))
-            })
-            .flatten()
-    });
+    let path_keys: &[&str] = if matches!(name, "read" | "write" | "edit") {
+        &TOOL_PATH_ARG_KEYS
+    } else {
+        &TOOL_PATH_ARG_KEYS[..1]
+    };
+    let path = path_keys
+        .iter()
+        .find_map(|key| arg_str(&v, key).filter(|value| !value.trim().is_empty()));
+    let title = arg_str(&v, "title")
+        .map(|title| crate::sanitize_display_label(&title))
+        .filter(|title| !title.is_empty());
     let path_label = |fallback: &str| {
         hrdr_tools::display_path(
             std::path::Path::new(path.as_deref().unwrap_or(fallback)),
             unix_style_paths,
         )
+    };
+    let path_or_title = |fallback: &str| {
+        if path.is_some() {
+            path_label(fallback)
+        } else {
+            title.clone().unwrap_or_else(|| fallback.to_string())
+        }
     };
     let plain = |headline: String| ToolDisplay {
         headline,
@@ -204,7 +218,7 @@ pub fn tool_display(name: &str, args: &str, unix_style_paths: bool) -> ToolDispl
                 .unwrap_or("")
                 .to_string();
             ToolDisplay {
-                headline: path_label("?"),
+                headline: path_or_title("?"),
                 body: ToolBody::Code {
                     lang,
                     content: arg_str(&v, "content").unwrap_or_default(),
@@ -214,20 +228,33 @@ pub fn tool_display(name: &str, args: &str, unix_style_paths: bool) -> ToolDispl
         // `edit` and `replace` return the patch they applied — the diff IS the
         // point of the call, so both render in full whether collapsed or not.
         "edit" | "replace" => ToolDisplay {
-            headline: path_label("?"),
+            headline: path_or_title("?"),
             body: ToolBody::Diff,
         },
         "read" => ToolDisplay {
-            headline: read_args_summary(&v, path_label("?")),
+            headline: read_args_summary(&v, path_or_title("?")),
             body: ToolBody::Read,
         },
         "grep" | "find" => {
             let mut s = arg_str(&v, "pattern").unwrap_or_default();
+            if s.trim().is_empty() {
+                s = if path.is_none() {
+                    title.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                };
+            }
             if path.is_some() {
-                s.push_str(&format!("  in {}", path_label(".")));
+                if !s.is_empty() {
+                    s.push_str("  ");
+                }
+                s.push_str(&format!("in {}", path_label(".")));
             }
             if let Some(g) = arg_str(&v, "glob") {
-                s.push_str(&format!("  ({g})"));
+                if !s.is_empty() {
+                    s.push_str("  ");
+                }
+                s.push_str(&format!("({g})"));
             }
             plain(s)
         }
@@ -488,6 +515,86 @@ mod tool_display_tests {
         );
         assert_eq!(d.headline, "fn   in src  (*.rs)");
         assert_eq!(d.body, ToolBody::Text);
+    }
+
+    #[test]
+    fn title_is_a_fallback_headline_without_a_path_or_pattern() {
+        for name in ["read", "write", "edit", "replace"] {
+            let d = tool_display(name, r#"{"title":"Update manifest"}"#, true);
+            assert_eq!(d.headline, "Update manifest", "{name}");
+        }
+        let d = tool_display(
+            "read",
+            r#"{"title":"Read Cargo.toml","offset":10,"limit":5}"#,
+            true,
+        );
+        assert_eq!(d.headline, "Read Cargo.toml  (offset: 10, limit: 5)");
+
+        for name in ["grep", "find"] {
+            let d = tool_display(name, r#"{"title":"Find handlers"}"#, true);
+            assert_eq!(d.headline, "Find handlers", "{name}");
+            let d = tool_display(name, r#"{"title":"Find handlers","glob":"*.rs"}"#, true);
+            assert_eq!(d.headline, "Find handlers  (*.rs)", "{name}");
+        }
+        let d = tool_display(
+            "grep",
+            r#"{"pattern":"","path":"  ","title":"Find handlers"}"#,
+            true,
+        );
+        assert_eq!(d.headline, "Find handlers");
+
+        let dirty = serde_json::json!({ "title": "Read\u{1b}[2J\nsecond" }).to_string();
+        assert_eq!(tool_display("read", &dirty, true).headline, "Read[2J");
+
+        // Blank path values count as absent and do not mask file_path.
+        for name in ["read", "write", "edit", "replace"] {
+            let d = tool_display(name, r#"{"path":"","title":"Update manifest"}"#, true);
+            assert_eq!(d.headline, "Update manifest", "{name}");
+        }
+        for name in ["read", "write", "edit"] {
+            let d = tool_display(name, r#"{"path":"  ","file_path":"real.rs"}"#, true);
+            assert_eq!(d.headline, "real.rs", "{name}");
+        }
+
+        // A path, pattern or path scope still wins over the title.
+        assert_eq!(
+            tool_display("read", r#"{"path":"x.rs","title":"Ignored"}"#, true).headline,
+            "x.rs"
+        );
+        assert_eq!(
+            tool_display("edit", r#"{"path":"x.rs","title":"Ignored"}"#, true).headline,
+            "x.rs"
+        );
+        assert_eq!(
+            tool_display(
+                "grep",
+                r#"{"pattern":"needle","path":"src","title":"Ignored"}"#,
+                true
+            )
+            .headline,
+            "needle  in src"
+        );
+    }
+
+    #[test]
+    fn whitespace_only_grep_pattern_does_not_leave_a_leading_separator() {
+        assert_eq!(
+            tool_display("grep", r#"{"pattern":"  ","path":"src"}"#, true).headline,
+            "in src"
+        );
+        assert_eq!(
+            tool_display("find", r#"{"pattern":"\t","glob":"*.rs"}"#, true).headline,
+            "(*.rs)"
+        );
+        assert_eq!(
+            tool_display(
+                "grep",
+                r#"{"pattern":"  ","path":"src","glob":"*.rs"}"#,
+                true
+            )
+            .headline,
+            "in src  (*.rs)"
+        );
     }
 
     /// Every other tool — `agent`, MCP calls — shows its arguments as `key: value`

@@ -665,7 +665,11 @@ pub enum SessionUpdate {
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
         status: Option<String>,
+        #[serde(default)]
+        raw_input: Option<Value>,
         #[serde(default)]
         raw_output: Option<Value>,
         #[serde(default)]

@@ -52,14 +52,30 @@ decisions, and tool designs already declined.
     matching shape for both `grep` and `replace` (aligned 2026-07-27; their
     previously inverted regex defaults were a silent trap).
 
-- **ACP tool calls carry backend shapes into the transcript:** `turn_loop` puts
-  ACP `ToolCall.title` (free prose) into `ToolStart.name` and uses `kind` only
-  when `title` is empty, so tool-name-keyed logic (`tool_display`,
-  `is_always_full_tool`, group summaries) misreads ACP calls. The canonical fix
-  maps `kind` to a tool category at the ACP boundary, with `title` only the
-  display label (tracked by
-  [its backlog item](backlog/acp-tool-call-canonical-kind.md); ACP plans'
-  positional todo ids are noted under [Todo tools](#todo-tools)).
+- **ACP tool calls use canonical tool categories at the boundary:** an ACP
+  `ToolCall`/`ToolCallUpdate` `kind` maps to hrdr's tool name (`read` → `read`;
+  `edit`/`delete`/`move` → `edit`; `search` → `grep`; `execute` → `shell`;
+  `fetch`, `think`, `switch_mode`; `other`, blank or absent → `tool`; an unknown
+  kind keeps its trimmed ASCII-lowercased spelling). `title` is a display label
+  only, never the `ToolStart`/`ToolEnd` name. The first event a call is seen in
+  — a `ToolCall` or a `ToolCallUpdate` that introduces it — fixes both the
+  canonical name and the display args; later updates contribute output and
+  status only, so `ToolStart` and `ToolEnd` agree, while an update-only call
+  normalizes `kind`/`rawInput` as that first event. The args JSON is shaped for
+  `tool_display` and the hub PWA: an object `rawInput` is preserved; a shell
+  string becomes `command`; a non-blank read/edit string becomes `path`; any
+  other non-null non-object `rawInput` (arrays, numbers, booleans, strings for
+  other categories, and a blank read/edit string) is stored under `input`;
+  `null` is omitted. `shell` turns a missing or blank `description` into `title`
+  and keeps `command`; `read`/`edit` lift a `path` from the first location with
+  a non-blank path when no path field is set, and add `title` plus formatted
+  `locations` when unset; `grep` adds a `path` from the first location with a
+  non-blank path only when a non-blank `pattern` is present and `path` is unset
+  or blank, likewise adding `title` and formatted `locations` when unset; other
+  categories preserve `rawInput` and add `title` and formatted `locations` when
+  unset. `tool_display` and the PWA use `title` as the headline fallback for
+  `read`/`write`/`edit`/`replace` and `grep`/`find`, treating blank path values
+  as absent.
 
 ## What read_only means
 
@@ -279,10 +295,18 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   semantic judgement a string check cannot make, and one observation is behind
   it. Trigger: a second observed completion whose evidence does not support its
   claim.
-- **ACP plans still replace the list.** An ACP agent's `SessionUpdate::Plan` is
-  a full plan by the protocol, so `acp_plan_entries_to_todos` replaces the list
-  with positional ids (`1..N`) outside the session counter; the hrdr model never
-  edits an ACP agent's list.
+- **ACP plans reconcile against the todo list by content.** An ACP agent's
+  `SessionUpdate::Plan` is a full plan snapshot by protocol, so it replaces the
+  list and unmatched existing todos are dropped. Each entry matches the first
+  unconsumed existing todo with the same trimmed content, preserving its `id`
+  and `evidence` while updating `content` and `status` (`in_progress`,
+  `completed`, `cancelled`, else `pending`); `waits_on` is preserved only while
+  the matched entry remains open (`pending` or `in_progress`) and does not wait
+  on itself, and cleared on `completed`/`cancelled`. Statuses are mirrored
+  verbatim from the agent, so multiple `in_progress` entries in one snapshot are
+  kept as reported. Duplicate entries consume distinct matches, and unmatched
+  entries mint ids from the session `SessionIds` counter, sharing the session id
+  space. The hrdr model never edits an ACP agent's list.
 
 ## Goal
 

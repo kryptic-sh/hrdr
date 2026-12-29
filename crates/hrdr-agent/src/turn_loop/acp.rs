@@ -334,6 +334,7 @@ impl Agent {
         let auto_approve = self.sandbox_mode == hrdr_tools::SandboxMode::None;
         let ask_queue = self.ctx.ask.clone();
         let todos_arc = Arc::clone(&self.ctx.todos);
+        let session_ids = self.ctx.ids.clone();
 
         let mut cancel_guard = acp::session::AcpCancelGuard {
             client: Arc::clone(&client),
@@ -393,30 +394,16 @@ impl Agent {
                         locations,
                     } => {
                         first_payload.get_or_insert_with(std::time::Instant::now);
-                        let name = title
-                            .filter(|s| !s.trim().is_empty())
-                            .or_else(|| kind.filter(|s| !s.trim().is_empty()))
-                            .unwrap_or_else(|| "tool".to_string());
-                        let mut args = raw_input
-                            .filter(|v| !v.is_null())
-                            .map(|v| match v {
-                                serde_json::Value::String(s) => s,
-                                other => other.to_string(),
-                            })
-                            .unwrap_or_default();
-                        if args.trim().is_empty() {
-                            args = acp::session::format_acp_locations(&locations);
-                        }
+                        let name = acp::tools::canonical_tool_kind(kind.as_deref());
 
                         let state = if let Some(existing) =
                             tool_states.iter_mut().find(|t| t.id == tool_call_id)
                         {
-                            existing.name = name.clone();
                             existing
                         } else {
                             tool_states.push(AcpToolState {
                                 id: tool_call_id.clone(),
-                                name: name.clone(),
+                                name,
                                 started: false,
                                 ended: false,
                             });
@@ -425,6 +412,12 @@ impl Agent {
 
                         if !state.started {
                             state.started = true;
+                            let args = acp::tools::format_acp_tool_args(
+                                &state.name,
+                                title.as_deref(),
+                                raw_input.as_ref(),
+                                &locations,
+                            );
                             on_event(AgentEvent::ToolStart {
                                 id: tool_call_id.clone(),
                                 name: state.name.clone(),
@@ -448,7 +441,9 @@ impl Agent {
                     acp::SessionUpdate::ToolCallUpdate {
                         tool_call_id,
                         title,
+                        kind,
                         status,
+                        raw_input,
                         raw_output,
                         content,
                         locations,
@@ -457,14 +452,9 @@ impl Agent {
                         let state = if let Some(existing) =
                             tool_states.iter_mut().find(|t| t.id == tool_call_id)
                         {
-                            if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
-                                existing.name = t;
-                            }
                             existing
                         } else {
-                            let name = title
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or_else(|| "tool".to_string());
+                            let name = acp::tools::canonical_tool_kind(kind.as_deref());
                             tool_states.push(AcpToolState {
                                 id: tool_call_id.clone(),
                                 name,
@@ -476,10 +466,16 @@ impl Agent {
 
                         if !state.started {
                             state.started = true;
+                            let args = acp::tools::format_acp_tool_args(
+                                &state.name,
+                                title.as_deref(),
+                                raw_input.as_ref(),
+                                &locations,
+                            );
                             on_event(AgentEvent::ToolStart {
                                 id: tool_call_id.clone(),
                                 name: state.name.clone(),
-                                args: acp::session::format_acp_locations(&locations),
+                                args,
                             });
                         }
 
@@ -527,13 +523,18 @@ impl Agent {
                         }
                     }
                     acp::SessionUpdate::Plan { entries } => {
-                        let todos = acp::session::acp_plan_entries_to_todos(&entries);
-                        {
+                        let todos = {
                             let mut guard = todos_arc
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let todos = acp::tools::acp_plan_entries_to_todos(
+                                &entries,
+                                guard.as_slice(),
+                                &session_ids,
+                            );
                             *guard = todos.clone();
-                        }
+                            todos
+                        };
                         on_event(AgentEvent::TodoUpdated(todos));
                     }
                     acp::SessionUpdate::CurrentModeUpdate { current_mode_id } => {

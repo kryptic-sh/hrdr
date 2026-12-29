@@ -2,6 +2,8 @@
 
 import { sanitizeDisplayLabel, shellDescription } from './presentation.js';
 
+// Keep in sync with TOOL_PATH_ARG_KEYS in
+// crates/hrdr-agent/src/transcript.rs.
 const PATH_ARG_KEYS = [
   'file_path',
   'filepath',
@@ -33,13 +35,13 @@ function argString(parsed, key) {
 
 function pathArg(parsed, name) {
   const direct = argString(parsed, 'path');
-  if (direct) {
+  if (direct.trim()) {
     return direct;
   }
   if (name === 'read' || name === 'write' || name === 'edit') {
     for (const key of PATH_ARG_KEYS) {
       const value = argString(parsed, key);
-      if (value) {
+      if (value.trim()) {
         return value;
       }
     }
@@ -48,7 +50,17 @@ function pathArg(parsed, name) {
 }
 
 function pathLabel(parsed, name, fallback) {
-  return sanitizeDisplayLabel(pathArg(parsed, name) || fallback);
+  let label = pathArg(parsed, name);
+  if (
+    !label &&
+    (name === 'read' ||
+      name === 'write' ||
+      name === 'edit' ||
+      name === 'replace')
+  ) {
+    label = sanitizeDisplayLabel(argString(parsed, 'title'));
+  }
+  return sanitizeDisplayLabel(label || fallback);
 }
 
 function readSummary(parsed, name) {
@@ -106,7 +118,11 @@ export function toolHeadline(name, args) {
     case 'grep':
     case 'find': {
       let summary = sanitizeDisplayLabel(argString(parsed, 'pattern'));
-      if (pathArg(parsed, toolName)) {
+      const hasPath = Boolean(pathArg(parsed, toolName));
+      if (!summary && !hasPath) {
+        summary = sanitizeDisplayLabel(argString(parsed, 'title'));
+      }
+      if (hasPath) {
         summary += '  in ' + pathLabel(parsed, toolName, '.');
       }
       const glob = argString(parsed, 'glob');
@@ -131,6 +147,7 @@ export function toolHeadline(name, args) {
     default: {
       for (const key of [
         'description',
+        'title',
         'command',
         'path',
         'pattern',

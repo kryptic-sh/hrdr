@@ -86,6 +86,79 @@ describe('toolHeadline', () => {
       'find this'
     );
   });
+
+  it('falls back to the title when a path or pattern is missing', () => {
+    for (const name of ['read', 'write', 'edit', 'replace']) {
+      expect(
+        toolHeadline(name, JSON.stringify({ title: 'Update manifest' }))
+      ).toBe('Update manifest');
+      expect(
+        toolHeadline(
+          name,
+          JSON.stringify({ path: '', title: 'Update manifest' })
+        )
+      ).toBe('Update manifest');
+    }
+    expect(
+      toolHeadline(
+        'read',
+        JSON.stringify({ title: 'Read Cargo.toml', offset: 10, limit: 5 })
+      )
+    ).toBe('Read Cargo.toml  (offset: 10, limit: 5)');
+    for (const name of ['grep', 'find']) {
+      expect(
+        toolHeadline(name, JSON.stringify({ title: 'Find handlers' }))
+      ).toBe('Find handlers');
+      expect(
+        toolHeadline(
+          name,
+          JSON.stringify({ title: 'Find handlers', glob: '*.rs' })
+        )
+      ).toBe('Find handlers  (*.rs)');
+    }
+    expect(
+      toolHeadline('read', JSON.stringify({ path: '  ', file_path: 'real.rs' }))
+    ).toBe('real.rs');
+    expect(
+      toolHeadline('read', JSON.stringify({ path: 'x.rs', title: 'Ignored' }))
+    ).toBe('x.rs');
+    expect(
+      toolHeadline(
+        'grep',
+        JSON.stringify({ pattern: 'needle', title: 'Ignored' })
+      )
+    ).toBe('needle');
+  });
+
+  it('sanitizes an ANSI or control-char title used as headline fallback', () => {
+    for (const name of ['read', 'write', 'edit', 'replace']) {
+      expect(
+        toolHeadline(name, JSON.stringify({ title: 'Read\u001b[2J\nsecond' }))
+      ).toBe('Read[2J');
+      expect(
+        toolHeadline(name, JSON.stringify({ title: '\u001b\nsecond' }))
+      ).toBe('?');
+    }
+    for (const name of ['grep', 'find']) {
+      expect(
+        toolHeadline(name, JSON.stringify({ title: 'Find\u001b[2J\nsecond' }))
+      ).toBe('Find[2J');
+      expect(
+        toolHeadline(name, JSON.stringify({ title: '\u001b\nsecond' }))
+      ).toBe('');
+    }
+  });
+
+  it('shows the ACP title for a fallback tool without a native shape', () => {
+    const args = JSON.stringify({
+      title: 'Custom ACP action',
+      locations: 'src/app.rs:7',
+    });
+    expect(toolHeadline('custom_kind', args)).toBe('Custom ACP action');
+    expect(
+      toolHeadline('mcp__x', JSON.stringify({ title: 'Custom tool' }))
+    ).toBe('Custom tool');
+  });
 });
 
 describe('tool output presentation helpers', () => {
