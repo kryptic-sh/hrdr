@@ -30,7 +30,7 @@ async fn an_idle_tick_compacts_while_the_prompt_cache_is_warm() {
     h.app.maybe_compact_expiring_cache();
     loop {
         let msg = h.rx.recv().await.expect("the compaction task reports");
-        let done = matches!(msg, TurnMsg::CacheExpiryCompacted(_));
+        let done = matches!(msg, TurnMsg::CacheExpiryCompacted { .. });
         h.app.on_turn_msg(msg);
         if done {
             break;
@@ -83,16 +83,18 @@ async fn a_compact_typed_during_an_idle_cache_compaction_runs_when_it_ends() {
     );
 
     h.wait_for("the idle compaction", |msg| {
-        matches!(msg, TurnMsg::CacheExpiryCompacted(_))
+        matches!(msg, TurnMsg::CacheExpiryCompacted { .. })
     })
     .await;
     assert_eq!(h.app.queued_commands(), 0, "it left the queue");
     assert!(
-        h.app.turn_handle_is_compaction && h.app.running(),
+        h.app.turn_handle_is_compaction() && h.app.running(),
         "and runs as the pass ends"
     );
-    h.wait_for("the /compact", |msg| matches!(msg, TurnMsg::Compacted(..)))
-        .await;
+    h.wait_for("the /compact", |msg| {
+        matches!(msg, TurnMsg::Compacted { .. })
+    })
+    .await;
     assert!(!h.app.running(), "nothing else was queued");
 }
 
@@ -133,7 +135,7 @@ async fn a_message_sent_during_an_idle_cache_compaction_opens_the_next_turn() {
     );
 
     h.wait_for("the idle compaction", |msg| {
-        matches!(msg, TurnMsg::CacheExpiryCompacted(_))
+        matches!(msg, TurnMsg::CacheExpiryCompacted { .. })
     })
     .await;
     assert!(
@@ -232,7 +234,7 @@ async fn a_message_sent_after_a_queued_compact_waits_for_it() {
         "the message did not steer the turn the compaction was queued behind"
     );
     assert!(
-        h.app.turn_handle_is_compaction,
+        h.app.turn_handle_is_compaction(),
         "the queued compaction runs first, alone"
     );
     assert_eq!(
@@ -242,11 +244,11 @@ async fn a_message_sent_after_a_queued_compact_waits_for_it() {
     );
 
     h.wait_for("the compaction", |msg| {
-        matches!(msg, TurnMsg::Compacted(..))
+        matches!(msg, TurnMsg::Compacted { .. })
     })
     .await;
     assert!(
-        h.app.running() && !h.app.turn_handle_is_compaction,
+        h.app.running() && !h.app.turn_handle_is_compaction(),
         "the message opens a turn once the compaction is done"
     );
     h.pump().await;
@@ -319,9 +321,9 @@ async fn messages_before_a_queued_compact_run_first_and_those_after_it_last() {
     let wait = async {
         loop {
             let msg = h.rx.recv().await.expect("turn channel closed");
-            let done = matches!(msg, TurnMsg::Compacted(..));
+            let done = matches!(msg, TurnMsg::Compacted { .. });
             h.app.on_turn_msg(msg);
-            if at_compaction_start.is_none() && h.app.turn_handle_is_compaction {
+            if at_compaction_start.is_none() && h.app.turn_handle_is_compaction() {
                 at_compaction_start = Some(h._mock.bodies());
             }
             if done {
@@ -383,7 +385,7 @@ async fn a_refused_queued_compact_does_not_strand_the_messages_behind_it() {
     h.wait_for("the turn's end", |msg| matches!(msg, TurnMsg::Done(_)))
         .await;
     assert!(
-        h.app.running() && !h.app.turn_handle_is_compaction,
+        h.app.running() && !h.app.turn_handle_is_compaction(),
         "the held message opens a turn"
     );
     h.pump().await;
@@ -397,6 +399,26 @@ async fn a_refused_queued_compact_does_not_strand_the_messages_behind_it() {
     assert!(h.app.pending().is_empty(), "nothing is left queued");
 }
 
+/// It takes the one task slot there is, but the session's agent is idle.
+#[tokio::test]
+async fn a_sub_agents_compaction_does_not_make_the_sessions_commands_busy() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    const SUB: u64 = 7;
+    h.app
+        .registry
+        .register(subagent_entry(SUB, "parent-sub".to_string(), false));
+    h.app.sync_panes();
+    assert!(h.app.spawn_compaction_for(hrdr_app::PaneId(SUB), None));
+    assert!(h.app.turn_handle.is_some() && !h.app.running());
+
+    // Refused for what it names, which is looked at only when nothing is busy.
+    h.app.submit_input("/cwd no-such-directory".to_string());
+    let said = h.app.toasts.last_body().unwrap_or_default();
+    assert!(said.contains("not a directory"), "{said}");
+    assert_eq!(h.app.resume_refusal(), None);
+}
+
 /// Scenario (a): a message sent while a `/compact` runs is sent after it
 /// finishes.
 #[tokio::test]
@@ -408,7 +430,7 @@ async fn a_message_sent_while_a_compact_runs_is_sent_after_it() {
     h.type_str("/compact");
     h.press(KeyCode::Enter);
     assert!(
-        h.app.turn_handle_is_compaction,
+        h.app.turn_handle_is_compaction(),
         "an idle /compact runs at once"
     );
     h.type_str("sent mid-compaction");
@@ -420,7 +442,7 @@ async fn a_message_sent_while_a_compact_runs_is_sent_after_it() {
     );
 
     h.wait_for("the compaction", |msg| {
-        matches!(msg, TurnMsg::Compacted(..))
+        matches!(msg, TurnMsg::Compacted { .. })
     })
     .await;
     assert!(
@@ -447,7 +469,10 @@ async fn a_compact_typed_while_idle_runs_at_once() {
     let mut h = Harness::new(vec![]).await;
     h.type_str("/compact");
     h.press(KeyCode::Enter);
-    assert!(h.app.turn_handle_is_compaction, "the compaction is running");
+    assert!(
+        h.app.turn_handle_is_compaction(),
+        "the compaction is running"
+    );
     assert_eq!(h.app.queued_commands(), 0, "nothing was queued");
     h.pump().await;
     let screen = h.render();
@@ -480,10 +505,10 @@ async fn two_compacts_queued_back_to_back_run_once() {
 
     h.wait_for("the turn's end", |msg| matches!(msg, TurnMsg::Done(_)))
         .await;
-    assert!(h.app.turn_handle_is_compaction, "a compaction runs");
+    assert!(h.app.turn_handle_is_compaction(), "a compaction runs");
     assert_eq!(h.app.queued_commands(), 0, "it was the only one queued");
     h.wait_for("the compaction", |msg| {
-        matches!(msg, TurnMsg::Compacted(..))
+        matches!(msg, TurnMsg::Compacted { .. })
     })
     .await;
     assert!(

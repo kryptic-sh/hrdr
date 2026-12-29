@@ -47,6 +47,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checkpoint so the folded tail carries the session's spend. The fallback
   `last_cost_before` scan is bounded by `LAST_COST_SCAN_BYTES`
   (`crates/hrdr-agent`).
+- **A message sent in the moment a turn ends starts a turn that keeps running.**
+  The end of the first turn could mark the new one idle, so that `Esc` no longer
+  stopped it. So could the end of a compaction that was cancelled just before
+  (`crates/hrdr-tui`).
 
 ## [0.38.0] - 2026-12-28
 

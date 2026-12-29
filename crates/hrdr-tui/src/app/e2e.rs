@@ -42,6 +42,7 @@ mod idle_nudge;
 mod jail;
 mod jail_resume;
 mod keys;
+mod late_ends;
 mod messaging;
 mod mock_hub;
 mod mock_server;

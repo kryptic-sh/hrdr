@@ -13,8 +13,10 @@ pub(crate) enum TurnMsg {
     /// Carries the token the switch was given when it started (see
     /// [`App::switch_tokens`]), so a completion names the switch it ends.
     SwitchComplete(hrdr_app::PaneId, u64, hrdr_app::SwitchCompletion),
-    /// Turn finished; `Some` carries an error string.
-    Done(Option<String>),
+    /// A turn finished, with its error if it failed. It names the turn, because
+    /// the agent is idle a moment before this is handled and another turn can
+    /// have started by then.
+    Done(hrdr_agent::TurnOutcome),
     /// An `ask` tool call pushed a request into [`App::pending_asks`]; this
     /// unit wake tells the UI loop to install the question modal.
     Ask,
@@ -70,14 +72,24 @@ pub(crate) enum TurnMsg {
     /// Compaction finished: `Ok((before, after))` message counts, or an error.
     /// Carries the pane whose agent was summarized — `/compact` acts on the
     /// conversation being viewed, so its clock and its stale context reading are
-    /// that agent's, not the session's.
-    Compacted(
-        hrdr_app::PaneId,
-        Result<hrdr_agent::CompactionReport, String>,
-    ),
+    /// that agent's, not the session's. `generation` names the pass as a turn of
+    /// that agent: it can have been cancelled, and another turn started, by the
+    /// time this is handled. `agent_generation` is `App::agent_generation` when the pass started: a
+    /// resume into jail does not wait for a sub-agent's, and the pane can be
+    /// another sub-agent's afterwards.
+    Compacted {
+        agent_generation: u64,
+        pane: hrdr_app::PaneId,
+        generation: u64,
+        result: Result<hrdr_agent::CompactionReport, String>,
+    },
     /// The idle cache-expiry check finished. `Some` when it actually compacted;
-    /// `None` when the agent decided it was not due after all.
-    CacheExpiryCompacted(Option<hrdr_agent::CompactionReport>),
+    /// `None` when the agent decided it was not due after all. `generation` as in
+    /// [`Self::Compacted`].
+    CacheExpiryCompacted {
+        generation: u64,
+        report: Option<hrdr_agent::CompactionReport>,
+    },
     /// The endpoint's advertised context window, probed on a background task.
     /// Carries the pane whose agent was probed and the model it was on when it was
     /// asked: the answer describes that model only, so it is dropped if the agent
