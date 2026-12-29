@@ -10,7 +10,12 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{
+    Child,
+    Command,
+    ExitStatus,
+    Stdio,
+};
 
 /// Inputs for spawning one detached owner.
 pub struct DetachSpec<'a> {

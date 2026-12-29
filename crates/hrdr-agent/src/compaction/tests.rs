@@ -2,23 +2,39 @@
 //! lists and the estimators.
 
 use super::continuation::{
-    CARRIED_LIST_MAX_CHARS, CARRIED_LIST_MAX_ITEMS, CARRIED_TODO_UPDATE_RULE, continuation_framing,
+    CARRIED_LIST_MAX_CHARS,
+    CARRIED_LIST_MAX_ITEMS,
+    CARRIED_TODO_UPDATE_RULE,
+    continuation_framing,
     render_carried_lists,
 };
 use super::shrink::{
-    COMPACT_ASSUMED_OUTPUT_TOKENS, COMPACT_INPUT_SLACK, ELIDE_TOOL_RESULT_BYTES,
-    compact_stage_history, elide_tool_results, estimate_stage_history,
+    COMPACT_ASSUMED_OUTPUT_TOKENS,
+    COMPACT_INPUT_SLACK,
+    ELIDE_TOOL_RESULT_BYTES,
+    compact_stage_history,
+    elide_tool_results,
+    estimate_stage_history,
 };
 use super::trigger::cache_expiry_due;
 use super::*;
 use crate::Role;
 use crate::config::AutoCompactSize;
 use crate::mock_server::assistant_with_calls;
-use crate::{DEFAULT_PRESERVE_RECENT_TOKENS, DEFAULT_TAIL_TURNS};
+use crate::{
+    DEFAULT_PRESERVE_RECENT_TOKENS,
+    DEFAULT_TAIL_TURNS,
+};
 use hrdr_llm::ChatMessage;
 use hrdr_llm::TokenTarget;
-use hrdr_tools::{Goal, TodoItem};
-use std::time::{Duration, Instant};
+use hrdr_tools::{
+    Goal,
+    TodoItem,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 fn policy(
     size: Option<AutoCompactSize>,
@@ -664,7 +680,10 @@ fn goal(status: hrdr_tools::GoalStatus, content: &str) -> Goal {
 /// goal, and tells the model the list is authoritative.
 #[test]
 fn the_carried_lists_show_open_todos_and_the_goal_and_count_the_finished() {
-    use hrdr_tools::GoalStatus::{Paused, Pending};
+    use hrdr_tools::GoalStatus::{
+        Paused,
+        Pending,
+    };
     let waiting = TodoItem {
         waits_on: Some(3),
         ..todo(7, "pending", "ship the release")
@@ -956,7 +975,10 @@ fn first_viable_stage_skips_what_cannot_fit() {
 
 #[test]
 fn token_estimate_scales_with_content() {
-    use super::{estimate_tokens, estimate_tokens_in_messages};
+    use super::{
+        estimate_tokens,
+        estimate_tokens_in_messages,
+    };
     // ~4 chars/token.
     assert_eq!(estimate_tokens(&"x".repeat(40)), 10);
     assert_eq!(estimate_tokens(""), 0);

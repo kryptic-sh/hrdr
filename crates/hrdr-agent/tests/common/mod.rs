@@ -3,11 +3,22 @@
 use std::sync::Arc;
 
 use hrdr_agent::acp::AcpClient;
-use hrdr_agent::{AgentConfig, ModelRef};
+use hrdr_agent::{
+    AgentConfig,
+    ModelRef,
+};
 use hrdr_tools::SandboxMode;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+    AsyncBufRead,
+    AsyncBufReadExt,
+    AsyncWrite,
+    AsyncWriteExt,
+    BufReader,
+    DuplexStream,
 };
 
 pub fn make_duplex_pair() -> (

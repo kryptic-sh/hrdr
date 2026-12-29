@@ -1,13 +1,27 @@
 //! The `ask` tool: puts a blocking question with a bounded list of options in
 //! front of the interactive user and waits for their answer.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{
+    Result,
+    anyhow,
+    bail,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::sync::{
+    mpsc,
+    oneshot,
+};
 
-use crate::{Tool, ToolContext, tool_args};
+use crate::{
+    Tool,
+    ToolContext,
+    tool_args,
+};
 
 /// Minimum number of options the model must supply to `ask`.
 pub const MIN_ASK_OPTIONS: usize = 2;
@@ -235,7 +249,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{SandboxPolicy, ToolRegistry};
+    use crate::{
+        SandboxPolicy,
+        ToolRegistry,
+    };
 
     fn ctx_with_queue() -> (ToolContext, mpsc::UnboundedReceiver<AskRequest>) {
         let mut ctx = ToolContext::new(PathBuf::from("."));

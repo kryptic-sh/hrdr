@@ -4,6 +4,10 @@
 //! call directly.
 
 pub(crate) use hrdr_agent::{
-    MessagingView, RemotePeerContext as RemoteMessaging, format_send_status,
-    resolve_target_optional, running, send_remote_text,
+    MessagingView,
+    RemotePeerContext as RemoteMessaging,
+    format_send_status,
+    resolve_target_optional,
+    running,
+    send_remote_text,
 };

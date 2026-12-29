@@ -8,8 +8,12 @@
 //! reading the build directory at runtime.
 
 use std::{
-    env, fs,
-    path::{Path, PathBuf},
+    env,
+    fs,
+    path::{
+        Path,
+        PathBuf,
+    },
 };
 
 fn collect_asset_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {

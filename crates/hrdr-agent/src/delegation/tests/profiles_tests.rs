@@ -1,5 +1,8 @@
 use super::super::*;
-use crate::model_ref::{r, spec};
+use crate::model_ref::{
+    r,
+    spec,
+};
 
 fn write_agent(dir: &std::path::Path, name: &str, text: &str) {
     std::fs::create_dir_all(dir).unwrap();
@@ -99,7 +102,9 @@ fn builtin_agents_are_named_and_scoped() {
 #[test]
 fn the_old_builtin_names_are_not_aliases() {
     use super::{
-        SubagentProfile, builtin_subagent_profiles, resolve_agent_profiles,
+        SubagentProfile,
+        builtin_subagent_profiles,
+        resolve_agent_profiles,
         resolve_main_agent_profile,
     };
     hrdr_test_support::with_test_env(|_| {
@@ -154,7 +159,11 @@ fn the_old_builtin_names_are_not_aliases() {
 
 #[test]
 fn profile_knobs_override_else_inherit() {
-    use super::{SubagentProfile, config_for_agent_profile, subagent_base_config};
+    use super::{
+        SubagentProfile,
+        config_for_agent_profile,
+        subagent_base_config,
+    };
     let cfg = AgentConfig {
         temperature: Some(0.2),
         effort: Some("low".to_string()),
@@ -193,7 +202,11 @@ fn primary_agent_keeps_delegation_unlike_subagent_base() {
     // `--agent` applies a profile onto the MAIN config, so the primary agent
     // keeps delegation (the `task` tool) — unlike a delegated sub-agent,
     // whose base sets `subagents = false` to bound recursion to depth 1.
-    use super::{config_for_agent_profile, resolve_agent_profiles, subagent_base_config};
+    use super::{
+        config_for_agent_profile,
+        resolve_agent_profiles,
+        subagent_base_config,
+    };
     let base = AgentConfig {
         subagents: true,
         ..Default::default()
@@ -280,7 +293,10 @@ fn repo_local_profiles_cannot_overlay_builtins_or_claim_proactive() {
 /// dropping them.
 #[test]
 fn overlaying_a_builtin_with_only_model_keeps_its_other_fields() {
-    use super::{SubagentProfile, resolve_agent_profiles};
+    use super::{
+        SubagentProfile,
+        resolve_agent_profiles,
+    };
     let cfg = AgentConfig {
         subagent_profiles: vec![SubagentProfile {
             name: "reviewer".to_string(),
@@ -334,7 +350,10 @@ fn overlaying_a_builtin_with_only_model_keeps_its_other_fields() {
 /// entirely".
 #[test]
 fn overlaying_a_builtin_with_a_prompt_replaces_just_the_prompt() {
-    use super::{SubagentProfile, resolve_agent_profiles};
+    use super::{
+        SubagentProfile,
+        resolve_agent_profiles,
+    };
     let cfg = AgentConfig {
         subagent_profiles: vec![SubagentProfile {
             name: "reviewer".to_string(),
@@ -372,7 +391,11 @@ fn overlaying_a_builtin_with_a_prompt_replaces_just_the_prompt() {
 /// `read_only`) gets past the gate to the jailed `cwd` requirement.
 #[tokio::test]
 async fn a_jailed_session_starts_only_jailed_read_only_subagents() {
-    use crate::{SubagentProfile, new_delegation_runtime, subagent_base_config};
+    use crate::{
+        SubagentProfile,
+        new_delegation_runtime,
+        subagent_base_config,
+    };
     use hrdr_tools::Tool;
     let dir = tempfile::tempdir().unwrap();
     let parent = AgentConfig {
@@ -448,7 +471,11 @@ async fn a_jailed_session_starts_only_jailed_read_only_subagents() {
 /// the flag for a looser child, even when the profile declares that same mode.
 #[tokio::test]
 async fn a_jailed_refusal_blames_the_flag_that_chose_the_mode() {
-    use crate::{SubagentProfile, new_delegation_runtime, subagent_base_config};
+    use crate::{
+        SubagentProfile,
+        new_delegation_runtime,
+        subagent_base_config,
+    };
     use hrdr_tools::Tool;
     let dir = tempfile::tempdir().unwrap();
     let parent = AgentConfig {
@@ -538,7 +565,11 @@ fn a_user_file_named_prisoner_cannot_unseat_or_impersonate_the_builtin() {
 /// rather than running unconfined from a jailed parent).
 #[tokio::test]
 async fn a_jailed_builtin_prisoner_parent_refuses_subagents_loosened_by_its_own_flag() {
-    use crate::{builtin_subagent_profiles, new_delegation_runtime, subagent_base_config};
+    use crate::{
+        builtin_subagent_profiles,
+        new_delegation_runtime,
+        subagent_base_config,
+    };
     use hrdr_tools::Tool;
     let dir = tempfile::tempdir().unwrap();
     let prisoner_profile = builtin_subagent_profiles()
@@ -613,7 +644,11 @@ async fn a_jailed_builtin_prisoner_parent_refuses_subagents_loosened_by_its_own_
 /// is refused for the main session while staying in the agent tool's list.
 #[test]
 fn a_user_jail_profile_is_never_replaced_or_merged_by_a_project_file() {
-    use super::{SubagentProfile, resolve_agent_profiles, resolve_main_agent_profile};
+    use super::{
+        SubagentProfile,
+        resolve_agent_profiles,
+        resolve_main_agent_profile,
+    };
     hrdr_test_support::with_test_env(|tmp| {
         let user_agents = tmp.path().join("config").join("hrdr").join("agents");
         write_agent(
@@ -700,7 +735,10 @@ fn a_user_jail_profile_is_never_replaced_or_merged_by_a_project_file() {
 /// an earlier user file supplied, still keeps a project file of that name out.
 #[test]
 fn a_duplicate_user_jail_declaration_still_protects_the_name() {
-    use super::{resolve_agent_profiles, resolve_main_agent_profile};
+    use super::{
+        resolve_agent_profiles,
+        resolve_main_agent_profile,
+    };
     hrdr_test_support::with_test_env(|tmp| {
         let config_agents = tmp.path().join("config").join("hrdr").join("agents");
         let opencode_agents = tmp.path().join("config").join("opencode").join("agent");
@@ -773,7 +811,10 @@ fn a_config_sandbox_override_keeps_a_user_jail_profile_protected_from_a_project_
 #[test]
 #[ignore = "run by a_config_sandbox_override_keeps_a_user_jail_profile_protected_from_a_project_file in a private process"]
 fn a_config_sandbox_override_keeps_a_user_jail_profile_protected_child() {
-    use super::{SubagentProfile, resolve_agent_profiles};
+    use super::{
+        SubagentProfile,
+        resolve_agent_profiles,
+    };
     hrdr_test_support::with_test_env(|tmp| {
         let user_agents = tmp.path().join("config").join("hrdr").join("agents");
         write_agent(
@@ -816,7 +857,10 @@ fn a_config_sandbox_override_keeps_a_user_jail_profile_protected_child() {
 /// hides another row's case.
 #[test]
 fn a_broken_user_agent_file_keeps_the_session_off_every_project_profile() {
-    use super::{resolve_agent_profiles, resolve_main_agent_profile};
+    use super::{
+        resolve_agent_profiles,
+        resolve_main_agent_profile,
+    };
     enum Row {
         Unreadable,
         NotUtf8,
@@ -911,7 +955,10 @@ fn a_broken_user_agent_file_keeps_the_session_off_every_project_profile() {
 /// profiles in use, and a project file replaces a same-named user file whole.
 #[test]
 fn good_user_agent_files_leave_project_profiles_in_use() {
-    use super::{resolve_agent_profiles, resolve_main_agent_profile};
+    use super::{
+        resolve_agent_profiles,
+        resolve_main_agent_profile,
+    };
     hrdr_test_support::with_test_env(|tmp| {
         let user = tmp.path().join("config").join("hrdr").join("agents");
         write_agent(&user, "helper", "---\nname: helper\nsandbox: none\n---\nU");

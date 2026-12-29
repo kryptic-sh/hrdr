@@ -40,14 +40,38 @@
 //! it.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::io::{
+    BufRead,
+    BufReader,
+    Read,
+    Seek,
+    SeekFrom,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 #[cfg(test)]
 pub use hrdr_transcript::error_notice;
-pub use hrdr_transcript::{EndStatus, Line, Record, TranscriptCost, delta_len, fold_lines, merge};
+pub use hrdr_transcript::{
+    EndStatus,
+    Line,
+    Record,
+    TranscriptCost,
+    delta_len,
+    fold_lines,
+    merge,
+};
 
 /// Bring a loaded session's counters up to `cost`'s figure. The transcript is
 /// written at every call that moves the total while the snapshot is written
@@ -1119,7 +1143,10 @@ mod tests {
     /// with tool args and results intact.
     #[test]
     fn read_transcript_folds_an_event_stream_in_order() {
-        use crate::{AgentEvent, EntryKind};
+        use crate::{
+            AgentEvent,
+            EntryKind,
+        };
         let dir = tempfile::tempdir().unwrap();
         let mut t = TranscriptLog::create(dir.path(), "004-main").unwrap();
 

@@ -86,7 +86,10 @@ async fn the_proactive_projection_is_charged_for_the_carried_lists() {
 
 #[tokio::test]
 async fn a_drain_time_context_overflow_compacts_once_and_retries() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
 
     let requests = Arc::new(AtomicUsize::new(0));
     let counter = requests.clone();
@@ -318,7 +321,10 @@ async fn compaction_presizing_charges_the_complete_trigger_before_the_first_requ
 /// cannot buy the retry-growth headroom; no summarizer request is spent.
 #[tokio::test]
 async fn proactive_compaction_skips_a_no_benefit_large_tail() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
 
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = requests.clone();
@@ -481,7 +487,10 @@ async fn compaction_no_benefit_gate_is_proactive_only() {
 #[tokio::test]
 async fn cache_expiry_compaction_fires_once_inside_the_window() {
     use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     let requests = Arc::new(AtomicUsize::new(0));
     let counter = requests.clone();

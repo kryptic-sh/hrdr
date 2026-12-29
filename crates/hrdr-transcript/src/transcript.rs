@@ -10,11 +10,25 @@
 //! lossy rebuild from the chat messages.
 
 use crate::event::StoredStamp;
-use crate::{AgentRef, EntryKey, Event, EventBody};
+use crate::{
+    AgentRef,
+    EntryKey,
+    Event,
+    EventBody,
+};
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
-use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use std::hash::{
+    Hash,
+    Hasher,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 /// Stable, process-local identity of one rendered transcript entry.
 ///
@@ -370,7 +384,11 @@ pub fn time_from_system(t: std::time::SystemTime) -> Timestamp {
 /// [`Timestamp`] as unix seconds, for [`Entry`]'s `time` field.
 mod unix_time {
     use jiff::Timestamp;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{
+        Deserialize,
+        Deserializer,
+        Serializer,
+    };
 
     pub fn serialize<S: Serializer>(t: &Timestamp, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_i64(t.as_second())

@@ -3,16 +3,36 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 use clap::Args;
 use hrdr_agent::hub::{
-    DEFAULT_HUB_HTTP_LISTEN_ADDR, DEFAULT_HUB_LISTEN_ADDR, DEFAULT_HUB_SHUTDOWN_GRACE, HubHttpAuth,
-    HubServer, HubServerConfig, HubServerHandle, generate_hub_bearer_token, parse_hub_host_port,
+    DEFAULT_HUB_HTTP_LISTEN_ADDR,
+    DEFAULT_HUB_LISTEN_ADDR,
+    DEFAULT_HUB_SHUTDOWN_GRACE,
+    HubHttpAuth,
+    HubServer,
+    HubServerConfig,
+    HubServerHandle,
+    generate_hub_bearer_token,
+    parse_hub_host_port,
     parse_node_allow_entry,
 };
-use hrdr_agent::messaging::{InstallKey, PeerConfig};
-use hrdr_agent::{AgentConfig, ConfigDiagnostics};
-use hrdr_tools::{Shutdown, ShutdownSignals};
+use hrdr_agent::messaging::{
+    InstallKey,
+    PeerConfig,
+};
+use hrdr_agent::{
+    AgentConfig,
+    ConfigDiagnostics,
+};
+use hrdr_tools::{
+    Shutdown,
+    ShutdownSignals,
+};
 
 #[derive(Args, Debug)]
 pub(crate) struct HubArgs {

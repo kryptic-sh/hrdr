@@ -20,21 +20,45 @@
 //! before the first one. Without that, a terminal that cannot render the rich
 //! forms would be asked the trust question in Unicode and truecolour.
 
-use std::io::{Stdout, stdout};
+use std::io::{
+    Stdout,
+    stdout,
+};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self,
+    Event,
+    KeyCode,
+    KeyEventKind,
+    KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    EnterAlternateScreen,
+    LeaveAlternateScreen,
+    disable_raw_mode,
+    enable_raw_mode,
 };
 use hrdr_agent::trust::TrustChoice;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::layout::{
+    Alignment,
+    Rect,
+};
+use ratatui::style::{
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
 use ratatui::widgets::Paragraph;
 
 use crate::theme::Theme;

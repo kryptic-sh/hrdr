@@ -13,16 +13,43 @@
 //! on the next edit. Anything unexpected — a dead server, a timeout, a malformed
 //! frame — degrades to "no diagnostics", never to a failed edit.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicI64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Weak,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use anyhow::{Context, Result};
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use anyhow::{
+    Context,
+    Result,
+};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufReadExt,
+    AsyncReadExt,
+    AsyncWriteExt,
+    BufReader,
+};
 
 /// How long `initialize` may take before the server is written off.
 const INIT_TIMEOUT_SECS: u64 = 15;

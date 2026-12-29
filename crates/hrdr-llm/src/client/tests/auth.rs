@@ -255,7 +255,10 @@ fn command_code_anthropic_backend_uses_bearer_auth_for_models() {
 /// selection intact while doing no real network I/O.
 #[tokio::test]
 async fn command_code_claude_chat_stream_sends_session_id_to_messages() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncReadExt,
+        AsyncWriteExt,
+    };
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");

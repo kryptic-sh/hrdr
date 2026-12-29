@@ -14,16 +14,31 @@
 //! validated end-to-end by the manual login smoke test, not by unit tests
 //! (which run against local fixtures, no network).
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
-use futures_util::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
+use anyhow::{
+    Result,
+    anyhow,
+};
+use futures_util::{
+    Stream,
+    StreamExt,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use serde_json::Value;
 
 use crate::{
-    CHATGPT_CODEX_BASE_URL, CHATGPT_DEFAULT_CONTEXT_WINDOW, CHATGPT_DEFAULT_MODEL, OAuthAccess,
+    CHATGPT_CODEX_BASE_URL,
+    CHATGPT_DEFAULT_CONTEXT_WINDOW,
+    CHATGPT_DEFAULT_MODEL,
+    OAuthAccess,
     write_atomic,
 };
 

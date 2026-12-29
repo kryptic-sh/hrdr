@@ -1,6 +1,9 @@
 #![no_main]
 
-use hrdr_agent::{Session, SessionState};
+use hrdr_agent::{
+    Session,
+    SessionState,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// Bound per-input zstd/jsonl decoding in the fuzzer so zip-bomb mutations stay

@@ -15,7 +15,13 @@
 // `every_test_binary_is_sandboxed` fails the build for one that does not.
 extern crate hrdr_test_support;
 
-use hrdr_agent::{Agent, AgentConfig, ModelRef, ResolvedModel, resolve};
+use hrdr_agent::{
+    Agent,
+    AgentConfig,
+    ModelRef,
+    ResolvedModel,
+    resolve,
+};
 
 /// The window the pinned catalog gives the model under test.
 const CATALOG_WINDOW: u32 = 1_000_000;

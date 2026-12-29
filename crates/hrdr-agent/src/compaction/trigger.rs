@@ -1,14 +1,29 @@
 //! When compaction fires: the thresholds, the policy, and the agent's proactive
 //! and cache-expiry passes.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use hrdr_llm::{CompactionReason, TokenTarget};
+use hrdr_llm::{
+    CompactionReason,
+    TokenTarget,
+};
 
 use super::CompactionReport;
-use super::estimate::{estimate_tokens_in_messages, estimate_tokens_in_tools};
-use crate::config::{AutoCompactSize, auto_compact_floor};
-use crate::{Agent, AgentEvent};
+use super::estimate::{
+    estimate_tokens_in_messages,
+    estimate_tokens_in_tools,
+};
+use crate::config::{
+    AutoCompactSize,
+    auto_compact_floor,
+};
+use crate::{
+    Agent,
+    AgentEvent,
+};
 
 /// The context-usage token count at which proactive compaction fires when no
 /// [`AutoCompactSize`] is configured: `context_window − reserved`. The reserve is

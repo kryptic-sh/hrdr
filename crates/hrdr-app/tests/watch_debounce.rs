@@ -12,9 +12,19 @@
 extern crate hrdr_test_support;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 /// The tests here share the process-wide `XDG_CONFIG_HOME` that resolves
 /// hrdr's own config path, so they take turns: one test's watcher must not be
@@ -183,7 +193,10 @@ async fn a_save_burst_collapses_into_far_fewer_reloads() {
 /// broken watcher could make the debounce test above pass vacuously.
 #[tokio::test]
 async fn a_file_write_is_detected_by_the_watcher() {
-    use notify::{RecursiveMode, Watcher};
+    use notify::{
+        RecursiveMode,
+        Watcher,
+    };
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("config.toml");
     std::fs::write(&path, "a\n").unwrap();

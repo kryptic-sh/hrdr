@@ -282,7 +282,10 @@ impl crate::TuiRender for PlainEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EditorKey, EditorKeyCode};
+    use crate::{
+        EditorKey,
+        EditorKeyCode,
+    };
 
     fn key(code: EditorKeyCode) -> EditorKey {
         EditorKey {
@@ -444,7 +447,10 @@ mod tests {
         use crate::TuiRender;
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
-        use ratatui::layout::{Position, Rect};
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
 
         let mut e = PlainEngine::new();
         // Six wide glyphs = 12 display columns. At width 10, 5 fit the first

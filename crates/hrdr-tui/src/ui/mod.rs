@@ -2,18 +2,52 @@
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Wrap};
+use ratatui::layout::{
+    Constraint,
+    Layout,
+    Position,
+    Rect,
+};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
+use ratatui::text::{
+    Line,
+    Span,
+};
+use ratatui::widgets::{
+    Paragraph,
+    Scrollbar,
+    ScrollbarOrientation,
+    ScrollbarState,
+    Wrap,
+};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
+use std::hash::{
+    Hash,
+    Hasher,
+};
 use std::rc::Rc;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::{
+    UnicodeWidthChar,
+    UnicodeWidthStr,
+};
 
-use crate::app::{App, Entry, EntryKind, HitRect, SelectionSpan, StatusBarMode};
-use crate::theme::{Theme, lighten_block_bg};
+use crate::app::{
+    App,
+    Entry,
+    EntryKind,
+    HitRect,
+    SelectionSpan,
+    StatusBarMode,
+};
+use crate::theme::{
+    Theme,
+    lighten_block_bg,
+};
 
 mod assembly;
 mod modals;
@@ -22,22 +56,45 @@ mod status;
 mod tool_group;
 mod tool_render;
 
-use assembly::{cached_assembly, transcript_chunks};
-use modals::{
-    draw_ask_modal, draw_command_selector, draw_completion, draw_effort_selector, draw_login_modal,
-    draw_model_selector, draw_notice_popup, draw_session_selector, draw_theme_selector,
+use assembly::{
+    cached_assembly,
+    transcript_chunks,
 };
-use panels::{live_panel_chunks, pack_loader_segments};
+use modals::{
+    draw_ask_modal,
+    draw_command_selector,
+    draw_completion,
+    draw_effort_selector,
+    draw_login_modal,
+    draw_model_selector,
+    draw_notice_popup,
+    draw_session_selector,
+    draw_theme_selector,
+};
+use panels::{
+    live_panel_chunks,
+    pack_loader_segments,
+};
 use status::{
-    StatusSection, build_status_sections, draw_statusbar, header_lines, status_wrap_rows,
+    StatusSection,
+    build_status_sections,
+    draw_statusbar,
+    header_lines,
+    status_wrap_rows,
 };
 
 #[cfg(test)]
 pub(crate) use assembly::block_cache_ptr;
 pub(crate) use assembly::clear_transcript_cache;
-pub(crate) use modals::{SessionRows, truncate_chars};
+pub(crate) use modals::{
+    SessionRows,
+    truncate_chars,
+};
 pub(crate) use panels::todo_is_finished;
-pub(crate) use status::{splash_lines, status_inputs};
+pub(crate) use status::{
+    splash_lines,
+    status_inputs,
+};
 #[cfg(test)]
 pub(crate) use tool_group::tool_call_id;
 pub(crate) use tool_group::tool_group_head;

@@ -1101,7 +1101,10 @@ async fn a_codex_quota_report_fills_the_status_line_quota_map_and_the_badge() {
 /// refresh, which asks the agent again.
 #[tokio::test]
 async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+    };
 
     let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
         cfg.model = "claude-acp://opus".parse().expect("a model ref")
@@ -1241,7 +1244,12 @@ async fn a_fake_acp_agents_quota_reaches_its_usage_card_and_the_status_bar() {
 /// quota handle is read without the agent's lock.
 #[tokio::test]
 async fn a_mid_turn_quota_push_reaches_the_status_bar_and_usage_collection() {
-    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+    use tokio::io::{
+        AsyncBufRead,
+        AsyncBufReadExt,
+        AsyncWrite,
+        AsyncWriteExt,
+    };
 
     async fn read_request<R: AsyncBufRead + Unpin>(reader: &mut R) -> serde_json::Value {
         let mut line = String::new();

@@ -1,15 +1,29 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 use serde::Deserialize;
 
 use super::lock::{
-    OPEN_LOCK_ACQUIRE_ATTEMPTS, SESSION_LOCK_LEASE_FIELD, STALE_LOCK_AGE_SECS, acquire_open_lock,
-    remove_open_lock_file_if_owned, write_leased_lock_content,
+    OPEN_LOCK_ACQUIRE_ATTEMPTS,
+    SESSION_LOCK_LEASE_FIELD,
+    STALE_LOCK_AGE_SECS,
+    acquire_open_lock,
+    remove_open_lock_file_if_owned,
+    write_leased_lock_content,
 };
 use super::{
-    Session, journal_file, read_session_file_text, sanitize_name, session_id_from_path,
+    Session,
+    journal_file,
+    read_session_file_text,
+    sanitize_name,
+    session_id_from_path,
     sessions_dir,
 };
 

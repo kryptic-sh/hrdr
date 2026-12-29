@@ -2,17 +2,37 @@
 //! results). `search` uses a zero-config DuckDuckGo HTML backend by default,
 //! or a SearXNG instance when `SEARXNG_URL` is set (a JSON API — more robust).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::sync::{Arc, LazyLock};
+use std::net::{
+    IpAddr,
+    Ipv4Addr,
+    Ipv6Addr,
+    SocketAddr,
+    ToSocketAddrs,
+};
+use std::sync::{
+    Arc,
+    LazyLock,
+};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext, collect_lines, overflow_hint, save_overflow, tool_output_dir};
+use crate::{
+    Tool,
+    ToolContext,
+    collect_lines,
+    overflow_hint,
+    save_overflow,
+    tool_output_dir,
+};
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0 hrdr";
@@ -1179,7 +1199,10 @@ mod tests {
     /// in `hrdr-agent`/`hrdr-llm`'s tests, trimmed to one accept + one
     /// response). Returns the `http://127.0.0.1:PORT` base URL.
     async fn serve_one_searxng_response() -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{
+            AsyncReadExt,
+            AsyncWriteExt,
+        };
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

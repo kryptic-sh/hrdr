@@ -11,11 +11,28 @@ extern crate hrdr_test_support;
 mod common;
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use common::{Chat, MockServer, drain_pty, pty_text, skip_for_want_of_a_pty, text_chunk};
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use common::{
+    Chat,
+    MockServer,
+    drain_pty,
+    pty_text,
+    skip_for_want_of_a_pty,
+    text_chunk,
+};
+use portable_pty::{
+    CommandBuilder,
+    PtySize,
+    native_pty_system,
+};
 
 /// Generous: a cold runner is slow, and a flaky timeout is worse than a slow test.
 const DONE: Duration = Duration::from_secs(60);

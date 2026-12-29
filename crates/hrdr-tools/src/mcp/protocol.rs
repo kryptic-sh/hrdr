@@ -7,9 +7,18 @@
 
 use std::io;
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufRead,
+    AsyncBufReadExt,
+};
 
 /// MCP protocol versions the classic `initialize` handshake can negotiate.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-11-25", "2024-11-05"];

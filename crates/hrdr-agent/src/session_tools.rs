@@ -10,19 +10,40 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{
+    Result,
+    anyhow,
+    bail,
+};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 use crate::delegation::send_subagent_instruction;
 use crate::messaging::{
-    Discovery, OutboxDeliveryOutcome, OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES,
-    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SendStatus,
+    Discovery,
+    OutboxDeliveryOutcome,
+    OutgoingAttachment,
+    PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT,
+    PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    SendStatus,
     validate_attachment_manifests,
 };
 use crate::registry::MAIN_KEY;
-use crate::router::{SessionAddress, SessionDelivery, paired_peer, require_body, send_via_outbox};
-use crate::{AgentRegistry, RemotePeerContext};
+use crate::router::{
+    SessionAddress,
+    SessionDelivery,
+    paired_peer,
+    require_body,
+    send_via_outbox,
+};
+use crate::{
+    AgentRegistry,
+    RemotePeerContext,
+};
 
 /// The session's running messaging runtime, as the tools see it. Empty until the
 /// session has an id and a frontend has started messaging, or when cross-session
@@ -1019,7 +1040,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_whose_id_is_the_same_session_label_is_another_session() {
-        use crate::messaging::{InstallKey, Messaging};
+        use crate::messaging::{
+            InstallKey,
+            Messaging,
+        };
         use hrdr_tools::local_ipc::UserDirectory;
 
         let ipc_root = hrdr_test_support::ipc_tempdir();
@@ -1217,7 +1241,10 @@ mod tests {
 
     #[tokio::test]
     async fn cross_session_attachments_validate_paths_and_accept_allowed_files() {
-        use crate::messaging::{InstallKey, Messaging};
+        use crate::messaging::{
+            InstallKey,
+            Messaging,
+        };
         use hrdr_tools::local_ipc::UserDirectory;
         use std::sync::Arc;
 

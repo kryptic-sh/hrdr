@@ -2,9 +2,15 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 
-use crate::client::{ChatError, ChatErrorKind};
+use crate::client::{
+    ChatError,
+    ChatErrorKind,
+};
 
 /// Per-phase deadlines for streaming chat requests. `None` disables that
 /// phase's timer; the agent maps its config's `0` sentinel to `None`.

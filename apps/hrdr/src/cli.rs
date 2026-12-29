@@ -1,13 +1,23 @@
 //! The command line: the `clap` types, the wordmark `--help` prints above them,
 //! and how the display flags land on the UI config.
 
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser,
+    Subcommand,
+};
 use hrdr_agent::AgentConfig;
 
 use crate::run_exit::run_exit_help;
 #[cfg(test)]
-use crate::startup::{settle_identity, startup_checks};
-use crate::{hub_cli, peer_cli, session_cli};
+use crate::startup::{
+    settle_identity,
+    startup_checks,
+};
+use crate::{
+    hub_cli,
+    peer_cli,
+    session_cli,
+};
 
 /// The `hrdr` wordmark: printed above `--help`, and animated in the TUI's
 /// session header (passed to [`hrdr_tui::run`], which embeds no art of its own).
@@ -893,7 +903,10 @@ mod cli_tests {
     /// slashed or colon'd model id is never mistaken for a provider.
     #[test]
     fn the_model_flag_takes_a_spec_of_either_shape() {
-        use hrdr_agent::{ModelRef, ModelSpec};
+        use hrdr_agent::{
+            ModelRef,
+            ModelSpec,
+        };
         let spec = |argv: [&str; 3]| -> ModelSpec {
             Cli::parse_from(argv)
                 .model
@@ -942,7 +955,11 @@ mod cli_tests {
     /// the provider already in effect, and nothing at all resumes the last-used one.
     #[test]
     fn the_model_spec_layers_settle_the_launch_identity() {
-        use hrdr_agent::{LastModels, ModelRef, ModelSpec};
+        use hrdr_agent::{
+            LastModels,
+            ModelRef,
+            ModelSpec,
+        };
         let spec = |s: &str| s.parse::<ModelSpec>().unwrap();
         // The store, explicit — never the developer's real `last_model.json`.
         let store = |last: Option<&str>| LastModels {
@@ -1006,7 +1023,11 @@ mod cli_tests {
     /// you are leaving, and following you onto this one is the whole bug.
     #[test]
     fn a_provider_only_model_flag_resolves_through_the_interactive_chain() {
-        use hrdr_agent::{LastModels, ModelRef, ModelSpec};
+        use hrdr_agent::{
+            LastModels,
+            ModelRef,
+            ModelSpec,
+        };
         let spec: ModelSpec = "openai://".parse().unwrap();
         let cfg = AgentConfig::default();
 

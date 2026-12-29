@@ -1,7 +1,10 @@
 //! An agent's own record of what it emitted: the event log, and the tool calls
 //! still in flight with the tail of what each has printed.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 #[cfg(doc)]
 use super::AgentRegistry;

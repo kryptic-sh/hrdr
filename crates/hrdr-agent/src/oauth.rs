@@ -16,20 +16,46 @@
 //! `packages/llm/src/providers/openrouter.ts`.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Mutex,
+    OnceLock,
+};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{
+    Context,
+    Result,
+    anyhow,
+    bail,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
 
-use hrdr_llm::capped_read::{MAX_DIAGNOSTIC_BYTES, read_capped_text};
+use hrdr_llm::capped_read::{
+    MAX_DIAGNOSTIC_BYTES,
+    read_capped_text,
+};
 
 // ── OpenAI (Codex) constants — mirror codex.ts ──────────────────────────────
 
@@ -1284,7 +1310,10 @@ mod tests {
 
     // ── Refresh coordinator (Task 2) ─────────────────────────────────────────
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
 
     fn new_coord() -> RefreshCoordinator {
         RefreshCoordinator {
@@ -1444,7 +1473,10 @@ mod tests {
 
     #[tokio::test]
     async fn coordinated_access_refuses_untrusted_kind_or_endpoint() {
-        use crate::{CHATGPT_CODEX_BASE_URL, ResolvedProviderKind as PK};
+        use crate::{
+            CHATGPT_CODEX_BASE_URL,
+            ResolvedProviderKind as PK,
+        };
         // Wrong kind (custom/built-in) or wrong endpoint → refuse before any I/O.
         assert!(
             coordinated_oauth_access(PK::Custom, CHATGPT_CODEX_BASE_URL)

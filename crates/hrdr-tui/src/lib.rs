@@ -31,23 +31,45 @@ mod ui;
 mod vt_input;
 
 use std::collections::HashSet;
-use std::io::{Stdout, stdout};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, TryLockError};
+use std::io::{
+    Stdout,
+    stdout,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    PoisonError,
+    TryLockError,
+};
 use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste,
+    DisableMouseCapture,
+    EnableBracketedPaste,
+    EnableMouseCapture,
+    KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    EnterAlternateScreen,
+    LeaveAlternateScreen,
+    disable_raw_mode,
+    enable_raw_mode,
 };
 use hjkl_clipboard::Clipboard;
-use hrdr_agent::{AgentConfig, AgentRegistry};
+use hrdr_agent::{
+    AgentConfig,
+    AgentRegistry,
+};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
@@ -81,7 +103,11 @@ pub(crate) fn apply_color_policy(depth: hrdr_app::ColorDepth) {
 #[cfg(test)]
 mod color_gate {
     use std::cell::Cell;
-    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::sync::{
+        Mutex,
+        MutexGuard,
+        PoisonError,
+    };
 
     thread_local! {
         static HELD: Cell<bool> = const { Cell::new(false) };
@@ -842,15 +868,32 @@ mod color_policy_tests {
 #[cfg(test)]
 mod retention_tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicU64,
+        AtomicUsize,
+        Ordering,
+    };
     use std::time::Duration;
 
-    use hrdr_agent::{AgentConfig, AgentEntry, AgentRegistry, MAIN_KEY};
-    use tokio::sync::{mpsc, oneshot};
+    use hrdr_agent::{
+        AgentConfig,
+        AgentEntry,
+        AgentRegistry,
+        MAIN_KEY,
+    };
+    use tokio::sync::{
+        mpsc,
+        oneshot,
+    };
 
     use super::{
-        App, RETENTION_BUSY_RETRY_DELAY, RetentionActivity, RetentionSchedule,
-        retention_schedule_from_config, run_retention_worker_with_sleep, sweep_pass,
+        App,
+        RETENTION_BUSY_RETRY_DELAY,
+        RetentionActivity,
+        RetentionSchedule,
+        retention_schedule_from_config,
+        run_retention_worker_with_sleep,
+        sweep_pass,
     };
 
     type SleepFuture = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;

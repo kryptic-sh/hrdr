@@ -426,7 +426,10 @@ mod theme_tests {
     /// the depth maps to.
     fn painted(fg: Color, bg: Color, depth: ColorDepth) -> (Rgb, Rgb) {
         use ratatui::buffer::Buffer;
-        use ratatui::layout::{Position, Rect};
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
 
         let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
         let cell = buf.cell_mut(Position::new(0, 0)).unwrap();

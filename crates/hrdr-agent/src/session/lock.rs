@@ -1,10 +1,16 @@
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use anyhow::Result;
 
 use super::naming::sanitize_name;
-use super::{session_dir, session_id_from_path};
+use super::{
+    session_dir,
+    session_id_from_path,
+};
 
 /// How long (in seconds) a reservation lock must exist before it may be
 /// considered stale. A process that crashes after reserving an id but before

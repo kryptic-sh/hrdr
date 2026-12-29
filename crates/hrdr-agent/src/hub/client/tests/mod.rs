@@ -4,7 +4,11 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::hub::protocol::{
-    HUB_EVENT_TEXT_MAX_BYTES, HubCapabilities, HubRunState, SignedHubCommand, noise_accept_node,
+    HUB_EVENT_TEXT_MAX_BYTES,
+    HubCapabilities,
+    HubRunState,
+    SignedHubCommand,
+    noise_accept_node,
 };
 
 mod address;

@@ -1,12 +1,20 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext, TruncateSide};
+use crate::{
+    Tool,
+    ToolContext,
+    TruncateSide,
+};
 
 // ---- grep ----
 

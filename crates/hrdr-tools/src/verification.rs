@@ -917,7 +917,10 @@ fn tsc_scope(args: &[&str]) -> Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate::{GateCheck, GateSource};
+    use crate::gate::{
+        GateCheck,
+        GateSource,
+    };
 
     /// A ledger measuring against an explicit gate, without touching a disk.
     fn ledger_gated(checks: &[(CheckKind, &str)]) -> VerificationLedger {

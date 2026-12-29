@@ -15,9 +15,15 @@ extern crate hrdr_test_support;
 mod test_env;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use async_trait::async_trait;
 use hrdr_llm::ToolDef;
 
@@ -47,90 +53,249 @@ mod tree_walk;
 mod verification;
 mod web;
 
-pub use attach::{ATTACH_DIR_MAX_ENTRIES, read_attach_dir, read_attach_file, read_attach_media};
+pub use attach::{
+    ATTACH_DIR_MAX_ENTRIES,
+    read_attach_dir,
+    read_attach_file,
+    read_attach_media,
+};
 pub use background::{
-    BackgroundGate, BackgroundKind, BackgroundStatus, BackgroundTask, CancelOutcome,
-    CancelledBackground, FinishedBackground, ParkIntent, ParkWaitOuts, ShellCommandType,
-    cancel_background_task, report_is_owed, report_owed_to_model, stop_repeating_watches,
+    BackgroundGate,
+    BackgroundKind,
+    BackgroundStatus,
+    BackgroundTask,
+    CancelOutcome,
+    CancelledBackground,
+    FinishedBackground,
+    ParkIntent,
+    ParkWaitOuts,
+    ShellCommandType,
+    cancel_background_task,
+    report_is_owed,
+    report_owed_to_model,
+    stop_repeating_watches,
 };
 pub(crate) use file_read::list_open_dir;
 pub use file_read::{
-    is_missing_read_error, is_not_a_directory_error, is_not_a_regular_file_error, open_read_dir,
+    is_missing_read_error,
+    is_not_a_directory_error,
+    is_not_a_regular_file_error,
+    open_read_dir,
     open_read_file,
 };
-pub use gate::{Gate, GateCheck, GateOs, GateSource};
+pub use gate::{
+    Gate,
+    GateCheck,
+    GateOs,
+    GateSource,
+};
 pub use guardrails::{
-    Guardrail, GuardrailAction, GuardrailMatch, check_guardrail_match, check_guardrails,
+    Guardrail,
+    GuardrailAction,
+    GuardrailMatch,
+    check_guardrail_match,
+    check_guardrails,
     default_guardrails,
 };
 pub use hooks::{
-    DEFAULT_HOOK_TIMEOUT_SECS, EventHook, Hook, HookEvent, HookOutcome, run_event_hooks,
+    DEFAULT_HOOK_TIMEOUT_SECS,
+    EventHook,
+    Hook,
+    HookEvent,
+    HookOutcome,
+    run_event_hooks,
     run_file_hooks,
 };
 /// The attachment model, re-exported so a frontend that only depends on this
 /// crate can hold what [`read_attach_media`] returns.
-pub use hrdr_llm::media::{Attachment, MediaType};
-pub use items::{SESSION_ID_SEED_MAX, SessionIds, TodoItem, normalize_goal_content};
+pub use hrdr_llm::media::{
+    Attachment,
+    MediaType,
+};
+pub use items::{
+    SESSION_ID_SEED_MAX,
+    SessionIds,
+    TodoItem,
+    normalize_goal_content,
+};
 pub use lsp::{
-    DEFAULT_LSP_WAIT_SECS, LspRegistry, LspServerConfig, LspServerReport, LspServerStatus,
-    default_lsp_servers, uri_to_path,
+    DEFAULT_LSP_WAIT_SECS,
+    LspRegistry,
+    LspServerConfig,
+    LspServerReport,
+    LspServerStatus,
+    default_lsp_servers,
+    uri_to_path,
 };
 pub use mcp::McpClient;
 pub use memory::{
-    MemoryDeleteTool, MemoryEditTool, MemorySearchTool, MemoryViewTool, MemoryWriteTool,
+    MemoryDeleteTool,
+    MemoryEditTool,
+    MemorySearchTool,
+    MemoryViewTool,
+    MemoryWriteTool,
 };
 pub use output::{
-    OVERFLOW_READ_HINT, TruncateSide, cap_matches, floor_char_boundary, isolated_tool_output_dir,
-    tool_output_dir, truncate, truncate_inline, truncate_middle, truncate_saved, truncate_saved_in,
+    OVERFLOW_READ_HINT,
+    TruncateSide,
+    cap_matches,
+    floor_char_boundary,
+    isolated_tool_output_dir,
+    tool_output_dir,
+    truncate,
+    truncate_inline,
+    truncate_middle,
+    truncate_saved,
+    truncate_saved_in,
 };
 pub(crate) use output::{
-    collect_lines, create_overflow_file, ensure_private_dir, overflow_hint, overflow_preview,
+    collect_lines,
+    create_overflow_file,
+    ensure_private_dir,
+    overflow_hint,
+    overflow_preview,
     save_overflow,
 };
 pub(crate) use paths::hardlink_count;
 pub use paths::{
-    canonical_cwd, canonical_cwd_or_nearest, canonicalize_nearest, plain_spelling, resolve_under,
+    canonical_cwd,
+    canonical_cwd_or_nearest,
+    canonicalize_nearest,
+    plain_spelling,
+    resolve_under,
 };
 pub use presentation::display_path;
 pub use proc::{
-    CommandEnvironment, CommandRun as CommandProbeRun, CommandRunKind,
-    CommandRunKind as CommandProbeRunKind, CommandRunner, CommandRunner as CommandProbeRunner,
-    GroupKill, ProcessLease, ProcessLiveness, current_process_lease, end_all_process_groups,
-    env_path, find_program, find_program_in_path, process_alive, process_groups_ended,
-    process_lease_liveness, program_from_path, program_path, resolve_current_exe,
-    same_live_process, spawn_group, spawn_group_best_effort, spawn_program,
+    CommandEnvironment,
+    CommandRun as CommandProbeRun,
+    CommandRunKind,
+    CommandRunKind as CommandProbeRunKind,
+    CommandRunner,
+    CommandRunner as CommandProbeRunner,
+    GroupKill,
+    ProcessLease,
+    ProcessLiveness,
+    current_process_lease,
+    end_all_process_groups,
+    env_path,
+    find_program,
+    find_program_in_path,
+    process_alive,
+    process_groups_ended,
+    process_lease_liveness,
+    program_from_path,
+    program_path,
+    resolve_current_exe,
+    same_live_process,
+    spawn_group,
+    spawn_group_best_effort,
+    spawn_program,
 };
 pub(crate) use registry::json_type;
 pub use registry::{
-    JAIL_ONLY_TOOLS, JAIL_TOOLS, ToolRegistry, check_arg_keys, id_arg, parse_id, tool_args,
+    JAIL_ONLY_TOOLS,
+    JAIL_TOOLS,
+    ToolRegistry,
+    check_arg_keys,
+    id_arg,
+    parse_id,
+    tool_args,
 };
 pub use sandbox::is_read_form_refusal;
-pub use sandbox::{SandboxMode, SandboxNotices, SandboxPolicy, program_start_dir};
-pub use sandbox::{isolated_scratch_dir, session_scratch_dir};
+pub use sandbox::{
+    SandboxMode,
+    SandboxNotices,
+    SandboxPolicy,
+    program_start_dir,
+};
+pub use sandbox::{
+    isolated_scratch_dir,
+    session_scratch_dir,
+};
 pub use secrets::secret_file_reason;
-pub(crate) use secrets::{SecretLineMemo, guard_secret_dir_reason, guard_secret_reason};
-pub use shutdown::{Shutdown, ShutdownSignals, end_groups_on_shutdown};
-pub use test_nudge::{TEST_NUDGE_NOTE, TestNudgeState};
-pub use tools::goal::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
+pub(crate) use secrets::{
+    SecretLineMemo,
+    guard_secret_dir_reason,
+    guard_secret_reason,
+};
+pub use shutdown::{
+    Shutdown,
+    ShutdownSignals,
+    end_groups_on_shutdown,
+};
+pub use test_nudge::{
+    TEST_NUDGE_NOTE,
+    TestNudgeState,
+};
+pub use tools::goal::{
+    Goal,
+    GoalOp,
+    GoalOutcome,
+    GoalStatus,
+    apply_goal_op,
+};
 pub use tools::{
-    AskQueue, AskReply, AskRequest, AskTool, BackgroundCommand, CommandRun,
-    CommandRun as ShellCommandRun, DEFAULT_MAX_ASK_OPTIONS, DEFAULT_TOOL_TIMEOUT_SECS, EditTool,
-    FindTool, GoalClearTool, GoalPauseTool, GoalResumeTool, GoalSetTool, GoalShowTool, GrepTool,
-    LsTool, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS, ReadTool, RepeatingWatch, ReplaceTool, Shell,
-    ShellTool, StartedBackgroundCommand, TodoCreateTool, TodoListTool, TodoUpdateTool, TreeTool,
-    WriteTool, available_shell_tools, redact_secret_diffs, start_background_command,
-    start_user_command, todo_is_blocked, unified_diff, waits_on_running_watch,
+    AskQueue,
+    AskReply,
+    AskRequest,
+    AskTool,
+    BackgroundCommand,
+    CommandRun,
+    CommandRun as ShellCommandRun,
+    DEFAULT_MAX_ASK_OPTIONS,
+    DEFAULT_TOOL_TIMEOUT_SECS,
+    EditTool,
+    FindTool,
+    GoalClearTool,
+    GoalPauseTool,
+    GoalResumeTool,
+    GoalSetTool,
+    GoalShowTool,
+    GrepTool,
+    LsTool,
+    MAX_ASK_OPTIONS,
+    MIN_ASK_OPTIONS,
+    ReadTool,
+    RepeatingWatch,
+    ReplaceTool,
+    Shell,
+    ShellTool,
+    StartedBackgroundCommand,
+    TodoCreateTool,
+    TodoListTool,
+    TodoUpdateTool,
+    TreeTool,
+    WriteTool,
+    available_shell_tools,
+    redact_secret_diffs,
+    start_background_command,
+    start_user_command,
+    todo_is_blocked,
+    unified_diff,
+    waits_on_running_watch,
     watch_dependents_note,
 };
-pub use tree_walk::{IGNORE_FILE_MAX_BYTES, TreeWalkBuilder};
-pub use verification::{CheckKind, Scope, VerificationLedger};
-pub use web::{WebFetchTool, WebSearchTool};
+pub use tree_walk::{
+    IGNORE_FILE_MAX_BYTES,
+    TreeWalkBuilder,
+};
+pub use verification::{
+    CheckKind,
+    Scope,
+    VerificationLedger,
+};
+pub use web::{
+    WebFetchTool,
+    WebSearchTool,
+};
 
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz {
     pub use crate::ansi::{
-        LineCleaner as AnsiLineCleaner, clean as ansi_clean, needs_clean as ansi_needs_clean,
+        LineCleaner as AnsiLineCleaner,
+        clean as ansi_clean,
+        needs_clean as ansi_needs_clean,
     };
 
     pub const MAX_MEMORY_SLUG_LEN: usize = crate::memory::FUZZ_MAX_SLUG_LEN;
@@ -1022,7 +1187,10 @@ pub fn wrap_verified_peer(source: &str, body: &str) -> String {
 /// rather than a probability: on the astronomically-unlikely collision it just
 /// draws again.
 fn boundary_nonce(body: &str) -> String {
-    use std::hash::{Hash, Hasher};
+    use std::hash::{
+        Hash,
+        Hasher,
+    };
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let mut h = std::collections::hash_map::DefaultHasher::new();

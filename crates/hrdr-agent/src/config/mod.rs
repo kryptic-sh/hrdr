@@ -51,19 +51,37 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 
 use crate::auth::auth_token;
-pub use crate::messaging::{PeerConfig, PeerTransport};
-use crate::model_ref::{ModelRef, ModelSpec, ProviderName};
+pub use crate::messaging::{
+    PeerConfig,
+    PeerTransport,
+};
+use crate::model_ref::{
+    ModelRef,
+    ModelSpec,
+    ProviderName,
+};
 use crate::models::model_for_provider;
 use crate::oauth::has_oauth_credentials;
 use crate::session::SessionNaming;
 
 use hrdr_llm::CacheMode;
-use hrdr_llm::{RetryPolicy, is_anthropic_backend, url_host};
+use hrdr_llm::{
+    RetryPolicy,
+    is_anthropic_backend,
+    url_host,
+};
 use hrdr_tools::{
-    DEFAULT_MAX_ASK_OPTIONS, DEFAULT_MAX_OUTPUT, DEFAULT_MAX_OUTPUT_LINES, SandboxMode,
+    DEFAULT_MAX_ASK_OPTIONS,
+    DEFAULT_MAX_OUTPUT,
+    DEFAULT_MAX_OUTPUT_LINES,
+    SandboxMode,
 };
 
 // ── Constants ───────────────────────────────────────────────────────────────
@@ -179,36 +197,76 @@ pub(crate) use env::ENV_SETTERS;
 pub(crate) use env::de_bool_or_num;
 #[cfg(feature = "fuzzing")]
 pub(crate) use env::fuzz_config_env_scalars;
-pub use env::{env_model_spec, parse_env_bool, parse_toggle_or_num};
+pub use env::{
+    env_model_spec,
+    parse_env_bool,
+    parse_toggle_or_num,
+};
 pub(crate) use file::FileConfig;
 use file::diagnostic_path_style;
 #[cfg(feature = "fuzzing")]
 pub(crate) use persist::fuzz_config_toml;
 pub use persist::{
-    check_config_compat, config_dir, config_file_errors, config_file_path, named_model_specs,
-    persist_setting, read_config_file, remove_setting,
+    check_config_compat,
+    config_dir,
+    config_file_errors,
+    config_file_path,
+    named_model_specs,
+    persist_setting,
+    read_config_file,
+    remove_setting,
 };
-pub(crate) use persist::{read_config_doc, write_config_doc};
+pub(crate) use persist::{
+    read_config_doc,
+    write_config_doc,
+};
 pub use provider_types::{
-    ProviderAuthState, ProviderConfig, ProviderProtocol, ResolvedProvider, ResolvedProviderKind,
+    ProviderAuthState,
+    ProviderConfig,
+    ProviderProtocol,
+    ResolvedProvider,
+    ResolvedProviderKind,
 };
 pub use providers::{
-    BUILTIN_PROVIDERS, CHATGPT_CODEX_BASE_URL, CHATGPT_DEFAULT_CONTEXT_WINDOW,
-    CHATGPT_DEFAULT_MODEL, CHATGPT_PROVIDER_ALIASES, api_key_env_source, builtin_provider,
-    canonical_providers, is_chatgpt_provider_name, is_codex_oauth, is_local_endpoint,
-    is_openai_oauth_capable, provider_alias_collision_error, provider_auth_state, public_api_key,
-    resolve_api_key, resolve_api_key_or_public, resolve_cache_mode, resolve_provider_in,
+    BUILTIN_PROVIDERS,
+    CHATGPT_CODEX_BASE_URL,
+    CHATGPT_DEFAULT_CONTEXT_WINDOW,
+    CHATGPT_DEFAULT_MODEL,
+    CHATGPT_PROVIDER_ALIASES,
+    api_key_env_source,
+    builtin_provider,
+    canonical_providers,
+    is_chatgpt_provider_name,
+    is_codex_oauth,
+    is_local_endpoint,
+    is_openai_oauth_capable,
+    provider_alias_collision_error,
+    provider_auth_state,
+    public_api_key,
+    resolve_api_key,
+    resolve_api_key_or_public,
+    resolve_cache_mode,
+    resolve_provider_in,
 };
 pub(crate) use providers::{
-    BuiltinUsageFacts, ZEN_PUBLIC_API_KEY, builtin_usage_facts, provider_auth_state_with,
+    BuiltinUsageFacts,
+    ZEN_PUBLIC_API_KEY,
+    builtin_usage_facts,
+    provider_auth_state_with,
 };
 pub(crate) use sandbox_notice::sandbox_notice;
 pub(crate) use tables::ToolOutputConfig;
 use tables::is_valid_sha256_fingerprint;
 pub(crate) use tables::legacy_lsp_mode;
 pub use tables::{
-    GuardrailConfig, HookConfig, HubConfig, LspFileConfig, LspMode, LspServerEntry,
-    McpServerConfig, SubagentProfile,
+    GuardrailConfig,
+    HookConfig,
+    HubConfig,
+    LspFileConfig,
+    LspMode,
+    LspServerEntry,
+    McpServerConfig,
+    SubagentProfile,
 };
 
 /// Environment variable marking a process descended from an MCP-started

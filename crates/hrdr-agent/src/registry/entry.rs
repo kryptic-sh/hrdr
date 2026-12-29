@@ -1,12 +1,22 @@
 //! One entry in the registry: what is kept about an agent, a run restored from
 //! a saved session among them, and whether it may be dropped.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 #[cfg(doc)]
 use super::AgentRegistry;
-use super::{EventLog, MAIN_KEY, Retention};
-use crate::{AgentHandle, Mailbox};
+use super::{
+    EventLog,
+    MAIN_KEY,
+    Retention,
+};
+use crate::{
+    AgentHandle,
+    Mailbox,
+};
 
 /// A sub-agent run that came back from a saved session: the durable record it was
 /// spawned with, and the transcript it was showing when the process ended.

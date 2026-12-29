@@ -2,8 +2,14 @@
 //! warning slot.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Mutex,
+    OnceLock,
+};
 
 use crate::capped_read::MAX_LOG_FILE_BYTES;
 

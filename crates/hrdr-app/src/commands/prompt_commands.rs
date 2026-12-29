@@ -16,8 +16,17 @@
 //! shadows is marked rather than hidden.
 
 pub use hrdr_agent::{
-    Command, DiscoveredSkills, InvalidSkill, ProjectInstructions, Skill, builtin_commands,
-    command_match_key, discover_commands, discover_skills, expand_command, expand_invocation,
+    Command,
+    DiscoveredSkills,
+    InvalidSkill,
+    ProjectInstructions,
+    Skill,
+    builtin_commands,
+    command_match_key,
+    discover_commands,
+    discover_skills,
+    expand_command,
+    expand_invocation,
 };
 
 /// What a `:name` row is, and — for a skill — whether it is usable.

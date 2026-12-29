@@ -19,14 +19,30 @@
 //!
 //! [`Accumulator`]: crate::Accumulator
 
-use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use anyhow::{
+    Context,
+    Result,
+};
+use serde_json::{
+    Value,
+    json,
+};
 
 use crate::sse::SseDecoder;
 
 use crate::types::{
-    CacheMode, ChatChunk, ChatMessage, ChunkChoice, Delta, Role, TokenDetails, ToolDef, Usage,
-    reasoning_chunk, text_chunk, tool_call_chunk,
+    CacheMode,
+    ChatChunk,
+    ChatMessage,
+    ChunkChoice,
+    Delta,
+    Role,
+    TokenDetails,
+    ToolDef,
+    Usage,
+    reasoning_chunk,
+    text_chunk,
+    tool_call_chunk,
 };
 
 /// Anthropic API version pinned in the `anthropic-version` header.

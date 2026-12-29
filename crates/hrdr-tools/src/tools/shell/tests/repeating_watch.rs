@@ -1,12 +1,24 @@
 //! Watches: the repeating kind, and what a watch says when it ends.
 
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{
+    Arc,
+    Mutex,
+    Weak,
+};
 use std::time::Instant;
 
-use super::super::background::{WATCH_KEPT_OUTPUTS, WATCH_REPEAT_MIN_INTERVAL, deliver_watch_run};
+use super::super::background::{
+    WATCH_KEPT_OUTPUTS,
+    WATCH_REPEAT_MIN_INTERVAL,
+    deliver_watch_run,
+};
 use super::*;
 use crate::{
-    BackgroundKind, BackgroundTask, CancelOutcome, ShellCommandType, cancel_background_task,
+    BackgroundKind,
+    BackgroundTask,
+    CancelOutcome,
+    ShellCommandType,
+    cancel_background_task,
     report_is_owed,
 };
 

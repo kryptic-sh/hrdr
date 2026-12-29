@@ -1,7 +1,10 @@
 //! The package-manager caches a write policy grants, so that builds and
 //! dependency fetches work.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use super::home_dir;
 

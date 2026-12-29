@@ -1,6 +1,10 @@
 use super::*;
 
-use ratatui::widgets::{Block, Clear, Padding};
+use ratatui::widgets::{
+    Block,
+    Clear,
+    Padding,
+};
 
 /// One row of a two-column picker: a left label and a right-aligned detail.
 struct PickRow {

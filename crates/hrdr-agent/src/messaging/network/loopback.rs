@@ -1,10 +1,16 @@
 //! Single-use, short-TTL tokens authenticating loopback TCP callers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use rand::RngExt as _;
 

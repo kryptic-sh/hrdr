@@ -1,17 +1,40 @@
 use std::io::Write;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use hrdr_agent::session_host::TurnOutcome as SessionTurnOutcome;
 use hrdr_agent::{
-    AgentConfig, AgentEvent, AgentRef, CommandAck, EventBody, EventCursor, FailureKind,
-    Persistence, SessionCommand, SessionError, SessionEventBody, SessionService,
-    SessionServiceConfig, SessionSpec, SessionStatus, TrustMode, TurnEndReason,
+    AgentConfig,
+    AgentEvent,
+    AgentRef,
+    CommandAck,
+    EventBody,
+    EventCursor,
+    FailureKind,
+    Persistence,
+    SessionCommand,
+    SessionError,
+    SessionEventBody,
+    SessionService,
+    SessionServiceConfig,
+    SessionSpec,
+    SessionStatus,
+    TrustMode,
+    TurnEndReason,
 };
 
 use crate::{
-    chrome_line, colour_stderr, emit_run_json_error, headless_messaging,
-    run_exit::{HeadlessFailure, RunExitClass},
+    chrome_line,
+    colour_stderr,
+    emit_run_json_error,
+    headless_messaging,
+    run_exit::{
+        HeadlessFailure,
+        RunExitClass,
+    },
 };
 
 /// Emit the `--json` `done` event carrying why the turn ended.
@@ -42,7 +65,11 @@ fn sanitize_terminal_text(text: &str) -> std::borrow::Cow<'_, str> {
 /// A chrome fragment with no newline — streamed tool output, which arrives in
 /// chunks that must not each become a line.
 fn chrome_fragment(colour: crossterm::style::Color, text: &str) {
-    use crossterm::style::{Print, ResetColor, SetForegroundColor};
+    use crossterm::style::{
+        Print,
+        ResetColor,
+        SetForegroundColor,
+    };
     let mut err = std::io::stderr();
     if colour_stderr() {
         let _ = crossterm::execute!(err, SetForegroundColor(colour), Print(text), ResetColor);
@@ -876,7 +903,10 @@ mod sanitize_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeartbeatSink, heartbeat_sink};
+    use super::{
+        HeartbeatSink,
+        heartbeat_sink,
+    };
 
     #[test]
     fn heartbeat_sink_routes_json_chrome_and_quiet() {

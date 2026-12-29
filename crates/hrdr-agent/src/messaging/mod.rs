@@ -10,70 +10,202 @@ mod protocol;
 #[cfg(test)]
 mod tests;
 
-use crate::seam::{Address, AgentId, Envelope, Mailbox, Transport};
+use crate::seam::{
+    Address,
+    AgentId,
+    Envelope,
+    Mailbox,
+    Transport,
+};
 pub use crate::session::sanitize_display_label;
-use crate::{PeerIdentity, PeerMessage};
+use crate::{
+    PeerIdentity,
+    PeerMessage,
+};
 pub use adapter::{
-    CodexForwarderHandle, DEFAULT_CODEX_BIN, McpAdapterContext, PROMPT_BOUNDARY_SPOOL_CAPACITY,
-    PromptBoundarySpool, SpoolerHandle, forward_to_codex, resolve_foreign_session_id,
-    run_mcp_stdio, spawn_codex_wake_forwarder, spawn_prompt_boundary_spooler,
+    CodexForwarderHandle,
+    DEFAULT_CODEX_BIN,
+    McpAdapterContext,
+    PROMPT_BOUNDARY_SPOOL_CAPACITY,
+    PromptBoundarySpool,
+    SpoolerHandle,
+    forward_to_codex,
+    resolve_foreign_session_id,
+    run_mcp_stdio,
+    spawn_codex_wake_forwarder,
+    spawn_prompt_boundary_spooler,
 };
 pub use attachments::{
-    ATTACHMENT_CHUNK_MAX_BYTES, ATTACHMENT_FILENAME_MAX_BYTES, ATTACHMENT_MEDIA_TYPE_MAX_BYTES,
-    ATTACHMENT_TRANSFERS_CAPACITY, AttachmentAssembler, AttachmentError, AttachmentManifest,
-    DEFAULT_ATTACHMENT_TRANSFER_TTL, OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES,
-    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SignedAttachmentChunk,
-    is_valid_attachment_filename, is_valid_media_type, validate_attachment_manifests,
+    ATTACHMENT_CHUNK_MAX_BYTES,
+    ATTACHMENT_FILENAME_MAX_BYTES,
+    ATTACHMENT_MEDIA_TYPE_MAX_BYTES,
+    ATTACHMENT_TRANSFERS_CAPACITY,
+    AttachmentAssembler,
+    AttachmentError,
+    AttachmentManifest,
+    DEFAULT_ATTACHMENT_TRANSFER_TTL,
+    OutgoingAttachment,
+    PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT,
+    PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    SignedAttachmentChunk,
+    is_valid_attachment_filename,
+    is_valid_media_type,
+    validate_attachment_manifests,
 };
 pub use discovery::{
-    CandidateList, DEFAULT_PRESENCE_INTERVAL, DEFAULT_PRESENCE_PORT, DEFAULT_PRESENCE_TTL,
-    DISCOVERY_CANDIDATE_CAPACITY, DISCOVERY_PROBE_CONCURRENCY, DISCOVERY_PROBE_DEADLINE,
-    DiscoveredCandidate, PRESENCE_BEACON_MAX_BYTES, PRESENCE_PROTOCOL_VERSION, PeerDiscovery,
-    PeerStatus, PresenceBeacon, PresenceBroadcaster, PresenceHandle, PresenceListener, probe_peers,
+    CandidateList,
+    DEFAULT_PRESENCE_INTERVAL,
+    DEFAULT_PRESENCE_PORT,
+    DEFAULT_PRESENCE_TTL,
+    DISCOVERY_CANDIDATE_CAPACITY,
+    DISCOVERY_PROBE_CONCURRENCY,
+    DISCOVERY_PROBE_DEADLINE,
+    DiscoveredCandidate,
+    PRESENCE_BEACON_MAX_BYTES,
+    PRESENCE_PROTOCOL_VERSION,
+    PeerDiscovery,
+    PeerStatus,
+    PresenceBeacon,
+    PresenceBroadcaster,
+    PresenceHandle,
+    PresenceListener,
+    probe_peers,
 };
-use hrdr_tools::local_ipc::{Connection, Listener, Registration, SessionDescriptor, UserDirectory};
-pub use hrdr_transcript::{DeliveryShape, Harness};
+use hrdr_tools::local_ipc::{
+    Connection,
+    Listener,
+    Registration,
+    SessionDescriptor,
+    UserDirectory,
+};
+pub use hrdr_transcript::{
+    DeliveryShape,
+    Harness,
+};
 pub use identity::{
-    CONTENT_TYPE_SESSION_RENAME, ChildCertificate, ChildKey, DEDUPE_CAPACITY, DEDUPE_TTL,
-    DEFAULT_CHILD_CERT_TTL_SECS, DEFAULT_CLOCK_SKEW_SECS, DEFAULT_CONTENT_TYPE,
-    DEFAULT_SESSION_CERT_TTL_SECS, EnvelopeError, INSTALL_KEY_FILENAME, InstallKey,
-    NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe, SessionCertificate, SessionKey, SignedEnvelope,
-    VerifiedSender, fingerprint_from_bytes, is_allowed_envelope_content_type,
-    is_valid_text_content_type, verify_attachment_chunk, verify_attachment_chunk_with_skew,
-    verify_envelope, verify_envelope_with_skew,
+    CONTENT_TYPE_SESSION_RENAME,
+    ChildCertificate,
+    ChildKey,
+    DEDUPE_CAPACITY,
+    DEDUPE_TTL,
+    DEFAULT_CHILD_CERT_TTL_SECS,
+    DEFAULT_CLOCK_SKEW_SECS,
+    DEFAULT_CONTENT_TYPE,
+    DEFAULT_SESSION_CERT_TTL_SECS,
+    EnvelopeError,
+    INSTALL_KEY_FILENAME,
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    NoiseKeypair,
+    RequestDedupe,
+    SessionCertificate,
+    SessionKey,
+    SignedEnvelope,
+    VerifiedSender,
+    fingerprint_from_bytes,
+    is_allowed_envelope_content_type,
+    is_valid_text_content_type,
+    verify_attachment_chunk,
+    verify_attachment_chunk_with_skew,
+    verify_envelope,
+    verify_envelope_with_skew,
 };
-use identity::{generate_request_id, unix_now_secs};
+use identity::{
+    generate_request_id,
+    unix_now_secs,
+};
 pub use network::{
-    DEFAULT_LEADER_RETRY_DELAY, LOOPBACK_TOKEN_CAPACITY, LOOPBACK_TOKEN_TTL, LoopbackTokenGrant,
-    LoopbackTokenStore, NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NOISE_CHUNK_MAX_BYTES,
-    NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN, NetworkLeader, NetworkListener, NetworkSessionInfo,
-    NetworkTransport, PeerTrust, RemotePeer, TrustedPeer,
+    DEFAULT_LEADER_RETRY_DELAY,
+    LOOPBACK_TOKEN_CAPACITY,
+    LOOPBACK_TOKEN_TTL,
+    LoopbackTokenGrant,
+    LoopbackTokenStore,
+    NETWORK_FRAME_MAX_BYTES,
+    NETWORK_PROTOCOL_VERSION,
+    NOISE_CHUNK_MAX_BYTES,
+    NOISE_MESSAGE_MAX_BYTES,
+    NOISE_PATTERN,
+    NetworkLeader,
+    NetworkListener,
+    NetworkSessionInfo,
+    NetworkTransport,
+    PeerTrust,
+    RemotePeer,
+    TrustedPeer,
 };
 pub use outbox::{
-    DEFAULT_OUTBOX_RETRY_DELAY, DEFAULT_OUTBOX_WAIT, OUTBOX_CAPACITY, OUTBOX_TTL_SECS, Outbox,
-    OutboxDeliveryOutcome, OutboxEntry, OutboxFlushReport, OutboxRetryHandle, is_valid_request_id,
+    DEFAULT_OUTBOX_RETRY_DELAY,
+    DEFAULT_OUTBOX_WAIT,
+    OUTBOX_CAPACITY,
+    OUTBOX_TTL_SECS,
+    Outbox,
+    OutboxDeliveryOutcome,
+    OutboxEntry,
+    OutboxFlushReport,
+    OutboxRetryHandle,
+    is_valid_request_id,
 };
 pub use peers::{
-    PairingCandidate, PairingError, PairingOutcome, PeerConfig, PeerTransport, pair_peer_in_config,
+    PairingCandidate,
+    PairingError,
+    PairingOutcome,
+    PeerConfig,
+    PeerTransport,
+    pair_peer_in_config,
     validate_peers,
 };
-use protocol::{DEADLINE, Hello, Payload, Reply, Request, SessionRef, VERSION};
-pub use protocol::{MAX_MESSAGE_BYTES, SendStatus};
+use protocol::{
+    DEADLINE,
+    Hello,
+    Payload,
+    Reply,
+    Request,
+    SessionRef,
+    VERSION,
+};
+pub use protocol::{
+    MAX_MESSAGE_BYTES,
+    SendStatus,
+};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{
+        HashMap,
+        VecDeque,
+    },
     io,
-    net::{IpAddr, Ipv4Addr},
+    net::{
+        IpAddr,
+        Ipv4Addr,
+    },
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        Mutex,
+    },
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
-    task::{JoinHandle, JoinSet},
-    time::{Instant, sleep, timeout},
+    sync::{
+        Notify,
+        mpsc,
+        oneshot,
+    },
+    task::{
+        JoinHandle,
+        JoinSet,
+    },
+    time::{
+        Instant,
+        sleep,
+        timeout,
+    },
 };
 
-pub use crate::seam::{MAX_INBOX_BYTES, MAX_INBOX_MESSAGES};
+pub use crate::seam::{
+    MAX_INBOX_BYTES,
+    MAX_INBOX_MESSAGES,
+};
 const MAX_WORKERS: usize = 16;
 const MAX_PROBES: usize = 64;
 /// Probes in flight at once during discovery. Bounds the connections it opens

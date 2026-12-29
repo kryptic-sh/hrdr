@@ -474,7 +474,13 @@ pub(super) fn logo_size(art: &str) -> (u16, u16) {
 /// overwrite earlier ones, so a plain grid write in iteration order gives the
 /// same result the crate's own renderer produces.
 fn splash_grid(art: &str, theme: &Theme, anchor: std::time::Instant) -> Vec<Vec<(char, Style)>> {
-    use hjkl_splash::{CellKind, Layout, Rgb, Splash, default_trail_color};
+    use hjkl_splash::{
+        CellKind,
+        Layout,
+        Rgb,
+        Splash,
+        default_trail_color,
+    };
 
     let (rows, cols) = logo_size(art);
     let path = logo_path(art);

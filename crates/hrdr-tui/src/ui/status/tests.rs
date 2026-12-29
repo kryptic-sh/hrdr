@@ -2,7 +2,10 @@ use super::*;
 
 #[cfg(test)]
 mod status_layout_tests {
-    use super::{status_truncate_line, status_wrap_lines};
+    use super::{
+        status_truncate_line,
+        status_wrap_lines,
+    };
     use crate::theme::Theme;
     use ratatui::text::Span;
 

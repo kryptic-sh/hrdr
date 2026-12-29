@@ -4,7 +4,11 @@
 //! calls with finite limits, preventing a hostile or misconfigured server from
 //! causing unbounded memory allocation in error-diagnostic and metadata paths.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 use futures_util::StreamExt;
 
 /// Maximum bytes for a diagnostic/error response body (**8 KiB**).
@@ -135,7 +139,10 @@ mod tests {
     // the body, status, and content-type are controllable.
 
     async fn serve(body: &'static [u8], status: u16, content_type: &'static str) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{
+            AsyncReadExt,
+            AsyncWriteExt,
+        };
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -184,7 +191,10 @@ mod tests {
     /// stream yields the bytes it got and then a transport error — the "read
     /// cut short" failure [`read_capped_text`] must mark truncated.
     async fn serve_erroring_body(first: &'static [u8], declared_len: usize) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{
+            AsyncReadExt,
+            AsyncWriteExt,
+        };
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

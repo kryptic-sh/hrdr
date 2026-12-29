@@ -1330,7 +1330,10 @@ async fn a_restored_read_agent_under_a_write_parent_keeps_read_without_a_notice(
 /// scope checks unchanged.
 #[tokio::test]
 async fn rebuild_restored_agent_keeps_the_recorded_mode_under_a_declared_parent() {
-    use crate::{builtin_subagent_profiles, config_for_agent_profile};
+    use crate::{
+        builtin_subagent_profiles,
+        config_for_agent_profile,
+    };
     let work = tempfile::tempdir().unwrap();
     let sub_dir = work.path().join("subagents");
     let base_url = "http://127.0.0.1:9/v1";
@@ -1554,7 +1557,10 @@ async fn restored_subagent_mints_fresh_bg_id_and_cannot_alias_spawn_bg_id() {
 
 #[tokio::test]
 async fn restored_subagent_followed_up_after_restart_carries_history_and_appends_transcript() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncReadExt,
+        AsyncWriteExt,
+    };
 
     // Minimal local mock server that records the raw HTTP request body and
     // returns one OpenAI-compatible SSE assistant reply.

@@ -1,11 +1,18 @@
 //! Listing live hosts and saved sessions as one newest-first list.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::PoisonError;
 
 use super::service::SessionService;
-use super::types::{SessionError, SessionId, SessionSummary};
+use super::types::{
+    SessionError,
+    SessionId,
+    SessionSummary,
+};
 
 impl SessionService {
     /// Every session this service can see: live hosts it owns plus sessions

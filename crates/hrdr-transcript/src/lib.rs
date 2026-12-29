@@ -20,11 +20,27 @@ mod record;
 mod transcript;
 pub mod wrapper;
 
-pub use event::{AgentRef, EntryKey, Event, EventBody, SubagentId};
-pub use harness::{DeliveryShape, Harness};
+pub use event::{
+    AgentRef,
+    EntryKey,
+    Event,
+    EventBody,
+    SubagentId,
+};
+pub use harness::{
+    DeliveryShape,
+    Harness,
+};
 pub use peer::PeerIdentity;
 pub use record::{
-    EndStatus, Line, Record, TranscriptCost, delta_len, error_notice, fold_lines, max_line_seq,
+    EndStatus,
+    Line,
+    Record,
+    TranscriptCost,
+    delta_len,
+    error_notice,
+    fold_lines,
+    max_line_seq,
     merge,
 };
 pub use transcript::*;

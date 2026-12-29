@@ -2,7 +2,10 @@
 //! prompt), paste, the empty check, history recall and taking a queued message back.
 
 use super::*;
-use hrdr_app::{is_known_command, is_quit_command};
+use hrdr_app::{
+    is_known_command,
+    is_quit_command,
+};
 
 /// The most characters a single paste may insert — editor buffer or login key
 /// field. A poisoned clipboard (a web page can set it) must not grow the buffer

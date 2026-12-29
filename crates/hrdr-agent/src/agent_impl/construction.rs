@@ -1,7 +1,10 @@
 //! `Agent::new`: the tool set, sandbox, hooks, guardrails, client and first
 //! system prompt of a new agent.
 
-use super::model::{apply_chatgpt_model_capabilities, preflight_unnamed_model};
+use super::model::{
+    apply_chatgpt_model_capabilities,
+    preflight_unnamed_model,
+};
 use super::notices::queue_notice_once;
 use super::*;
 

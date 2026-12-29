@@ -50,7 +50,7 @@ job allowed to be skipped, so an unexpected skip fails it.
 The full local gate, each command run as `gatr job -- <command>` (any env var
 goes before `gatr job`):
 
-- `cargo fmt --all --check`
+- `cargo fmtv --check`
 - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 - `RUSTDOCFLAGS=-Dwarnings gatr job -- cargo doc --workspace --no-deps --all-features --locked --keep-going`
 - `cargo build --workspace --locked --all-features`

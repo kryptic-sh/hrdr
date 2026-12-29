@@ -25,7 +25,12 @@
 use serde_json::Value;
 
 use crate::quota::{
-    QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, UsageSource,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
+    QuotaReport,
+    UsageSource,
 };
 
 /// The `error.type` OpenCode's gateway sends when a Go usage limit is spent.

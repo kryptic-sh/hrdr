@@ -71,7 +71,10 @@ pub(crate) fn de_auto_compact_size<'de, D>(d: D) -> Result<Option<AutoCompactSiz
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::{Error as _, Visitor};
+    use serde::de::{
+        Error as _,
+        Visitor,
+    };
 
     struct SizeVisitor;
 

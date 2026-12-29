@@ -1,7 +1,10 @@
 //! Idle-wait timed nudges in the TUI: armed only while the session agent is
 //! idle with running background work and an unfinished TODO or active goal.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use super::*;
 

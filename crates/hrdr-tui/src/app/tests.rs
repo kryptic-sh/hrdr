@@ -58,8 +58,18 @@ fn hitrect_zero_size_never_contains() {
 
 // ---- /compact acts on the pane you are looking at ----
 
-use super::{App, Entry, EntryKind};
-use hrdr_agent::{AgentConfig, AgentEntry, AgentRegistry, MAIN_KEY, PaneId};
+use super::{
+    App,
+    Entry,
+    EntryKind,
+};
+use hrdr_agent::{
+    AgentConfig,
+    AgentEntry,
+    AgentRegistry,
+    MAIN_KEY,
+    PaneId,
+};
 
 /// An app with one delegated sub-agent registered, whose pane is the one on
 /// screen — the state a `/compact` typed into a sub-agent's pane runs in.
@@ -1292,7 +1302,11 @@ async fn switch_compaction_autosave_reads_the_authoritative_agent_history() {
 
 // ---- EventSender: bounded, coalescing UI event sink ----
 
-use super::{AgentEvent, EventSender, TurnMsg};
+use super::{
+    AgentEvent,
+    EventSender,
+    TurnMsg,
+};
 use tokio::sync::mpsc;
 
 /// Canonical, order-preserving fold of an event stream: adjacent streaming

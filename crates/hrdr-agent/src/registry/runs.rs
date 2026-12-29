@@ -3,7 +3,12 @@
 
 use std::sync::Arc;
 
-use super::{AgentEntry, AgentRegistry, RestoredRun, event_log};
+use super::{
+    AgentEntry,
+    AgentRegistry,
+    RestoredRun,
+    event_log,
+};
 use crate::Mailbox;
 
 impl AgentRegistry {

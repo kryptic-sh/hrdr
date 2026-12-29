@@ -27,10 +27,16 @@
 use std::net::SocketAddr;
 
 use hrdr_tools::local_ipc::Harness;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use super::attachments::SignedAttachmentChunk;
-use super::identity::{NOISE_KEY_LENGTH, SignedEnvelope};
+use super::identity::{
+    NOISE_KEY_LENGTH,
+    SignedEnvelope,
+};
 use super::protocol::SendStatus;
 
 mod leader;
@@ -41,20 +47,37 @@ mod transfers;
 mod transport;
 mod trust;
 
-pub use leader::{DEFAULT_LEADER_RETRY_DELAY, NetworkLeader};
+pub use leader::{
+    DEFAULT_LEADER_RETRY_DELAY,
+    NetworkLeader,
+};
 pub use listener::NetworkListener;
 pub use loopback::{
-    LOOPBACK_TOKEN_CAPACITY, LOOPBACK_TOKEN_TTL, LoopbackTokenGrant, LoopbackTokenStore,
+    LOOPBACK_TOKEN_CAPACITY,
+    LOOPBACK_TOKEN_TTL,
+    LoopbackTokenGrant,
+    LoopbackTokenStore,
 };
 pub(crate) use noise::{
-    LENGTH_PREFIX_BYTES, noise_err, noise_params, read_raw_frame, read_raw_frame_inner,
-    write_raw_frame, write_raw_frame_inner,
+    LENGTH_PREFIX_BYTES,
+    noise_err,
+    noise_params,
+    read_raw_frame,
+    read_raw_frame_inner,
+    write_raw_frame,
+    write_raw_frame_inner,
 };
 pub use noise::{
-    NETWORK_FRAME_MAX_BYTES, NOISE_CHUNK_MAX_BYTES, NOISE_MESSAGE_MAX_BYTES, NOISE_PATTERN,
+    NETWORK_FRAME_MAX_BYTES,
+    NOISE_CHUNK_MAX_BYTES,
+    NOISE_MESSAGE_MAX_BYTES,
+    NOISE_PATTERN,
 };
 pub use transport::NetworkTransport;
-pub use trust::{PeerTrust, TrustedPeer};
+pub use trust::{
+    PeerTrust,
+    TrustedPeer,
+};
 
 /// Wire version for JSON requests and replies carried inside the Noise stream.
 pub const NETWORK_PROTOCOL_VERSION: u32 = 3;

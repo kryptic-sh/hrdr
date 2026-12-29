@@ -1,10 +1,26 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{
+    Context,
+    Result,
+    anyhow,
+    bail,
+};
 use async_trait::async_trait;
-use serde_json::{Map, Value, json};
+use serde_json::{
+    Map,
+    Value,
+    json,
+};
 
-use crate::{TodoItem, Tool, ToolContext};
+use crate::{
+    TodoItem,
+    Tool,
+    ToolContext,
+};
 
 // ---- todo_list / todo_create / todo_update ----
 //
@@ -1542,7 +1558,10 @@ mod tests {
     /// a link to a task that has finished is dropped with a note.
     #[tokio::test]
     async fn waits_on_names_a_running_task_or_a_todo() {
-        use crate::BackgroundKind::{Command, Task};
+        use crate::BackgroundKind::{
+            Command,
+            Task,
+        };
         let ctx = ctx_with(vec![item(1, "prerequisite", "in_progress")]);
         ctx.background_tasks.lock().unwrap().extend([
             task(50, Command, false),

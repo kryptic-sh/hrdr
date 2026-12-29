@@ -2,7 +2,11 @@
 fn presentation_path_refusals_and_identity() {
     use super::super::resolve_subagent_cwd;
     use hrdr_tools::{
-        SandboxMode, canonical_cwd_or_nearest, canonicalize_nearest, display_path, resolve_under,
+        SandboxMode,
+        canonical_cwd_or_nearest,
+        canonicalize_nearest,
+        display_path,
+        resolve_under,
     };
     let root = tempfile::tempdir().unwrap();
     let parent = root
@@ -91,7 +95,10 @@ fn presentation_path_refusals_and_identity() {
 #[test]
 fn a_jailed_delegation_requires_a_contained_cwd() {
     use super::super::resolve_subagent_cwd;
-    use hrdr_tools::{SandboxMode, canonicalize_nearest};
+    use hrdr_tools::{
+        SandboxMode,
+        canonicalize_nearest,
+    };
 
     let root = tempfile::tempdir().unwrap();
     let parent = hrdr_tools::canonical_cwd_or_nearest(root.path());

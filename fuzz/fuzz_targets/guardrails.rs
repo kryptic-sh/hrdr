@@ -2,7 +2,11 @@
 
 use std::sync::OnceLock;
 
-use hrdr_tools::{Guardrail, check_guardrails, default_guardrails};
+use hrdr_tools::{
+    Guardrail,
+    check_guardrails,
+    default_guardrails,
+};
 use libfuzzer_sys::fuzz_target;
 
 static RAILS: OnceLock<Vec<Guardrail>> = OnceLock::new();

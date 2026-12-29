@@ -19,9 +19,15 @@
 //! answer.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 
 /// The store, under the XDG data dir: one directory per line.
 ///
@@ -217,7 +223,11 @@ pub fn trust(dir: &Path, unix_style_paths: bool) -> Result<()> {
 /// Whether `f` is non-empty and does not end in a newline: the torn-line
 /// fragment a crash, a full disk (or the old two-write append) can leave behind.
 pub(crate) fn ends_mid_line(f: &mut std::fs::File) -> std::io::Result<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{
+        Read,
+        Seek,
+        SeekFrom,
+    };
 
     if f.metadata()?.len() == 0 {
         return Ok(false);

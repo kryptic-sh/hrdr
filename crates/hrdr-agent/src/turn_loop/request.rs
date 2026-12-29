@@ -376,7 +376,13 @@ fn retry_cause_label(err: &anyhow::Error) -> std::borrow::Cow<'static, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hrdr_llm::{ChatChunk, ChatError, ChatErrorKind, ChunkChoice, Delta};
+    use hrdr_llm::{
+        ChatChunk,
+        ChatError,
+        ChatErrorKind,
+        ChunkChoice,
+        Delta,
+    };
 
     fn chat_error(status: Option<u16>) -> anyhow::Error {
         anyhow::Error::new(ChatError {

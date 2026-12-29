@@ -7,17 +7,34 @@
 //! seconds. A value that does not parse is dropped, never guessed.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
 use jiff::fmt::temporal::SpanParser;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
-use serde::{Deserialize, Serialize};
+use jiff::{
+    Timestamp,
+    ZonedDateTime,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use super::{AcpClient, JsonRpcError};
+use super::{
+    AcpClient,
+    JsonRpcError,
+};
 use crate::provider_usage::{
-    AcpLiveQuota, ProviderUsageSnapshot, QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState,
+    AcpLiveQuota,
+    ProviderUsageSnapshot,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
 };
 
 /// The `-32003` (Quota exceeded) JSON-RPC error code.

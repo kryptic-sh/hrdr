@@ -9,12 +9,25 @@ mod common;
 
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{
+    Child,
+    Command,
+    Stdio,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use common::{
-    Chat, MockServer, hrdr_command, seed_trusted, tool_args_chunk, tool_calls_stop_chunk,
-    tool_start_chunk, write_config_with,
+    Chat,
+    MockServer,
+    hrdr_command,
+    seed_trusted,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
+    tool_start_chunk,
+    write_config_with,
 };
 
 const SIGHUP: i32 = 1;

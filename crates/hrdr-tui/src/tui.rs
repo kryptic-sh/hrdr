@@ -4,19 +4,36 @@
 //! I/O or renderer types, so another frontend can drive the same `App` with its
 //! own loop + renderer.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use anyhow::Result;
 use crossterm::cursor::SetCursorStyle;
-use crossterm::event::{Event, EventStream};
+use crossterm::event::{
+    Event,
+    EventStream,
+};
 use crossterm::execute;
 use crossterm::terminal::SetTitle;
 use futures_util::StreamExt;
 
 use crate::app::{
-    Action, App, LISTENING_TICK, TickRate, draft_for_editor, draft_from_editor, run_editor,
+    Action,
+    App,
+    LISTENING_TICK,
+    TickRate,
+    draft_for_editor,
+    draft_from_editor,
+    run_editor,
 };
-use crate::{Tui, resume_terminal, suspend_terminal, ui};
+use crate::{
+    Tui,
+    resume_terminal,
+    suspend_terminal,
+    ui,
+};
 
 /// Tell the terminal what the cursor should look like, when it changes.
 ///
@@ -63,7 +80,11 @@ mod tests {
     /// never wait, and a message after the interval draws at once.
     #[test]
     fn message_frames_are_paced_to_the_frame_interval() {
-        use super::{Duration, Instant, defer_message_frame};
+        use super::{
+            Duration,
+            Instant,
+            defer_message_frame,
+        };
         let interval = Duration::from_millis(crate::ui::SPINNER_FRAME_MS);
         let drawn = Instant::now();
         let soon = drawn + interval / 4;

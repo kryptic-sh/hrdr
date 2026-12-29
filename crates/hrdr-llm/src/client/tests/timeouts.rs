@@ -2,9 +2,16 @@
 
 use std::time::Duration;
 
-use super::super::mock_server::{serve_hang, serve_sse_then_hang};
+use super::super::mock_server::{
+    serve_hang,
+    serve_sse_then_hang,
+};
 use super::*;
-use crate::{StreamTimeouts, is_context_overflow, is_transient};
+use crate::{
+    StreamTimeouts,
+    is_context_overflow,
+    is_transient,
+};
 
 const BACKENDS: [Backend; 3] = [Backend::OpenAi, Backend::Anthropic, Backend::Codex];
 

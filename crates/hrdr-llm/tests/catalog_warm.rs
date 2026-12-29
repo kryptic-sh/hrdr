@@ -14,9 +14,15 @@
 
 extern crate hrdr_test_support;
 
-use std::io::{Read, Write};
+use std::io::{
+    Read,
+    Write,
+};
 use std::net::TcpListener;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 /// A one-shot HTTP server for `/api.json`, returning `(url, join handle)`.
 fn serve_catalog(body: String) -> (String, std::thread::JoinHandle<()>) {

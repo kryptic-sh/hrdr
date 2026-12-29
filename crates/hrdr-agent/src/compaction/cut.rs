@@ -4,7 +4,11 @@
 use hrdr_llm::TokenTarget;
 
 use super::estimate::estimate_tokens_in_messages;
-use crate::{ChatMessage, MessageOrigin, Role};
+use crate::{
+    ChatMessage,
+    MessageOrigin,
+    Role,
+};
 
 /// Whether `msg` begins a real user turn.
 ///

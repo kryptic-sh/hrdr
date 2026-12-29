@@ -8,8 +8,18 @@ extern crate hrdr_test_support;
 mod common;
 
 use common::{
-    Chat, MockServer, hrdr_command, json_events, json_events_from_str, run_hrdr_trusted,
-    stop_chunk, text_chunk, tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk, write_config,
+    Chat,
+    MockServer,
+    hrdr_command,
+    json_events,
+    json_events_from_str,
+    run_hrdr_trusted,
+    stop_chunk,
+    text_chunk,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
+    tool_start_chunk,
+    write_config,
 };
 
 /// Spawn `hrdr` with piped output and `Stdio::null()` stdin, returning the child

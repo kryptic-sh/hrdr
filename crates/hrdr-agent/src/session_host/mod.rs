@@ -26,21 +26,61 @@ mod persist_tests;
 #[cfg(test)]
 mod tests;
 
-pub use detach::{DetachError, DetachSpec, DetachedOwner, spawn_detached};
+pub use detach::{
+    DetachError,
+    DetachSpec,
+    DetachedOwner,
+    spawn_detached,
+};
 pub use host::SessionHandle;
-pub use hrdr_transcript::{AgentRef, SubagentId};
-pub use ipc::{OwnerClient, fetch_snapshot};
+pub use hrdr_transcript::{
+    AgentRef,
+    SubagentId,
+};
+pub use ipc::{
+    OwnerClient,
+    fetch_snapshot,
+};
 pub use owner::{
-    OwnerDescriptor, OwnerRequest, find_live_owner, find_owner_started_by, list_live_owners,
-    read_owner_record, read_owner_request, reap_owner_descriptor, resolve_linger, run_owner,
-    take_owner_failure, write_owner_failure,
+    OwnerDescriptor,
+    OwnerRequest,
+    find_live_owner,
+    find_owner_started_by,
+    list_live_owners,
+    read_owner_record,
+    read_owner_request,
+    reap_owner_descriptor,
+    resolve_linger,
+    run_owner,
+    take_owner_failure,
+    write_owner_failure,
 };
 pub use service::SessionService;
 pub use types::{
-    AskPolicy, CommandAck, EventCursor, FailureKind, Narrowing, Persistence, PromptContext,
-    ResumeOptions, SessionCommand, SessionError, SessionEvent, SessionEventBody, SessionId,
-    SessionPolicy, SessionReport, SessionServiceConfig, SessionSnapshot, SessionSpec,
-    SessionStatus, SessionSummary, SubmitOutcome, TrustMode, TurnOutcome, WaitOutcome,
+    AskPolicy,
+    CommandAck,
+    EventCursor,
+    FailureKind,
+    Narrowing,
+    Persistence,
+    PromptContext,
+    ResumeOptions,
+    SessionCommand,
+    SessionError,
+    SessionEvent,
+    SessionEventBody,
+    SessionId,
+    SessionPolicy,
+    SessionReport,
+    SessionServiceConfig,
+    SessionSnapshot,
+    SessionSpec,
+    SessionStatus,
+    SessionSummary,
+    SubmitOutcome,
+    TrustMode,
+    TurnOutcome,
+    WaitOutcome,
 };
 
 use std::time::Duration;

@@ -6,24 +6,57 @@
 //! - `hrdr __peer drain --harness <hrdr|claude|codex|agy> [--session-id <id>]`
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use clap::{Args, Subcommand};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
+use clap::{
+    Args,
+    Subcommand,
+};
 use hrdr_agent::AgentConfig;
 use hrdr_agent::messaging::{
-    DEFAULT_CODEX_BIN, DeliveryShape, Harness, InstallKey, MAX_MESSAGE_BYTES, McpAdapterContext,
-    Messaging, NetworkTransport, Outbox, OutboxDeliveryOutcome, OutgoingAttachment,
-    PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
-    PeerConfig, PeerDiscovery, PromptBoundarySpool, SendStatus, resolve_foreign_session_id,
-    run_mcp_stdio, spawn_codex_wake_forwarder, spawn_prompt_boundary_spooler,
+    DEFAULT_CODEX_BIN,
+    DeliveryShape,
+    Harness,
+    InstallKey,
+    MAX_MESSAGE_BYTES,
+    McpAdapterContext,
+    Messaging,
+    NetworkTransport,
+    Outbox,
+    OutboxDeliveryOutcome,
+    OutgoingAttachment,
+    PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT,
+    PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    PeerConfig,
+    PeerDiscovery,
+    PromptBoundarySpool,
+    SendStatus,
+    resolve_foreign_session_id,
+    run_mcp_stdio,
+    spawn_codex_wake_forwarder,
+    spawn_prompt_boundary_spooler,
     validate_attachment_manifests,
 };
 use hrdr_agent::seam::Mailbox;
-use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
-use serde_json::{Value, json};
+use hrdr_tools::local_ipc::{
+    SessionDescriptor,
+    UserDirectory,
+};
+use serde_json::{
+    Value,
+    json,
+};
 
 const REMOTE_RESOLVE_DEADLINE: Duration = Duration::from_secs(2);
 
@@ -612,7 +645,10 @@ fn run_drain(harness_str: String, session_id: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::{CommandFactory, Parser};
+    use clap::{
+        CommandFactory,
+        Parser,
+    };
 
     #[test]
     fn bounded_body_reader_enforces_size_empty_and_utf8_limits() {

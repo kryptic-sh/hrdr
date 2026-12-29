@@ -2,12 +2,18 @@
 //! outside the entries lock.
 
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
 use super::tests::entry;
 use super::*;
-use crate::{AgentEvent, StampedEvent};
+use crate::{
+    AgentEvent,
+    StampedEvent,
+};
 
 type SeenLog = Arc<Mutex<Vec<(u64, StampedEvent)>>>;
 

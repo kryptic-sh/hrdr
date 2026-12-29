@@ -11,18 +11,44 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
+    acp_agent_config,
+    handle_init_and_session_new,
+    make_duplex_pair,
+    read_json_line,
+    send_json_line,
 };
 use hrdr_agent::acp::builtin_acp_presets;
 use hrdr_agent::{
-    Agent, AgentConfig, AgentEvent, BUILTIN_PROVIDERS, Envelope, Mailbox, McpServerConfig,
-    PeerIdentity, PeerMessage, PersistedAcpSession, Steer, builtin_provider,
+    Agent,
+    AgentConfig,
+    AgentEvent,
+    BUILTIN_PROVIDERS,
+    Envelope,
+    Mailbox,
+    McpServerConfig,
+    PeerIdentity,
+    PeerMessage,
+    PersistedAcpSession,
+    Steer,
+    builtin_provider,
 };
 use hrdr_llm::Role;
-use hrdr_tools::{AskQueue, AskReply, SandboxMode};
-use serde_json::{Value, json};
+use hrdr_tools::{
+    AskQueue,
+    AskReply,
+    SandboxMode,
+};
+use serde_json::{
+    Value,
+    json,
+};
 use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    AsyncBufRead,
+    AsyncBufReadExt,
+    AsyncReadExt,
+    AsyncWrite,
+    AsyncWriteExt,
+    BufReader,
 };
 
 /// A jailed agent on a custom ACP provider whose command does not exist: a

@@ -1,8 +1,15 @@
 //! Request headers: the credential, the operator's extra headers and the
 //! gateways' conversation-id headers.
 
-use super::backend::{is_command_code, is_opencode};
-use super::{Backend, Client, set_client_warning};
+use super::backend::{
+    is_command_code,
+    is_opencode,
+};
+use super::{
+    Backend,
+    Client,
+    set_client_warning,
+};
 
 /// Header names that carry a credential. Only the client's own auth may set one
 /// of these — see [`apply_extra_headers`].

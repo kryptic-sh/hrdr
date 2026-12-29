@@ -13,7 +13,10 @@
 //! agent's own entry as its events land, and a frontend reads it off the
 //! registry.
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// What one model call was billed — the figures
 /// [`Agent::account_usage`](crate::Agent::account_usage) extracts from a

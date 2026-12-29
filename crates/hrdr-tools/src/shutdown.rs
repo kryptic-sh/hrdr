@@ -110,7 +110,10 @@ impl ShutdownSignals {
     pub fn listen(wanted: &[Shutdown]) -> io::Result<Self> {
         #[cfg(unix)]
         {
-            use tokio::signal::unix::{SignalKind, signal};
+            use tokio::signal::unix::{
+                SignalKind,
+                signal,
+            };
             let listeners = wanted
                 .iter()
                 .map(|&which| Ok((which, signal(SignalKind::from_raw(which.number()))?)))
@@ -119,7 +122,10 @@ impl ShutdownSignals {
         }
         #[cfg(windows)]
         {
-            use tokio::signal::windows::{ctrl_c, ctrl_close};
+            use tokio::signal::windows::{
+                ctrl_c,
+                ctrl_close,
+            };
             Ok(Self {
                 interrupt: wanted
                     .contains(&Shutdown::Interrupt)

@@ -1,22 +1,46 @@
-use super::{Snapshot, UserDirectory, push_name};
+use super::{
+    Snapshot,
+    UserDirectory,
+    push_name,
+};
 use crate::local_ipc::platform;
 use std::{
-    fs::{File, OpenOptions},
+    fs::{
+        File,
+        OpenOptions,
+    },
     io,
     mem::zeroed,
     os::windows::{
         fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle},
+        io::{
+            AsRawHandle,
+            FromRawHandle,
+        },
     },
-    ptr::{null, null_mut},
+    ptr::{
+        null,
+        null_mut,
+    },
 };
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, READ_CONTROL,
+        BY_HANDLE_FILE_INFORMATION,
+        CREATE_NEW,
+        CreateFileW,
+        FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE,
+        FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+        GetFileInformationByHandle,
+        READ_CONTROL,
     },
 };
 

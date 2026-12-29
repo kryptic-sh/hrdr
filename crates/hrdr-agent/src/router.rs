@@ -21,16 +21,40 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{
+    Result,
+    anyhow,
+    bail,
+};
 
 use crate::messaging::{
-    MAX_MESSAGE_BYTES, Messaging, OutboxDeliveryOutcome, OutgoingAttachment, PeerConfig, SendStatus,
+    MAX_MESSAGE_BYTES,
+    Messaging,
+    OutboxDeliveryOutcome,
+    OutgoingAttachment,
+    PeerConfig,
+    SendStatus,
 };
-use crate::registry::{flush_transcript_events, notify, record_event_on_entry};
-use crate::session_tools::{MessagingView, resolve_target, running};
+use crate::registry::{
+    flush_transcript_events,
+    notify,
+    record_event_on_entry,
+};
+use crate::session_tools::{
+    MessagingView,
+    resolve_target,
+    running,
+};
 use crate::{
-    AgentEntry, AgentId, AgentRegistry, CrossSessionPeerContext, Envelope, Origin, PeerIdentity,
-    PeerKind, RemotePeerContext,
+    AgentEntry,
+    AgentId,
+    AgentRegistry,
+    CrossSessionPeerContext,
+    Envelope,
+    Origin,
+    PeerIdentity,
+    PeerKind,
+    RemotePeerContext,
 };
 
 /// The `session_id` stamped on a same-session sender's [`PeerIdentity`]. A
@@ -540,7 +564,12 @@ mod tests {
     use crate::AgentHandle;
     use crate::registry::TurnEnd;
     use crate::registry::tests::entry;
-    use crate::{AgentConfig, MAIN_KEY, Mailbox, Steer};
+    use crate::{
+        AgentConfig,
+        MAIN_KEY,
+        Mailbox,
+        Steer,
+    };
 
     /// A session with its own agent on `main_mailbox` and two live sub-agents:
     /// key 1 (`task#10`, holding `peer_access`) and key 2 (`task#20`).
@@ -859,9 +888,20 @@ mod tests {
         mailbox: &Arc<Mailbox>,
         outbox_dir: &std::path::Path,
     ) -> (crate::messaging::NetworkListener, RemotePeerContext) {
-        use crate::messaging::{InstallKey, NetworkListener, NetworkTransport, Outbox};
-        use crate::messaging::{PeerTransport, PeerTrust};
-        use std::net::{Ipv4Addr, SocketAddr};
+        use crate::messaging::{
+            InstallKey,
+            NetworkListener,
+            NetworkTransport,
+            Outbox,
+        };
+        use crate::messaging::{
+            PeerTransport,
+            PeerTrust,
+        };
+        use std::net::{
+            Ipv4Addr,
+            SocketAddr,
+        };
 
         let receiver_key = Arc::new(InstallKey::generate());
         let mut trust = PeerTrust::new();

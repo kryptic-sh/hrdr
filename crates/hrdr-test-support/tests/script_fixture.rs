@@ -7,7 +7,10 @@ extern crate hrdr_test_support;
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
 use std::time::Duration;
 
 /// How long each forked child keeps the descriptors it inherited before its

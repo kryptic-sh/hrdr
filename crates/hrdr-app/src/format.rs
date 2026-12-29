@@ -2,7 +2,11 @@
 //! counts and human-friendly relative times. Pure string builders — the caller
 //! decides where/how to paint them.
 
-pub use hrdr_agent::{fmt_cost, fmt_cost_maybe_partial, fmt_count};
+pub use hrdr_agent::{
+    fmt_cost,
+    fmt_cost_maybe_partial,
+    fmt_count,
+};
 
 /// Human-friendly elapsed time since `then`, with compound units for the larger
 /// ranges (`now`, `42s ago`, `5m ago`, `1h30m ago`, `2d3h ago`).

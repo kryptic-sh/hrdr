@@ -11,9 +11,18 @@
 use std::sync::OnceLock;
 
 use syntect::highlighting::{
-    HighlightIterator, HighlightState, Highlighter, Style as SyntectStyle, Theme, ThemeSet,
+    HighlightIterator,
+    HighlightState,
+    Highlighter,
+    Style as SyntectStyle,
+    Theme,
+    ThemeSet,
 };
-use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
+use syntect::parsing::{
+    ParseState,
+    ScopeStack,
+    SyntaxSet,
+};
 use syntect::util::LinesWithEndings;
 
 /// The bundled syntax set, deserialized once.

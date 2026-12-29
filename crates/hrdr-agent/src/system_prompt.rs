@@ -194,9 +194,18 @@ pub(super) fn build_system_prompt_sections(
     unix_style_paths: bool,
 ) -> Result<prompt::SystemPrompt> {
     use prompt::{
-        SECTION_BASE, SECTION_COMMANDS, SECTION_ENVIRONMENT, SECTION_GATE,
-        SECTION_GLOBAL_AGENTS_MD, SECTION_GLOBAL_MEMORY, SECTION_MEMORY, SECTION_PERSONA,
-        SECTION_PROJECT_AGENTS_MD, SECTION_PROJECT_MEMORY, SECTION_SANDBOX, SECTION_SKILLS,
+        SECTION_BASE,
+        SECTION_COMMANDS,
+        SECTION_ENVIRONMENT,
+        SECTION_GATE,
+        SECTION_GLOBAL_AGENTS_MD,
+        SECTION_GLOBAL_MEMORY,
+        SECTION_MEMORY,
+        SECTION_PERSONA,
+        SECTION_PROJECT_AGENTS_MD,
+        SECTION_PROJECT_MEMORY,
+        SECTION_SANDBOX,
+        SECTION_SKILLS,
     };
     let mut p = prompt::SystemPrompt::default();
     // 1. identical for every agent hrdr runs
@@ -315,9 +324,18 @@ mod tests {
     #[test]
     fn system_prompt_is_ordered_least_volatile_first() {
         use super::prompt::{
-            SECTION_BASE, SECTION_COMMANDS, SECTION_ENVIRONMENT, SECTION_GATE,
-            SECTION_GLOBAL_AGENTS_MD, SECTION_GLOBAL_MEMORY, SECTION_GOAL, SECTION_PERSONA,
-            SECTION_PROJECT_AGENTS_MD, SECTION_PROJECT_MEMORY, SECTION_SANDBOX, SECTION_SKILLS,
+            SECTION_BASE,
+            SECTION_COMMANDS,
+            SECTION_ENVIRONMENT,
+            SECTION_GATE,
+            SECTION_GLOBAL_AGENTS_MD,
+            SECTION_GLOBAL_MEMORY,
+            SECTION_GOAL,
+            SECTION_PERSONA,
+            SECTION_PROJECT_AGENTS_MD,
+            SECTION_PROJECT_MEMORY,
+            SECTION_SANDBOX,
+            SECTION_SKILLS,
             SECTION_TODO,
         };
         let mut tools = hrdr_tools::ToolRegistry::with_defaults();
@@ -463,7 +481,10 @@ mod tests {
     /// remains is unchanged.
     #[test]
     fn absent_sections_are_dropped_not_left_empty() {
-        use super::prompt::{SECTION_BASE, SECTION_ENVIRONMENT};
+        use super::prompt::{
+            SECTION_BASE,
+            SECTION_ENVIRONMENT,
+        };
         let tools = hrdr_tools::ToolRegistry::with_defaults();
         let p = super::build_system_prompt_sections(
             &tools,
@@ -536,7 +557,11 @@ mod tests {
 
     #[test]
     fn generated_prompt_memory_paths_preserve_index_bodies() {
-        use super::{MEMORY_INDEX_MAX_LINES, gather_memory, read_memory_index};
+        use super::{
+            MEMORY_INDEX_MAX_LINES,
+            gather_memory,
+            read_memory_index,
+        };
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(if cfg!(windows) {
             "mixed"
@@ -577,7 +602,10 @@ mod tests {
 
     #[test]
     fn gather_memory_reads_bounded_index_per_scope() {
-        use super::{gather_memory, read_memory_index};
+        use super::{
+            gather_memory,
+            read_memory_index,
+        };
         let dir = tempfile::tempdir().unwrap();
         let proj = dir.path().join("project");
         let glob = dir.path().join("global");

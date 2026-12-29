@@ -1,5 +1,8 @@
 use super::super::*;
-use crate::model_ref::{r, spec};
+use crate::model_ref::{
+    r,
+    spec,
+};
 
 /// The session/sub-agent seam. A sub-agent answers one delegated question and
 /// is released, so anything scoped to the *session* must not follow it in.
@@ -8,7 +11,10 @@ use crate::model_ref::{r, spec};
 /// would be the more dangerous leak.
 #[test]
 fn session_scoped_features_do_not_leak_into_a_sub_agent() {
-    use super::{AutoCompactSize, subagent_base_config};
+    use super::{
+        AutoCompactSize,
+        subagent_base_config,
+    };
     let parent = AgentConfig {
         memory: true,
         auto_compact: true,
@@ -54,7 +60,10 @@ fn session_scoped_features_do_not_leak_into_a_sub_agent() {
 #[test]
 fn switching_identity_does_not_erase_a_known_context_window() {
     use super::{
-        CompactionPolicy, apply_model_ref, auto_compact_floor, builtin_provider,
+        CompactionPolicy,
+        apply_model_ref,
+        auto_compact_floor,
+        builtin_provider,
         should_auto_compact,
     };
     let mut cfg = AgentConfig {
@@ -104,7 +113,10 @@ fn switching_identity_does_not_erase_a_known_context_window() {
 
 #[test]
 fn subagent_window_on_codex_endpoint_always_rederives_never_inheriting() {
-    use super::{CHATGPT_CODEX_BASE_URL, child_context_window};
+    use super::{
+        CHATGPT_CODEX_BASE_URL,
+        child_context_window,
+    };
     // On the Codex endpoint the per-model catalog is authoritative and total, so
     // an inherited window is ALWAYS dropped — the "per-model wins over inherited"
     // branch, deterministic via the preset floor. This is the whole fix: a stale
@@ -204,7 +216,11 @@ fn subagent_base_bounds_recursion_and_picks_model() {
 
 #[test]
 fn subagent_profile_repoints_to_a_different_provider() {
-    use super::{SubagentProfile, config_for_agent_profile, subagent_base_config};
+    use super::{
+        SubagentProfile,
+        config_for_agent_profile,
+        subagent_base_config,
+    };
     let cfg = AgentConfig {
         base_url: "https://api.anthropic.com/v1".to_string(),
         api_key: Some("main-key".to_string()),
@@ -375,7 +391,10 @@ fn a_provider_with_no_model_never_inherits_the_previous_providers_model() {
 
 #[test]
 fn apply_task_overrides_provider_repoints_and_gates() {
-    use super::{ProviderConfig, apply_task_overrides};
+    use super::{
+        ProviderConfig,
+        apply_task_overrides,
+    };
     let mut base = AgentConfig {
         base_url: "https://chatgpt.com/backend-api/codex".to_string(),
         api_key: None,
@@ -449,7 +468,10 @@ fn apply_task_overrides_provider_repoints_and_gates() {
 #[test]
 fn apply_task_overrides_wins_over_profile_but_keeps_persona() {
     use super::{
-        SubagentProfile, apply_task_overrides, config_for_agent_profile, subagent_base_config,
+        SubagentProfile,
+        apply_task_overrides,
+        config_for_agent_profile,
+        subagent_base_config,
     };
     let parent = AgentConfig {
         base_url: "https://api.anthropic.com/v1".to_string(),
@@ -487,7 +509,10 @@ fn apply_task_overrides_wins_over_profile_but_keeps_persona() {
 #[test]
 fn apply_task_overrides_can_return_to_original_parent_provider_auth() {
     use super::{
-        ProviderConfig, SubagentProfile, apply_task_overrides, config_for_agent_profile,
+        ProviderConfig,
+        SubagentProfile,
+        apply_task_overrides,
+        config_for_agent_profile,
         subagent_base_config,
     };
 
@@ -550,7 +575,10 @@ fn apply_task_overrides_can_return_to_original_parent_provider_auth() {
 /// rather than spawned with the wrong one.
 #[test]
 fn ad_hoc_provider_never_sends_the_parent_key_to_another_host() {
-    use super::{ProviderConfig, apply_task_overrides};
+    use super::{
+        ProviderConfig,
+        apply_task_overrides,
+    };
 
     let mut parent = AgentConfig {
         base_url: "https://parent.invalid/v1".to_string(),
@@ -595,7 +623,11 @@ fn ad_hoc_provider_never_sends_the_parent_key_to_another_host() {
 #[tokio::test]
 async fn ad_hoc_gate_judges_against_the_live_parent_endpoint() {
     use super::{
-        ProviderConfig, SubagentProfile, SubagentTool, new_delegation_runtime, subagent_base_config,
+        ProviderConfig,
+        SubagentProfile,
+        SubagentTool,
+        new_delegation_runtime,
+        subagent_base_config,
     };
     use hrdr_tools::Tool;
 
@@ -713,7 +745,10 @@ async fn ad_hoc_gate_judges_against_the_live_parent_endpoint() {
 
 #[test]
 fn subagent_base_config_clears_the_transcript_cell() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
     let cfg = AgentConfig {
         child_transcript_dir: Some(Arc::new(Mutex::new(Some("/x".into())))),
         ..AgentConfig::default()
@@ -729,8 +764,15 @@ fn subagent_base_config_clears_the_transcript_cell() {
 /// declaration still applies as-is over its parent's non-jail mode.
 #[test]
 fn delegated_children_follow_the_flag_matrix_except_builtin_prisoner() {
-    use super::{SubagentProfile, config_for_agent_profile, subagent_base_config};
-    use crate::{builtin_subagent_profiles, effective_sandbox};
+    use super::{
+        SubagentProfile,
+        config_for_agent_profile,
+        subagent_base_config,
+    };
+    use crate::{
+        builtin_subagent_profiles,
+        effective_sandbox,
+    };
 
     let builtins = builtin_subagent_profiles();
     let builtin = |name: &str| {
@@ -848,8 +890,15 @@ fn delegated_children_follow_the_flag_matrix_except_builtin_prisoner() {
 ///   another profile.
 #[test]
 fn only_the_builtin_prisoner_keeps_its_jail_under_flags() {
-    use super::{SubagentProfile, config_for_agent_profile, subagent_base_config};
-    use crate::{builtin_subagent_profiles, resolve_agent_profiles};
+    use super::{
+        SubagentProfile,
+        config_for_agent_profile,
+        subagent_base_config,
+    };
+    use crate::{
+        builtin_subagent_profiles,
+        resolve_agent_profiles,
+    };
 
     let builtin_prisoner = builtin_subagent_profiles()
         .into_iter()

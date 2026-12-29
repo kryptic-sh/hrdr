@@ -949,7 +949,10 @@ async fn slash_paste_puts_a_file_paths_at_mention_in_the_box() {
 /// update.
 #[tokio::test]
 async fn acp_command_hints_and_mode_list_render_in_the_tui() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+    };
 
     let _data_home = isolated_data_home();
     let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {

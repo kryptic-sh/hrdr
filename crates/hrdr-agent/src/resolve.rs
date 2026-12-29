@@ -15,13 +15,27 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::{
+    Result,
+    anyhow,
+};
 
-use crate::model_ref::{ModelRef, catalog_provider_key};
+use crate::model_ref::{
+    ModelRef,
+    catalog_provider_key,
+};
 use crate::{
-    AgentConfig, BUILTIN_PROVIDERS, CHATGPT_CODEX_BASE_URL, ProviderConfig, ResolvedProviderKind,
-    chatgpt_models, has_oauth_credentials, is_codex_oauth, is_openai_oauth_capable,
-    resolve_api_key_or_public, resolve_provider_in,
+    AgentConfig,
+    BUILTIN_PROVIDERS,
+    CHATGPT_CODEX_BASE_URL,
+    ProviderConfig,
+    ResolvedProviderKind,
+    chatgpt_models,
+    has_oauth_credentials,
+    is_codex_oauth,
+    is_openai_oauth_capable,
+    resolve_api_key_or_public,
+    resolve_provider_in,
 };
 
 /// The key-inheritance context a *child* agent resolves against: the caller's
@@ -337,9 +351,17 @@ pub(crate) fn derived_context_window(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{cfg, cfg_with, provider_config};
+    use crate::config::{
+        cfg,
+        cfg_with,
+        provider_config,
+    };
     use crate::model_ref::r;
-    use crate::{builtin_provider, context_window_for, resolve_api_key};
+    use crate::{
+        builtin_provider,
+        context_window_for,
+        resolve_api_key,
+    };
 
     /// PARITY: every built-in resolves to exactly what `builtin_provider` says —
     /// endpoint, trust kind, API version, headers. `resolve()` adds no opinion of

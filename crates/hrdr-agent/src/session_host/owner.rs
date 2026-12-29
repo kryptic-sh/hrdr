@@ -2,26 +2,57 @@
 //! metadata discovery, stale-record reaping and the no-client linger shutdown.
 
 use std::fmt;
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{
+    self,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicUsize,
+    Ordering,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use hrdr_tools::local_ipc::EndpointId;
 use hrdr_tools::mcp::protocol::generate_bearer_token;
 use hrdr_tools::{
-    Narrowing, ProcessLease, ProcessLiveness, current_process_lease, process_alive,
+    Narrowing,
+    ProcessLease,
+    ProcessLiveness,
+    current_process_lease,
+    process_alive,
     process_lease_liveness,
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tokio::sync::Notify;
 
 use super::host::SessionHandle;
-use super::ipc::{self, IpcRequest, IpcResponse, ParsedRequest};
+use super::ipc::{
+    self,
+    IpcRequest,
+    IpcResponse,
+    ParsedRequest,
+};
 use super::service::SessionService;
 use super::types::{
-    ResumeOptions, SessionError, SessionId, SessionServiceConfig, SessionSpec, TrustMode,
+    ResumeOptions,
+    SessionError,
+    SessionId,
+    SessionServiceConfig,
+    SessionSpec,
+    TrustMode,
 };
 
 /// Environment override for the no-client linger window, in seconds.

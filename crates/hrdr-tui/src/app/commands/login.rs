@@ -10,7 +10,10 @@ impl super::App {
     /// input (chars/paste append, Enter saves + switches, Esc cancels).
     /// Caller checks `self.login_modal.is_some()` first.
     pub(in crate::app) fn login_modal_key(&mut self, key: crossterm::event::KeyEvent) {
-        use crossterm::event::{KeyCode, KeyModifiers};
+        use crossterm::event::{
+            KeyCode,
+            KeyModifiers,
+        };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match &mut self.login_modal {
             Some(super::LoginModal::Providers(sel)) => match key.code {

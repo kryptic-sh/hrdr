@@ -1,6 +1,9 @@
 //! The per-session scratch dir, and the sweep of dead processes' session dirs.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::OnceLock;
 
 /// A fresh, private per-agent scratch dir: `<temp_dir>/hrdr-scratch-<pid>-<8 hex

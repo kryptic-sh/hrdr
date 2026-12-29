@@ -1,4 +1,8 @@
-use hrdr_agent::{Agent, ModelRef, ProviderName};
+use hrdr_agent::{
+    Agent,
+    ModelRef,
+    ProviderName,
+};
 
 use super::helpers::busy_generic;
 use super::host::CommandHost;

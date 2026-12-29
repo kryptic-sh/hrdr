@@ -3,14 +3,26 @@
 
 use hrdr_agent::AgentEvent;
 use hrdr_agent::hub::{
-    HubCapabilities, HubClient, HubClientConfig, HubCommand, HubEvent, HubRunState,
-    HubSessionRegistration, VerifiedHubCommand, validate_hub_registration,
+    HubCapabilities,
+    HubClient,
+    HubClientConfig,
+    HubCommand,
+    HubEvent,
+    HubRunState,
+    HubSessionRegistration,
+    VerifiedHubCommand,
+    validate_hub_registration,
 };
 use hrdr_agent::messaging::InstallKey;
 
 use tokio::task::JoinHandle;
 
-use super::{App, HubDisconnectState, TurnMsg, UserShellCancelOutcome};
+use super::{
+    App,
+    HubDisconnectState,
+    TurnMsg,
+    UserShellCancelOutcome,
+};
 
 /// Abort-on-drop guard for the background task forwarding hub commands into `App::tx`.
 pub(super) struct HubForwarderGuard(JoinHandle<()>);

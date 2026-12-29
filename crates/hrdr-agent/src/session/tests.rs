@@ -2,7 +2,10 @@ use super::*;
 use crate::Entry;
 use crate::EntryKind;
 use crate::MessageRole;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 pub(super) use hrdr_test_support::with_test_env;
 
@@ -843,7 +846,11 @@ fn fork_clears_acp_session_binding_so_fork_never_reattaches_parent_session() {
 /// agent starts above it. A compressed source transcript is carried too.
 #[test]
 fn fork_carries_stamped_transcripts_and_continues_above_the_highest_sequence() {
-    use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
     with_test_env(|tmp| {
         let cwd = tmp.path().join("p");
         std::fs::create_dir(&cwd).unwrap();
@@ -1079,7 +1086,10 @@ fn corrupt_session_file_is_listed_with_error() {
 
 // ── attachments: blobs beside the session ─────────────────────────────────
 
-use hrdr_llm::media::{Attachment, MediaType};
+use hrdr_llm::media::{
+    Attachment,
+    MediaType,
+};
 
 /// A PNG whose bytes are decided by `tag`, so two calls with different tags
 /// are genuinely different content (and different digests).
@@ -1679,7 +1689,12 @@ fn an_unreadable_session_stops_the_blob_gc() {
 /// older turns, and the prefix read reassembles the rest.
 #[test]
 fn load_path_tail_first_skips_older_turns_on_main_jsonl() {
-    use crate::transcript_log::{Record, TranscriptLog, read_transcript, read_transcript_prefix};
+    use crate::transcript_log::{
+        Record,
+        TranscriptLog,
+        read_transcript,
+        read_transcript_prefix,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()

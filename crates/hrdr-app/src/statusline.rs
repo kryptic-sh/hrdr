@@ -10,8 +10,16 @@
 
 use std::collections::BTreeMap;
 
-use hrdr_agent::{QuotaPool, QuotaPoolState, RateLimitBucket, RateLimits};
-use serde::{Serialize, Serializer};
+use hrdr_agent::{
+    QuotaPool,
+    QuotaPoolState,
+    RateLimitBucket,
+    RateLimits,
+};
+use serde::{
+    Serialize,
+    Serializer,
+};
 
 use crate::StatusInputs;
 

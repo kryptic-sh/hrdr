@@ -3,7 +3,11 @@
 
 use crate::config::ZEN_PUBLIC_API_KEY;
 use crate::{
-    AgentConfig, BUILTIN_PROVIDERS, load_auth_tokens, resolve_api_key, resolve_provider_in,
+    AgentConfig,
+    BUILTIN_PROVIDERS,
+    load_auth_tokens,
+    resolve_api_key,
+    resolve_provider_in,
 };
 
 /// The shortest secret substituted in error text. Short values are likely

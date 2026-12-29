@@ -129,7 +129,11 @@ impl SessionIds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{TodoCreateTool, Tool, ToolContext};
+    use crate::{
+        TodoCreateTool,
+        Tool,
+        ToolContext,
+    };
 
     /// A session file is untrusted: seeding from an id at the top of the range
     /// must still leave the counter minting fresh ids, never panicking,

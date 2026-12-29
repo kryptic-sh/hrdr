@@ -225,7 +225,11 @@ async fn a_selection_to_the_edge_copies_no_border_bar_and_no_padding() {
 /// The scrollbar column is not text, so pressing on it starts no selection.
 #[tokio::test]
 async fn a_press_on_the_scrollbar_column_starts_no_selection() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
     const WIDTH: u16 = 40;
 
     let mut h = Harness::new(vec![]).await;
@@ -261,7 +265,11 @@ async fn a_press_on_the_scrollbar_column_starts_no_selection() {
 /// Only the content band (two columns in, one short of the edge) is selectable.
 #[tokio::test]
 async fn a_press_on_the_left_padding_column_starts_no_selection() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
     const WIDTH: u16 = 40;
 
     let mut h = Harness::new(vec![]).await;
@@ -396,7 +404,11 @@ async fn todo_panel_copy_contains_no_rule() {
 /// block it started on, so selecting text can't toggle a block open.
 #[tokio::test]
 async fn dragging_the_transcript_selects_and_copies_instead_of_clicking() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
 
     let mut h = Harness::new(vec![]).await;
     h.app
@@ -465,7 +477,11 @@ async fn dragging_the_transcript_selects_and_copies_instead_of_clicking() {
 /// the transcript.
 #[tokio::test]
 async fn dragging_the_input_box_selects_and_copies() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
 
     let mut h = Harness::new(vec![]).await;
     h.type_str("hello");
@@ -529,7 +545,11 @@ async fn dragging_the_input_box_selects_and_copies() {
 /// copies it, like the bottom line of any terminal.
 #[tokio::test]
 async fn dragging_the_status_bar_selects_and_copies() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
 
     let mut h = Harness::new(vec![]).await;
     h.app.statusbar_mode = hrdr_app::StatusBarMode::Truncate;

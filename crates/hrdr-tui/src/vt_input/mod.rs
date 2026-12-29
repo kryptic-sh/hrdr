@@ -18,18 +18,38 @@ mod parse;
 use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::{
+    Context,
+    Poll,
+};
 
-use crossterm::event::{Event, KeyboardEnhancementFlags};
+use crossterm::event::{
+    Event,
+    KeyboardEnhancementFlags,
+};
 use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle,
+    HANDLE,
+    INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::Console::{
-    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetNumberOfConsoleInputEvents, GetStdHandle,
-    INPUT_RECORD, KEY_EVENT, ReadConsoleInputW, STD_INPUT_HANDLE, SetConsoleMode,
+    ENABLE_VIRTUAL_TERMINAL_INPUT,
+    GetConsoleMode,
+    GetNumberOfConsoleInputEvents,
+    GetStdHandle,
+    INPUT_RECORD,
+    KEY_EVENT,
+    ReadConsoleInputW,
+    STD_INPUT_HANDLE,
+    SetConsoleMode,
     WINDOW_BUFFER_SIZE_EVENT,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess,
+    OpenProcess,
+    PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 
@@ -321,8 +341,16 @@ fn read_console(handle: HANDLE, tx: &tokio::sync::mpsc::UnboundedSender<io::Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PASTE_BYTES, MAX_SEQUENCE_BYTES, Parser, Utf16Decoder};
-    use crossterm::event::{Event, KeyCode};
+    use super::{
+        MAX_PASTE_BYTES,
+        MAX_SEQUENCE_BYTES,
+        Parser,
+        Utf16Decoder,
+    };
+    use crossterm::event::{
+        Event,
+        KeyCode,
+    };
 
     fn events(parser: &mut Parser) -> Vec<Event> {
         std::iter::from_fn(|| parser.next_event()).collect()

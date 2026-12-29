@@ -31,8 +31,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    LazyLock,
+    Mutex,
+};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -40,8 +46,14 @@ use hrdr_llm::Client;
 
 use crate::model_ref::ModelRef;
 use crate::{
-    AgentConfig, BUILTIN_PROVIDERS, ProviderAuthState, ResolvedModel, builtin_provider,
-    chatgpt_model_catalog, coordinated_oauth_access, provider_auth_state,
+    AgentConfig,
+    BUILTIN_PROVIDERS,
+    ProviderAuthState,
+    ResolvedModel,
+    builtin_provider,
+    chatgpt_model_catalog,
+    coordinated_oauth_access,
+    provider_auth_state,
 };
 
 /// How old a provider's model list may be before it is refetched. Short enough

@@ -185,7 +185,10 @@ fn set_model_ref_rejects_unnamed_native_identity_without_mutating() {
 /// five setters this replaces made possible.
 #[test]
 fn set_model_ref_moves_the_whole_identity_at_once() {
-    use super::{ProviderConfig, ResolvedProviderKind};
+    use super::{
+        ProviderConfig,
+        ResolvedProviderKind,
+    };
     let mut cfg = AgentConfig {
         model: r("local://old"),
         ..Default::default()
@@ -394,7 +397,10 @@ fn set_model_ref_and_effort_refresh_delegation_runtime() {
 
 #[test]
 fn context_window_for_is_gated_on_the_codex_endpoint_not_the_name() {
-    use super::{CHATGPT_CODEX_BASE_URL, context_window_for};
+    use super::{
+        CHATGPT_CODEX_BASE_URL,
+        context_window_for,
+    };
     // The real Codex endpoint resolves an uncached slug to the preset floor —
     // models.dev is never consulted for it (an API model of the same id would
     // carry the wrong window). Deterministic: the slug is absent from any cache.
@@ -456,7 +462,10 @@ fn an_agent_knows_its_window_before_its_first_turn() {
 /// figure knows nothing about.
 #[test]
 fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
-    use crate::{AgentUsage, AutoCompactSize};
+    use crate::{
+        AgentUsage,
+        AutoCompactSize,
+    };
 
     let published = |size: Option<AutoCompactSize>| -> Option<u32> {
         let agent = Agent::new(AgentConfig {
@@ -551,7 +560,11 @@ fn publish_chrome_carries_the_agents_resolved_compaction_threshold() {
 /// a second notice, for nothing.
 #[tokio::test]
 async fn compacting_clears_the_stale_prompt_reading() {
-    use super::{CompactionPolicy, auto_compact_floor, should_auto_compact};
+    use super::{
+        CompactionPolicy,
+        auto_compact_floor,
+        should_auto_compact,
+    };
     let mut agent = Agent::new(AgentConfig {
         context_window: Some(64_000),
         ..Default::default()

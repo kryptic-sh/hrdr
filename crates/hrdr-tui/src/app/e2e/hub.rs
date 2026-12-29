@@ -483,9 +483,17 @@ async fn invalid_hub_config_reports_error_immediately_during_auto_resume() {
 #[tokio::test]
 async fn remote_control_command_toggles_status_and_executes_verified_hub_prompt_and_cancel() {
     use hrdr_agent::hub::{
-        HubCommand, HubConnectionStatus, HubEvent, HubFrame, SignedHubCommand, noise_accept_node,
+        HubCommand,
+        HubConnectionStatus,
+        HubEvent,
+        HubFrame,
+        SignedHubCommand,
+        noise_accept_node,
     };
-    use hrdr_agent::messaging::identity::{InstallKey, unix_now_secs};
+    use hrdr_agent::messaging::identity::{
+        InstallKey,
+        unix_now_secs,
+    };
     use std::time::Duration;
 
     let mut h = Harness::new(vec![
@@ -1030,7 +1038,10 @@ async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_c
 
 #[tokio::test]
 async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer() {
-    use hrdr_agent::hub::{HubCommand, HubEvent};
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
     use std::time::Duration;
 
     let mut h = Harness::new(vec![MockReply::ToolCall {
@@ -1713,7 +1724,10 @@ async fn hub_resume_busy_reports_error_without_arming_local_fork_offer() {
 
 #[tokio::test]
 async fn hub_cancel_discards_output_of_finished_undelivered_user_command() {
-    use hrdr_agent::hub::{HubCommand, HubEvent};
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
 
     let mut h = Harness::new(vec![]).await;
     let mut hub = TestHub::start().await;
@@ -1755,7 +1769,10 @@ async fn hub_cancel_discards_output_of_finished_undelivered_user_command() {
 
 #[tokio::test]
 async fn hub_first_prompt_keeps_the_id_the_connection_registered() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
 
     let mut h = Harness::new(vec![MockReply::Text("hidden done".to_string())]).await;
     let mut hub = TestHub::start().await;
@@ -1865,7 +1882,10 @@ async fn hub_first_prompt_keeps_the_id_the_connection_registered() {
 
 #[tokio::test]
 async fn hub_local_cancel_publishes_idle_status_and_turn_end() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
     use std::time::Duration;
 
     let mut h = Harness::new(vec![MockReply::ToolCall {
@@ -1936,7 +1956,10 @@ async fn hub_local_cancel_publishes_idle_status_and_turn_end() {
 
 #[tokio::test]
 async fn hub_metadata_changes_publish_registration_and_status_update_without_duplicates() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
 
     let mut h = Harness::new(vec![]).await;
     let mut hub = TestHub::start().await;
@@ -2263,7 +2286,10 @@ async fn a_hub_prompt_for_the_conversation_id_reaches_the_session() {
 
 #[tokio::test]
 async fn hub_compaction_publishes_running_then_idle_registration() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
 
     let mut h = Harness::new(vec![
         MockReply::Text("first reply".to_string()),
@@ -2323,7 +2349,10 @@ async fn hub_compaction_publishes_running_then_idle_registration() {
 /// and names it in the cancel summary.
 #[tokio::test]
 async fn hub_cancel_names_a_dropped_queued_compact() {
-    use hrdr_agent::hub::{HubCommand, HubEvent};
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
     use std::time::Duration;
 
     let mut h = Harness::new(vec![MockReply::ToolCall {
@@ -2371,7 +2400,10 @@ async fn hub_cancel_names_a_dropped_queued_compact() {
 
 #[tokio::test]
 async fn hub_cancelling_compaction_syncs_idle_without_unmatched_turn_end() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
     use std::time::Duration;
 
     let mut h = Harness::new(vec![MockReply::Text("summary".to_string())]).await;
@@ -2481,7 +2513,10 @@ async fn hub_quit_and_clear_settle_pending_turn_handle_without_running_flag() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hub_resume_to_different_cwd_syncs_new_cwd_without_stale_registration() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
 
     let mut h = Harness::new(vec![]).await;
     let mut hub = TestHub::start().await;

@@ -231,7 +231,10 @@ pub(crate) fn acp_plan_entries_to_todos(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hrdr_tools::{SessionIds, TodoItem};
+    use hrdr_tools::{
+        SessionIds,
+        TodoItem,
+    };
     use serde_json::json;
 
     #[test]
@@ -407,7 +410,10 @@ mod tests {
 
     #[test]
     fn format_acp_tool_args_feeds_tool_display_clean_headlines() {
-        use crate::transcript::{ToolBody, tool_display};
+        use crate::transcript::{
+            ToolBody,
+            tool_display,
+        };
 
         let shell_args = format_acp_tool_args(
             "shell",

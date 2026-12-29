@@ -5,7 +5,10 @@
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 use hrdr_tools::mcp::protocol::ToolDescriptor;
 

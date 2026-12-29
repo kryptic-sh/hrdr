@@ -11,10 +11,25 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use hrdr_app::{ColorDepth, Glyphs, StatusLinePayload, UsageExtras};
+use hrdr_app::{
+    ColorDepth,
+    Glyphs,
+    StatusLinePayload,
+    UsageExtras,
+};
 use hudr::state::{
-    HarnessKind, HudInput, HudState, RawContextWindow, RawCost, RawEffort, RawModel, RawQuotaEntry,
-    RawSandbox, RawSubagentCounts, RawSubagents, RawVim,
+    HarnessKind,
+    HudInput,
+    HudState,
+    RawContextWindow,
+    RawCost,
+    RawEffort,
+    RawModel,
+    RawQuotaEntry,
+    RawSandbox,
+    RawSubagentCounts,
+    RawSubagents,
+    RawVim,
 };
 use hudr::theme::ColorMode;
 use ratatui::text::Span;
@@ -236,7 +251,11 @@ fn frame_color(depth: ColorDepth, mode: ColorMode) -> ColorMode {
 /// A hudr run as a span: hudr has already reduced the colours to what the
 /// terminal can show, so this only carries them across.
 fn run_span(run: hudr::segments::StyledRun) -> Span<'static> {
-    use ratatui::style::{Color as RatColor, Modifier, Style as RatStyle};
+    use ratatui::style::{
+        Color as RatColor,
+        Modifier,
+        Style as RatStyle,
+    };
     let color = |color: hudr::theme::Color| match color {
         hudr::theme::Color::Rgb(r, g, b) => RatColor::Rgb(r, g, b),
         hudr::theme::Color::Ansi256(idx) => RatColor::Indexed(idx),
@@ -266,7 +285,10 @@ fn non_empty(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use hrdr_agent::{RateLimitBucket, RateLimits};
+    use hrdr_agent::{
+        RateLimitBucket,
+        RateLimits,
+    };
     use hrdr_app::StatusInputs;
     use hudr::state::IngestOptions;
 

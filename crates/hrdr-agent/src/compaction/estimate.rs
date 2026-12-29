@@ -1,8 +1,14 @@
 //! Rough local token estimates for text, tools and messages.
 
-use hrdr_llm::{TokenTarget, ToolDef};
+use hrdr_llm::{
+    TokenTarget,
+    ToolDef,
+};
 
-use crate::{Agent, ChatMessage};
+use crate::{
+    Agent,
+    ChatMessage,
+};
 
 /// Very rough token estimate (~4 characters per token) for `text`. Used only as
 /// a fallback when the server reports no usage — good enough for the context bar

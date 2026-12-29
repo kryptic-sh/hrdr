@@ -5,7 +5,10 @@
 // Keeps the test away from the real profile.
 extern crate hrdr_test_support;
 
-use std::io::{Read as _, Write as _};
+use std::io::{
+    Read as _,
+    Write as _,
+};
 use std::os::unix::process::ExitStatusExt as _;
 use std::time::Duration;
 

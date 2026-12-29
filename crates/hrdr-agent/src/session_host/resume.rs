@@ -1,13 +1,26 @@
 //! Resuming a saved session into a live host, with a fresh trust decision and
 //! only ever narrowing what the session had saved.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    PoisonError,
+};
 
-use super::host::{SessionHandle, live_key};
+use super::host::{
+    SessionHandle,
+    live_key,
+};
 use super::service::SessionService;
 use super::startup;
-use super::types::{SessionError, SessionId, TrustMode};
+use super::types::{
+    SessionError,
+    SessionId,
+    TrustMode,
+};
 
 impl SessionService {
     /// Resume saved session `id` from `cwd` into a live host.

@@ -6,10 +6,23 @@
 // Keeps the test away from the real profile.
 extern crate hrdr_test_support;
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{
+    BufRead as _,
+    BufReader,
+    Read as _,
+    Write as _,
+};
 use std::os::unix::process::ExitStatusExt as _;
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{
+    Child,
+    ChildStdout,
+    Command,
+    Stdio,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use hrdr_tools::Shutdown;
 

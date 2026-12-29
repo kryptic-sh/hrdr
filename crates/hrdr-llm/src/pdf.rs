@@ -27,10 +27,16 @@
 //! hybrid-reference `/XRefStm` (a hybrid file whose catalog is reachable only
 //! through the cross-reference stream falls back).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::io::Read;
 
-use flate2::read::{DeflateDecoder, ZlibDecoder};
+use flate2::read::{
+    DeflateDecoder,
+    ZlibDecoder,
+};
 
 /// How far back from the end of the file the trailing `startxref` is looked
 /// for. §7.5.5 puts it in the last lines of a conforming file; the slack is for
@@ -1296,8 +1302,17 @@ pub(crate) mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::fixtures::{
-        Builder, classic, classic_with_count, deflate, encrypted, incremental, objstm_bomb,
-        objstm_payload, page_text_in_content, xref_rows, xref_stream_objstm,
+        Builder,
+        classic,
+        classic_with_count,
+        deflate,
+        encrypted,
+        incremental,
+        objstm_bomb,
+        objstm_payload,
+        page_text_in_content,
+        xref_rows,
+        xref_stream_objstm,
     };
     use super::*;
 

@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 use hrdr_tools::local_ipc::Harness;
 use tokio::net::TcpStream;
@@ -10,20 +13,47 @@ use tokio::time::timeout;
 
 use super::noise::NoiseStream;
 use super::{
-    NETWORK_FRAME_MAX_BYTES, NETWORK_PROTOCOL_VERSION, NetworkPayload, NetworkReply,
-    NetworkRequest, NetworkSessionInfo, RemotePeer,
+    NETWORK_FRAME_MAX_BYTES,
+    NETWORK_PROTOCOL_VERSION,
+    NetworkPayload,
+    NetworkReply,
+    NetworkRequest,
+    NetworkSessionInfo,
+    RemotePeer,
 };
 use crate::messaging::attachments::{
-    AttachmentManifest, OutgoingAttachment, PEER_ATTACHMENT_MAX_BYTES, PEER_ATTACHMENTS_MAX_COUNT,
-    PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SignedAttachmentChunk, validate_attachment_manifests,
+    AttachmentManifest,
+    OutgoingAttachment,
+    PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT,
+    PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    SignedAttachmentChunk,
+    validate_attachment_manifests,
 };
 use crate::messaging::identity::{
-    ChildKey, DEFAULT_CHILD_CERT_TTL_SECS, DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS,
-    InstallKey, NOISE_KEY_LENGTH, NoiseKeypair, SessionKey, SignedEnvelope, generate_request_id,
+    ChildKey,
+    DEFAULT_CHILD_CERT_TTL_SECS,
+    DEFAULT_CONTENT_TYPE,
+    DEFAULT_SESSION_CERT_TTL_SECS,
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    NoiseKeypair,
+    SessionKey,
+    SignedEnvelope,
+    generate_request_id,
     unix_now_secs,
 };
-use crate::messaging::protocol::{DEADLINE, MAX_MESSAGE_BYTES, SendStatus};
-use crate::seam::{Address, AgentId, Envelope, Transport};
+use crate::messaging::protocol::{
+    DEADLINE,
+    MAX_MESSAGE_BYTES,
+    SendStatus,
+};
+use crate::seam::{
+    Address,
+    AgentId,
+    Envelope,
+    Transport,
+};
 
 /// TCP + Noise IK client transport implementing [`crate::seam::Transport`].
 pub struct NetworkTransport {

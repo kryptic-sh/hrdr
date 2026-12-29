@@ -13,7 +13,12 @@
 // `every_test_binary_is_sandboxed` fails the build for one that does not.
 extern crate hrdr_test_support;
 
-use hrdr_agent::{Agent, AgentConfig, ModelRef, ProviderConfig};
+use hrdr_agent::{
+    Agent,
+    AgentConfig,
+    ModelRef,
+    ProviderConfig,
+};
 
 fn cfg(model: &str) -> AgentConfig {
     AgentConfig {

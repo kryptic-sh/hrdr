@@ -7,7 +7,10 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 use super::OsSandboxBackend;
-use super::{SandboxMode, SandboxPolicy};
+use super::{
+    SandboxMode,
+    SandboxPolicy,
+};
 
 #[cfg(target_os = "macos")]
 pub(super) fn detect_backend_uncached() -> OsSandboxBackend {

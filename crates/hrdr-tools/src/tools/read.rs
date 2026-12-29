@@ -1,13 +1,24 @@
 use std::io::Read;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext};
+use crate::{
+    Tool,
+    ToolContext,
+};
 
-use super::{DEFAULT_READ_LIMIT, MAX_LINE, MAX_READ_BYTES};
+use super::{
+    DEFAULT_READ_LIMIT,
+    MAX_LINE,
+    MAX_READ_BYTES,
+};
 
 // ---- read ----
 
@@ -439,7 +450,12 @@ mod tests {
 
     #[tokio::test]
     async fn path_style_filesystem_tools_and_registry() {
-        use crate::tools::{FindTool, GrepTool, LsTool, TreeTool};
+        use crate::tools::{
+            FindTool,
+            GrepTool,
+            LsTool,
+            TreeTool,
+        };
         let dir = tempfile::tempdir().unwrap();
         // A backslash is a filename character on Unix, not a separator.
         let folder = if cfg!(windows) {

@@ -1,7 +1,15 @@
 use super::*;
 
-use super::assembly::{BodySource, DynamicBody, PendingBlock, cached_body};
-use super::tool_render::{ToolState, tool_lines};
+use super::assembly::{
+    BodySource,
+    DynamicBody,
+    PendingBlock,
+    cached_body,
+};
+use super::tool_render::{
+    ToolState,
+    tool_lines,
+};
 
 /// Tools that always render in full, whatever the collapse state: they return
 /// the patch they applied, so the diff is never hidden behind a summary.

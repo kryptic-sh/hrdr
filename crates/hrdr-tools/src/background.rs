@@ -1,8 +1,17 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 #[cfg(doc)]
-use crate::{Tool, ToolContext};
+use crate::{
+    Tool,
+    ToolContext,
+};
 
 /// Whether a background-task list still takes new rows. It sits beside the list
 /// in a [`ToolContext`], and each holder, a tool call's context among them,

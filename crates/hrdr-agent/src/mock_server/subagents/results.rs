@@ -463,7 +463,10 @@ async fn a_subagent_stopped_by_the_cost_cap_records_an_error_notice_on_its_entry
 #[tokio::test]
 async fn delegated_prisoner_and_custom_profiles_follow_flags_via_the_agent_tool() {
     use crate::SubagentProfile;
-    use hrdr_tools::{SandboxMode, Tool};
+    use hrdr_tools::{
+        SandboxMode,
+        Tool,
+    };
     // (profile, read_only, declared, flag, expected mode), every profile read-only.
     let cases = [
         ("prisoner", None, None, SandboxMode::None, SandboxMode::Jail),

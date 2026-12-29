@@ -1,5 +1,9 @@
 use super::*;
-use crate::types::{FunctionCall, MessageOrigin, ToolCall};
+use crate::types::{
+    FunctionCall,
+    MessageOrigin,
+    ToolCall,
+};
 use futures_util::StreamExt;
 
 fn sys(t: &str) -> ChatMessage {
@@ -32,7 +36,10 @@ fn body_of(messages: &[ChatMessage]) -> Value {
 /// pins is the ordering and that they land in the user message at all.
 #[test]
 fn attachments_render_before_the_text_block() {
-    use crate::media::tests::{pdf_attachment, png_attachment};
+    use crate::media::tests::{
+        pdf_attachment,
+        png_attachment,
+    };
     let mut m = ChatMessage::user("what is in these");
     m.attachments = vec![png_attachment("a.png"), pdf_attachment("b.pdf")];
     let body = body_of(&[m]);
@@ -945,7 +952,10 @@ fn message_delta_reports_thinking_tokens_as_reasoning_tokens() {
 fn thinking_blocks_captured_and_emitted_first_in_assistant_blocks() {
     // Simulate a streaming sequence: thinking_delta → signature_delta → tool_use
     // The accumulated thinking block must appear first in assistant_blocks.
-    use crate::types::{FunctionCall, ToolCall};
+    use crate::types::{
+        FunctionCall,
+        ToolCall,
+    };
 
     let mut slot = std::collections::HashMap::new();
     let mut next = 0usize;
@@ -1338,7 +1348,10 @@ fn thinking_block_signature_survives_full_build_body_round_trip() {
     // `anthropic_thinking_blocks` (as the `Accumulator::into_message` would
     // produce after a streaming turn), feed it through `build_body`, and check
     // the serialized JSON body rather than individual helper functions.
-    use crate::types::{FunctionCall, ToolCall};
+    use crate::types::{
+        FunctionCall,
+        ToolCall,
+    };
 
     // Simulate the assistant message that the Accumulator produces after a
     // streaming turn that emitted thinking_delta + signature_delta + tool_use.

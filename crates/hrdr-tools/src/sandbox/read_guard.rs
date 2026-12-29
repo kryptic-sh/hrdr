@@ -13,7 +13,11 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{
+    Component,
+    Path,
+    PathBuf,
+};
 
 use super::*;
 use crate::paths::MAX_CANON_SYMLINKS;
@@ -226,7 +230,10 @@ fn windows_form_ok(path: &[u8], roots: &[&[u8]]) -> bool {
 /// `Prefix::DeviceNS` are left to `windows_form_ok`.
 #[cfg(windows)]
 fn windows_volume_prefix(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
-    use std::path::{Component, Prefix};
+    use std::path::{
+        Component,
+        Prefix,
+    };
     let Component::Prefix(prefix) = path.components().next()? else {
         return None;
     };
@@ -382,7 +389,10 @@ fn windows_backslashes(path: &Path) -> PathBuf {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::os::windows::ffi::{
+            OsStrExt,
+            OsStringExt,
+        };
         let wide: Vec<u16> = path
             .as_os_str()
             .encode_wide()
@@ -439,7 +449,10 @@ fn windows_verbatim(path: &Path) -> PathBuf {
     };
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::os::windows::ffi::{
+            OsStrExt,
+            OsStringExt,
+        };
         let mut wide: Vec<u16> = prefix.encode_utf16().collect();
         wide.extend(path.as_os_str().encode_wide().skip(skip));
         PathBuf::from(OsString::from_wide(&wide))

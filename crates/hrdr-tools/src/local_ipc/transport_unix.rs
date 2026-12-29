@@ -1,13 +1,35 @@
 use std::{
-    fs::{File, Metadata, OpenOptions},
+    fs::{
+        File,
+        Metadata,
+        OpenOptions,
+    },
     io,
-    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    os::unix::fs::{
+        FileTypeExt,
+        MetadataExt,
+        OpenOptionsExt,
+    },
+    path::{
+        Path,
+        PathBuf,
+    },
 };
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{
+    UnixListener,
+    UnixStream,
+};
 
-use super::{Connection, EndpointId, UserDirectory, verify_pid};
-use crate::local_ipc::{insecure, platform as directory_security};
+use super::{
+    Connection,
+    EndpointId,
+    UserDirectory,
+    verify_pid,
+};
+use crate::local_ipc::{
+    insecure,
+    platform as directory_security,
+};
 
 pub(super) struct Listener {
     socket: UnixListener,
@@ -106,7 +128,10 @@ fn authenticate(stream: &UnixStream, expected: Option<u32>) -> io::Result<u32> {
 mod tests {
     use super::*;
     use crate::local_ipc::storage::MutationGuard;
-    use std::os::unix::fs::{DirBuilderExt, symlink};
+    use std::os::unix::fs::{
+        DirBuilderExt,
+        symlink,
+    };
 
     #[tokio::test]
     async fn refuses_existing_endpoint_and_preserves_replacement_socket() {

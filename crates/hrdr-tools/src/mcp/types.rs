@@ -1,11 +1,21 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU64,
+};
+use std::sync::{
+    Arc,
+    Mutex as StdMutex,
+};
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use tokio::process::Child;
-use tokio::sync::{Mutex, oneshot, watch};
+use tokio::sync::{
+    Mutex,
+    oneshot,
+    watch,
+};
 
 pub(crate) type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 

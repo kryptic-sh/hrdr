@@ -24,12 +24,24 @@
 //!   writes (keys and OAuth alike).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    LazyLock,
+    Mutex,
+};
 use std::time::SystemTime;
 
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{
+    Context,
+    Result,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tokio::sync::watch;
 
 use crate::OAuthCreds;

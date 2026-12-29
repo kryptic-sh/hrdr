@@ -14,8 +14,14 @@
 //! inside `sh -c '...'`, a redirect after the text (`echo $? >f`), and a
 //! leading `\n` (`echo -e '\nexit=$?'`).
 
-use super::run::{GREP_PROGRAMS, program_name};
-use crate::guardrails::{segment_program, split_command_segments};
+use super::run::{
+    GREP_PROGRAMS,
+    program_name,
+};
+use crate::guardrails::{
+    segment_program,
+    split_command_segments,
+};
 
 struct Echo {
     prefix: String,

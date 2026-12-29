@@ -6,7 +6,10 @@ use super::*;
 /// replaces the history with the summary, and reports through the turn channel.
 #[tokio::test]
 async fn an_idle_tick_compacts_while_the_prompt_cache_is_warm() {
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     let mut h = Harness::new(vec![
         MockReply::Text("Summary of the conversation so far.".into()),
@@ -51,7 +54,10 @@ async fn an_idle_tick_compacts_while_the_prompt_cache_is_warm() {
 /// behind the pass and runs as soon as the pass ends, not after some later turn.
 #[tokio::test]
 async fn a_compact_typed_during_an_idle_cache_compaction_runs_when_it_ends() {
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     let mut h = Harness::new(vec![
         MockReply::Text("Summary of the conversation so far.".into()),
@@ -103,7 +109,10 @@ async fn a_compact_typed_during_an_idle_cache_compaction_runs_when_it_ends() {
 /// until the next input.
 #[tokio::test]
 async fn a_message_sent_during_an_idle_cache_compaction_opens_the_next_turn() {
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     let mut h = Harness::new(vec![
         MockReply::Text("Summary of the conversation so far.".into()),

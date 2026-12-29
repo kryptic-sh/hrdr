@@ -2,10 +2,19 @@
 //! local socket, with the request bodies kept for assertions.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+};
 use tokio::net::TcpListener;
 
 /// A scripted reply the mock server returns for one `chat/completions` call.

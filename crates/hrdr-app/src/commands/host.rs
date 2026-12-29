@@ -1,11 +1,18 @@
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use crate::Session;
 use hrdr_agent::Agent;
 
 use super::dispatch::open_system_handler;
 use super::helpers::goal_popup_text;
-use super::types::{ExpandMode, LineFuture, LineKind};
+use super::types::{
+    ExpandMode,
+    LineFuture,
+    LineKind,
+};
 
 /// The sink [`CommandHost::identity_poster`] hands to a switch task: the identity the
 /// agent actually adopted, the endpoint it talks to after the switch (`None` from a

@@ -1,7 +1,18 @@
-use super::{EndpointId, Listener, UserDirectory, storage};
+use super::{
+    EndpointId,
+    Listener,
+    UserDirectory,
+    storage,
+};
 use hrdr_transcript::Harness;
-use serde::{Deserialize, Serialize};
-use std::io::{self, Read};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use std::io::{
+    self,
+    Read,
+};
 
 pub const MAX_RECORD_BYTES: usize = 32 * 1024;
 pub const MAX_DIRECTORY_ENTRIES: usize = 4096;

@@ -1,12 +1,25 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{
+    HashSet,
+    VecDeque,
+};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{
+    broadcast,
+    mpsc,
+};
 
-use super::state::{HubServerMetricCounters, HubSessionSummary};
+use super::state::{
+    HubServerMetricCounters,
+    HubSessionSummary,
+};
 use crate::hub::protocol::{
-    HUB_EVENT_TEXT_MAX_BYTES, HubEvent, HubEventEnvelope, HubSessionRegistration, SignedHubCommand,
+    HUB_EVENT_TEXT_MAX_BYTES,
+    HubEvent,
+    HubEventEnvelope,
+    HubSessionRegistration,
+    SignedHubCommand,
 };
 
 #[derive(Debug, Clone)]

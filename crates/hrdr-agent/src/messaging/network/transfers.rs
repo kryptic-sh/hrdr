@@ -1,13 +1,20 @@
 //! Which local sibling session owns each forwarded attachment transfer.
 
-use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use ed25519_dalek::PUBLIC_KEY_LENGTH;
 use hrdr_tools::local_ipc::SessionDescriptor;
 
 use crate::messaging::attachments::{
-    ATTACHMENT_TRANSFERS_CAPACITY, DEFAULT_ATTACHMENT_TRANSFER_TTL,
+    ATTACHMENT_TRANSFERS_CAPACITY,
+    DEFAULT_ATTACHMENT_TRANSFER_TTL,
 };
 
 struct ForwardedTransferEntry {

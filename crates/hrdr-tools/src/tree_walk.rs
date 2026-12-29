@@ -12,10 +12,16 @@
 //! whose discovery reads the user's and system's git config files unbounded.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
 
-use crate::{SandboxMode, SandboxPolicy};
+use crate::{
+    SandboxMode,
+    SandboxPolicy,
+};
 
 /// Largest ignore file (`.gitignore`, `.ignore`, a `.git` file, `commondir` or
 /// `info/exclude`) the walker will let `ignore` read; a bigger one is rejected

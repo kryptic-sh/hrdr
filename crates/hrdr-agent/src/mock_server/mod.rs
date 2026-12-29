@@ -2,16 +2,31 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 use super::{
-    Agent, AgentConfig, AgentEvent, ChatMessage, Envelope, Goal, GoalStatus, Mailbox,
-    MessageOrigin, Role, TodoItem,
+    Agent,
+    AgentConfig,
+    AgentEvent,
+    ChatMessage,
+    Envelope,
+    Goal,
+    GoalStatus,
+    Mailbox,
+    MessageOrigin,
+    Role,
+    TodoItem,
 };
 
-use hrdr_llm::{FunctionCall, ToolCall};
+use hrdr_llm::{
+    FunctionCall,
+    ToolCall,
+};
 
 use super::*;
 
@@ -33,7 +48,10 @@ mod stream_timeouts;
 mod subagents;
 mod todos;
 
-pub(crate) use quota_headers::{codex_quota_response, codex_turn_counters};
+pub(crate) use quota_headers::{
+    codex_quota_response,
+    codex_turn_counters,
+};
 
 pub(crate) fn assistant_with_calls(ids: &[&str]) -> ChatMessage {
     ChatMessage {

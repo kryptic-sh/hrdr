@@ -1,8 +1,19 @@
 use std::{
-    fs::{DirBuilder, File, OpenOptions},
+    fs::{
+        DirBuilder,
+        File,
+        OpenOptions,
+    },
     io,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::{Path, PathBuf},
+    os::unix::fs::{
+        DirBuilderExt,
+        MetadataExt,
+        OpenOptionsExt,
+    },
+    path::{
+        Path,
+        PathBuf,
+    },
 };
 
 pub(super) fn system_parent() -> io::Result<PathBuf> {
@@ -50,7 +61,11 @@ fn validate_metadata(metadata: &std::fs::Metadata, uid: libc::uid_t) -> io::Resu
 #[cfg(target_os = "macos")]
 pub(super) mod macos_acl {
     use super::*;
-    use std::{ffi::c_void, os::fd::AsRawFd, ptr::NonNull};
+    use std::{
+        ffi::c_void,
+        os::fd::AsRawFd,
+        ptr::NonNull,
+    };
 
     // libc lacks these bindings. ABI: Apple's Libc include/sys/acl.h.
     const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
@@ -117,7 +132,10 @@ pub(super) mod macos_acl {
 mod tests {
     use super::*;
     use crate::local_ipc::UserDirectory;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{
+        PermissionsExt,
+        symlink,
+    };
 
     #[test]
     fn creates_with_current_owner_and_rejects_wrong_mode() {

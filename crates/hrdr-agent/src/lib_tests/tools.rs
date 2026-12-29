@@ -153,7 +153,10 @@ fn memory_tools_present_only_when_enabled() {
 /// for a write agent, the two readers for a read-only one, none in jail.
 #[test]
 fn every_builtin_profile_holds_the_memory_tools_its_permissions_allow() {
-    use crate::{builtin_subagent_profiles, config_for_agent_profile};
+    use crate::{
+        builtin_subagent_profiles,
+        config_for_agent_profile,
+    };
     let dir = tempfile::tempdir().unwrap();
     let base = AgentConfig {
         cwd: dir.path().to_path_buf(),
@@ -196,7 +199,11 @@ fn every_builtin_profile_holds_the_memory_tools_its_permissions_allow() {
 
 #[test]
 fn read_only_subagent_scopes_tools_and_appends_persona() {
-    use super::{builtin_subagent_profiles, config_for_agent_profile, subagent_base_config};
+    use super::{
+        builtin_subagent_profiles,
+        config_for_agent_profile,
+        subagent_base_config,
+    };
     // A read-only profile (like `explorer`) drops the mutating tools and
     // appends its persona to the system prompt.
     let base = AgentConfig::default();
@@ -224,7 +231,11 @@ fn read_only_subagent_scopes_tools_and_appends_persona() {
 
 #[test]
 fn planner_agent_is_read_only() {
-    use super::{builtin_subagent_profiles, config_for_agent_profile, subagent_base_config};
+    use super::{
+        builtin_subagent_profiles,
+        config_for_agent_profile,
+        subagent_base_config,
+    };
     let base = AgentConfig::default();
     let planner = builtin_subagent_profiles()
         .into_iter()

@@ -1,9 +1,20 @@
-use std::io::{BufWriter, Write as _};
+use std::io::{
+    BufWriter,
+    Write as _,
+};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
+use tokio::io::{
+    AsyncBufRead,
+    AsyncBufReadExt,
+    BufReader,
+};
 
 use crate::ToolContext;
 

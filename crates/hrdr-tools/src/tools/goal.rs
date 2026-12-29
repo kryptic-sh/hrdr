@@ -1,8 +1,18 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{
+    Result,
+    anyhow,
+    bail,
+};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
-use crate::{Tool, ToolContext};
+use crate::{
+    Tool,
+    ToolContext,
+};
 
 /// The session's one goal, set by `goal_set` — a longer-horizon objective the model
 /// set for itself and is nudged about when it tries to end a turn without having

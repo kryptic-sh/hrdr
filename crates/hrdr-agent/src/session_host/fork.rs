@@ -1,12 +1,19 @@
 //! Forking a saved session into an independent live host.
 
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::{
+    Arc,
+    PoisonError,
+};
 
 use super::host::SessionHandle;
 use super::service::SessionService;
 use super::startup;
-use super::types::{ResumeOptions, SessionError, SessionId};
+use super::types::{
+    ResumeOptions,
+    SessionError,
+    SessionId,
+};
 
 impl SessionService {
     /// Fork session `id` (from `cwd`) into a new session with its own id and

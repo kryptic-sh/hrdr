@@ -500,7 +500,11 @@ pub(super) fn offline_zen(config: &mut AgentConfig) {
 /// Click a cell: press *and* release, which is what the transcript's own hit
 /// targets answer to (a release after movement is a select-to-copy drag).
 pub(super) fn click_at(app: &mut App, column: u16, row: u16) {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
     for kind in [
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
@@ -839,7 +843,10 @@ async fn a_test_app_clipboard_is_a_mock_and_make_clipboard_builds_each_one() {
 /// `isolated_data_home()` on another thread until it drops.
 #[tokio::test]
 async fn a_live_harness_blocks_isolated_data_home_until_it_drops() {
-    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::mpsc::{
+        self,
+        RecvTimeoutError,
+    };
     use std::time::Duration;
 
     // Only a hang guard: the waiter also waits for every sibling test holding

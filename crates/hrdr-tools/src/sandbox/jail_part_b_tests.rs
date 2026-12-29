@@ -44,7 +44,12 @@ fn isolated_jail_dirs_are_per_agent_and_readable() {
 /// walk root rather than walking an unchecked cwd.
 #[tokio::test]
 async fn default_walk_roots_are_resolved_through_the_read_guard() {
-    use crate::{FindTool, GrepTool, Tool, ToolContext};
+    use crate::{
+        FindTool,
+        GrepTool,
+        Tool,
+        ToolContext,
+    };
     let cwd = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(cwd.path().join("a.txt"), "needle\n").unwrap();

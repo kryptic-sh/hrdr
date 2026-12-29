@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use crate::SessionState;
 
@@ -252,7 +255,10 @@ pub enum ClipboardWrite {
 /// Copy `text` to the OS clipboard. `cb` is the frontend's long-lived clipboard
 /// handle (`None` when the platform has none).
 pub fn clipboard_copy(cb: &mut Option<hjkl_clipboard::Clipboard>, text: &str) -> ClipboardWrite {
-    use hjkl_clipboard::{MimeType, Selection};
+    use hjkl_clipboard::{
+        MimeType,
+        Selection,
+    };
     match cb
         .as_mut()
         .map(|cb| cb.set(Selection::Clipboard, MimeType::Text, text.as_bytes()))
@@ -278,7 +284,10 @@ pub fn clipboard_copy_status(
 
 /// Read the OS clipboard as text (`/paste`).
 pub fn clipboard_read_text(cb: &Option<hjkl_clipboard::Clipboard>) -> Option<String> {
-    use hjkl_clipboard::{MimeType, Selection};
+    use hjkl_clipboard::{
+        MimeType,
+        Selection,
+    };
     let bytes = cb
         .as_ref()
         .and_then(|cb| cb.get(Selection::Clipboard, MimeType::Text).ok())?;
@@ -359,7 +368,11 @@ pub fn clipboard_paste(
     unix_style_paths: bool,
     policy: &hrdr_tools::SandboxPolicy,
 ) -> ClipboardPaste {
-    use hjkl_clipboard::{Capabilities, MimeType, Selection};
+    use hjkl_clipboard::{
+        Capabilities,
+        MimeType,
+        Selection,
+    };
 
     let Some(cb) = cb.as_ref() else {
         return ClipboardPaste::Unavailable;
@@ -401,7 +414,10 @@ fn clipboard_media(
     offered: &[hjkl_clipboard::MimeType],
     paste_stem: &str,
 ) -> Option<ClipboardPaste> {
-    use hjkl_clipboard::{MimeType, Selection};
+    use hjkl_clipboard::{
+        MimeType,
+        Selection,
+    };
 
     // PNG first — the type every backend translates natively — then whatever
     // else the clipboard says it has. A backend that cannot enumerate still gets
@@ -454,7 +470,11 @@ fn clipboard_file_uri(
     unix_style_paths: bool,
     policy: &hrdr_tools::SandboxPolicy,
 ) -> Option<ClipboardPaste> {
-    use hjkl_clipboard::{MimeType, Selection, Uri};
+    use hjkl_clipboard::{
+        MimeType,
+        Selection,
+        Uri,
+    };
 
     if !offered.is_empty() && !offered.contains(&MimeType::UriList) {
         return None;
@@ -729,10 +749,24 @@ mod clipboard_paste_tests {
         hrdr_tools::SandboxPolicy::unconfined()
     }
 
-    use super::{ClipboardPaste, attachment_summary, clipboard_paste};
+    use super::{
+        ClipboardPaste,
+        attachment_summary,
+        clipboard_paste,
+    };
     use hjkl_clipboard::backend::mock::MockBackend;
-    use hjkl_clipboard::{BackendKind, Capabilities, Clipboard, MimeType, Selection, Uri};
-    use std::path::{Path, PathBuf};
+    use hjkl_clipboard::{
+        BackendKind,
+        Capabilities,
+        Clipboard,
+        MimeType,
+        Selection,
+        Uri,
+    };
+    use std::path::{
+        Path,
+        PathBuf,
+    };
 
     /// A PNG header plus filler — the smallest byte string that sniffs as one.
     fn png(pad: usize) -> Vec<u8> {

@@ -7,10 +7,21 @@
 //! [`AcpBilling`](super::AcpBilling); see `docs/usage.md`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use super::{AcpBilling, AcpClient, AcpCost, AcpServerSpec};
+use super::{
+    AcpBilling,
+    AcpClient,
+    AcpCost,
+    AcpServerSpec,
+};
 
 /// The billing in effect for one ACP connection, read live so an auth-status
 /// change mid-turn applies to the very next reported cost.

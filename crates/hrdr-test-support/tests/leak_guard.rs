@@ -19,7 +19,10 @@
 
 extern crate hrdr_test_support;
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::Command;
 
 /// Set this to arm the guard. Absent (a plain `cargo test`), the test is a no-op — the

@@ -17,7 +17,10 @@
 //! [`Client::quota_report`]: crate::Client::quota_report
 
 use reqwest::header::HeaderMap;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// One rate-limit bucket, as the provider reported it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -181,7 +184,10 @@ pub(crate) fn rfc3339_unix(raw: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::header::{HeaderName, HeaderValue};
+    use reqwest::header::{
+        HeaderName,
+        HeaderValue,
+    };
 
     /// A `now` fixed for every reset assertion: 2025-12-12T05:00:00Z.
     const NOW: u64 = 1_765_515_600;

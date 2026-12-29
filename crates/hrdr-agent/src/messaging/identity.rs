@@ -13,32 +13,64 @@
 //!   [`verify_envelope`] before deduplication ([`RequestDedupe`]) or mailbox
 //!   admission.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{
-    PUBLIC_KEY_LENGTH, SECRET_KEY_LENGTH, SIGNATURE_LENGTH, Signature, Signer, SigningKey,
+    PUBLIC_KEY_LENGTH,
+    SECRET_KEY_LENGTH,
+    SIGNATURE_LENGTH,
+    Signature,
+    Signer,
+    SigningKey,
     VerifyingKey,
 };
 use hrdr_tools::local_ipc::Harness;
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 use snow::params::DHChoice;
-use snow::resolvers::{CryptoResolver, DefaultResolver};
+use snow::resolvers::{
+    CryptoResolver,
+    DefaultResolver,
+};
 
 use super::attachments::{
-    ATTACHMENT_CHUNK_MAX_BYTES, AttachmentManifest, PEER_ATTACHMENT_MAX_BYTES,
-    PEER_ATTACHMENTS_MAX_COUNT, PEER_ATTACHMENTS_TOTAL_MAX_BYTES, SignedAttachmentChunk,
+    ATTACHMENT_CHUNK_MAX_BYTES,
+    AttachmentManifest,
+    PEER_ATTACHMENT_MAX_BYTES,
+    PEER_ATTACHMENTS_MAX_COUNT,
+    PEER_ATTACHMENTS_TOTAL_MAX_BYTES,
+    SignedAttachmentChunk,
     validate_attachment_manifests,
 };
 use super::outbox::is_valid_request_id;
-use crate::store_lock::{StoreKind, StoreLock};
+use crate::store_lock::{
+    StoreKind,
+    StoreLock,
+};
 
 /// Default media type for peer message bodies.
 pub const DEFAULT_CONTENT_TYPE: &str = "text/markdown";

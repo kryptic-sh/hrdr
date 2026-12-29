@@ -4,7 +4,10 @@
 #[cfg(doc)]
 use super::Client;
 use super::log_wire;
-use super::retry_after::{retry_after_from_headers, retry_after_suffix_from};
+use super::retry_after::{
+    retry_after_from_headers,
+    retry_after_suffix_from,
+};
 use crate::capped_read::MAX_DIAGNOSTIC_BYTES;
 
 /// The phrase every non-2xx diagnostic opens with — one spelling, shared with

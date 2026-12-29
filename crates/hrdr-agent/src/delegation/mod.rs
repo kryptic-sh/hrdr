@@ -29,17 +29,38 @@ mod task_tool;
 mod worker;
 mod workspace_map;
 
-use activity::{background_activity, required_id_arg, running_tasks_hint, tool_activity};
+use activity::{
+    background_activity,
+    required_id_arg,
+    running_tasks_hint,
+    tool_activity,
+};
 #[cfg(test)]
 use attachments::attachments_arg_against;
-use attachments::{attachments_arg, attachments_schema};
+use attachments::{
+    attachments_arg,
+    attachments_schema,
+};
 #[cfg(test)]
-pub(crate) use background::{BACKGROUND_REPORT_MAX_BYTES, WRITE_HANDBACK_NOTE};
-pub(crate) use background::{BackgroundStop, BgHandles, bg_handles};
+pub(crate) use background::{
+    BACKGROUND_REPORT_MAX_BYTES,
+    WRITE_HANDBACK_NOTE,
+};
+pub(crate) use background::{
+    BackgroundStop,
+    BgHandles,
+    bg_handles,
+};
 #[cfg(test)]
-use background::{TASK_CANCEL_HANDLE_LOCK_ATTEMPT, TaskCancelHandleLockAttempt};
 use background::{
-    lock_task_handles, publish_background_report, register_background_task, settled_report_text,
+    TASK_CANCEL_HANDLE_LOCK_ATTEMPT,
+    TaskCancelHandleLockAttempt,
+};
+use background::{
+    lock_task_handles,
+    publish_background_report,
+    register_background_task,
+    settled_report_text,
 };
 pub(crate) use cancel::TaskCancelTool;
 #[cfg(test)]
@@ -47,22 +68,38 @@ use cancel::mark_cancelled_unless_owed;
 pub(crate) use child_transcript::ChildDirCell;
 #[cfg(test)]
 use child_transcript::child_transcript_id;
-use child_transcript::{mint_subagent_run, resolve_child_dir};
+use child_transcript::{
+    mint_subagent_run,
+    resolve_child_dir,
+};
 pub(crate) use peer_access::TaskPeerAccessTool;
 use peer_access::register_subagent_peer_tools;
 #[cfg(test)]
 pub(crate) use profiles::REVIEWER_PROMPT;
-pub use profiles::{builtin_subagent_profiles, resolve_agent_profiles, resolve_main_agent_profile};
+pub use profiles::{
+    builtin_subagent_profiles,
+    resolve_agent_profiles,
+    resolve_main_agent_profile,
+};
 pub(crate) use release::TaskReleaseTool;
 pub use restore::rebuild_restored_agent;
 use slots::acquire_waiting;
-pub(crate) use slots::{SlotRefusal, SlotTree, SubagentSlot, SubagentSlots, slot_tree};
+pub(crate) use slots::{
+    SlotRefusal,
+    SlotTree,
+    SubagentSlot,
+    SubagentSlots,
+    slot_tree,
+};
 pub(crate) use steer::send_subagent_instruction;
 pub use task_config::config_for_agent_profile;
 #[cfg(test)]
 pub(crate) use task_config::named_spec_ref;
 pub(crate) use task_config::{
-    apply_model_ref, apply_task_overrides, child_context_window, strict_spec_ref,
+    apply_model_ref,
+    apply_task_overrides,
+    child_context_window,
+    strict_spec_ref,
     subagent_base_config,
 };
 pub(crate) use task_tool::SubagentTool;
@@ -70,7 +107,12 @@ pub(crate) use task_tool::SubagentTool;
 use task_tool::resolve_subagent_cwd;
 #[cfg(test)]
 use worker::SPAWN_REFUSED;
-use worker::{RunSnapshot, WorkerStart, spawn_background, spawn_retained_worker};
+use worker::{
+    RunSnapshot,
+    WorkerStart,
+    spawn_background,
+    spawn_retained_worker,
+};
 #[cfg(test)]
 pub(crate) use workspace_map::WORKSPACE_MAP_MAX;
 pub(crate) use workspace_map::workspace_map;

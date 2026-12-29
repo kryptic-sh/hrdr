@@ -7,13 +7,26 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hrdr_llm::ChatMessage;
-use hrdr_tools::{AskQueue, AskReply, AskRequest, MAX_ASK_OPTIONS};
+use hrdr_tools::{
+    AskQueue,
+    AskReply,
+    AskRequest,
+    MAX_ASK_OPTIONS,
+};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{
-    AcpClient, AcpCommandInfo, AcpConfigOption, AcpServerSpec, ContentBlock, PermissionOption,
-    PermissionOptionKind, PermissionOutcome, PermissionRequestParams, SessionModeState,
+    AcpClient,
+    AcpCommandInfo,
+    AcpConfigOption,
+    AcpServerSpec,
+    ContentBlock,
+    PermissionOption,
+    PermissionOptionKind,
+    PermissionOutcome,
+    PermissionRequestParams,
+    SessionModeState,
 };
 
 /// Live ACP subprocess session owned by an [`crate::Agent`].

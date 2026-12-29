@@ -9,16 +9,46 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hrdr_tools::mcp::protocol::{
-    CallToolParams, CallToolResult, Content, InitializeResult, JSONRPC_INVALID_PARAMS,
-    JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, METHOD_INITIALIZE,
-    METHOD_PING, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ServerInfo, ToolDescriptor,
-    constant_time_eq, generate_bearer_token, jsonrpc_error, jsonrpc_result,
+    CallToolParams,
+    CallToolResult,
+    Content,
+    InitializeResult,
+    JSONRPC_INVALID_PARAMS,
+    JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND,
+    JSONRPC_PARSE_ERROR,
+    METHOD_INITIALIZE,
+    METHOD_PING,
+    METHOD_TOOLS_CALL,
+    METHOD_TOOLS_LIST,
+    ServerInfo,
+    ToolDescriptor,
+    constant_time_eq,
+    generate_bearer_token,
+    jsonrpc_error,
+    jsonrpc_result,
 };
-use hrdr_tools::{Tool, ToolContext, ToolRegistry};
-use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::{JoinHandle, JoinSet};
+use hrdr_tools::{
+    Tool,
+    ToolContext,
+    ToolRegistry,
+};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
+use tokio::task::{
+    JoinHandle,
+    JoinSet,
+};
 
 use crate::McpServerConfig;
 use crate::servers::Servers;

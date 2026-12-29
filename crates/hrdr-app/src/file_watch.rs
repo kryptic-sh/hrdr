@@ -8,12 +8,27 @@
 //! holds the UI-agnostic state machine so both the TUI and any other frontend
 //! can share it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::collections::{
+    BTreeMap,
+    HashMap,
+    HashSet,
+};
+use std::path::{
+    Component,
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
 
-use crate::{PaneId, WALK_SKIP_DIRS};
+use crate::{
+    PaneId,
+    WALK_SKIP_DIRS,
+};
 
 /// Maximum bytes of a single file snapshotted and diffed by the watcher.
 /// Files larger than this emit a notice-only entry with no diff.

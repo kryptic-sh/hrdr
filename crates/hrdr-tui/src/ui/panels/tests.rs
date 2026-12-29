@@ -2,7 +2,10 @@ use super::*;
 
 #[cfg(test)]
 mod todo_panel_tests {
-    use super::{goal_row, todo_row};
+    use super::{
+        goal_row,
+        todo_row,
+    };
 
     /// The panel row leads with the status mark — the spinner sits before the
     /// `#N` reference, which is the same shape the todo tools' render shows,
@@ -78,8 +81,16 @@ mod todo_panel_tests {
 
 #[cfg(test)]
 mod subagent_tests {
-    use super::{agent_sort_key, subagent_scroll, todo_sort_key};
-    use hrdr_app::{PaneId, PaneRow, PaneStatus};
+    use super::{
+        agent_sort_key,
+        subagent_scroll,
+        todo_sort_key,
+    };
+    use hrdr_app::{
+        PaneId,
+        PaneRow,
+        PaneStatus,
+    };
 
     /// The TODO panel groups by status: in-progress on top, pending next, then
     /// completed, then cancelled — and stable within each group. A cancelled

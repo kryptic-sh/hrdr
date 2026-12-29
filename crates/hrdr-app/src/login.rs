@@ -5,7 +5,10 @@
 //! [`LoginWizard::step`] instead of the model or the slash dispatcher.
 
 use crate::commands::{
-    BrowserLoginOutcome, BrowserLoginStart, CommandHost, apply_provider_or_pick,
+    BrowserLoginOutcome,
+    BrowserLoginStart,
+    CommandHost,
+    apply_provider_or_pick,
 };
 
 /// A running `/login` conversation. Cloneable so a frontend can hold it in
@@ -852,7 +855,10 @@ mod tests {
     /// error callback answered on the loopback port with this login's state.
     #[tokio::test]
     async fn a_refused_browser_login_reports_why() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{
+            AsyncReadExt,
+            AsyncWriteExt,
+        };
 
         let mut host = RouteTestHost::new();
         let start = browser_login_start("openrouter", 7, &mut host)

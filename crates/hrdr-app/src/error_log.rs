@@ -8,8 +8,17 @@
 //! screen is still findable after it scrolled away.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    OnceLock,
+    PoisonError,
+};
 
 /// How many records the ring keeps. Old enough to hold a session's warnings,
 /// small enough that the panel stays a page or two and the copy is cheap.

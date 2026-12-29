@@ -1,7 +1,11 @@
 //! Why a turn failed, as far as it decides whether the same turn can succeed
 //! later.
 
-use crate::{BudgetCapReached, UnpricedBudgetRefusal, UserPromptHookBlocked};
+use crate::{
+    BudgetCapReached,
+    UnpricedBudgetRefusal,
+    UserPromptHookBlocked,
+};
 
 /// What has to change before the same turn can succeed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,7 +59,10 @@ impl TurnFailure {
 
 #[cfg(test)]
 mod tests {
-    use hrdr_llm::{ChatError, ChatErrorKind};
+    use hrdr_llm::{
+        ChatError,
+        ChatErrorKind,
+    };
 
     use super::*;
 
@@ -70,7 +77,13 @@ mod tests {
 
     #[test]
     fn a_failure_is_the_providers_the_keys_or_neither() {
-        use ChatErrorKind::{Other, Overflow, Timeout, Transient, UsageLimit};
+        use ChatErrorKind::{
+            Other,
+            Overflow,
+            Timeout,
+            Transient,
+            UsageLimit,
+        };
         for (error, expected) in [
             (refused(Some(401), Other), TurnFailure::Credentials),
             (refused(Some(402), Other), TurnFailure::Provider),

@@ -1,9 +1,16 @@
-use super::events::{Events, OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES, OpenTool};
+use super::events::{
+    Events,
+    OPEN_TOOL_OUTPUT_TAIL_MAX_BYTES,
+    OpenTool,
+};
 use super::*;
 use crate::Agent;
 use crate::AgentConfig;
 use crate::messaging::SendStatus;
-use crate::{Envelope, Origin};
+use crate::{
+    Envelope,
+    Origin,
+};
 
 /// An open call fed `chunks` of streamed output, as `Events` feeds it.
 fn open_tool_after(chunks: &[&str]) -> OpenTool {
@@ -1576,7 +1583,10 @@ fn recording_a_steered_turn_on_the_session_writes_a_cost_checkpoint() {
 /// session transcript without a `Cost` line.
 #[test]
 fn recording_a_steered_turn_on_a_sub_agent_writes_no_session_cost_checkpoint() {
-    use crate::transcript_log::{Record, TranscriptLog};
+    use crate::transcript_log::{
+        Record,
+        TranscriptLog,
+    };
     let dir = tempfile::tempdir().unwrap();
     let main_path = dir.path().join("main.jsonl");
     let sub_path = dir.path().join("000-sub.jsonl");

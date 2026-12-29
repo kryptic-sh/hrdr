@@ -14,7 +14,12 @@
 
 extern crate hrdr_test_support;
 
-use hrdr_agent::{AgentConfig, OAuthCreds, model_choices, save_oauth};
+use hrdr_agent::{
+    AgentConfig,
+    OAuthCreds,
+    model_choices,
+    save_oauth,
+};
 
 /// A catalog with an `openai` entry, so a listed provider has models to show.
 fn pin_catalog() -> tempfile::TempDir {

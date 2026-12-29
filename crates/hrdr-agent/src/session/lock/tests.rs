@@ -1,4 +1,7 @@
-use super::super::tests::{state, with_test_env};
+use super::super::tests::{
+    state,
+    with_test_env,
+};
 use super::super::*;
 use super::*;
 

@@ -40,18 +40,39 @@ mod trust_gate;
 mod run_exit;
 
 use chrome::print_error;
-pub(crate) use chrome::{chrome_line, colour_stderr};
+pub(crate) use chrome::{
+    chrome_line,
+    colour_stderr,
+};
 use clap::Parser;
-use cli::{Cli, Command, LOGO_ART, apply_ui_flags};
+use cli::{
+    Cli,
+    Command,
+    LOGO_ART,
+    apply_ui_flags,
+};
 use headless::run_headless;
 use hrdr_agent::AgentConfig;
 use models::list_models;
-use run_exit::{RunExitClass, emit_run_json_error, setup_failure};
+use run_exit::{
+    RunExitClass,
+    emit_run_json_error,
+    setup_failure,
+};
 #[cfg(windows)]
 use sandbox_exec::run_sandbox_exec_wrapper;
-use startup::{StartupPlan, plan_startup_failure, settle_identity, startup_checks};
+use startup::{
+    StartupPlan,
+    plan_startup_failure,
+    settle_identity,
+    startup_checks,
+};
 use trust_gate::{
-    TrustFlag, TrustGate, trust_flag_usage_error, trust_gate, trust_gate_mode_for_cli,
+    TrustFlag,
+    TrustGate,
+    trust_flag_usage_error,
+    trust_gate,
+    trust_gate_mode_for_cli,
 };
 
 #[tokio::main]

@@ -8,19 +8,47 @@
 //! are bounded by [`MAX_MCP_MESSAGE_BYTES`].
 
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 use std::time::Duration;
 
-use hrdr_tools::local_ipc::{Connection, EndpointId, Listener, UserDirectory};
-use hrdr_tools::mcp::protocol::{MAX_MCP_MESSAGE_BYTES, constant_time_eq};
-use serde::{Deserialize, Serialize};
+use hrdr_tools::local_ipc::{
+    Connection,
+    EndpointId,
+    Listener,
+    UserDirectory,
+};
+use hrdr_tools::mcp::protocol::{
+    MAX_MCP_MESSAGE_BYTES,
+    constant_time_eq,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use super::AgentRef;
 use super::owner::OwnerDescriptor;
 use super::types::{
-    CommandAck, EventCursor, SessionCommand, SessionError, SessionEvent, SessionEventBody,
-    SessionReport, SessionSnapshot, SessionStatus, SubmitOutcome, TurnOutcome, WaitOutcome,
+    CommandAck,
+    EventCursor,
+    SessionCommand,
+    SessionError,
+    SessionEvent,
+    SessionEventBody,
+    SessionReport,
+    SessionSnapshot,
+    SessionStatus,
+    SubmitOutcome,
+    TurnOutcome,
+    WaitOutcome,
 };
 use crate::Steer;
 
@@ -103,7 +131,10 @@ pub(super) fn ensure_private_dir(path: &Path) -> io::Result<PathBuf> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::{
+            MetadataExt,
+            PermissionsExt,
+        };
         let metadata = std::fs::symlink_metadata(path)?;
         // SAFETY: geteuid has no pointer arguments or preconditions.
         let uid = unsafe { libc::geteuid() };

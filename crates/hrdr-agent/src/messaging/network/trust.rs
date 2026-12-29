@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use ed25519_dalek::PUBLIC_KEY_LENGTH;
 
-use crate::messaging::identity::{InstallKey, NOISE_KEY_LENGTH};
+use crate::messaging::identity::{
+    InstallKey,
+    NOISE_KEY_LENGTH,
+};
 
 /// A pinned peer authorized to connect over Noise IK.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,6 +1,9 @@
 //! The host's one question queue and the broker that fails asks closed.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{
+    Mutex,
+    PoisonError,
+};
 
 use tokio::task::JoinHandle;
 

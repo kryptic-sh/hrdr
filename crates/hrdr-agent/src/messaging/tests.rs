@@ -41,7 +41,10 @@ async fn close_waits_for_worker_destruction() {
 
 #[tokio::test]
 async fn an_incompatible_session_does_not_hide_the_others() {
-    use hrdr_tools::local_ipc::{Listener, Registration};
+    use hrdr_tools::local_ipc::{
+        Listener,
+        Registration,
+    };
 
     let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
@@ -670,7 +673,10 @@ async fn discovery_reports_a_session_that_did_not_accept_and_why() {
 /// the reply.
 #[tokio::test]
 async fn a_failed_probe_names_the_step_it_failed_at() {
-    use hrdr_tools::local_ipc::{Listener, Registration};
+    use hrdr_tools::local_ipc::{
+        Listener,
+        Registration,
+    };
 
     let root = hrdr_test_support::ipc_tempdir();
     let a = runtime(root.path(), "a", "/one").await;
@@ -755,7 +761,12 @@ async fn recording_server(
     crate::mock_server::MockServer,
     Arc<Mutex<Vec<serde_json::Value>>>,
 ) {
-    use crate::mock_server::{MockResp, MockServer, stop_chunk, text_chunk};
+    use crate::mock_server::{
+        MockResp,
+        MockServer,
+        stop_chunk,
+        text_chunk,
+    };
 
     let responses = replies
         .iter()
@@ -800,8 +811,18 @@ fn recorded_user_messages(request: &serde_json::Value) -> Vec<String> {
 #[tokio::test]
 async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
     use crate::mock_server::test_cfg;
-    use crate::seam::{Address, AgentId, InProcess, Transport};
-    use crate::{Agent, AgentEvent, MessageOrigin, Steer};
+    use crate::seam::{
+        Address,
+        AgentId,
+        InProcess,
+        Transport,
+    };
+    use crate::{
+        Agent,
+        AgentEvent,
+        MessageOrigin,
+        Steer,
+    };
     use hrdr_llm::Role;
 
     let cwd = tempfile::tempdir().unwrap();
@@ -953,8 +974,18 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
 #[tokio::test]
 async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
     use crate::mock_server::test_cfg;
-    use crate::seam::{Address, InProcess, Origin, Transport};
-    use crate::{Agent, AgentEvent, MessageOrigin, Steer};
+    use crate::seam::{
+        Address,
+        InProcess,
+        Origin,
+        Transport,
+    };
+    use crate::{
+        Agent,
+        AgentEvent,
+        MessageOrigin,
+        Steer,
+    };
     use hrdr_llm::Role;
 
     let ipc_root = hrdr_test_support::ipc_tempdir();

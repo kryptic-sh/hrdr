@@ -2,17 +2,34 @@
 //! failing closed, ask-queue inheritance and once-only close.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
-use hrdr_tools::{AskTool, Tool};
+use hrdr_tools::{
+    AskTool,
+    Tool,
+};
 use serde_json::json;
 
 use super::events::EVENT_PAGE_SIZE;
 use super::*;
-use crate::mock_server::{MockResp, MockServer, test_cfg};
+use crate::mock_server::{
+    MockResp,
+    MockServer,
+    test_cfg,
+};
 use crate::{
-    AgentConfig, AgentEvent, EventBody, HookConfig, MAIN_KEY, McpServerConfig, ModelRef, Steer,
+    AgentConfig,
+    AgentEvent,
+    EventBody,
+    HookConfig,
+    MAIN_KEY,
+    McpServerConfig,
+    ModelRef,
+    Steer,
     TurnEndReason,
 };
 

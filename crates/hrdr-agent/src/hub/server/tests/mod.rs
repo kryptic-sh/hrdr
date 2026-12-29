@@ -1,40 +1,127 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{
+    AtomicU64,
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, mpsc, oneshot, watch};
-use tokio::time::{sleep, timeout};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufReadExt,
+    AsyncReadExt,
+    AsyncWriteExt,
+};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
+use tokio::sync::{
+    Notify,
+    mpsc,
+    oneshot,
+    watch,
+};
+use tokio::time::{
+    sleep,
+    timeout,
+};
 
 use super::auth::is_http_authorized;
 use super::config::HUB_PRODUCER_EPOCH_MAX;
-use super::http::{dispatch_http_command, hub_command_kind};
-use super::http_util::{HUB_ACCESS_LOG_PATH_MAX_CHARS, HUB_LAST_EVENT_ID_MAX_BYTES, HttpAccessLog};
-use super::node::{NodeWriterControl, handle_node_connection};
-use super::pwa::{
-    HUB_PWA_ASSET_CACHE_CONTROL, HUB_PWA_ASSETS, HUB_PWA_CSP, HUB_PWA_HTML, HUB_SW_JS,
+use super::http::{
+    dispatch_http_command,
+    hub_command_kind,
 };
-use super::sse::{catch_up_from_state, plan_stream_catch_up, serve_sse_stream};
-use super::state::{HubServerMetricCounters, HubServerState, PendingAck, RegisterSessionError};
-use super::store::{HubSessionRecord, StoredHubEvent, delta_text, fold_delta_run};
+use super::http_util::{
+    HUB_ACCESS_LOG_PATH_MAX_CHARS,
+    HUB_LAST_EVENT_ID_MAX_BYTES,
+    HttpAccessLog,
+};
+use super::node::{
+    NodeWriterControl,
+    handle_node_connection,
+};
+use super::pwa::{
+    HUB_PWA_ASSET_CACHE_CONTROL,
+    HUB_PWA_ASSETS,
+    HUB_PWA_CSP,
+    HUB_PWA_HTML,
+    HUB_SW_JS,
+};
+use super::sse::{
+    catch_up_from_state,
+    plan_stream_catch_up,
+    serve_sse_stream,
+};
+use super::state::{
+    HubServerMetricCounters,
+    HubServerState,
+    PendingAck,
+    RegisterSessionError,
+};
+use super::store::{
+    HubSessionRecord,
+    StoredHubEvent,
+    delta_text,
+    fold_delta_run,
+};
 use super::*;
-use crate::hub::client::{HubClient, HubClientConfig, HubClientHandle, HubConnectionStatus};
+use crate::hub::client::{
+    HubClient,
+    HubClientConfig,
+    HubClientHandle,
+    HubConnectionStatus,
+};
 use crate::hub::protocol::{
-    HUB_EVENT_MAX_BYTES, HUB_EVENT_TEXT_MAX_BYTES, HUB_FRAME_MAX_BYTES,
-    HUB_MAX_CHILDREN_PER_SESSION, HUB_PRODUCER_EPOCH_MAX_BYTES, HUB_PRODUCER_SEQ_MAX,
-    HUB_REGISTRATION_CWD_MAX_BYTES, HUB_REGISTRATION_SESSION_ID_MAX_BYTES,
-    HUB_REGISTRATION_SESSION_NAME_MAX_BYTES, HubCapabilities, HubChildRegistration, HubCommand,
-    HubEvent, HubEventEnvelope, HubEventUpload, HubFrame, HubNoiseStream, HubRunState,
-    HubSessionRegistration, HubStreamControl, HubStreamCursor, SignedHubCommand,
+    HUB_EVENT_MAX_BYTES,
+    HUB_EVENT_TEXT_MAX_BYTES,
+    HUB_FRAME_MAX_BYTES,
+    HUB_MAX_CHILDREN_PER_SESSION,
+    HUB_PRODUCER_EPOCH_MAX_BYTES,
+    HUB_PRODUCER_SEQ_MAX,
+    HUB_REGISTRATION_CWD_MAX_BYTES,
+    HUB_REGISTRATION_SESSION_ID_MAX_BYTES,
+    HUB_REGISTRATION_SESSION_NAME_MAX_BYTES,
+    HubCapabilities,
+    HubChildRegistration,
+    HubCommand,
+    HubEvent,
+    HubEventEnvelope,
+    HubEventUpload,
+    HubFrame,
+    HubNoiseStream,
+    HubRunState,
+    HubSessionRegistration,
+    HubStreamControl,
+    HubStreamCursor,
+    SignedHubCommand,
     noise_connect_to_hub,
 };
-use crate::messaging::identity::{InstallKey, fingerprint_from_bytes, unix_now_secs};
-use crate::messaging::peers::{PeerConfig, decode_noise_public_key};
+use crate::messaging::identity::{
+    InstallKey,
+    fingerprint_from_bytes,
+    unix_now_secs,
+};
+use crate::messaging::peers::{
+    PeerConfig,
+    decode_noise_public_key,
+};
 
 mod auth;
 mod children;

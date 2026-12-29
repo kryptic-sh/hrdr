@@ -12,16 +12,33 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{
+    IpAddr,
+    Ipv4Addr,
+    SocketAddr,
+};
 use std::path::Path;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ed25519_dalek::{PUBLIC_KEY_LENGTH, VerifyingKey};
-use serde::{Deserialize, Serialize};
+use ed25519_dalek::{
+    PUBLIC_KEY_LENGTH,
+    VerifyingKey,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use super::identity::{InstallKey, NOISE_KEY_LENGTH, fingerprint_from_bytes};
-use super::network::{RemotePeer, TrustedPeer};
+use super::identity::{
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    fingerprint_from_bytes,
+};
+use super::network::{
+    RemotePeer,
+    TrustedPeer,
+};
 
 /// Per-peer transport selector (`transport = "auto" | "local" | "tcp"`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

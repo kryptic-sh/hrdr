@@ -7,17 +7,43 @@ extern crate hrdr_test_support;
 
 mod common;
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::io::{
+    Read,
+    Write,
+};
+use std::net::{
+    TcpListener,
+    TcpStream,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::process::{
+    Command,
+    Stdio,
+};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use common::{
-    stop_chunk, text_chunk, tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk, write_config,
+    stop_chunk,
+    text_chunk,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
+    tool_start_chunk,
+    write_config,
 };
 
 const PARENT_MARKER: &str = "delegate-parent-marker";

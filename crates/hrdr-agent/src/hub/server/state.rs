@@ -1,25 +1,68 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::{
+    HashMap,
+    HashSet,
+    VecDeque,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, broadcast, mpsc, oneshot};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use tokio::sync::{
+    Notify,
+    broadcast,
+    mpsc,
+    oneshot,
+};
 
 use super::config::{
-    HUB_BROADCAST_CAPACITY, HUB_CHILD_REPLAY_CAPACITY, HUB_CHILD_REPLAY_MAX_BYTES,
-    HUB_MAX_OFFLINE_SESSIONS, HUB_PRODUCER_EPOCH_MAX, HubHttpAuth, derive_child_hub_session_id,
+    HUB_BROADCAST_CAPACITY,
+    HUB_CHILD_REPLAY_CAPACITY,
+    HUB_CHILD_REPLAY_MAX_BYTES,
+    HUB_MAX_OFFLINE_SESSIONS,
+    HUB_PRODUCER_EPOCH_MAX,
+    HubHttpAuth,
+    derive_child_hub_session_id,
     derive_hub_session_id,
 };
 use super::node::NodeWriterControl;
-use super::store::{DeltaRuns, HubSessionRecord, ProducerCursor};
-use crate::hub::protocol::{
-    HUB_MAX_CHILDREN_PER_SESSION, HubCapabilities, HubChildRegistration, HubEvent, HubEventUpload,
-    HubFrame, HubRunState, HubSessionRegistration, SignedHubCommand, bound_hub_event,
-    generate_hub_epoch, is_valid_child_id, validate_hub_child_registration,
-    validate_hub_event_upload, validate_hub_registration,
+use super::store::{
+    DeltaRuns,
+    HubSessionRecord,
+    ProducerCursor,
 };
-use crate::messaging::identity::{InstallKey, NoiseKeypair, unix_now_secs};
+use crate::hub::protocol::{
+    HUB_MAX_CHILDREN_PER_SESSION,
+    HubCapabilities,
+    HubChildRegistration,
+    HubEvent,
+    HubEventUpload,
+    HubFrame,
+    HubRunState,
+    HubSessionRegistration,
+    SignedHubCommand,
+    bound_hub_event,
+    generate_hub_epoch,
+    is_valid_child_id,
+    validate_hub_child_registration,
+    validate_hub_event_upload,
+    validate_hub_registration,
+};
+use crate::messaging::identity::{
+    InstallKey,
+    NoiseKeypair,
+    unix_now_secs,
+};
 
 /// Public session snapshot returned by `GET /api/sessions`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

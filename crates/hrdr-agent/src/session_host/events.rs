@@ -1,11 +1,19 @@
 //! The host's append-only event log: monotonic cursors, bounded pages and a
 //! wait that wakes when a new event lands.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{
+    Mutex,
+    PoisonError,
+};
 use std::time::Duration;
 
 use super::AgentRef;
-use super::types::{EventCursor, SessionEvent, SessionEventBody, TurnOutcome};
+use super::types::{
+    EventCursor,
+    SessionEvent,
+    SessionEventBody,
+    TurnOutcome,
+};
 
 /// Most events one `HostEvents::wait` page returns.
 pub(super) const EVENT_PAGE_SIZE: usize = 256;

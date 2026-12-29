@@ -3,8 +3,14 @@
 //! mention, and ranking `@file` paths. Pure over strings + the `SLASH_COMMANDS`
 //! registry — the popup/rendering is the frontend's job.
 
-use crate::{SLASH_COMMANDS, resolve_alias};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::{
+    SLASH_COMMANDS,
+    resolve_alias,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 /// Memoized `/resume` session listing for [`arg_completions`], which runs on
 /// every keystroke while the argument is being typed — a full `list_sessions`

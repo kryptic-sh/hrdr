@@ -1,8 +1,19 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{
+    Context,
+    Result,
+    anyhow,
+    bail,
+};
 use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{
+    ACCEPT,
+    CONTENT_TYPE,
+    HeaderMap,
+    HeaderName,
+    HeaderValue,
+};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
@@ -12,7 +23,12 @@ use crate::truncate;
 
 use super::protocol::DEFAULT_PROTOCOL_VERSION;
 use super::types::Pending;
-use super::{HttpTransport, SseTransport, StdioTransport, response_id};
+use super::{
+    HttpTransport,
+    SseTransport,
+    StdioTransport,
+    response_id,
+};
 
 /// Drop guard that removes `id` from `pending` unless disarmed.
 /// Covers future cancellation (no explicit remove path).
@@ -335,7 +351,10 @@ data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}
         let tail_marker = "SECRETS-END-MARKER";
         let bad_body = format!("{bad_body}{tail_marker}");
         tokio::spawn(async move {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::io::{
+                AsyncReadExt,
+                AsyncWriteExt,
+            };
             let (mut stream, _) = listener.accept().await.expect("accept");
             // Drain the request (headers + content-length body) BEFORE
             // responding: closing the write side while the client is still

@@ -5,10 +5,20 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use super::AgentRef;
-use crate::{AgentConfig, AgentEvent, AgentUsage, ModelRef, Steer, TurnEndReason};
+use crate::{
+    AgentConfig,
+    AgentEvent,
+    AgentUsage,
+    ModelRef,
+    Steer,
+    TurnEndReason,
+};
 
 pub use hrdr_tools::Narrowing;
 

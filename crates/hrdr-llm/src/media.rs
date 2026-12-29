@@ -29,10 +29,19 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::{
+    Value,
+    json,
+};
+use sha2::{
+    Digest,
+    Sha256,
+};
 
-use crate::types::{ChatMessage, Role};
+use crate::types::{
+    ChatMessage,
+    Role,
+};
 
 /// Anthropic's per-image cap: **10 MB of base64** — the per-attachment ceiling
 /// for an image when the user configured none. The tightest of the three

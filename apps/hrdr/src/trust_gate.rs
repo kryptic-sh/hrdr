@@ -1,6 +1,9 @@
 //! Directory-trust gate for `hrdr`: whether `cwd`'s files may steer this session.
 
-use super::{Cli, Command};
+use super::{
+    Cli,
+    Command,
+};
 
 /// What the trust check decided for this session.
 #[derive(Debug, Clone, PartialEq, Eq)]

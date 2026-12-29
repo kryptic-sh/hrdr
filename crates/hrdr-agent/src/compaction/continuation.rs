@@ -2,10 +2,16 @@
 //! todo list and goal.
 
 use hrdr_llm::CompactionReason;
-use hrdr_tools::{Goal, TodoItem};
+use hrdr_tools::{
+    Goal,
+    TodoItem,
+};
 
 use super::estimate::estimate_tokens_in_messages;
-use crate::{Agent, ChatMessage};
+use crate::{
+    Agent,
+    ChatMessage,
+};
 
 /// The prose that introduces a reinjected summary.
 ///

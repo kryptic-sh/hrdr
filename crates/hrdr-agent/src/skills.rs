@@ -23,8 +23,14 @@
 //! the `skill` tool.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 /// The one file name that makes a directory a skill. Capitalized, as every
 /// implementation of the format spells it.

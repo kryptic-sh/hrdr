@@ -7,11 +7,24 @@ mod common;
 use std::sync::Arc;
 
 use common::{
-    acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
+    acp_agent_config,
+    handle_init_and_session_new,
+    make_duplex_pair,
+    read_json_line,
+    send_json_line,
 };
-use hrdr_agent::{Agent, AgentEvent, Envelope, Mailbox, Steer};
+use hrdr_agent::{
+    Agent,
+    AgentEvent,
+    Envelope,
+    Mailbox,
+    Steer,
+};
 use hrdr_tools::SandboxMode;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 #[tokio::test]
 async fn acp_tool_call_kinds_map_to_canonical_tool_names() {

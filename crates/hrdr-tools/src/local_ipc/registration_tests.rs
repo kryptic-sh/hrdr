@@ -1,5 +1,9 @@
 use super::*;
-use std::{io::Write, path::Path, time::Duration};
+use std::{
+    io::Write,
+    path::Path,
+    time::Duration,
+};
 
 #[tokio::test]
 async fn publication_failures_preserve_record_and_recover_temporary() {
@@ -210,7 +214,11 @@ async fn native_mutation_lock_child() {
 
 #[tokio::test]
 async fn mutation_lock_child_readiness_and_release() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+        BufReader,
+    };
     let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
@@ -671,7 +679,11 @@ async fn child_lease_release(kill: bool) {
         .spawn()
         .unwrap();
     let child_pid = child.id().unwrap();
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+        BufReader,
+    };
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     tokio::time::timeout(Duration::from_secs(30), async {
         while lines
@@ -729,7 +741,10 @@ async fn child_lease_release(kill: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn unix_rejects_symlinks_modes_and_nonregular_files() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{
+        PermissionsExt,
+        symlink,
+    };
     let root = hrdr_test_support::ipc_tempdir();
     let directory = UserDirectory::open_in(root.path()).unwrap();
     let listener = Listener::bind(&directory).unwrap();

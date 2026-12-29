@@ -1,9 +1,22 @@
-use std::io::{self, Write};
+use std::io::{
+    self,
+    Write,
+};
 
-use ratatui::backend::{Backend, ClearType, WindowSize};
+use ratatui::backend::{
+    Backend,
+    ClearType,
+    WindowSize,
+};
 use ratatui::buffer::Cell;
-use ratatui::layout::{Position, Size};
-use ratatui::{Frame, Terminal};
+use ratatui::layout::{
+    Position,
+    Size,
+};
+use ratatui::{
+    Frame,
+    Terminal,
+};
 
 pub(crate) struct CursorBackend<B: Backend> {
     inner: B,

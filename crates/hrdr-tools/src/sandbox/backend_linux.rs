@@ -1,14 +1,29 @@
 //! The Linux backend: Landlock rules the shell child applies to itself.
 
-use std::os::unix::io::{AsFd as _, AsRawFd as _};
+use std::os::unix::io::{
+    AsFd as _,
+    AsRawFd as _,
+};
 use std::path::Path;
 use std::sync::OnceLock;
 
 use landlock::{
-    ABI, Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
+    ABI,
+    Access,
+    AccessFs,
+    CompatLevel,
+    Compatible,
+    PathBeneath,
+    PathFd,
+    Ruleset,
+    RulesetAttr,
 };
 
-use super::{OsSandboxBackend, SandboxNotices, SandboxPolicy};
+use super::{
+    OsSandboxBackend,
+    SandboxNotices,
+    SandboxPolicy,
+};
 
 /// A kernel whose Landlock ABI predates `Truncate` (ABI v3, Linux 6.2) cannot
 /// confine file truncation: the best-effort ruleset drops the right, so a
@@ -185,7 +200,11 @@ fn open_root_checked(root: &Path) -> std::io::Result<PathFd> {
 /// what it could express. A boundary that partial was a vestigial field rather
 /// than a feature; if network confinement returns it needs a real threat model.
 fn install_landlock_rules(writable_roots: &[PathFd]) -> std::io::Result<()> {
-    use landlock::{RulesetCreatedAttr, RulesetStatus, path_beneath_rules};
+    use landlock::{
+        RulesetCreatedAttr,
+        RulesetStatus,
+        path_beneath_rules,
+    };
 
     let abi = ABI::V5;
     let access_rw = AccessFs::from_all(abi);

@@ -13,7 +13,10 @@
 //! every edit is one the model learns to skip past.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 /// What the model is told. One line: this rides mutations, so its length is a
 /// recurring cost, and the reason has to survive being read in a hurry.

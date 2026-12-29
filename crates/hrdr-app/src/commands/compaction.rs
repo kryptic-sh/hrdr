@@ -1,4 +1,7 @@
-use hrdr_agent::{CompactionReason, CompactionReport};
+use hrdr_agent::{
+    CompactionReason,
+    CompactionReport,
+};
 
 /// The shared compaction core for `/compact`: lock the agent and summarize. A
 /// report whose `before == after` means there was nothing to compact.
@@ -44,6 +47,11 @@ pub fn compaction_message(res: &Result<CompactionReport, String>) -> String {
 /// `hrdr-agent`, which owns the math — the agent compacts itself on the same
 /// threshold, and two copies would drift.
 pub use hrdr_agent::{
-    AutoCompactSize, AutoCompactThreshold, CompactionPolicy, auto_compact_floor,
-    auto_compact_threshold, compaction_trigger, should_auto_compact,
+    AutoCompactSize,
+    AutoCompactThreshold,
+    CompactionPolicy,
+    auto_compact_floor,
+    auto_compact_threshold,
+    compaction_trigger,
+    should_auto_compact,
 };

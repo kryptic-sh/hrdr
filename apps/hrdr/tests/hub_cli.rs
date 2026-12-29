@@ -6,13 +6,27 @@ extern crate hrdr_test_support;
 #[cfg(unix)]
 mod unix {
     use std::fs;
-    use std::io::{BufRead, BufReader};
+    use std::io::{
+        BufRead,
+        BufReader,
+    };
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::process::{
+        Child,
+        Command,
+        ExitStatus,
+        Stdio,
+    };
     use std::sync::mpsc;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
     use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     const TOKEN: &str = "hub-cli-sigterm-test-token-value";
 

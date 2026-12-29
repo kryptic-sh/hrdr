@@ -665,7 +665,10 @@ fn fraction_ms(digits: &str, unit_ms: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ChatError, ChatErrorKind};
+    use crate::{
+        ChatError,
+        ChatErrorKind,
+    };
 
     /// The default budget exists to outlast a provider's rate-limit window, and
     /// how long it actually lasts is derived from [`MAX_ATTEMPTS`],

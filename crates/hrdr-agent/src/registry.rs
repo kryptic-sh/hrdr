@@ -37,22 +37,53 @@ mod spend;
 mod tap;
 mod turns;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
-pub use entry::{AgentEntry, RestoredRun};
-pub use events::{EventLog, event_log};
-pub(crate) use events::{last_output_line, one_plain_line};
-pub use peers::{CrossSessionPeerContext, RemotePeerContext, SiblingPeer};
+pub use entry::{
+    AgentEntry,
+    RestoredRun,
+};
+pub use events::{
+    EventLog,
+    event_log,
+};
+pub(crate) use events::{
+    last_output_line,
+    one_plain_line,
+};
+pub use peers::{
+    CrossSessionPeerContext,
+    RemotePeerContext,
+    SiblingPeer,
+};
 pub use queue::PromptDelivery;
 pub(crate) use queue::pending_display;
-pub(crate) use record::{flush_transcript_events, record_event_on_entry};
-pub use retention::{DeclineReason, ReleaseOutcome, Retention, TurnEnd};
+pub(crate) use record::{
+    flush_transcript_events,
+    record_event_on_entry,
+};
+pub use retention::{
+    DeclineReason,
+    ReleaseOutcome,
+    Retention,
+    TurnEnd,
+};
 pub use tap::EventTap;
 pub(crate) use tap::notify;
 pub(crate) use turns::panic_message;
-pub use turns::{RunGuard, SubmitReservation, TurnOutcome};
+pub use turns::{
+    RunGuard,
+    SubmitReservation,
+    TurnOutcome,
+};
 
-use crate::{AgentHandle, Mailbox};
+use crate::{
+    AgentHandle,
+    Mailbox,
+};
 
 /// The session's own agent, in the same registry as every delegated one.
 ///

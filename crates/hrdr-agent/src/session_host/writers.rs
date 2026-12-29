@@ -11,7 +11,10 @@ use std::path::Path;
 
 use super::host::LiveHosts;
 use super::owner::list_live_owners;
-use super::types::{SessionError, SessionId};
+use super::types::{
+    SessionError,
+    SessionId,
+};
 
 /// Cross-process advisory guard serialising writer-startup conflict checks for
 /// one working directory. Dropping it releases the `.writer-start.lock` file
@@ -183,11 +186,19 @@ pub(super) fn check_writer_conflict(
 #[cfg(test)]
 mod tests {
     use super::super::types::{
-        AskPolicy, Narrowing, Persistence, SessionServiceConfig, SessionSpec, TrustMode,
+        AskPolicy,
+        Narrowing,
+        Persistence,
+        SessionServiceConfig,
+        SessionSpec,
+        TrustMode,
     };
     use super::*;
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
 
     fn empty_hosts() -> LiveHosts {
         Arc::new(Mutex::new(HashMap::new()))

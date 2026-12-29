@@ -3,14 +3,25 @@
 //! catalog. Pure and catalog-driven so the list (and its fuzzy filter) is
 //! testable without a network or a live endpoint.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::path::PathBuf;
 
-use anyhow::{Result, anyhow};
+use anyhow::{
+    Result,
+    anyhow,
+};
 use serde_json::Value;
 
 use crate::{
-    AgentConfig, BUILTIN_PROVIDERS, ModelRef, ProviderName, builtin_provider, write_atomic,
+    AgentConfig,
+    BUILTIN_PROVIDERS,
+    ModelRef,
+    ProviderName,
+    builtin_provider,
+    write_atomic,
 };
 
 /// One pickable model in the selector: the ids to switch to plus the friendly

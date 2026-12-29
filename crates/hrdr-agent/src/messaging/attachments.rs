@@ -17,22 +17,46 @@
 //!    owner-only (`0700` on Unix) directory and releasing the completed
 //!    [`PeerMessage`].
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{
+    HashMap,
+    HashSet,
+    VecDeque,
+};
 use std::fmt;
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::io::{
+    self,
+    Read,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use super::identity::{
-    ChildCertificate, SessionCertificate, SignedEnvelope, VerifiedSender, generate_request_id,
+    ChildCertificate,
+    SessionCertificate,
+    SignedEnvelope,
+    VerifiedSender,
+    generate_request_id,
     is_media_token_byte,
 };
 use super::outbox::is_valid_request_id;
-use crate::{PeerAttachment, PeerIdentity, PeerMessage};
+use crate::{
+    PeerAttachment,
+    PeerIdentity,
+    PeerMessage,
+};
 
 /// Maximum raw payload bytes carried in a single [`SignedAttachmentChunk`].
 ///
@@ -918,7 +942,10 @@ fn ensure_storage_dir_not_symlink(dir: &Path) -> Result<(), AttachmentError> {
 fn create_fresh_owner_only_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::{
+            DirBuilderExt,
+            PermissionsExt,
+        };
         std::fs::DirBuilder::new().mode(0o700).create(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         Ok(())
@@ -950,8 +977,12 @@ fn same_sender(a: &VerifiedSender, b: &VerifiedSender) -> bool {
 mod tests {
     use super::*;
     use crate::messaging::identity::{
-        DEFAULT_CONTENT_TYPE, DEFAULT_SESSION_CERT_TTL_SECS, InstallKey, SessionKey,
-        verify_attachment_chunk, verify_envelope,
+        DEFAULT_CONTENT_TYPE,
+        DEFAULT_SESSION_CERT_TTL_SECS,
+        InstallKey,
+        SessionKey,
+        verify_attachment_chunk,
+        verify_envelope,
     };
 
     fn sample_peer_identity(sender: &VerifiedSender) -> PeerIdentity {

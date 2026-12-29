@@ -50,7 +50,11 @@ fn colour_wanted(
 /// unstyled, then a newline. Uncoloured, it is the same text with nothing
 /// around it — the layout never depends on the colour being there.
 pub(super) fn chrome_line(colour: crossterm::style::Color, styled: &str, rest: &str) {
-    use crossterm::style::{Print, ResetColor, SetForegroundColor};
+    use crossterm::style::{
+        Print,
+        ResetColor,
+        SetForegroundColor,
+    };
     let mut err = std::io::stderr();
     if colour_stderr() {
         let _ = crossterm::execute!(

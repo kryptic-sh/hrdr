@@ -44,46 +44,116 @@ pub use display::*;
 pub use effort::*;
 // The module path stays for its functions: `error_log::global()` reads as what it
 // is, where a bare `hrdr_app::global()` names nothing.
-pub use error_log::{ErrorLog, Level, LogLocation, Record};
+pub use error_log::{
+    ErrorLog,
+    Level,
+    LogLocation,
+    Record,
+};
 pub use file_watch::*;
 pub use format::*;
 pub use highlight::*;
 pub use history::*;
 pub use login::*;
 pub use palette::*;
-pub use pane::{PaneRow, pane_row_marker, pane_rows};
-pub use recovery::{Recovery, recover_refused};
+pub use pane::{
+    PaneRow,
+    pane_row_marker,
+    pane_rows,
+};
+pub use recovery::{
+    Recovery,
+    recover_refused,
+};
 // Session persistence and the pane conversation-management core moved into
 // hrdr-agent (the core crate). Re-export every moved public item so downstream
 // `hrdr_app::…` uses keep compiling.
 pub use hrdr_agent::hub;
 pub use hrdr_agent::{
-    BackfillSpec, DEFAULT_TAIL_RESUME_TURNS, MAX_SESSION_FILE_BYTES, OpenError,
-    PersistedAcpSession, PersistedBackgroundTask, RESTART_TOOL_RESULT, Reservation,
-    RetentionPolicy, SaveOutcome, Session, SessionBusy, SessionLock, SessionMeta, SessionState,
-    SessionUsage, TailTranscriptLoad, acquire_open_lock, acquire_session_lock,
-    child_transcript_dir, list_sessions, mint_session, read_transcript_prefix,
-    read_transcript_tail, resolve_session, sanitize_name, save_session, session_file_path,
-    session_name_from, session_transcript_path, sessions_dir, sweep_sessions,
-    sweep_sessions_with_policy, sweep_sessions_with_policy_keeping, unique_session_id,
+    BackfillSpec,
+    DEFAULT_TAIL_RESUME_TURNS,
+    MAX_SESSION_FILE_BYTES,
+    OpenError,
+    PersistedAcpSession,
+    PersistedBackgroundTask,
+    RESTART_TOOL_RESULT,
+    Reservation,
+    RetentionPolicy,
+    SaveOutcome,
+    Session,
+    SessionBusy,
+    SessionLock,
+    SessionMeta,
+    SessionState,
+    SessionUsage,
+    TailTranscriptLoad,
+    acquire_open_lock,
+    acquire_session_lock,
+    child_transcript_dir,
+    list_sessions,
+    mint_session,
+    read_transcript_prefix,
+    read_transcript_tail,
+    resolve_session,
+    sanitize_name,
+    save_session,
+    session_file_path,
+    session_name_from,
+    session_transcript_path,
+    sessions_dir,
+    sweep_sessions,
+    sweep_sessions_with_policy,
+    sweep_sessions_with_policy_keeping,
+    unique_session_id,
 };
 pub use hrdr_agent::{
-    MONTH_WINDOW_SECS, OpenRouterKeyUsage, PROVIDER_USAGE_HTTP_TIMEOUT, PeriodTotals,
-    PrepaidBalance, ProviderAuthKind, ProviderBilling, ProviderUsageSnapshot, QuotaMeter,
-    QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, USAGE_LEDGER_MAX_BYTES,
-    UsageLedgerEntry, UsageRoute, UsageSource, WEEK_WINDOW_SECS, aggregate_usage_ledger,
-    aggregate_usage_ledger_at, apply_refusal_quota, collect_connected_provider_usage,
-    fetch_deepseek_balance, fetch_openrouter_key_usage, record_usage_ledger_entry,
-    record_usage_ledger_entry_at, usage_ledger_path,
+    MONTH_WINDOW_SECS,
+    OpenRouterKeyUsage,
+    PROVIDER_USAGE_HTTP_TIMEOUT,
+    PeriodTotals,
+    PrepaidBalance,
+    ProviderAuthKind,
+    ProviderBilling,
+    ProviderUsageSnapshot,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
+    QuotaReport,
+    USAGE_LEDGER_MAX_BYTES,
+    UsageLedgerEntry,
+    UsageRoute,
+    UsageSource,
+    WEEK_WINDOW_SECS,
+    aggregate_usage_ledger,
+    aggregate_usage_ledger_at,
+    apply_refusal_quota,
+    collect_connected_provider_usage,
+    fetch_deepseek_balance,
+    fetch_openrouter_key_usage,
+    record_usage_ledger_entry,
+    record_usage_ledger_entry_at,
+    usage_ledger_path,
 };
-pub use hrdr_agent::{Pane, PaneId, PaneSet, PaneStatus, PaneView};
+pub use hrdr_agent::{
+    Pane,
+    PaneId,
+    PaneSet,
+    PaneStatus,
+    PaneView,
+};
 pub use sessions::*;
 pub use status::*;
 // Named at the root: `payload` and `to_json` are far too generic to sit next to
 // every other `hrdr_app` export.
 pub use statusline::{
-    QuotaBucket, StatusLinePayload, UsageExtras, payload as statusline_payload, quota_from_pools,
-    quota_from_rate_limits, to_json as statusline_json,
+    QuotaBucket,
+    StatusLinePayload,
+    UsageExtras,
+    payload as statusline_payload,
+    quota_from_pools,
+    quota_from_rate_limits,
+    to_json as statusline_json,
 };
 pub use subagents::*;
 pub use themes::*;

@@ -19,16 +19,27 @@ extern crate hrdr_test_support;
 mod host;
 mod plain;
 
-use hjkl_buffer_tui::{BufferView, Gutter};
+use hjkl_buffer_tui::{
+    BufferView,
+    Gutter,
+};
 use hjkl_clipboard::Clipboard;
-use hjkl_engine::{CoarseMode, Editor, Host, Options};
+use hjkl_engine::{
+    CoarseMode,
+    Editor,
+    Host,
+    Options,
+};
 // `buffer_selection`/`vim_mode`/`visual_anchor` moved from inherent `Editor`
 // methods into this extension trait (hjkl 0.33.6); bring it into scope to call
 // them.
 use hjkl_vim::VimEditorExt;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{
+    Color,
+    Style,
+};
 use unicode_width::UnicodeWidthChar;
 
 use host::HrdrHost;
@@ -37,7 +48,10 @@ pub use plain::PlainEngine;
 /// The seam's renderer-agnostic key DTO — hjkl's own toolkit-neutral
 /// `Input { key, ctrl, alt, shift }`, re-exported so consumers never touch
 /// hjkl types directly.
-pub use hjkl_engine::{Input as EditorKey, Key as EditorKeyCode};
+pub use hjkl_engine::{
+    Input as EditorKey,
+    Key as EditorKeyCode,
+};
 
 /// Convert a crossterm key event to the seam's [`EditorKey`] (the terminal
 /// frontend's adapter). `None` for key-release events, which must not reach
@@ -1074,7 +1088,10 @@ mod vim_tests {
     /// it and the text has the box to itself again.
     #[test]
     fn a_search_prompt_draws_below_the_text() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
         let mut e = test_engine();
         type_keys(&mut e, "ifoo bar");
         e.feed_key(key(EditorKeyCode::Esc));
@@ -1111,7 +1128,10 @@ mod vim_tests {
     /// wrapped row — counted in display cells, so after a wide glyph too.
     #[test]
     fn a_long_line_wraps_and_the_cursor_follows() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
         let mut e = test_engine();
         // Gutter "1 " leaves 8 text cells at width 10.
         type_keys(&mut e, "ione two three 国x");
@@ -1139,7 +1159,10 @@ mod vim_tests {
     /// cursor's wrapped row stays in view, and the cursor sits on its glyph.
     #[test]
     fn a_draft_taller_than_the_box_keeps_the_cursor_in_view() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
         let mut e = test_engine();
         type_keys(&mut e, "iaaaa bbbb cccc dddd eeee ffff x");
         e.feed_key(key(EditorKeyCode::Esc));
@@ -1159,7 +1182,10 @@ mod vim_tests {
     /// — as text put in the box (a paste, a recall, `$EDITOR`).
     #[test]
     fn the_cursor_after_a_tab_lands_on_its_glyph() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
         let mut e = test_engine();
         e.set_content("\tx");
         type_keys(&mut e, "$");
@@ -1257,7 +1283,10 @@ mod vim_tests {
     /// A box that has grown for the text, and one that cannot, both show the cursor.
     #[test]
     fn text_that_was_put_in_is_drawn_up_to_its_end() {
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
 
         for rows in [3, 6] {
             let mut e = test_engine();
@@ -1307,7 +1336,12 @@ mod vim_tests {
 #[cfg(test)]
 mod key_adapter_tests {
     use super::*;
-    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use crossterm::event::{
+        KeyCode,
+        KeyEvent,
+        KeyEventKind,
+        KeyModifiers,
+    };
 
     /// The crossterm→ttyr adapter keeps every key the editor binds, folds
     /// Shift into the character meant, and drops releases.

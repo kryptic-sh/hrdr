@@ -9,7 +9,11 @@
 //! of a character.
 
 use hrdr_tools::ansi::scan_escape;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{
+    Color,
+    Modifier,
+    Style,
+};
 use ratatui::text::Span;
 
 /// The status-line ANSI parser: parse the first line of `input` into styled

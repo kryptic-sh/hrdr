@@ -6,22 +6,58 @@
 //! envelope protocol as native `hrdr` sessions.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
 use hrdr_tools::local_ipc::Harness;
 use hrdr_tools::mcp::protocol::{
-    CallToolParams, CallToolResult, Content, InitializeResult, JSONRPC_INVALID_REQUEST,
-    JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LineRead, METHOD_INITIALIZE, METHOD_PING,
-    METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ServerInfo, ToolDescriptor, jsonrpc_error,
-    jsonrpc_result, read_bounded_line,
+    CallToolParams,
+    CallToolResult,
+    Content,
+    InitializeResult,
+    JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND,
+    JSONRPC_PARSE_ERROR,
+    LineRead,
+    METHOD_INITIALIZE,
+    METHOD_PING,
+    METHOD_TOOLS_CALL,
+    METHOD_TOOLS_LIST,
+    ServerInfo,
+    ToolDescriptor,
+    jsonrpc_error,
+    jsonrpc_result,
+    read_bounded_line,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufRead,
+    AsyncWrite,
+    AsyncWriteExt,
+};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -30,11 +66,25 @@ use super::Messaging;
 use super::discovery::PeerDiscovery;
 use super::identity::generate_request_id;
 use super::protocol::MAX_MESSAGE_BYTES;
-use crate::router::{SessionAddress, SessionRouter};
-use crate::seam::{Mailbox, Origin, PeerKind};
+use crate::router::{
+    SessionAddress,
+    SessionRouter,
+};
+use crate::seam::{
+    Mailbox,
+    Origin,
+    PeerKind,
+};
 use crate::session_tools::format_session_delivery;
-use crate::store_lock::{StoreKind, StoreLock};
-use crate::{PeerMessage, RemotePeerContext, write_atomic};
+use crate::store_lock::{
+    StoreKind,
+    StoreLock,
+};
+use crate::{
+    PeerMessage,
+    RemotePeerContext,
+    write_atomic,
+};
 
 /// Default Codex CLI binary name invoked by [`forward_to_codex`].
 pub const DEFAULT_CODEX_BIN: &str = "codex";
@@ -880,9 +930,17 @@ fn tool_drain_inbox(ctx: &McpAdapterContext, args: Value) -> Result<String, Stri
 mod tests {
     use super::*;
     use crate::PeerIdentity;
-    use crate::messaging::{DEFAULT_CONTENT_TYPE, InstallKey, SendStatus};
+    use crate::messaging::{
+        DEFAULT_CONTENT_TYPE,
+        InstallKey,
+        SendStatus,
+    };
     use hrdr_tools::local_ipc::UserDirectory;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+        BufReader,
+    };
 
     #[test]
     fn resolve_foreign_session_id_prefers_explicit_then_native_env_then_minted() {

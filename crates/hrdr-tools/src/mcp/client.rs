@@ -1,15 +1,33 @@
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU64,
+    Ordering,
+};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{
+    Context,
+    Result,
+    anyhow,
+    bail,
+};
 use futures_util::StreamExt;
 use reqwest::header::ACCEPT;
-use serde_json::{Value, json};
-use tokio::io::{AsyncWriteExt, BufReader};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncWriteExt,
+    BufReader,
+};
 use tokio::process::Command;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{
+    Mutex,
+    watch,
+};
 
 use hrdr_llm::SseDecoder;
 
@@ -17,16 +35,43 @@ use crate::Tool;
 
 use super::McpClient;
 use super::protocol::{
-    DEFAULT_PROTOCOL_VERSION, LineRead, MAX_MCP_MESSAGE_BYTES, METHOD_INITIALIZE,
-    METHOD_INITIALIZED, METHOD_PING, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, jsonrpc_result,
-    read_bounded_line, skip_line,
+    DEFAULT_PROTOCOL_VERSION,
+    LineRead,
+    MAX_MCP_MESSAGE_BYTES,
+    METHOD_INITIALIZE,
+    METHOD_INITIALIZED,
+    METHOD_PING,
+    METHOD_TOOLS_CALL,
+    METHOD_TOOLS_LIST,
+    jsonrpc_result,
+    read_bounded_line,
+    skip_line,
 };
 use super::{
-    CALL_TIMEOUT, Discovered, HANDSHAKE_TIMEOUT, HttpTransport, McpOp, McpTool, Pending,
-    ReaderTask, ServerProcess, SseTransport, StdioTransport, Transport, build_headers,
-    http_request, http_send, sse_request, stdio_request,
+    CALL_TIMEOUT,
+    Discovered,
+    HANDSHAKE_TIMEOUT,
+    HttpTransport,
+    McpOp,
+    McpTool,
+    Pending,
+    ReaderTask,
+    ServerProcess,
+    SseTransport,
+    StdioTransport,
+    Transport,
+    build_headers,
+    http_request,
+    http_send,
+    sse_request,
+    stdio_request,
 };
-use super::{extract_content_text, response_id, rpc_error_message, sanitize_tool_name};
+use super::{
+    extract_content_text,
+    response_id,
+    rpc_error_message,
+    sanitize_tool_name,
+};
 
 impl McpClient {
     /// Spawn `command args…` (with extra `env`) and connect over stdio.

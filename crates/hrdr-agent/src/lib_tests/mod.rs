@@ -1,6 +1,9 @@
 use super::*;
 use crate::mock_server::assistant_with_calls;
-use crate::model_ref::{r, spec};
+use crate::model_ref::{
+    r,
+    spec,
+};
 use futures_util::FutureExt;
 use hrdr_tools::Tool;
 

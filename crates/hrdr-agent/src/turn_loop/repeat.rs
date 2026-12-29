@@ -41,7 +41,10 @@ pub(super) struct RepeatGuard {
 }
 
 fn call_key(name: &str, raw_args: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
+    use std::hash::{
+        Hash,
+        Hasher,
+    };
     let mut h = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut h);
     raw_args.hash(&mut h);

@@ -1,10 +1,18 @@
 //! The summary request: one silent, accounted model call.
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use hrdr_llm::ToolDef;
 
 use super::estimate::estimate_tokens_in_tools;
-use crate::{Agent, AgentEvent, ChatMessage, drain_stream};
+use crate::{
+    Agent,
+    AgentEvent,
+    ChatMessage,
+    drain_stream,
+};
 
 impl Agent {
     /// Run one request to completion, returning the assistant message the model

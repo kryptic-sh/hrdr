@@ -9,7 +9,11 @@ use anyhow::Result;
 use hrdr_llm::Accumulator;
 
 use crate::model_ref::catalog_provider_key;
-use crate::{Agent, estimate_tokens, estimate_tokens_in_messages};
+use crate::{
+    Agent,
+    estimate_tokens,
+    estimate_tokens_in_messages,
+};
 
 /// The session's estimated spend has reached its `max_cost` cap.
 ///
@@ -324,11 +328,19 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use hrdr_llm::{Accumulator, ToolDef, Usage};
+    use hrdr_llm::{
+        Accumulator,
+        ToolDef,
+        Usage,
+    };
 
     use std::sync::Arc;
 
-    use crate::{Agent, AgentConfig, ChatMessage};
+    use crate::{
+        Agent,
+        AgentConfig,
+        ChatMessage,
+    };
 
     /// One tool with a schema roughly the size of a real hrdr tool's.
     fn fat_tool() -> ToolDef {
@@ -393,7 +405,10 @@ mod tests {
     /// contribute nothing to that number at all.
     #[tokio::test]
     async fn attachments_push_a_history_over_the_compaction_trigger() {
-        use crate::{CompactionPolicy, auto_compact_floor};
+        use crate::{
+            CompactionPolicy,
+            auto_compact_floor,
+        };
         const WINDOW: u32 = 131_072;
         const RESERVED: u32 = 8_192;
         let policy = CompactionPolicy {

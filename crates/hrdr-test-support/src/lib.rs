@@ -38,7 +38,10 @@
 //!   roots are a sentinel directory, and fails — naming the files — if anything lands
 //!   in it.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 #[cfg(unix)]
 mod script;

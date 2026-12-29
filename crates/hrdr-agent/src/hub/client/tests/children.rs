@@ -1,7 +1,10 @@
 //! Child registrations, child events and their replay.
 
 use super::*;
-use crate::hub::protocol::{HUB_CHILD_ID_MAX_BYTES, HUB_CHILD_LABEL_MAX_BYTES};
+use crate::hub::protocol::{
+    HUB_CHILD_ID_MAX_BYTES,
+    HUB_CHILD_LABEL_MAX_BYTES,
+};
 
 fn sample_child(child_id: &str) -> HubChildRegistration {
     HubChildRegistration {

@@ -23,14 +23,29 @@
 #![allow(dead_code)] // Not every test uses every helper.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{
+    Read,
+    Write,
+};
+use std::net::{
+    TcpListener,
+    TcpStream,
+};
 use std::path::Path;
-use std::process::{Command, Output};
-use std::sync::{Arc, Mutex};
+use std::process::{
+    Command,
+    Output,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::thread;
 
-use portable_pty::{PtySize, native_pty_system};
+use portable_pty::{
+    PtySize,
+    native_pty_system,
+};
 
 /// What the server does for one `POST …/chat/completions` request.
 pub enum Chat {

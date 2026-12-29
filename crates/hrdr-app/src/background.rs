@@ -20,9 +20,15 @@
 //! via [`BackgroundSource`] slices, adds keyboard selection in `/background`,
 //! and refreshes detail popups live on every render.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
-use hrdr_tools::{BackgroundKind, BackgroundTask};
+use hrdr_tools::{
+    BackgroundKind,
+    BackgroundTask,
+};
 
 /// One agent's background-task registry paired with its owning display label
 /// (`None` for the session's main agent, `Some("task#N (label)")` for a

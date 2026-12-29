@@ -1,6 +1,10 @@
 //! Fuzzing entry points for the OpenAI-shaped parsers.
 
-use super::models::{MAX_ADVERTISED_CONTEXT, ModelsResponse, context_field};
+use super::models::{
+    MAX_ADVERTISED_CONTEXT,
+    ModelsResponse,
+    context_field,
+};
 use super::retry_after::parse_imf_fixdate;
 use super::truncate_error_text;
 use crate::types::ChatChunk;

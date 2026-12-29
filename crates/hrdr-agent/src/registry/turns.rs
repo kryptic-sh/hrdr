@@ -1,7 +1,10 @@
 //! A turn on an agent: its start and end, the one driver that runs it, and the
 //! guard that marks the agent idle on every exit.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 use futures_util::FutureExt;
 use tokio::task::JoinHandle;
@@ -10,7 +13,10 @@ use tokio::task::JoinHandle;
 use super::MAIN_KEY;
 use super::record::close_reasoning_stream;
 use super::tap::notify;
-use super::{AgentEntry, AgentRegistry};
+use super::{
+    AgentEntry,
+    AgentRegistry,
+};
 use crate::TurnFailure;
 use hrdr_transcript::ERROR_NOTICE_MARKER;
 

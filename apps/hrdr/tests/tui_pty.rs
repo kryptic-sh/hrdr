@@ -28,12 +28,28 @@ extern crate hrdr_test_support;
 
 mod common;
 
-use common::{skip_for_want_of_a_pty, visible};
-use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use common::{
+    skip_for_want_of_a_pty,
+    visible,
+};
+use std::io::{
+    Read,
+    Write,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{
+    CommandBuilder,
+    PtySize,
+    native_pty_system,
+};
 
 /// How long to wait for the first frame. Generous: a cold CI runner is slow, and
 /// a flaky timeout in this test is worse than a slow one.
@@ -283,7 +299,12 @@ fn an_unreachable_endpoint_does_not_take_the_tui_down() -> Result<(), String> {
 // can never be unblocked to release its fd, so it could not signal EOF).
 
 use common::{
-    Chat, MockServer, stop_chunk, text_chunk, tool_args_chunk, tool_calls_stop_chunk,
+    Chat,
+    MockServer,
+    stop_chunk,
+    text_chunk,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
     tool_start_chunk,
 };
 
@@ -566,8 +587,16 @@ fn console_input_child(stream: bool) -> std::io::Result<()> {
     if std::env::var_os("HRDR_PTY_EVENT_CHILD").is_none() {
         return Ok(());
     }
-    use crossterm::event::{EnableBracketedPaste, EnableMouseCapture};
-    use crossterm_winapi::{Console, ConsoleMode, Handle, InputRecord};
+    use crossterm::event::{
+        EnableBracketedPaste,
+        EnableMouseCapture,
+    };
+    use crossterm_winapi::{
+        Console,
+        ConsoleMode,
+        Handle,
+        InputRecord,
+    };
 
     // SetConsoleMode's ENABLE_VIRTUAL_TERMINAL_INPUT ABI flag.
     const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
@@ -1250,7 +1279,10 @@ fn ctrl_g_returns_from_the_editor_to_a_live_tui() -> Result<(), String> {
 /// private discovery directory (`HRDR_IPC_DIR`, inherited by the child).
 #[test]
 fn a_live_tui_messages_a_peer_and_is_woken_by_its_reply() -> Result<(), String> {
-    use hrdr_agent::messaging::{Messaging, SendStatus};
+    use hrdr_agent::messaging::{
+        Messaging,
+        SendStatus,
+    };
     use hrdr_tools::local_ipc::UserDirectory;
 
     if skip_for_want_of_a_pty() {
@@ -1645,8 +1677,14 @@ fn two_live_tuis_message_each_other() -> Result<(), String> {
 #[test]
 fn a_switched_tui_session_republishes_and_its_exit_reports_undelivered_messages()
 -> Result<(), String> {
-    use hrdr_agent::messaging::{Messaging, SendStatus};
-    use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
+    use hrdr_agent::messaging::{
+        Messaging,
+        SendStatus,
+    };
+    use hrdr_tools::local_ipc::{
+        SessionDescriptor,
+        UserDirectory,
+    };
 
     if skip_for_want_of_a_pty() {
         return Ok(());

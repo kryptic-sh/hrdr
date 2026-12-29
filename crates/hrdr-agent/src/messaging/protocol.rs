@@ -1,9 +1,20 @@
-use std::{io, time::Duration};
+use std::{
+    io,
+    time::Duration,
+};
 
 use super::attachments::SignedAttachmentChunk;
 use super::identity::SignedEnvelope;
-use hrdr_tools::local_ipc::{Connection, EndpointId, SessionDescriptor};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use hrdr_tools::local_ipc::{
+    Connection,
+    EndpointId,
+    SessionDescriptor,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+    de::DeserializeOwned,
+};
 
 pub(super) const VERSION: u32 = 5;
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);

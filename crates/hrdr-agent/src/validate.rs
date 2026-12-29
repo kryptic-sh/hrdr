@@ -31,14 +31,26 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use serde_json::Value;
 
-use crate::chatgpt_models::{CatalogSource, ChatGptModel, chatgpt_model_catalog};
+use crate::chatgpt_models::{
+    CatalogSource,
+    ChatGptModel,
+    chatgpt_model_catalog,
+};
 use crate::model_ref::ModelRef;
 use crate::oauth::coordinated_oauth_access;
 use crate::resolve::ResolvedModel;
-use crate::{AgentConfig, ProviderConfig, ResolvedProviderKind, resolve_provider_in};
+use crate::{
+    AgentConfig,
+    ProviderConfig,
+    ResolvedProviderKind,
+    resolve_provider_in,
+};
 
 /// The model id that means "whatever this server is serving" — a *placeholder*,
 /// not a name. Honest only against an endpoint with no model namespace to name a
@@ -371,9 +383,16 @@ pub fn validate_placeholder_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{cfg, cfg_with, provider_config};
+    use crate::config::{
+        cfg,
+        cfg_with,
+        provider_config,
+    };
     use crate::model_ref::r;
-    use crate::{CHATGPT_CODEX_BASE_URL, resolve};
+    use crate::{
+        CHATGPT_CODEX_BASE_URL,
+        resolve,
+    };
     use serde_json::json;
 
     fn resolved(spec: &str, cfg: &AgentConfig) -> ResolvedModel {

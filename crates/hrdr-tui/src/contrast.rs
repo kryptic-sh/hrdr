@@ -182,7 +182,10 @@ mod tests {
     #[test]
     fn measured_agrees_with_caprs_frame_mapping() {
         use ratatui::buffer::Buffer;
-        use ratatui::layout::{Position, Rect};
+        use ratatui::layout::{
+            Position,
+            Rect,
+        };
 
         for rgb in [
             (0, 48, 60),

@@ -2,13 +2,27 @@
 //! re-exports it under its `hrdr_agent` paths, folds an [`AgentEvent`] through
 //! its reducer, and classifies tool calls for display.
 
-use crate::{AgentEvent, StampedEvent};
+use crate::{
+    AgentEvent,
+    StampedEvent,
+};
 pub use hrdr_transcript::Event;
 pub(crate) use hrdr_transcript::finish_open_reasoning_at;
 pub use hrdr_transcript::{
-    ERROR_NOTICE_MARKER, Entry, EntryId, EntryKey, EntryKind, EventBody, TranscriptMutation,
-    find_hits, settle_interrupted_entries, settle_restored_entries,
-    settle_restored_entries_with_reason, time_from_system, time_from_unix, time_from_unix_ms,
+    ERROR_NOTICE_MARKER,
+    Entry,
+    EntryId,
+    EntryKey,
+    EntryKind,
+    EventBody,
+    TranscriptMutation,
+    find_hits,
+    settle_interrupted_entries,
+    settle_restored_entries,
+    settle_restored_entries_with_reason,
+    time_from_system,
+    time_from_unix,
+    time_from_unix_ms,
     transcript_to_text,
 };
 

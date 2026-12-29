@@ -1,7 +1,15 @@
 use std::{
-    env, fs,
-    path::{Component, Path, PathBuf},
-    process::{Command, Output},
+    env,
+    fs,
+    path::{
+        Component,
+        Path,
+        PathBuf,
+    },
+    process::{
+        Command,
+        Output,
+    },
 };
 
 const UNKNOWN: &str = "unknown";
@@ -240,7 +248,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{rerun_directive_path, tracked_path};
+    use super::{
+        rerun_directive_path,
+        tracked_path,
+    };
     use std::path::Path;
 
     #[test]

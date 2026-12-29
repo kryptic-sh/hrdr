@@ -5,7 +5,12 @@ use hrdr_llm::TokenTarget;
 
 use super::cut::align_past_tool_results;
 use super::estimate::estimate_tokens_in_messages;
-use crate::{Agent, ChatMessage, MessageOrigin, Role};
+use crate::{
+    Agent,
+    ChatMessage,
+    MessageOrigin,
+    Role,
+};
 
 /// Max bytes of a tool-result body kept when shrinking a compaction request.
 pub(crate) const ELIDE_TOOL_RESULT_BYTES: usize = 400;

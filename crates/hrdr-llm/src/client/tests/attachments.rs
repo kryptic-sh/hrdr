@@ -6,7 +6,10 @@ use super::*;
 /// content-parts array, attachments first.
 #[test]
 fn attachments_become_content_parts_ahead_of_the_text() {
-    use crate::media::tests::{pdf_attachment, png_attachment};
+    use crate::media::tests::{
+        pdf_attachment,
+        png_attachment,
+    };
     let mut m = ChatMessage::user("what is in these");
     m.attachments = vec![png_attachment("a.png"), pdf_attachment("b.pdf")];
     let body = openai_body(&[m]);
@@ -115,7 +118,10 @@ fn a_history_without_attachments_serializes_unchanged() {
 /// back to `mistral-ocr` at $2 per 1,000 pages.
 #[test]
 fn the_openrouter_pdf_plugin_rides_only_on_an_openrouter_request_with_a_pdf() {
-    use crate::media::tests::{pdf_attachment, png_attachment};
+    use crate::media::tests::{
+        pdf_attachment,
+        png_attachment,
+    };
     let with_pdf = |name: &str| {
         let mut m = ChatMessage::user("read this");
         m.attachments = vec![pdf_attachment(name)];
@@ -289,7 +295,10 @@ async fn an_unknown_model_may_still_carry_attachments() {
 
 #[test]
 fn authenticated_astra_modalities_accept_images_but_reject_pdf() {
-    use crate::media::tests::{pdf_attachment, png_attachment};
+    use crate::media::tests::{
+        pdf_attachment,
+        png_attachment,
+    };
 
     let mut client = Client::new("https://chatgpt.com/backend-api/codex", None, "gpt-6-astra");
     client.set_input_modalities(Some(vec!["text".to_string(), "image".to_string()]));

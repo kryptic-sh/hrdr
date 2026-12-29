@@ -3,7 +3,11 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext, truncate};
+use crate::{
+    Tool,
+    ToolContext,
+    truncate,
+};
 
 // ---- ls ----
 

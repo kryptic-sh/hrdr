@@ -5,10 +5,21 @@
 
 use super::super::messaging_tools::RemoteMessaging;
 use super::*;
-use hrdr_agent::messaging::{Messaging, SendStatus};
-use hrdr_agent::session_tools::{CallerRole, MessagingView, SessionListTool, SessionMessageTool};
+use hrdr_agent::messaging::{
+    Messaging,
+    SendStatus,
+};
+use hrdr_agent::session_tools::{
+    CallerRole,
+    MessagingView,
+    SessionListTool,
+    SessionMessageTool,
+};
 use hrdr_tools::Tool;
-use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
+use hrdr_tools::local_ipc::{
+    SessionDescriptor,
+    UserDirectory,
+};
 
 /// Start the app's messaging for its (freshly reserved) session.
 async fn started(h: &mut Harness, name: &str) -> String {
@@ -817,12 +828,23 @@ async fn a_stale_start_with_an_active_runtime_preserves_queued_peer_messages() {
 #[tokio::test]
 async fn sessions_tool_lists_remote_peers_with_online_flag_and_no_rows_when_offline() {
     use hrdr_agent::messaging::{
-        InstallKey, NetworkListener, NetworkTransport, PeerConfig, PeerDiscovery, PeerTransport,
+        InstallKey,
+        NetworkListener,
+        NetworkTransport,
+        PeerConfig,
+        PeerDiscovery,
+        PeerTransport,
         PeerTrust,
     };
     use hrdr_agent::seam::Mailbox;
-    use std::net::{Ipv4Addr, SocketAddr};
-    use std::sync::{Arc, Mutex};
+    use std::net::{
+        Ipv4Addr,
+        SocketAddr,
+    };
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
 
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![]).await;
@@ -921,11 +943,23 @@ async fn sessions_tool_lists_remote_peers_with_online_flag_and_no_rows_when_offl
 #[tokio::test]
 async fn message_session_tool_delivers_queues_offline_and_refuses_unpaired_remote_peers() {
     use hrdr_agent::messaging::{
-        InstallKey, NetworkListener, NetworkTransport, Outbox, PeerConfig, PeerTransport, PeerTrust,
+        InstallKey,
+        NetworkListener,
+        NetworkTransport,
+        Outbox,
+        PeerConfig,
+        PeerTransport,
+        PeerTrust,
     };
     use hrdr_agent::seam::Mailbox;
-    use std::net::{Ipv4Addr, SocketAddr};
-    use std::sync::{Arc, Mutex};
+    use std::net::{
+        Ipv4Addr,
+        SocketAddr,
+    };
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
     use std::time::Duration;
 
     let _data_home = isolated_data_home();
@@ -1107,7 +1141,10 @@ async fn message_session_tool_delivers_queues_offline_and_refuses_unpaired_remot
 
 #[tokio::test]
 async fn sessions_tool_reports_harness_and_delivery_shape() {
-    use hrdr_agent::messaging::{DeliveryShape, Harness as PeerHarness};
+    use hrdr_agent::messaging::{
+        DeliveryShape,
+        Harness as PeerHarness,
+    };
 
     assert_eq!(PeerHarness::Hrdr.delivery_shape(), DeliveryShape::Wake);
     assert_eq!(PeerHarness::Codex.delivery_shape(), DeliveryShape::Wake);

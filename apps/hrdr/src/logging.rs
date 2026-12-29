@@ -12,17 +12,44 @@
 //!   target is one the file filter drops (`notify`), so `/errors` can show it
 //!   without it ever reaching the terminal.
 
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::io::{
+    self,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
 
-use hrdr_app::error_log::{ErrorLog, Level};
-use tracing::field::{Field, Visit};
-use tracing::{Event, Subscriber};
+use hrdr_app::error_log::{
+    ErrorLog,
+    Level,
+};
+use tracing::field::{
+    Field,
+    Visit,
+};
+use tracing::{
+    Event,
+    Subscriber,
+};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+use tracing_subscriber::layer::{
+    Context,
+    Layer,
+    SubscriberExt,
+};
 use tracing_subscriber::util::SubscriberInitExt;
 
 /// The subscriber filter: `RUST_LOG` when set, else the default that keeps the

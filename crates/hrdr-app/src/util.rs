@@ -3,7 +3,10 @@
 //! and small argument parsers (`/goto` durations, `/copy` message ranges,
 //! fenced-code extraction). No UI, no rendering — pure logic + filesystem.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 /// Strip trailing punctuation that may follow a token in running prose
 /// (`, . ; : ) ] }`) — an `@mention`, a `todo#N`/`task#N` reference — leaving
@@ -548,7 +551,10 @@ pub fn watch_config(
     on_change: impl Fn() + Send + Sync + 'static,
     extra_files: &[PathBuf],
 ) -> ConfigWatcherGuard {
-    use notify::{RecursiveMode, Watcher};
+    use notify::{
+        RecursiveMode,
+        Watcher,
+    };
     // Every event source pings this channel; the debounce thread is the only
     // caller of `on_change`.
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -2072,9 +2078,15 @@ mod tests {
 /// logic, and it's pure w.r.t. the filesystem — drive it with a channel.
 #[cfg(test)]
 mod debounce_tests {
-    use super::{CONFIG_DEBOUNCE, debounce_loop};
+    use super::{
+        CONFIG_DEBOUNCE,
+        debounce_loop,
+    };
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
     use std::time::Duration;
 
     /// Run `debounce_loop` on a thread with a short window; returns the sender,

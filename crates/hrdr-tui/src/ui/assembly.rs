@@ -3,14 +3,25 @@ use super::*;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hrdr_agent::{ERROR_NOTICE_MARKER, EntryId};
+use hrdr_agent::{
+    ERROR_NOTICE_MARKER,
+    EntryId,
+};
 
 use hrdr_app::error_display_text;
 
 use super::tool_group::{
-    group_absorbs, is_groupable_tool, tool_call_block, tool_group_end, tool_group_summary_block,
+    group_absorbs,
+    is_groupable_tool,
+    tool_call_block,
+    tool_group_end,
+    tool_group_summary_block,
 };
-use super::tool_render::{ToolState, diff_line_color, tool_lines};
+use super::tool_render::{
+    ToolState,
+    diff_line_color,
+    tool_lines,
+};
 
 /// Cache key for an entry's rendered *body* — the markdown/tool render, before
 /// the block chrome around it.

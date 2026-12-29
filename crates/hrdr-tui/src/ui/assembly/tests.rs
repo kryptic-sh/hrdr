@@ -21,15 +21,44 @@ use super::*;
 #[cfg(test)]
 mod cache_tests {
     use super::{
-        BLOCK_CACHE, BODY_CACHE, BlockKind, BodySource, Chunk, ChunkRows, DynamicBody,
-        DynamicFrame, Lent, PendingBlock, Rc, SPINNER, SPINNER_FRAME_MS, assembly_entry_visits,
-        cached_assembly, cached_block, cached_body, chrome_hash, clear_transcript_cache,
-        entry_content_hash, flush, reset_assembly_entry_visits, transcript_chunks,
+        BLOCK_CACHE,
+        BODY_CACHE,
+        BlockKind,
+        BodySource,
+        Chunk,
+        ChunkRows,
+        DynamicBody,
+        DynamicFrame,
+        Lent,
+        PendingBlock,
+        Rc,
+        SPINNER,
+        SPINNER_FRAME_MS,
+        assembly_entry_visits,
+        cached_assembly,
+        cached_block,
+        cached_body,
+        chrome_hash,
+        clear_transcript_cache,
+        entry_content_hash,
+        flush,
+        reset_assembly_entry_visits,
+        transcript_chunks,
     };
-    use crate::app::{App, Entry, EntryKind};
-    use crate::ui::tool_render::{reset_tool_lines_renders, tool_lines_renders};
+    use crate::app::{
+        App,
+        Entry,
+        EntryKind,
+    };
+    use crate::ui::tool_render::{
+        reset_tool_lines_renders,
+        tool_lines_renders,
+    };
     use hrdr_agent::AgentConfig;
-    use ratatui::text::{Line, Span};
+    use ratatui::text::{
+        Line,
+        Span,
+    };
 
     macro_rules! test_transcript_chunks {
         ($app:expr, $width:expr) => {{
@@ -793,7 +822,10 @@ mod cache_tests {
     }
 
     fn assert_running_tool_dispatcher_cache(name: &str, standalone: bool, width: u16) {
-        use std::time::{Duration, Instant};
+        use std::time::{
+            Duration,
+            Instant,
+        };
 
         BODY_CACHE.with(|c| c.borrow_mut().clear());
         BLOCK_CACHE.with(|c| c.borrow_mut().clear());

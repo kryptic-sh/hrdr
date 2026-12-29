@@ -5,7 +5,11 @@
 
 extern crate hrdr_test_support;
 
-use hrdr_agent::{Agent, AgentConfig, ModelRef};
+use hrdr_agent::{
+    Agent,
+    AgentConfig,
+    ModelRef,
+};
 use hrdr_llm::TokenTarget;
 
 fn cfg(model: &str) -> AgentConfig {

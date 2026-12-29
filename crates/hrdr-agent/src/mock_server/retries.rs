@@ -189,7 +189,10 @@ async fn a_mid_stream_overflow_keeps_the_partial_and_the_reply_apart() {
 /// Thirty responses are queued; exactly ten may be consumed.
 #[tokio::test]
 async fn connect_and_drain_share_one_retry_budget() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
     let mut responses = Vec::new();
     for _ in 0..6 {
         for _ in 0..4 {
@@ -307,7 +310,10 @@ async fn the_retry_loop_honours_a_server_retry_after() {
 /// counted, this would stop at 11.
 #[tokio::test]
 async fn a_context_overflow_compacts_once_without_spending_the_retry_budget() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{
+        AtomicUsize,
+        Ordering,
+    };
     let mut responses = vec![
         // The request that overflows.
         MockResp::HttpError(413),

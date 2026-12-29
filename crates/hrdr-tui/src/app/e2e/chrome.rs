@@ -126,7 +126,11 @@ async fn one_blank_row_separates_the_scrollback_from_the_input() {
 /// output / the top of the session respectively.
 #[tokio::test]
 async fn the_scroll_buttons_float_above_the_input_and_are_clickable() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use crossterm::event::{
+        MouseButton,
+        MouseEvent,
+        MouseEventKind,
+    };
 
     let mut h = Harness::new(vec![]).await;
     for i in 0..30 {
@@ -951,7 +955,10 @@ async fn the_footer_is_gone_and_the_keys_live_in_help() {
 /// due even with no input, message or animation to wake it.
 #[tokio::test]
 async fn a_deferred_frame_wakes_the_event_wait_when_due() {
-    use std::time::{Duration, Instant};
+    use std::time::{
+        Duration,
+        Instant,
+    };
     let mut h = Harness::new(vec![]).await;
     let mut events = futures_util::stream::pending();
     // An hour-long ticker, its immediate first tick consumed: only the deferred

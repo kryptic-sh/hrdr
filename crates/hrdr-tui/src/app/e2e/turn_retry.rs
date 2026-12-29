@@ -1,9 +1,19 @@
 //! A failed turn is started again on the history as it stands: when, how often,
 //! and what stops it.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use super::late_ends::{after_first_turn, count, land_report, next_compaction_end, says, settle};
+use super::late_ends::{
+    after_first_turn,
+    count,
+    land_report,
+    next_compaction_end,
+    says,
+    settle,
+};
 use super::*;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -1107,7 +1117,10 @@ async fn hrdr_asks_the_model_nothing_on_its_own_while_the_provider_fails() {
 /// say it twice. That holds when its answer reads like a provider's failure too.
 #[tokio::test]
 async fn an_acp_agents_failure_is_not_tried_again() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+    };
 
     let _data_home = isolated_data_home();
     let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
@@ -1380,7 +1393,10 @@ async fn a_hub_that_is_connected_later_hears_of_the_waiting_turn() {
 
 #[tokio::test]
 async fn the_hubs_cancel_stops_it_and_says_so() {
-    use hrdr_agent::hub::{HubCommand, HubEvent};
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
 
     let _data_home = isolated_data_home();
     let mut h = Harness::new(vec![refused(402)]).await;

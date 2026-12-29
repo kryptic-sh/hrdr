@@ -7,12 +7,21 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use super::{PeerTrust, TrustedPeer};
-use crate::messaging::identity::{NOISE_KEY_LENGTH, NoiseKeypair};
+use super::{
+    PeerTrust,
+    TrustedPeer,
+};
+use crate::messaging::identity::{
+    NOISE_KEY_LENGTH,
+    NoiseKeypair,
+};
 
 /// Noise IK handshake pattern used by the TCP transport.
 pub const NOISE_PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";

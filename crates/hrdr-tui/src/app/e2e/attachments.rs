@@ -236,7 +236,12 @@ async fn pasting_text_is_untouched() {
 /// them attaches anything or panics.
 #[tokio::test]
 async fn a_paste_that_cannot_attach_says_why() {
-    use hjkl_clipboard::{Capabilities, Clipboard, MimeType, Selection};
+    use hjkl_clipboard::{
+        Capabilities,
+        Clipboard,
+        MimeType,
+        Selection,
+    };
 
     // No clipboard at all.
     let mut h = Harness::new(vec![]).await;

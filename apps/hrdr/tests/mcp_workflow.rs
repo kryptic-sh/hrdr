@@ -12,18 +12,50 @@ extern crate hrdr_test_support;
 mod common;
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::io::{
+    BufRead,
+    BufReader,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::process::{
+    Child,
+    ChildStdin,
+    Stdio,
+};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    mpsc,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 use common::{
-    Chat, MockServer, hrdr_command, seed_trusted, stop_chunk, text_chunk, tool_args_chunk,
-    tool_calls_stop_chunk, tool_start_chunk, write_config,
+    Chat,
+    MockServer,
+    hrdr_command,
+    seed_trusted,
+    stop_chunk,
+    text_chunk,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
+    tool_start_chunk,
+    write_config,
 };
 
 const INITIAL_LIB: &str = "pub fn answer() -> u32 {\n    41\n}\n";

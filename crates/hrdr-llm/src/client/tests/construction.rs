@@ -29,7 +29,10 @@ fn set_timeout_none_disables_connect_timeout() {
 /// second listener never sees a request.
 #[tokio::test]
 async fn client_does_not_follow_a_redirect_to_another_host() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncReadExt,
+        AsyncWriteExt,
+    };
     use tokio::net::TcpListener;
 
     // The target the redirect would point at; records whether it was hit.

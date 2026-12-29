@@ -2,7 +2,14 @@
 //! `lib.rs` manageable.
 
 use crate::{
-    Agent, AgentEvent, ChatMessage, Envelope, Mailbox, MessageOrigin, Origin, Steer,
+    Agent,
+    AgentEvent,
+    ChatMessage,
+    Envelope,
+    Mailbox,
+    MessageOrigin,
+    Origin,
+    Steer,
     timestamped_user_message,
 };
 use std::sync::Arc;

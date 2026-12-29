@@ -2,12 +2,27 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use crate::{DEFAULT_MODEL_REF, Entry, Message, ModelRef, ModelSpec};
+use crate::{
+    DEFAULT_MODEL_REF,
+    Entry,
+    Message,
+    ModelRef,
+    ModelSpec,
+};
 use anyhow::Result;
-use hrdr_tools::{Goal, TodoItem};
-use serde::{Deserialize, Serialize};
+use hrdr_tools::{
+    Goal,
+    TodoItem,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
-use super::{Session, SessionNaming};
+use super::{
+    Session,
+    SessionNaming,
+};
 
 /// Tool result text recorded for a tool call that was in flight when the
 /// harness restarted, matching [`crate::AgentRegistry::open_tool_ends`]'s
@@ -695,7 +710,12 @@ impl<'de> Deserialize<'de> for SessionState {
 pub(super) mod persisted_messages {
     use super::Message;
     use crate::MessageOrigin;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{
+        Deserialize,
+        Deserializer,
+        Serialize,
+        Serializer,
+    };
 
     pub fn serialize<S: Serializer>(messages: &[Message], s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::Error;

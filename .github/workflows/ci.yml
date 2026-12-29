@@ -59,6 +59,7 @@ jobs:
         uses: kryptic-sh/actions/rust-checks@f47631c2e0f019f28d65c517100402fb1df71e82 # v0.11.1
         with:
           fmt: 'true'
+          fmt-alias: fmtv
           doc: 'true'
           # Fails only on real vulnerabilities; unmaintained / yanked advisories
           # are warnings (exit 0), matching deny.toml's policy for the

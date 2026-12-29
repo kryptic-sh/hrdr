@@ -26,7 +26,10 @@ pub(crate) fn workspace_map(
     root: &std::path::Path,
     policy: &hrdr_tools::SandboxPolicy,
 ) -> Option<String> {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::{
+        BTreeMap,
+        BTreeSet,
+    };
     // Two levels of directories. `ignore` skips dotdirs and anything
     // `.gitignore`d, so `target/`, `node_modules/` and friends stay out.
     let mut tops: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

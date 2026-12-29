@@ -1,13 +1,29 @@
 //! The host-owned wait for background work: the `Waiting { on }` status, the
 //! idle nudge, and the opener-less turn that delivers an owed report.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+    Weak,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use super::AgentRef;
-use super::host::{HostState, RunningTurn, SessionHost};
+use super::host::{
+    HostState,
+    RunningTurn,
+    SessionHost,
+};
 use super::types::SessionStatus;
-use crate::{AgentRegistry, MAIN_KEY, Mailbox};
+use crate::{
+    AgentRegistry,
+    MAIN_KEY,
+    Mailbox,
+};
 
 /// How often the wait re-checks background work and the session state. A
 /// background row settling and a sub-agent finishing do not all signal the

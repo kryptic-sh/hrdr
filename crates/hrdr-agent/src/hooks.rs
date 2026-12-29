@@ -1,7 +1,10 @@
 //! Lifecycle event hooks — extracted from [`Agent`] into its own module to keep
 //! `lib.rs` manageable.
 
-use crate::{Agent, AgentEvent};
+use crate::{
+    Agent,
+    AgentEvent,
+};
 
 /// A `user_prompt` hook blocked the turn before it started.
 ///

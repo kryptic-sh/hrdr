@@ -6,7 +6,12 @@ use std::sync::Arc;
 use super::AgentRef;
 use super::events::HostEvents;
 use super::types::SessionEventBody;
-use crate::{AgentEvent, AgentRegistry, MAIN_KEY, StampedEvent};
+use crate::{
+    AgentEvent,
+    AgentRegistry,
+    MAIN_KEY,
+    StampedEvent,
+};
 
 /// The registry key of `target`, when it names a live agent.
 pub(super) fn key_for_agent_ref(registry: &AgentRegistry, target: &AgentRef) -> Option<u64> {

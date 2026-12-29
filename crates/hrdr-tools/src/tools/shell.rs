@@ -5,12 +5,18 @@ mod run;
 
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext};
+use crate::{
+    Tool,
+    ToolContext,
+};
 
 use super::DEFAULT_TOOL_TIMEOUT_SECS;
 
@@ -22,23 +28,46 @@ use super::BASH_LINE_CAP;
 #[cfg(test)]
 use background::COMMAND_REPORT_MAX_BYTES;
 pub use background::{
-    BackgroundCommand, RepeatingWatch, StartedBackgroundCommand, start_background_command,
+    BackgroundCommand,
+    RepeatingWatch,
+    StartedBackgroundCommand,
+    start_background_command,
     start_user_command,
 };
-use background::{WATCH_REPEAT_MIN_INTERVAL, command_label, command_preview};
+use background::{
+    WATCH_REPEAT_MIN_INTERVAL,
+    command_label,
+    command_preview,
+};
 #[cfg(test)]
 pub(crate) use interpreter::SHELL_COMMAND_VAR;
 pub use interpreter::Shell;
 pub(crate) use interpreter::ShellInvocation;
 #[cfg(test)]
-use interpreter::{MSYS_COMMAND_ARG, MSYS_COMMAND_SCRIPT, SHELL_SCRIPT_VAR};
+use interpreter::{
+    MSYS_COMMAND_ARG,
+    MSYS_COMMAND_SCRIPT,
+    SHELL_SCRIPT_VAR,
+};
 #[cfg(all(test, windows))]
-use interpreter::{git_bash, is_wsl_launcher};
+use interpreter::{
+    git_bash,
+    is_wsl_launcher,
+};
 pub use run::CommandRun;
 pub(crate) use run::base_command;
-pub(crate) use run::{RunPlace, run_streamed_command};
+pub(crate) use run::{
+    RunPlace,
+    run_streamed_command,
+};
 #[cfg(test)]
-use run::{cap_display, has_grep_tail, last_top_level_pipe, pipeline_tail, read_line_capped};
+use run::{
+    cap_display,
+    has_grep_tail,
+    last_top_level_pipe,
+    pipeline_tail,
+    read_line_capped,
+};
 
 // ---- shell ----
 

@@ -2,11 +2,28 @@
 //! with held events keeping the stamp they were produced with.
 
 use super::*;
-use crate::messaging::{DEFAULT_CONTENT_TYPE, SendStatus};
-use crate::mock_server::{MockResp, MockServer, stop_chunk, test_cfg, text_chunk};
+use crate::messaging::{
+    DEFAULT_CONTENT_TYPE,
+    SendStatus,
+};
+use crate::mock_server::{
+    MockResp,
+    MockServer,
+    stop_chunk,
+    test_cfg,
+    text_chunk,
+};
 use crate::registry::tests::entry;
 use crate::{
-    Agent, AgentEvent, AgentHandle, AgentId, AgentUsage, Envelope, Mailbox, PeerMessage, Steer,
+    Agent,
+    AgentEvent,
+    AgentHandle,
+    AgentId,
+    AgentUsage,
+    Envelope,
+    Mailbox,
+    PeerMessage,
+    Steer,
 };
 
 type Log = Vec<(crate::StampedEvent, std::time::Instant)>;

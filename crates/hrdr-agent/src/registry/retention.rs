@@ -5,7 +5,11 @@ use std::sync::Arc;
 
 use super::AgentRegistry;
 #[cfg(doc)]
-use super::{MAIN_KEY, PromptDelivery, RunGuard};
+use super::{
+    MAIN_KEY,
+    PromptDelivery,
+    RunGuard,
+};
 
 /// Why a finished run has nothing left to steer — what a
 /// [`PromptDelivery::Declined`] turned out to be, read back off the entry so the

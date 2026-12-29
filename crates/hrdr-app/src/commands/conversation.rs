@@ -1,6 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use hrdr_agent::{Message, MessageRole};
+use hrdr_agent::{
+    Message,
+    MessageRole,
+};
 
 /// Write the conversation to a file per a `/export [--json] [file]` argument,
 /// returning the path written and its line count. JSON when `--json` is passed

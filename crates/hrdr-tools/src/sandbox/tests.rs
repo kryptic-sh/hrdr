@@ -1,7 +1,15 @@
-use super::backend_macos::{SEATBELT_PROGRAM, seatbelt_args, seatbelt_profile};
+use super::backend_macos::{
+    SEATBELT_PROGRAM,
+    seatbelt_args,
+    seatbelt_profile,
+};
 use super::backend_windows::low_integrity_args;
 use super::denial::is_access_denied;
-use super::package_caches::{ensure_cache_root, env_dir, tool_home};
+use super::package_caches::{
+    ensure_cache_root,
+    env_dir,
+    tool_home,
+};
 use super::*;
 
 #[test]
@@ -3161,7 +3169,10 @@ async fn landlock_blocks_writes_outside_roots() {
 fn landlock_abi_before_v3_is_noticed_for_truncate() {
     use landlock::ABI;
 
-    use super::backend_linux::{LANDLOCK_TRUNCATE_NOTICE, landlock_truncate_notice};
+    use super::backend_linux::{
+        LANDLOCK_TRUNCATE_NOTICE,
+        landlock_truncate_notice,
+    };
 
     assert_eq!(
         landlock_truncate_notice(ABI::V1),
@@ -3186,7 +3197,10 @@ fn landlock_abi_before_v3_is_noticed_for_truncate() {
 fn landlock_command_queues_the_truncate_notice_only_below_v3() {
     use landlock::ABI;
 
-    use super::backend_linux::{LANDLOCK_TRUNCATE_NOTICE, landlock_command};
+    use super::backend_linux::{
+        LANDLOCK_TRUNCATE_NOTICE,
+        landlock_command,
+    };
 
     let policy = SandboxPolicy {
         mode: SandboxMode::Write,

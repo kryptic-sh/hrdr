@@ -1,26 +1,64 @@
 //! Dispatch and handlers for the nine MCP session tools.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Arc;
 
 use hrdr_agent::session_host::{
-    OwnerClient, OwnerDescriptor, OwnerRequest, fetch_snapshot, find_live_owner, list_live_owners,
+    OwnerClient,
+    OwnerDescriptor,
+    OwnerRequest,
+    fetch_snapshot,
+    find_live_owner,
+    list_live_owners,
     reap_owner_descriptor,
 };
 use hrdr_agent::{
-    AgentRef, CommandAck, ModelRef, ModelSpec, Narrowing, Persistence, ResumeOptions,
-    SessionCommand, SessionError, SessionId, SessionSnapshot, SessionSpec, SessionStatus,
-    SessionSummary, Steer, TrustMode,
+    AgentRef,
+    CommandAck,
+    ModelRef,
+    ModelSpec,
+    Narrowing,
+    Persistence,
+    ResumeOptions,
+    SessionCommand,
+    SessionError,
+    SessionId,
+    SessionSnapshot,
+    SessionSpec,
+    SessionStatus,
+    SessionSummary,
+    Steer,
+    TrustMode,
 };
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
-use super::owners::{DetachedOutcome, spawn_owner};
+use super::owners::{
+    DetachedOutcome,
+    spawn_owner,
+};
 use super::tools::{
-    CancelArgs, CloseArgs, ListArgs, ReportArgs, ResumeArgs, SendArgs, StartArgs, StatusArgs,
+    CancelArgs,
+    CloseArgs,
+    ListArgs,
+    ReportArgs,
+    ResumeArgs,
+    SendArgs,
+    StartArgs,
+    StatusArgs,
     parse_args,
 };
-use super::{ServerState, SessionTarget, json as json_out};
+use super::{
+    ServerState,
+    SessionTarget,
+    json as json_out,
+};
 
 pub(crate) async fn dispatch_tool(
     state: &Arc<ServerState>,

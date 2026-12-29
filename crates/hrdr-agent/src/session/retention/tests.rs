@@ -1,5 +1,10 @@
 use super::super::lock::STALE_LOCK_AGE_SECS;
-use super::super::tests::{age_file, save_aged_session, state, with_test_env};
+use super::super::tests::{
+    age_file,
+    save_aged_session,
+    state,
+    with_test_env,
+};
 use super::super::*;
 use super::*;
 use std::collections::HashSet;
@@ -627,7 +632,10 @@ fn sweep_reaps_stale_sweep_lock_and_cleans_up_on_completion() {
 
 #[test]
 fn sweep_compresses_loads_and_purges_main_session_jsonl() {
-    use crate::transcript_log::{Record, TranscriptLog};
+    use crate::transcript_log::{
+        Record,
+        TranscriptLog,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()
@@ -726,7 +734,11 @@ fn sweep_compresses_loads_and_purges_main_session_jsonl() {
 
 #[test]
 fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
-    use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()
@@ -876,7 +888,11 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
 /// session closes.
 #[test]
 fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session() {
-    use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()
@@ -971,7 +987,10 @@ fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session(
 
 #[test]
 fn sweep_subagents_respects_parent_open_lock_for_interrupted_transcripts() {
-    use crate::transcript_log::{Record, TranscriptLog};
+    use crate::transcript_log::{
+        Record,
+        TranscriptLog,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()
@@ -1054,7 +1073,11 @@ fn sweep_subagents_respects_parent_open_lock_for_interrupted_transcripts() {
 /// stretch would be lost.
 #[test]
 fn a_retained_runs_transcript_is_not_compressed() {
-    use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()
@@ -1113,7 +1136,11 @@ fn a_retained_runs_transcript_is_not_compressed() {
 /// once nothing does.
 #[test]
 fn a_retained_runs_transcript_is_not_purged() {
-    use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+    use crate::transcript_log::{
+        EndStatus,
+        Record,
+        TranscriptLog,
+    };
 
     with_test_env(|_tmp| {
         let cwd = std::env::current_dir()

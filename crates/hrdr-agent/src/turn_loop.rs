@@ -13,13 +13,21 @@ mod request;
 mod tools;
 
 use history::{
-    INTERRUPTED_TOOL_RESULT, UNPARSED_TOOL_CALL_NOTICE, ensure_assistant_has_content,
+    INTERRUPTED_TOOL_RESULT,
+    UNPARSED_TOOL_CALL_NOTICE,
+    ensure_assistant_has_content,
     looks_like_unparsed_tool_call,
 };
-pub(crate) use history::{repair_dangling_tool_calls, repair_dangling_tool_calls_with_reason};
+pub(crate) use history::{
+    repair_dangling_tool_calls,
+    repair_dangling_tool_calls_with_reason,
+};
 use repeat::RepeatGuard;
 pub(crate) use request::drain_stream;
-use request::{Drained, RequestHistory};
+use request::{
+    Drained,
+    RequestHistory,
+};
 
 /// With this many tool rounds left in a turn, the model is told to wrap up
 /// (appended to the last tool result of that round).

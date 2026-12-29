@@ -8,7 +8,10 @@
 //! itself.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering,
+};
 
 use hrdr_tools::ToolRegistry;
 
@@ -143,7 +146,10 @@ fn note_text(tools: &ToolRegistry, delegated: bool) -> String {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use hrdr_tools::{Tool, ToolContext};
+    use hrdr_tools::{
+        Tool,
+        ToolContext,
+    };
 
     struct Named(&'static str);
 

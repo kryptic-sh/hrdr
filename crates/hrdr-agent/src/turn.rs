@@ -14,7 +14,11 @@
 //! feeds every event through [`TurnStats::record`], so the figures are right with
 //! no UI attached.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
 
 use crate::AgentEvent;
 

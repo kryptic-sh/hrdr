@@ -127,27 +127,52 @@ pub(crate) fn rel_display(
 }
 
 pub use ask::{
-    AskQueue, AskReply, AskRequest, AskTool, DEFAULT_MAX_ASK_OPTIONS, MAX_ASK_OPTIONS,
+    AskQueue,
+    AskReply,
+    AskRequest,
+    AskTool,
+    DEFAULT_MAX_ASK_OPTIONS,
+    MAX_ASK_OPTIONS,
     MIN_ASK_OPTIONS,
 };
 pub use edit::EditTool;
 pub use find::FindTool;
-pub use goal::{GoalClearTool, GoalPauseTool, GoalResumeTool, GoalSetTool, GoalShowTool};
+pub use goal::{
+    GoalClearTool,
+    GoalPauseTool,
+    GoalResumeTool,
+    GoalSetTool,
+    GoalShowTool,
+};
 pub use grep::GrepTool;
 pub use ls::LsTool;
 pub use read::ReadTool;
 pub use replace::ReplaceTool;
 pub use secret_diff::redact_secret_diffs;
 pub use shell::{
-    BackgroundCommand, CommandRun, RepeatingWatch, Shell, ShellTool, StartedBackgroundCommand,
-    available_shell_tools, start_background_command, start_user_command,
+    BackgroundCommand,
+    CommandRun,
+    RepeatingWatch,
+    Shell,
+    ShellTool,
+    StartedBackgroundCommand,
+    available_shell_tools,
+    start_background_command,
+    start_user_command,
 };
 pub use todo::{
-    TodoCreateTool, TodoListTool, TodoUpdateTool, todo_is_blocked, waits_on_running_watch,
+    TodoCreateTool,
+    TodoListTool,
+    TodoUpdateTool,
+    todo_is_blocked,
+    waits_on_running_watch,
     watch_dependents_note,
 };
 pub use tree::TreeTool;
-pub use write::{WriteTool, unified_diff};
+pub use write::{
+    WriteTool,
+    unified_diff,
+};
 
 #[cfg(test)]
 mod tests {
@@ -155,9 +180,15 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::{Tool, ToolContext};
+    use crate::{
+        Tool,
+        ToolContext,
+    };
 
-    use super::grep::{GrepArgs, grep_builtin};
+    use super::grep::{
+        GrepArgs,
+        grep_builtin,
+    };
     use super::*;
 
     fn ctx(cwd: PathBuf) -> ToolContext {

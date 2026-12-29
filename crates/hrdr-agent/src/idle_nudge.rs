@@ -10,15 +10,29 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{
+    Mutex,
+    PoisonError,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use hrdr_tools::{
-    BackgroundKind, BackgroundStatus, BackgroundTask, Goal, TodoItem, report_owed_to_model,
+    BackgroundKind,
+    BackgroundStatus,
+    BackgroundTask,
+    Goal,
+    TodoItem,
+    report_owed_to_model,
 };
 
 use crate::turn_loop::nudge_due;
-use crate::{Agent, AgentRegistry};
+use crate::{
+    Agent,
+    AgentRegistry,
+};
 
 /// The system-note text recorded when an idle nudge fires: background work is
 /// still running and the agent should check it.
@@ -323,7 +337,10 @@ mod tests {
 
     use super::*;
     use crate::registry::tests::entry;
-    use hrdr_tools::{GoalStatus, report_is_owed};
+    use hrdr_tools::{
+        GoalStatus,
+        report_is_owed,
+    };
     use tokio::sync::Notify;
 
     fn todo(id: u64, status: &str) -> TodoItem {

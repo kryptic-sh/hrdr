@@ -11,51 +11,129 @@ pub mod quota;
 pub(crate) mod session;
 pub(crate) mod tools;
 
-pub use mcp_bridge::{ACP_BRIDGE_TOKEN_ENV, ACP_BRIDGE_URL_ENV};
+pub use mcp_bridge::{
+    ACP_BRIDGE_TOKEN_ENV,
+    ACP_BRIDGE_URL_ENV,
+};
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{
+    BTreeMap,
+    HashMap,
+    HashSet,
+};
 use std::ffi::OsStr;
 use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufRead,
+    AsyncWrite,
+    AsyncWriteExt,
+    BufReader,
+};
+use tokio::process::{
+    Child,
+    Command,
+};
+use tokio::sync::{
+    Mutex as AsyncMutex,
+    mpsc,
+    oneshot,
+};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use hrdr_tools::SandboxMode;
 use hrdr_tools::mcp::protocol::{
-    JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, LineRead, jsonrpc_error, jsonrpc_result,
+    JSONRPC_INVALID_PARAMS,
+    JSONRPC_METHOD_NOT_FOUND,
+    LineRead,
+    jsonrpc_error,
+    jsonrpc_result,
     read_bounded_line,
 };
 
 pub(crate) use protocol::acp_auth_required_error;
 pub use protocol::{
-    ACP_AUTH_REQUIRED_CODE, ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpAuthMethod, AcpBilling,
-    AcpBillingSource, AcpCommandInfo, AcpCommandInput, AcpConfigOption, AcpConfigOptionValue,
-    AcpCost, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage,
-    AgentInfo, AuthenticateParams, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT,
-    DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult, JsonRpcError,
-    PROVISIONAL_ACP_BILLING, PermissionOption, PermissionOptionKind, PermissionOutcome,
-    PermissionRequestParams, PermissionResponse, SessionCancelParams, SessionLoadParams,
-    SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams, SessionNewResult,
-    SessionPromptParams, SessionPromptResult, SessionResumeParams, SessionSetConfigOptionParams,
-    SessionSetConfigOptionResult, SessionSetModeParams, SessionSetModelParams, SessionUpdate,
-    SessionUpdateNotification, config_option_id_by_category, config_options_mode_state,
+    ACP_AUTH_REQUIRED_CODE,
+    ACP_LINE_MAX_BYTES,
+    ACP_PROTOCOL_VERSION,
+    AcpAuthMethod,
+    AcpBilling,
+    AcpBillingSource,
+    AcpCommandInfo,
+    AcpCommandInput,
+    AcpConfigOption,
+    AcpConfigOptionValue,
+    AcpCost,
+    AcpError,
+    AcpModeInfo,
+    AcpModelInfo,
+    AcpProbeResult,
+    AcpServerSpec,
+    AcpUsage,
+    AgentInfo,
+    AuthenticateParams,
+    ClientInfo,
+    ContentBlock,
+    DEFAULT_ACP_INIT_TIMEOUT,
+    DEFAULT_ACP_PROBE_TIMEOUT,
+    InitializeParams,
+    InitializeResult,
+    JsonRpcError,
+    PROVISIONAL_ACP_BILLING,
+    PermissionOption,
+    PermissionOptionKind,
+    PermissionOutcome,
+    PermissionRequestParams,
+    PermissionResponse,
+    SessionCancelParams,
+    SessionLoadParams,
+    SessionLoadResult,
+    SessionModeState,
+    SessionModelState,
+    SessionNewParams,
+    SessionNewResult,
+    SessionPromptParams,
+    SessionPromptResult,
+    SessionResumeParams,
+    SessionSetConfigOptionParams,
+    SessionSetConfigOptionResult,
+    SessionSetModeParams,
+    SessionSetModelParams,
+    SessionUpdate,
+    SessionUpdateNotification,
+    config_option_id_by_category,
+    config_options_mode_state,
     config_options_model_state,
 };
 pub use quota::{
-    ACP_QUOTA_EXCEEDED_CODE, ACP_QUOTA_STATUS_TIMEOUT, AcpQuota, AcpQuotaMeter, AcpQuotaPool,
-    AcpQuotaSnapshot, AcpQuotaStatus, QuotaExceededErrorData,
+    ACP_QUOTA_EXCEEDED_CODE,
+    ACP_QUOTA_STATUS_TIMEOUT,
+    AcpQuota,
+    AcpQuotaMeter,
+    AcpQuotaPool,
+    AcpQuotaSnapshot,
+    AcpQuotaStatus,
+    QuotaExceededErrorData,
 };
 
 type BoxWriter = Box<dyn AsyncWrite + Unpin + Send>;
@@ -1159,7 +1237,13 @@ pub fn jail_refusal(provider: &str) -> AcpError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+        BufReader,
+        DuplexStream,
+        duplex,
+    };
 
     fn make_duplex_pair() -> (
         AcpClient,

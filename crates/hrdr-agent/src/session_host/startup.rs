@@ -2,21 +2,47 @@
 //! uncatalogued local endpoint, building the agent, installing the ask queue
 //! and recording startup notices.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
 use super::ask::AskBroker;
 use super::events::HostEvents;
-use super::host::{HostParts, LiveHosts, SessionHost};
+use super::host::{
+    HostParts,
+    LiveHosts,
+    SessionHost,
+};
 use super::stream;
 use super::types::{
-    AskPolicy, Persistence, SessionError, SessionId, SessionPolicy, SessionServiceConfig,
-    SessionSpec, TrustMode,
+    AskPolicy,
+    Persistence,
+    SessionError,
+    SessionId,
+    SessionPolicy,
+    SessionServiceConfig,
+    SessionSpec,
+    TrustMode,
 };
 use crate::{
-    Agent, AgentConfig, AgentHandle, MAIN_KEY, ModelRef, SessionLock, SessionNaming, SessionState,
+    Agent,
+    AgentConfig,
+    AgentHandle,
+    MAIN_KEY,
+    ModelRef,
+    SessionLock,
+    SessionNaming,
+    SessionState,
 };
 
 /// Process-local sequence that keeps minted session ids unique in a process.

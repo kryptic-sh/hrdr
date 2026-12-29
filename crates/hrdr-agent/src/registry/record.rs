@@ -1,11 +1,20 @@
 //! Recording what an agent emits: each event into its log, its counters and its
 //! durable transcript, and reading the log back.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 use super::tap::notify;
-use super::{AgentEntry, AgentRegistry};
-use crate::{AgentEvent, StampedEvent};
+use super::{
+    AgentEntry,
+    AgentRegistry,
+};
+use crate::{
+    AgentEvent,
+    StampedEvent,
+};
 
 type TranscriptWriter = Arc<Mutex<crate::transcript_log::TranscriptLog>>;
 type Flush = (TranscriptWriter, Vec<StampedEvent>);

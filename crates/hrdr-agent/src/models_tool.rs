@@ -1019,7 +1019,13 @@ mod tests {
     /// many it left out, rather than growing without bound as a provider's catalog does.
     #[test]
     fn the_row_cap_takes_a_fair_sample_and_says_what_it_left_out() {
-        use super::{AvailableModel, MODELS_ROW_CAP, ModelSource, take_fair, truncation_warning};
+        use super::{
+            AvailableModel,
+            MODELS_ROW_CAP,
+            ModelSource,
+            take_fair,
+            truncation_warning,
+        };
         let row = |p: &str, i: usize| AvailableModel {
             provider: p.to_string(),
             model: format!("{p}-m{i:03}"),
@@ -1154,7 +1160,11 @@ mod tests {
     /// keeps its first row before any provider gets its second.
     #[test]
     fn truncation_drops_round_robin_and_keeps_every_provider() {
-        use super::{AvailableModel, ModelSource, fit_models_to_budget};
+        use super::{
+            AvailableModel,
+            ModelSource,
+            fit_models_to_budget,
+        };
         let row = |p: &str, m: &str| AvailableModel {
             provider: p.to_string(),
             model: m.to_string(),

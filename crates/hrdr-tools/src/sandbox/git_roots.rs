@@ -1,7 +1,10 @@
 //! The git metadata directories a write policy adds, found by walking up from
 //! the working directory.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use crate::canonicalize_nearest;
 

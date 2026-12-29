@@ -3,9 +3,17 @@
 
 use hrdr_agent::session_host::TurnOutcome;
 use hrdr_agent::{
-    AgentUsage, FailureKind, SessionPolicy, SessionReport, SessionSnapshot, SessionStatus,
+    AgentUsage,
+    FailureKind,
+    SessionPolicy,
+    SessionReport,
+    SessionSnapshot,
+    SessionStatus,
 };
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
 /// The wire spelling of a session status.
 pub(crate) fn status_str(status: &SessionStatus) -> &'static str {

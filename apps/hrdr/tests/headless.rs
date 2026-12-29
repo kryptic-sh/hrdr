@@ -67,11 +67,24 @@ extern crate hrdr_test_support;
 
 mod common;
 
-use std::process::{Command, Output};
+use std::process::{
+    Command,
+    Output,
+};
 
 use common::{
-    Chat, MockServer, json_events, run_hrdr_trusted, seed_trusted, spawn_hrdr_raw, stop_chunk,
-    text_chunk, tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk, write_config,
+    Chat,
+    MockServer,
+    json_events,
+    run_hrdr_trusted,
+    seed_trusted,
+    spawn_hrdr_raw,
+    stop_chunk,
+    text_chunk,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
+    tool_start_chunk,
+    write_config,
     write_config_with,
 };
 

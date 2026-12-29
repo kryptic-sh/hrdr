@@ -1,9 +1,15 @@
-use super::{EndpointId, UserDirectory};
+use super::{
+    EndpointId,
+    UserDirectory,
+};
 use std::{
     collections::HashSet,
     ffi::OsString,
     fs::File,
-    io::{self, Write},
+    io::{
+        self,
+        Write,
+    },
 };
 
 #[cfg(unix)]
@@ -13,7 +19,11 @@ mod platform;
 #[path = "registration_windows.rs"]
 mod platform;
 
-pub(super) use platform::{create, names, read};
+pub(super) use platform::{
+    create,
+    names,
+    read,
+};
 
 #[cfg(test)]
 thread_local! {

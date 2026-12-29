@@ -18,8 +18,14 @@
 //! needs the identical rule stated once.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 /// Process-wide counter giving each temp path a unique name (paired with the
 /// PID). Shared by every call site so two unrelated writers can never be

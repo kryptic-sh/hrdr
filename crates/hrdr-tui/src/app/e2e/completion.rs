@@ -98,7 +98,11 @@ async fn path_style_completion_labels_preserve_rank_exactness_and_acceptance() {
 
 #[tokio::test]
 async fn path_style_completion_nonpath_rows_stay_verbatim() {
-    use super::super::completion::{CompletionItem, CompletionKind, Completions};
+    use super::super::completion::{
+        CompletionItem,
+        CompletionKind,
+        Completions,
+    };
     let mut h = Harness::new(vec![]).await;
     for style in [false, true] {
         h.app.cfg.unix_style_paths = style;
@@ -493,7 +497,10 @@ async fn enter_runs_a_declared_argument_that_another_one_begins_with() {
 /// of `/grill-me`.
 #[tokio::test]
 async fn enter_sends_an_acp_agents_own_command_in_one_press() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+    };
 
     let _data_home = isolated_data_home();
     let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {

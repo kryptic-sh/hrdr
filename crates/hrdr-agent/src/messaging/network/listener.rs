@@ -3,35 +3,77 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{
+    Ipv4Addr,
+    SocketAddr,
+};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use ed25519_dalek::PUBLIC_KEY_LENGTH;
 use hrdr_tools::local_ipc::Harness;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, oneshot};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
+use tokio::sync::{
+    Notify,
+    oneshot,
+};
+use tokio::task::{
+    JoinHandle,
+    JoinSet,
+};
 use tokio::time::timeout;
 
 use super::noise::NoiseStream;
 use super::transfers::ForwardedTransferMap;
 use super::{
-    LoopbackTokenStore, NETWORK_PROTOCOL_VERSION, NetworkPayload, NetworkReply, NetworkRequest,
-    NetworkSessionInfo, PeerTrust,
+    LoopbackTokenStore,
+    NETWORK_PROTOCOL_VERSION,
+    NetworkPayload,
+    NetworkReply,
+    NetworkRequest,
+    NetworkSessionInfo,
+    PeerTrust,
 };
 use crate::messaging::Messaging;
 use crate::messaging::attachments::{
-    AttachmentAssembler, AttachmentError, cleanup_persisted_attachments,
+    AttachmentAssembler,
+    AttachmentError,
+    cleanup_persisted_attachments,
 };
 use crate::messaging::identity::{
-    DEFAULT_CLOCK_SKEW_SECS, InstallKey, NOISE_KEY_LENGTH, NoiseKeypair, RequestDedupe,
-    unix_now_secs, verify_attachment_chunk_with_skew, verify_envelope_with_skew,
+    DEFAULT_CLOCK_SKEW_SECS,
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    NoiseKeypair,
+    RequestDedupe,
+    unix_now_secs,
+    verify_attachment_chunk_with_skew,
+    verify_envelope_with_skew,
 };
-use crate::messaging::protocol::{DEADLINE, MAX_MESSAGE_BYTES, SendStatus};
-use crate::seam::{AgentId, Envelope, Mailbox};
-use crate::{PeerIdentity, PeerMessage};
+use crate::messaging::protocol::{
+    DEADLINE,
+    MAX_MESSAGE_BYTES,
+    SendStatus,
+};
+use crate::seam::{
+    AgentId,
+    Envelope,
+    Mailbox,
+};
+use crate::{
+    PeerIdentity,
+    PeerMessage,
+};
 
 /// Overall wall-clock budget for a single accepted connection worker
 /// (Noise IK handshake + request + reply).

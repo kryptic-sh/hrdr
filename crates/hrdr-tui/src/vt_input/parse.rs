@@ -34,8 +34,18 @@
 use std::io;
 
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, KeyboardEnhancementFlags,
-    MediaKeyCode, ModifierKeyCode, MouseButton, MouseEvent, MouseEventKind,
+    Event,
+    KeyCode,
+    KeyEvent,
+    KeyEventKind,
+    KeyEventState,
+    KeyModifiers,
+    KeyboardEnhancementFlags,
+    MediaKeyCode,
+    ModifierKeyCode,
+    MouseButton,
+    MouseEvent,
+    MouseEventKind,
 };
 
 use super::InternalEvent;
@@ -911,7 +921,12 @@ pub(crate) fn parse_utf8_char(buffer: &[u8]) -> io::Result<Option<char>> {
 
 #[cfg(test)]
 mod tests {
-    use crossterm::event::{KeyEventState, KeyModifiers, MouseButton, MouseEvent};
+    use crossterm::event::{
+        KeyEventState,
+        KeyModifiers,
+        MouseButton,
+        MouseEvent,
+    };
 
     use super::*;
 

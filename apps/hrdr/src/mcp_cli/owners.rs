@@ -2,13 +2,26 @@
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use hrdr_agent::session_host::{
-    DetachError, DetachSpec, OwnerClient, OwnerRequest, find_owner_started_by, read_owner_record,
-    reap_owner_descriptor, spawn_detached, take_owner_failure,
+    DetachError,
+    DetachSpec,
+    OwnerClient,
+    OwnerRequest,
+    find_owner_started_by,
+    read_owner_record,
+    reap_owner_descriptor,
+    spawn_detached,
+    take_owner_failure,
 };
-use hrdr_agent::{SessionError, SessionId};
+use hrdr_agent::{
+    SessionError,
+    SessionId,
+};
 
 const OWNER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const OWNER_READY_POLL: Duration = Duration::from_millis(25);

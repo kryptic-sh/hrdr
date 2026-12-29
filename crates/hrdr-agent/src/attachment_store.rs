@@ -20,11 +20,23 @@
 //! anyway fails its digest check on load and is reported, not sent.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use anyhow::{Context, Result};
-use hrdr_llm::media::{Attachment, MediaType};
-use serde::{Deserialize, Serialize};
+use anyhow::{
+    Context,
+    Result,
+};
+use hrdr_llm::media::{
+    Attachment,
+    MediaType,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::Message;
 

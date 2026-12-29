@@ -18,11 +18,23 @@
 //! sub-agent that `cd`s out of its working directory and commits to another
 //! repository is the concrete failure this exists to make impossible.
 
-use std::collections::{HashSet, VecDeque};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{
+    HashSet,
+    VecDeque,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Mutex,
+    OnceLock,
+};
 
-use crate::{canonicalize_nearest, tool_output_dir};
+use crate::{
+    canonicalize_nearest,
+    tool_output_dir,
+};
 
 #[cfg(target_os = "linux")]
 mod backend_linux;
@@ -38,22 +50,46 @@ pub(crate) use read_guard::verbatim_prefix_is_local;
 mod scratch;
 
 #[cfg(target_os = "linux")]
-use backend_linux::{detect_backend_uncached, landlock_abi, landlock_command};
+use backend_linux::{
+    detect_backend_uncached,
+    landlock_abi,
+    landlock_command,
+};
 #[cfg(target_os = "macos")]
-use backend_macos::{SEATBELT_PROGRAM, detect_backend_uncached, seatbelt_args};
+use backend_macos::{
+    SEATBELT_PROGRAM,
+    detect_backend_uncached,
+    seatbelt_args,
+};
 pub use backend_windows::SANDBOX_EXEC_ARG;
 #[cfg(windows)]
 pub use backend_windows::lower_current_process_to_low_integrity;
 #[cfg(windows)]
-use backend_windows::{detect_backend_uncached, low_integrity_args};
+use backend_windows::{
+    detect_backend_uncached,
+    low_integrity_args,
+};
 pub use denial::sandbox_denial_note;
 pub use git_roots::git_tree_root_resolved;
 #[cfg(test)]
-use git_roots::{enclosing_git_dir, git_metadata_roots};
-use git_roots::{enclosing_git_dir_resolved, git_metadata_roots_resolved, worktree_repair_notice};
+use git_roots::{
+    enclosing_git_dir,
+    git_metadata_roots,
+};
+use git_roots::{
+    enclosing_git_dir_resolved,
+    git_metadata_roots_resolved,
+    worktree_repair_notice,
+};
 pub use package_caches::package_cache_roots;
-pub use scratch::{isolated_scratch_dir, session_scratch_dir};
-pub(crate) use scratch::{rand_hex8, sweep_stale_session_dirs};
+pub use scratch::{
+    isolated_scratch_dir,
+    session_scratch_dir,
+};
+pub(crate) use scratch::{
+    rand_hex8,
+    sweep_stale_session_dirs,
+};
 
 /// How much of the filesystem an agent may touch. Enforced by the OS for
 /// shell children (see [`OsSandboxBackend`]) and by a software path-guard for

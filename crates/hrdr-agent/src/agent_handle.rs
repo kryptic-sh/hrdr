@@ -19,15 +19,29 @@
 //! [`AgentHandle::switch_generation`] — bumped by the same resume — and gives
 //! up when it has moved.
 
-use std::ops::{Deref, DerefMut};
+use std::ops::{
+    Deref,
+    DerefMut,
+};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 
-use tokio::sync::{Mutex as TokioMutex, MutexGuard};
+use tokio::sync::{
+    Mutex as TokioMutex,
+    MutexGuard,
+};
 
 use crate::delegation::BackgroundStop;
 use crate::servers::Servers;
-use crate::{Agent, Message, PersistedAcpSession};
+use crate::{
+    Agent,
+    Message,
+    PersistedAcpSession,
+};
 
 /// A resume's handover to the agent: the pieces that must land together before
 /// the agent is used for the resumed conversation.

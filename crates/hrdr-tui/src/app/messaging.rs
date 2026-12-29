@@ -911,7 +911,10 @@ pub(super) fn published_name(name: &str, id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{published_name, trace_wake_to};
+    use super::{
+        published_name,
+        trace_wake_to,
+    };
 
     #[test]
     fn an_unnamed_session_publishes_its_id_and_long_names_fit() {

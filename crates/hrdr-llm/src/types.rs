@@ -4,9 +4,16 @@
 //! (e.g. `infr`) owns chat-template application and tool-call parsing. We do
 //! not render model prompt formats here.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{
+    Deserialize,
+    Deserializer,
+    Serialize,
+};
 
-use crate::client::{ChatError, ChatErrorKind};
+use crate::client::{
+    ChatError,
+    ChatErrorKind,
+};
 
 /// Message author role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

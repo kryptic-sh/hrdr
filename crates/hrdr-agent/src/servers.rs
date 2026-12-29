@@ -1,7 +1,12 @@
 //! What an agent keeps running beside its turns, its MCP servers, its ACP agent
 //! and that one's tool bridge, and the signal that says it was retired.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+    Weak,
+};
 
 use tokio::sync::watch;
 use tokio::task::AbortHandle;

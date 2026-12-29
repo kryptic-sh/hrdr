@@ -55,10 +55,16 @@
 //! the store the first one wrote and merges its own key in.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{
+    Result,
+    anyhow,
+};
 use hrdr_tools::process_alive;
 
 /// [`StoreKind::SmallFileRewrite`]'s staleness age. A writer holds the lock for

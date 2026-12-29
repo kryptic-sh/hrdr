@@ -125,7 +125,10 @@ fn other_builtins_resolve_to_builtin_kind() {
 
 #[test]
 fn custom_shadow_names_resolve_to_custom_not_oauth() {
-    use super::{ProviderConfig, ResolvedProviderKind};
+    use super::{
+        ProviderConfig,
+        ResolvedProviderKind,
+    };
     // A user defines [providers.chatgpt] / [providers.codex] pointing at some
     // other endpoint — it must shadow the built-in and stay untrusted.
     let mut providers = HashMap::new();
@@ -162,7 +165,11 @@ fn custom_shadow_names_resolve_to_custom_not_oauth() {
 /// can no longer even carry a mismatched pair — this pins the gate itself.)
 #[test]
 fn the_codex_oauth_gate_requires_both_the_kind_and_the_endpoint() {
-    use super::{CHATGPT_CODEX_BASE_URL, ResolvedProviderKind, is_codex_oauth};
+    use super::{
+        CHATGPT_CODEX_BASE_URL,
+        ResolvedProviderKind,
+        is_codex_oauth,
+    };
     // Both halves → the real Codex endpoint.
     assert!(is_codex_oauth(
         ResolvedProviderKind::ChatGptOAuth,
@@ -187,7 +194,10 @@ fn the_codex_oauth_gate_requires_both_the_kind_and_the_endpoint() {
 #[test]
 fn provider_auth_state_precedence() {
     use super::{
-        ProviderAuthState, ResolvedProvider, ResolvedProviderKind, provider_auth_state_with,
+        ProviderAuthState,
+        ResolvedProvider,
+        ResolvedProviderKind,
+        provider_auth_state_with,
     };
     let make = |remote: bool, api_key: Option<&str>, kind| ResolvedProvider {
         base_url: "https://api.example/v1".to_string(),
@@ -265,7 +275,11 @@ fn provider_auth_state_precedence() {
 
 #[test]
 fn resolve_api_key_does_not_leak_parent_key_across_providers() {
-    use super::{ResolvedProvider, ResolvedProviderKind, resolve_api_key};
+    use super::{
+        ResolvedProvider,
+        ResolvedProviderKind,
+        resolve_api_key,
+    };
     // A sub-agent provider with no key of its own and a different
     // base_url than the parent must NOT receive the parent's key — that
     // would send the parent's credential to a different host.

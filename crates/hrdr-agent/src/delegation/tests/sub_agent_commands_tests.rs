@@ -1,7 +1,10 @@
 //! A sub-agent's own background commands stop when the sub-agent is taken away.
 
 use super::super::*;
-use super::recorded_default_tests::{register_bg_subagent, write_settled_subagent_fixture};
+use super::recorded_default_tests::{
+    register_bg_subagent,
+    write_settled_subagent_fixture,
+};
 
 /// A command row in `agent`'s own list, and what notifies its supervisor.
 async fn hold_a_command(agent: &AgentHandle) -> Arc<tokio::sync::Notify> {

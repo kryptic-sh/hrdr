@@ -4,8 +4,21 @@
 use anyhow::Result;
 
 use super::backend::is_openrouter;
-use super::{Backend, ChatError, ChatErrorKind, Client, UNNAMED_MODEL, url_host};
-use crate::types::{CacheMode, ChatMessage, ChatRequest, Role, ToolDef};
+use super::{
+    Backend,
+    ChatError,
+    ChatErrorKind,
+    Client,
+    UNNAMED_MODEL,
+    url_host,
+};
+use crate::types::{
+    CacheMode,
+    ChatMessage,
+    ChatRequest,
+    Role,
+    ToolDef,
+};
 
 /// Last-resort `max_tokens` for the native Anthropic backend (the API requires
 /// the field). Only used when the models.dev catalog can't name the model's real

@@ -1,7 +1,10 @@
 //! What the session and each of its agents have spent: the shared counters and
 //! the figures read from them.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 use super::AgentRegistry;
 

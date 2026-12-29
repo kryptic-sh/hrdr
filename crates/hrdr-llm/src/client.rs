@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 
 use crate::types::CacheMode;
 
@@ -19,23 +22,57 @@ mod stream;
 pub(crate) mod timeouts;
 mod wire_log;
 
-pub(crate) use auth::{apply_command_code_session_header, apply_extra_headers};
-pub use backend::{Backend, is_local_host, url_host};
-use backend::{detect_backend, detect_backend_for_model, is_opencode_go};
-pub use errors::{CHAT_ENDPOINT_PHRASE, ChatError, ChatErrorKind};
-pub(crate) use errors::{classify_status, error_from_response, truncate_error_text};
+pub(crate) use auth::{
+    apply_command_code_session_header,
+    apply_extra_headers,
+};
+pub use backend::{
+    Backend,
+    is_local_host,
+    url_host,
+};
+use backend::{
+    detect_backend,
+    detect_backend_for_model,
+    is_opencode_go,
+};
+pub use errors::{
+    CHAT_ENDPOINT_PHRASE,
+    ChatError,
+    ChatErrorKind,
+};
+pub(crate) use errors::{
+    classify_status,
+    error_from_response,
+    truncate_error_text,
+};
 #[cfg(feature = "fuzzing")]
-pub(crate) use fuzz::{fuzz_openai_chunks, fuzz_openai_meta_and_headers};
+pub(crate) use fuzz::{
+    fuzz_openai_chunks,
+    fuzz_openai_meta_and_headers,
+};
 pub use mock_server::serve_response;
 #[cfg(test)]
-pub(crate) use mock_server::{serve_once, serve_response_with_headers};
+pub(crate) use mock_server::{
+    serve_once,
+    serve_response_with_headers,
+};
 pub(crate) use retry_after::{
-    days_from_civil, imf_fixdate_unix, now_unix, retry_after_from_headers,
+    days_from_civil,
+    imf_fixdate_unix,
+    now_unix,
+    retry_after_from_headers,
 };
 pub use stream::ChatStream;
 pub use timeouts::StreamTimeouts;
-pub use wire_log::{ClientWarning, take_client_warning};
-pub(crate) use wire_log::{log_wire, set_client_warning};
+pub use wire_log::{
+    ClientWarning,
+    take_client_warning,
+};
+pub(crate) use wire_log::{
+    log_wire,
+    set_client_warning,
+};
 
 /// The model id that means **"whatever this endpoint serves"** rather than a
 /// real model — hrdr's default identity, for a user who has pointed it at a

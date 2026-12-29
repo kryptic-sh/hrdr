@@ -17,24 +17,65 @@ mod wait;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
-use hrdr_agent::session_host::{OwnerClient, SessionClient};
+use hrdr_agent::session_host::{
+    OwnerClient,
+    SessionClient,
+};
 use hrdr_agent::{
-    AgentConfig, AskPolicy, CommandAck, DEFAULT_MCP_LINGER_SECS, EventCursor, MAX_MCP_LINGER_SECS,
-    MCP_SESSION_ENV, Narrowing, SessionCommand, SessionError, SessionHandle, SessionReport,
-    SessionService, SessionServiceConfig, SessionSnapshot, TrustMode, WaitOutcome,
+    AgentConfig,
+    AskPolicy,
+    CommandAck,
+    DEFAULT_MCP_LINGER_SECS,
+    EventCursor,
+    MAX_MCP_LINGER_SECS,
+    MCP_SESSION_ENV,
+    Narrowing,
+    SessionCommand,
+    SessionError,
+    SessionHandle,
+    SessionReport,
+    SessionService,
+    SessionServiceConfig,
+    SessionSnapshot,
+    TrustMode,
+    WaitOutcome,
 };
 use hrdr_tools::mcp::protocol::{
-    CallToolParams, CallToolResult, Content, InitializeParams, InitializeResult,
-    JSONRPC_INTERNAL_ERROR, JSONRPC_INVALID_PARAMS, JSONRPC_INVALID_REQUEST,
-    JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LineRead, MAX_MCP_MESSAGE_BYTES,
-    METHOD_CANCELLED, METHOD_INITIALIZE, METHOD_INITIALIZED, METHOD_PING, METHOD_TOOLS_CALL,
-    METHOD_TOOLS_LIST, ServerInfo, jsonrpc_error, jsonrpc_result, negotiate_protocol_version,
-    read_bounded_line, skip_line,
+    CallToolParams,
+    CallToolResult,
+    Content,
+    InitializeParams,
+    InitializeResult,
+    JSONRPC_INTERNAL_ERROR,
+    JSONRPC_INVALID_PARAMS,
+    JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND,
+    JSONRPC_PARSE_ERROR,
+    LineRead,
+    MAX_MCP_MESSAGE_BYTES,
+    METHOD_CANCELLED,
+    METHOD_INITIALIZE,
+    METHOD_INITIALIZED,
+    METHOD_PING,
+    METHOD_TOOLS_CALL,
+    METHOD_TOOLS_LIST,
+    ServerInfo,
+    jsonrpc_error,
+    jsonrpc_result,
+    negotiate_protocol_version,
+    read_bounded_line,
+    skip_line,
 };
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 use tokio::io::AsyncWriteExt;
 
 /// Refuse to start `hrdr mcp` when this process already belongs to an MCP

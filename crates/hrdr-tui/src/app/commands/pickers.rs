@@ -2,7 +2,10 @@
 //! each pick applies, refused-default recovery and held startup input.
 
 use super::*;
-use crate::app::selector::{SelectorKey, selector_key};
+use crate::app::selector::{
+    SelectorKey,
+    selector_key,
+};
 use hrdr_app::CommandHost;
 
 impl super::App {
@@ -62,7 +65,10 @@ impl super::App {
     /// provider + model), and any other character edits the fuzzy filter. Caller
     /// checks `self.model_selector.is_some()` first.
     pub(in crate::app) fn model_selector_key(&mut self, key: crossterm::event::KeyEvent) {
-        use crossterm::event::{KeyCode, KeyModifiers};
+        use crossterm::event::{
+            KeyCode,
+            KeyModifiers,
+        };
         match selector_key(&mut self.model_selector, key) {
             SelectorKey::Close => {
                 self.close_model_selector();

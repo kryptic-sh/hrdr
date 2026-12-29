@@ -75,12 +75,21 @@ pub(super) fn low_integrity_args(
 /// backend reported as active, which is worse than having no backend.
 #[cfg(windows)]
 pub fn lower_current_process_to_low_integrity() -> std::io::Result<()> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle,
+        HANDLE,
+    };
     use windows_sys::Win32::Security::{
-        SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_MANDATORY_LABEL,
+        SID_AND_ATTRIBUTES,
+        SetTokenInformation,
+        TOKEN_ADJUST_DEFAULT,
+        TOKEN_MANDATORY_LABEL,
         TokenIntegrityLevel,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess,
+        OpenProcessToken,
+    };
 
     /// `SE_GROUP_INTEGRITY`, spelled out for the same reason the SID below is:
     /// `windows-sys` 0.52 does not export it from `Win32::Security`, and which

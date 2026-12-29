@@ -30,28 +30,85 @@ mod types;
 
 #[doc(hidden)]
 pub use client::{
-    Backend, CHAT_ENDPOINT_PHRASE, ChatError, ChatErrorKind, ChatStream, Client, ClientWarning,
-    StreamTimeouts, UNNAMED_MODEL, is_anthropic_backend, is_local_host, serve_response,
-    take_client_warning, url_host,
+    Backend,
+    CHAT_ENDPOINT_PHRASE,
+    ChatError,
+    ChatErrorKind,
+    ChatStream,
+    Client,
+    ClientWarning,
+    StreamTimeouts,
+    UNNAMED_MODEL,
+    is_anthropic_backend,
+    is_local_host,
+    serve_response,
+    take_client_warning,
+    url_host,
 };
 pub use fs::{
-    is_hrdr_temp_name, owner_only_options, owner_only_options_no_follow, sibling_with_suffix,
-    unique_sibling_path, write_atomic,
+    is_hrdr_temp_name,
+    owner_only_options,
+    owner_only_options_no_follow,
+    sibling_with_suffix,
+    unique_sibling_path,
+    write_atomic,
 };
-pub use media::{Attachment, AttachmentError, MediaType, TokenTarget, sha256_hex};
+pub use media::{
+    Attachment,
+    AttachmentError,
+    MediaType,
+    TokenTarget,
+    sha256_hex,
+};
 pub use quota::{
-    QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, UsageSource,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
+    QuotaReport,
+    UsageSource,
 };
-pub use ratelimit::{RateLimitBucket, RateLimits};
+pub use ratelimit::{
+    RateLimitBucket,
+    RateLimits,
+};
 pub use retry::{
-    MAX_BACKOFF, RetryAttempt, RetryBudget, RetryPolicy, UnsupportedParam, is_context_overflow,
-    is_transient, retry_after_hint, unsupported_param,
+    MAX_BACKOFF,
+    RetryAttempt,
+    RetryBudget,
+    RetryPolicy,
+    UnsupportedParam,
+    is_context_overflow,
+    is_transient,
+    retry_after_hint,
+    unsupported_param,
 };
-pub use sse::{SseDecoder, SseEvent, SseOverflow};
+pub use sse::{
+    SseDecoder,
+    SseEvent,
+    SseOverflow,
+};
 pub use types::{
-    Accumulator, CacheMode, ChatChunk, ChatMessage, ChatRequest, ChunkChoice, CompactionReason,
-    Delta, FunctionCall, FunctionDef, FunctionDelta, MessageOrigin, RequestParams, Role, ToolCall,
-    ToolCallDelta, ToolDef, Usage, apply_cache_breakpoints, normalize_effort,
+    Accumulator,
+    CacheMode,
+    ChatChunk,
+    ChatMessage,
+    ChatRequest,
+    ChunkChoice,
+    CompactionReason,
+    Delta,
+    FunctionCall,
+    FunctionDef,
+    FunctionDelta,
+    MessageOrigin,
+    RequestParams,
+    Role,
+    ToolCall,
+    ToolCallDelta,
+    ToolDef,
+    Usage,
+    apply_cache_breakpoints,
+    normalize_effort,
 };
 
 #[cfg(feature = "fuzzing")]

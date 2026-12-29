@@ -3,12 +3,19 @@
 
 use std::sync::Arc;
 
-use super::{AgentRegistry, MAIN_KEY};
+use super::{
+    AgentRegistry,
+    MAIN_KEY,
+};
 use crate::Envelope;
 #[cfg(doc)]
 use crate::Mailbox;
 use crate::messaging::SendStatus;
-use crate::router::{EMPTY_MESSAGE, Refused, over_limit_message};
+use crate::router::{
+    EMPTY_MESSAGE,
+    Refused,
+    over_limit_message,
+};
 
 /// What a same-session relay answers when the sending key names no entry.
 const SENDER_UNREGISTERED: &str = "calling sub-agent is no longer registered";

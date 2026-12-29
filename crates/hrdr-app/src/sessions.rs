@@ -155,7 +155,10 @@ pub fn filter_sessions(haystacks: &[String], query: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{SessionState, save_session};
+    use crate::{
+        SessionState,
+        save_session,
+    };
     use hrdr_agent::Message;
 
     /// A saveable state: one user message, named, rooted at `cwd`.

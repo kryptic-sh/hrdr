@@ -12,15 +12,34 @@ extern crate hrdr_test_support;
 mod common;
 
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{
+    Child,
+    Command,
+    Stdio,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use common::{
-    Chat, MockServer, stop_chunk, text_chunk, tool_args_chunk, tool_calls_stop_chunk,
-    tool_start_chunk, write_config,
+    Chat,
+    MockServer,
+    stop_chunk,
+    text_chunk,
+    tool_args_chunk,
+    tool_calls_stop_chunk,
+    tool_start_chunk,
+    write_config,
 };
-use hrdr_agent::messaging::{Messaging, SendStatus};
-use hrdr_tools::local_ipc::{SessionDescriptor, UserDirectory};
+use hrdr_agent::messaging::{
+    Messaging,
+    SendStatus,
+};
+use hrdr_tools::local_ipc::{
+    SessionDescriptor,
+    UserDirectory,
+};
 
 const WAIT: Duration = Duration::from_secs(60);
 

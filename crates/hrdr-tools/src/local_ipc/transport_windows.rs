@@ -1,27 +1,59 @@
 use std::{
     fs::File,
     io,
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{
+        AsRawHandle,
+        FromRawHandle,
+        OwnedHandle,
+    },
     pin::Pin,
-    task::{Context, Poll},
+    task::{
+        Context,
+        Poll,
+    },
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
+    io::{
+        AsyncRead,
+        AsyncWrite,
+        ReadBuf,
+    },
+    net::windows::named_pipe::{
+        ClientOptions,
+        NamedPipeServer,
+        ServerOptions,
+    },
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_DATA, ERROR_PIPE_BUSY},
+    Foundation::{
+        ERROR_NO_DATA,
+        ERROR_PIPE_BUSY,
+    },
     System::{
-        Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId},
-        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Pipes::{
+            GetNamedPipeClientProcessId,
+            GetNamedPipeServerProcessId,
+        },
+        Threading::{
+            OpenProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
 };
 
-use super::{Connection, EndpointId, UserDirectory, verify_pid};
+use super::{
+    Connection,
+    EndpointId,
+    UserDirectory,
+    verify_pid,
+};
 use crate::local_ipc::{
     insecure,
-    platform::{User, with_security_attributes},
+    platform::{
+        User,
+        with_security_attributes,
+    },
 };
 
 struct Pipe<T: AsRawHandle>(T);
@@ -223,7 +255,10 @@ mod tests {
 
     #[tokio::test]
     async fn exited_peer_authentication_preserves_listener() {
-        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED,
+            ERROR_INVALID_PARAMETER,
+        };
 
         let root = tempfile::tempdir().unwrap();
         let directory = UserDirectory::open_in(root.path()).unwrap();

@@ -5,27 +5,60 @@ use std::sync::atomic::Ordering;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
+use tokio::sync::{
+    mpsc,
+    oneshot,
+    watch,
+};
 use tokio::time::timeout;
 
 use super::auth::is_http_authorized;
 use super::config::{
-    HUB_COMMAND_ACK_TIMEOUT, HUB_MAX_PENDING_ACKS, HubHttpAuth, generate_request_id,
+    HUB_COMMAND_ACK_TIMEOUT,
+    HUB_MAX_PENDING_ACKS,
+    HubHttpAuth,
+    generate_request_id,
 };
 use super::http_util::{
-    HUB_HTTP_BODY_MAX_BYTES, HUB_HTTP_HEADER_MAX_BYTES, HUB_HTTP_READ_TIMEOUT,
-    HUB_LAST_EVENT_ID_MAX_BYTES, HttpAccessLog, find_header_end, is_http_token_byte,
-    percent_decode, query_has_param, send_json_error, send_json_response, send_static_response,
+    HUB_HTTP_BODY_MAX_BYTES,
+    HUB_HTTP_HEADER_MAX_BYTES,
+    HUB_HTTP_READ_TIMEOUT,
+    HUB_LAST_EVENT_ID_MAX_BYTES,
+    HttpAccessLog,
+    find_header_end,
+    is_http_token_byte,
+    percent_decode,
+    query_has_param,
+    send_json_error,
+    send_json_response,
+    send_static_response,
 };
 use super::lifecycle::wait_for_shutdown;
 use super::pwa::{
-    HUB_ICON_192_PNG, HUB_ICON_512_PNG, HUB_PWA_ASSET_CACHE_CONTROL, HUB_PWA_ASSETS, HUB_PWA_CSP,
-    HUB_PWA_HTML, HUB_SW_JS, HUB_WEBMANIFEST_JSON,
+    HUB_ICON_192_PNG,
+    HUB_ICON_512_PNG,
+    HUB_PWA_ASSET_CACHE_CONTROL,
+    HUB_PWA_ASSETS,
+    HUB_PWA_CSP,
+    HUB_PWA_HTML,
+    HUB_SW_JS,
+    HUB_WEBMANIFEST_JSON,
 };
 use super::sse::serve_sse_stream;
-use super::state::{HubCommandAckResponse, HubServerState, PendingAck};
-use crate::hub::protocol::{HubCapabilities, HubCommand, SignedHubCommand};
+use super::state::{
+    HubCommandAckResponse,
+    HubServerState,
+    PendingAck,
+};
+use crate::hub::protocol::{
+    HubCapabilities,
+    HubCommand,
+    SignedHubCommand,
+};
 use crate::messaging::identity::unix_now_secs;
 
 // ---------------------------------------------------------------------------

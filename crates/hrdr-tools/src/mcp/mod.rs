@@ -49,26 +49,55 @@ pub(crate) const MCP_STDIN_CAP: usize = 64;
 
 pub use types::McpClient;
 
-pub(crate) use tool::{McpOp, McpTool};
-pub(crate) use transport::{build_headers, http_request, http_send, sse_request, stdio_request};
+pub(crate) use tool::{
+    McpOp,
+    McpTool,
+};
+pub(crate) use transport::{
+    build_headers,
+    http_request,
+    http_send,
+    sse_request,
+    stdio_request,
+};
 // parse_sse_for_id is only used via super::* in tests.
 #[allow(unused_imports)]
 pub(crate) use transport::parse_sse_for_id;
 pub(crate) use types::{
-    Discovered, HttpTransport, Pending, ReaderTask, ServerProcess, SseTransport, StdioTransport,
+    Discovered,
+    HttpTransport,
+    Pending,
+    ReaderTask,
+    ServerProcess,
+    SseTransport,
+    StdioTransport,
     Transport,
 };
-pub(crate) use util::{extract_content_text, response_id, rpc_error_message, sanitize_tool_name};
+pub(crate) use util::{
+    extract_content_text,
+    response_id,
+    rpc_error_message,
+    sanitize_tool_name,
+};
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use serde_json::{Value, json};
-    use tokio::sync::{Mutex, oneshot};
+    use serde_json::{
+        Value,
+        json,
+    };
+    use tokio::sync::{
+        Mutex,
+        oneshot,
+    };
 
-    use crate::{Tool, ToolContext};
+    use crate::{
+        Tool,
+        ToolContext,
+    };
 
     use super::*;
 

@@ -1,4 +1,7 @@
-use super::status::{logo_path, logo_size};
+use super::status::{
+    logo_path,
+    logo_size,
+};
 use super::tool_group::tool_group_end;
 use super::*;
 
@@ -31,7 +34,14 @@ mod clamp_tests {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Buffer, HitRect, Modifier, Position, Rect, paint_selection};
+    use super::{
+        Buffer,
+        HitRect,
+        Modifier,
+        Position,
+        Rect,
+        paint_selection,
+    };
 
     /// A buffer with `rows` written left-aligned, one per line.
     fn buffer(rows: &[&str], width: u16) -> Buffer {

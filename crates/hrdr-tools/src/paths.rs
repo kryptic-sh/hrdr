@@ -158,7 +158,10 @@ pub fn canonical_cwd_or_nearest(path: &std::path::Path) -> PathBuf {
 
 #[cfg(windows)]
 fn plain_spelling_of(canonical: &std::path::Path) -> Option<PathBuf> {
-    use std::path::{Component, Prefix};
+    use std::path::{
+        Component,
+        Prefix,
+    };
 
     let mut components = canonical.components();
     let Some(Component::Prefix(prefix)) = components.next() else {
@@ -263,7 +266,8 @@ fn by_handle_info(
 ) -> std::io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION,
+        GetFileInformationByHandle,
     };
 
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };

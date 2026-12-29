@@ -12,14 +12,25 @@
 
 use std::borrow::Cow;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext};
+use crate::{
+    Tool,
+    ToolContext,
+};
 
-use super::edit::{MAX_EDIT_OUTPUT_BYTES, is_crlf_dominant, lf_to_crlf};
+use super::edit::{
+    MAX_EDIT_OUTPUT_BYTES,
+    is_crlf_dominant,
+    lf_to_crlf,
+};
 use super::mutation::apply_file_change;
 use super::write::unified_diff;
 

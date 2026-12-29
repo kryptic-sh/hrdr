@@ -1,9 +1,15 @@
 //! Building an `App`, the render-cache id, publishing the main agent, and what
 //! a session starts and ends with: startup checks, deferred work, MCP, hooks.
 
-use super::config_reload::{current_config_stamp, icon_mode_for};
+use super::config_reload::{
+    current_config_stamp,
+    icon_mode_for,
+};
 use super::*;
-use hrdr_editor::{PlainEngine, VimEngine};
+use hrdr_editor::{
+    PlainEngine,
+    VimEngine,
+};
 
 fn fresh_render_cache_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);

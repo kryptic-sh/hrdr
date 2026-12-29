@@ -48,16 +48,37 @@
 //! headers) flattens through `flatten_line` at the point it prints.
 
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{
+    Component,
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    OnceLock,
+};
 use std::time::SystemTime;
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use serde_json::{
+    Value,
+    json,
+};
 
-use crate::{Tool, ToolContext, truncate_saved};
+use crate::{
+    Tool,
+    ToolContext,
+    truncate_saved,
+};
 
 /// The kinds of memory, in the order they appear in the index.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

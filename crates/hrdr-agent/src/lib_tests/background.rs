@@ -640,7 +640,10 @@ impl std::task::Wake for WakeLog {
 #[tokio::test]
 async fn an_abort_cancels_a_repeating_watch_before_it_releases_it() {
     use std::future::Future as _;
-    use std::task::{Context, Waker};
+    use std::task::{
+        Context,
+        Waker,
+    };
 
     let mut agent = Agent::new(AgentConfig::default()).unwrap();
     let mut removed = push_watch_with_a_report(&agent);
@@ -1264,7 +1267,10 @@ fn background_abort_clears_handles() {
 
 #[tokio::test]
 async fn background_task_panic_sets_done_with_error() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
     let registry: Arc<Mutex<Vec<hrdr_tools::BackgroundTask>>> = Arc::new(Mutex::new(Vec::new()));
     let handles = super::bg_handles();
     // We can't actually run a sub-agent in unit tests (no server), so we

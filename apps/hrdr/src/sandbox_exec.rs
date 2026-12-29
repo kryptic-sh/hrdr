@@ -1,6 +1,9 @@
 //! The Windows `__sandbox-exec` wrapper: run a command at Low integrity.
 
-use anyhow::{Context as _, Result};
+use anyhow::{
+    Context as _,
+    Result,
+};
 
 /// The Windows sandbox wrapper: `hrdr __sandbox-exec -- <program> <args…>`.
 ///

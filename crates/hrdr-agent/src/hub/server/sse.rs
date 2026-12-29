@@ -2,18 +2,36 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::{broadcast, watch};
-use tokio::time::{interval, timeout};
+use tokio::sync::{
+    broadcast,
+    watch,
+};
+use tokio::time::{
+    interval,
+    timeout,
+};
 
-use super::http_util::{HttpAccessLog, send_json_error};
+use super::http_util::{
+    HttpAccessLog,
+    send_json_error,
+};
 use super::lifecycle::wait_for_shutdown;
-use super::state::{HubServerMetricCounters, HubServerState};
+use super::state::{
+    HubServerMetricCounters,
+    HubServerState,
+};
 use super::store::StoredHubEvent;
-use crate::hub::protocol::{HubStreamControl, HubStreamCursor};
+use crate::hub::protocol::{
+    HubStreamControl,
+    HubStreamCursor,
+};
 
 /// Interval between SSE keepalive comments (`: keepalive\n\n`).
 pub const HUB_SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);

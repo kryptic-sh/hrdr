@@ -40,7 +40,10 @@ impl super::App {
     /// move selection and Enter opens the selected command's live detail view.
     /// Caller checks `self.popup.is_some()` first.
     pub(in crate::app) fn popup_key(&mut self, key: crossterm::event::KeyEvent) {
-        use crossterm::event::{KeyCode, KeyModifiers};
+        use crossterm::event::{
+            KeyCode,
+            KeyModifiers,
+        };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 

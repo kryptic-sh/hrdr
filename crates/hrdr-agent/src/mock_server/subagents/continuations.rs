@@ -255,7 +255,10 @@ async fn a_retained_sub_agent_takes_more_work_and_keeps_its_context() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_steer_before_the_parent_drains_keeps_the_first_stretch_report() {
     use hrdr_tools::Tool;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{
+        AtomicBool,
+        Ordering,
+    };
 
     let second_started = Arc::new(AtomicBool::new(false));
     let drained = Arc::new(AtomicBool::new(false));

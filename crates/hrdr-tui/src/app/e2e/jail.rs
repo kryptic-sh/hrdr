@@ -608,7 +608,12 @@ async fn a_config_reload_keeps_the_running_sandbox_and_says_restart_once() {
 /// (`builtin_jail`) stays `jail` under every flag.
 #[tokio::test]
 async fn a_reload_restart_advice_follows_the_mode_a_restart_would_run() {
-    use hrdr_tools::SandboxMode::{Jail, None as NoneMode, Read, Write};
+    use hrdr_tools::SandboxMode::{
+        Jail,
+        None as NoneMode,
+        Read,
+        Write,
+    };
     // Each row runs from a launch whose initial file sandbox is `initial_file`,
     // then edits the file to `final_file`. `running` is the mode the session
     // started under; `expected_restart` is `Some(mode)` iff the reload must

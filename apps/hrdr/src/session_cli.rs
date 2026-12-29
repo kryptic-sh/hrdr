@@ -7,12 +7,27 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
-use clap::{Args, Subcommand};
-use hrdr_agent::session_host::{
-    read_owner_request, resolve_linger, run_owner, write_owner_failure,
+use anyhow::{
+    Context,
+    Result,
+    bail,
 };
-use hrdr_agent::{AgentConfig, AskPolicy, SessionServiceConfig, TrustMode};
+use clap::{
+    Args,
+    Subcommand,
+};
+use hrdr_agent::session_host::{
+    read_owner_request,
+    resolve_linger,
+    run_owner,
+    write_owner_failure,
+};
+use hrdr_agent::{
+    AgentConfig,
+    AskPolicy,
+    SessionServiceConfig,
+    TrustMode,
+};
 
 #[derive(Args, Debug)]
 pub(crate) struct SessionArgs {

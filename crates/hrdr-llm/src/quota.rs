@@ -8,7 +8,10 @@
 //! the 429 that names a spent limit, and `hrdr-agent` carries that report to
 //! its usage snapshots unchanged.
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// Where a snapshot's remote usage figures came from, so a consumer can say
 /// how they were obtained and how fresh they can be.

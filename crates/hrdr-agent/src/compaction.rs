@@ -11,13 +11,22 @@
 //! in a compaction, and — unlike compaction — dropped information permanently.
 //! One cache invalidation that summarizes beats several that only defer.
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use hrdr_llm::CompactionReason;
 
 use std::sync::Arc;
 
 use crate::{
-    Agent, AgentEvent, AgentRegistry, ChatMessage, MessageOrigin, RetryBudget, is_context_overflow,
+    Agent,
+    AgentEvent,
+    AgentRegistry,
+    ChatMessage,
+    MessageOrigin,
+    RetryBudget,
+    is_context_overflow,
 };
 
 mod continuation;
@@ -28,14 +37,25 @@ mod request;
 mod shrink;
 mod trigger;
 
-pub(crate) use cut::{compaction_tail_start, is_user_turn, mega_turn_tail_start};
-pub(crate) use estimate::{estimate_tokens, estimate_tokens_in_messages, estimate_tokens_in_tools};
+pub(crate) use cut::{
+    compaction_tail_start,
+    is_user_turn,
+    mega_turn_tail_start,
+};
+pub(crate) use estimate::{
+    estimate_tokens,
+    estimate_tokens_in_messages,
+    estimate_tokens_in_tools,
+};
 pub use report::CompactionReport;
 pub use shrink::ShrinkStage;
 #[cfg(test)]
 pub(crate) use shrink::tail_window;
 pub use trigger::{
-    AutoCompactThreshold, CompactionPolicy, auto_compact_threshold, compaction_trigger,
+    AutoCompactThreshold,
+    CompactionPolicy,
+    auto_compact_threshold,
+    compaction_trigger,
     should_auto_compact,
 };
 

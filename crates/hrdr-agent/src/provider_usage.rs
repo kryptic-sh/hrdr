@@ -7,24 +7,59 @@
 //! append-only JSONL file written at the end of every completed model turn.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{
+    BTreeMap,
+    BTreeSet,
+};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{
+    BufRead,
+    BufReader,
+    Read,
+    Seek,
+    SeekFrom,
+    Write,
+};
 use std::ops::AddAssign;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use futures_util::stream::{self, StreamExt};
-use serde::{Deserialize, Serialize};
+use futures_util::stream::{
+    self,
+    StreamExt,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::config::{
-    AgentConfig, BUILTIN_PROVIDERS, BuiltinUsageFacts, ProviderAuthState, ResolvedProviderKind,
-    builtin_usage_facts, provider_auth_state_with, resolve_api_key, resolve_provider_in,
+    AgentConfig,
+    BUILTIN_PROVIDERS,
+    BuiltinUsageFacts,
+    ProviderAuthState,
+    ResolvedProviderKind,
+    builtin_usage_facts,
+    provider_auth_state_with,
+    resolve_api_key,
+    resolve_provider_in,
 };
 use crate::model_ref::ProviderName;
 
 pub use hrdr_llm::{
-    QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, UsageSource,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
+    QuotaReport,
+    UsageSource,
 };
 
 /// HTTP timeout for remote provider balance/usage lookups (DeepSeek, OpenRouter).
@@ -1858,7 +1893,10 @@ mod tests {
     where
         F: Fn(&str, &str) -> (u16, String) + Send + Sync + 'static,
     {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{
+            AsyncReadExt,
+            AsyncWriteExt,
+        };
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0")

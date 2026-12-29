@@ -148,7 +148,10 @@ pub(super) fn setup_failure(error: anyhow::Error, is_run: bool, run_json: bool) 
 
 #[cfg(test)]
 mod run_exit_tests {
-    use crate::{Cli, run_exit};
+    use crate::{
+        Cli,
+        run_exit,
+    };
     use clap::CommandFactory;
 
     /// `hrdr run --help` renders every row of `run_exit::TABLE`, so the help

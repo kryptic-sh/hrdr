@@ -16,7 +16,11 @@
 
 use crate::messaging::SendStatus;
 use crate::seam::MAX_INBOX_BYTES;
-use crate::{AgentRegistry, Envelope, Steer};
+use crate::{
+    AgentRegistry,
+    Envelope,
+    Steer,
+};
 
 /// What [`InputQueue::submit`] says to do with a message it has taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +205,12 @@ impl InputQueue<'_> {
 mod tests {
     use super::*;
     use crate::registry::tests::entry;
-    use crate::{MAIN_KEY, Origin, PeerIdentity, PeerMessage};
+    use crate::{
+        MAIN_KEY,
+        Origin,
+        PeerIdentity,
+        PeerMessage,
+    };
 
     /// A registry holding just the session's own agent, idle.
     fn idle_main() -> AgentRegistry {

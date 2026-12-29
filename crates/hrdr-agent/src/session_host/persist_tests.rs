@@ -6,8 +6,17 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::mock_server::{MockResp, MockServer, test_cfg};
-use crate::{AgentConfig, MAIN_KEY, Steer, SubagentProfile};
+use crate::mock_server::{
+    MockResp,
+    MockServer,
+    test_cfg,
+};
+use crate::{
+    AgentConfig,
+    MAIN_KEY,
+    Steer,
+    SubagentProfile,
+};
 
 fn config_for(base_url: String, cwd: &std::path::Path) -> AgentConfig {
     let mut cfg = test_cfg(base_url, cwd);

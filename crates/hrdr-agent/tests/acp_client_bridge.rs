@@ -8,17 +8,41 @@ extern crate hrdr_test_support;
 mod common;
 
 use common::{
-    acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
+    acp_agent_config,
+    handle_init_and_session_new,
+    make_duplex_pair,
+    read_json_line,
+    send_json_line,
 };
 use hrdr_agent::acp::{
-    ACP_AUTH_REQUIRED_CODE, ACP_BRIDGE_TOKEN_ENV, ACP_BRIDGE_URL_ENV, AcpAuthMethod, AcpBilling,
+    ACP_AUTH_REQUIRED_CODE,
+    ACP_BRIDGE_TOKEN_ENV,
+    ACP_BRIDGE_URL_ENV,
+    AcpAuthMethod,
+    AcpBilling,
     AcpError,
 };
-use hrdr_agent::{Agent, AgentEvent, Envelope, Mailbox, PersistedAcpSession, Steer};
-use hrdr_llm::{Attachment, MediaType};
+use hrdr_agent::{
+    Agent,
+    AgentEvent,
+    Envelope,
+    Mailbox,
+    PersistedAcpSession,
+    Steer,
+};
+use hrdr_llm::{
+    Attachment,
+    MediaType,
+};
 use hrdr_tools::SandboxMode;
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufRead,
+    AsyncWrite,
+};
 
 /// Answer `initialize` with `agent_capabilities`.
 async fn answer_initialize<R, W>(server_in: &mut R, server_out: &mut W, caps: Value)
@@ -1931,7 +1955,10 @@ async fn set_acp_mode_maps_auth_required_on_set_mode_and_on_the_config_option_fa
 
 #[tokio::test]
 async fn available_commands_update_preserves_input_hint_across_turns() {
-    use hrdr_agent::acp::{AcpCommandInfo, AcpCommandInput};
+    use hrdr_agent::acp::{
+        AcpCommandInfo,
+        AcpCommandInput,
+    };
 
     let (client, mut server_in, mut server_out) = make_duplex_pair();
     let mut agent =

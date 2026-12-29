@@ -4,7 +4,10 @@
 use crate::EventBody;
 use crate::event::StoredStamp;
 use jiff::Timestamp;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 /// Terminal status of an agent's run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

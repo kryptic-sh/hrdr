@@ -5,9 +5,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hrdr_agent::session_host::TurnOutcome;
-use hrdr_agent::{EventCursor, SessionEvent, SessionEventBody, SessionSnapshot, WaitOutcome};
-use hrdr_tools::mcp::protocol::{METHOD_PROGRESS, ProgressParams};
-use serde_json::{Value, json};
+use hrdr_agent::{
+    EventCursor,
+    SessionEvent,
+    SessionEventBody,
+    SessionSnapshot,
+    WaitOutcome,
+};
+use hrdr_tools::mcp::protocol::{
+    METHOD_PROGRESS,
+    ProgressParams,
+};
+use serde_json::{
+    Value,
+    json,
+};
 
 use super::ServerState;
 use super::json as json_out;

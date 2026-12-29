@@ -6,10 +6,17 @@
 //! can settle every queued request even before its `TurnMsg::Ask` wake is
 //! processed.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 use hrdr_tools::AskReply;
 
-use super::{Action, App};
+use super::{
+    Action,
+    App,
+};
 
 /// Fixed final option appended by the TUI to every `ask` modal.
 ///

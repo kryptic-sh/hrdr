@@ -21,7 +21,11 @@ impl super::App {
     }
 
     pub(super) fn spawn_model_catalog_load(&mut self, force: bool) {
-        use hrdr_agent::{CHATGPT_CODEX_BASE_URL, CatalogSource, ResolvedProviderKind};
+        use hrdr_agent::{
+            CHATGPT_CODEX_BASE_URL,
+            CatalogSource,
+            ResolvedProviderKind,
+        };
         // Only when the session is on ChatGPT/Codex OAuth. Post-merge that is the
         // built-in `openai` provider resolving to the OAuth auth-state — no key,
         // an OpenAI OAuth credential present. `resolve_provider` is the pure
@@ -293,7 +297,12 @@ mod acp_picker_tests {
     use super::*;
     use hrdr_app::CommandHost;
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+    use tokio::io::{
+        AsyncBufReadExt,
+        AsyncWriteExt,
+        BufReader,
+        duplex,
+    };
 
     /// Fake ACP server that fails its first start (exits non-zero after writing
     /// `sys.argv[1]`) and answers `initialize` + `session/new` with one model on

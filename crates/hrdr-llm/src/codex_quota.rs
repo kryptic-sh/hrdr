@@ -24,7 +24,13 @@
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
-use crate::quota::{QuotaMeter, QuotaPool, QuotaPoolState, QuotaReport, UsageSource};
+use crate::quota::{
+    QuotaMeter,
+    QuotaPool,
+    QuotaPoolState,
+    QuotaReport,
+    UsageSource,
+};
 
 /// The default limit family's id, and its header prefix's name.
 const DEFAULT_LIMIT_ID: &str = "codex";

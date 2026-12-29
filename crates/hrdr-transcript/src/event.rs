@@ -1,7 +1,10 @@
 //! The stamped canonical event the transcript reducer folds.
 
 use crate::PeerIdentity;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use std::fmt;
 
 /// The durable id of one sub-agent run's transcript: its `NNN-<slug>` stem,

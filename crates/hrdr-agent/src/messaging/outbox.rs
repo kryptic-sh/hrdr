@@ -20,21 +20,44 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{
+    Instant,
+    sleep,
+    timeout,
+};
 
 use super::identity::{
-    DEFAULT_CONTENT_TYPE, generate_request_id, is_allowed_envelope_content_type, unix_now_secs,
+    DEFAULT_CONTENT_TYPE,
+    generate_request_id,
+    is_allowed_envelope_content_type,
+    unix_now_secs,
 };
-use super::network::{NetworkTransport, RemotePeer};
+use super::network::{
+    NetworkTransport,
+    RemotePeer,
+};
 use super::peers::PeerConfig;
-use super::protocol::{DEADLINE, MAX_MESSAGE_BYTES, SendStatus};
+use super::protocol::{
+    DEADLINE,
+    MAX_MESSAGE_BYTES,
+    SendStatus,
+};
 
 /// Default caller wait window for immediate remote delivery (10 seconds).
 pub const DEFAULT_OUTBOX_WAIT: Duration = Duration::from_secs(10);
@@ -743,9 +766,17 @@ fn read_entry_file(path: &Path, expected_request_id: &str) -> io::Result<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messaging::{InstallKey, NetworkListener, PeerTransport, PeerTrust};
+    use crate::messaging::{
+        InstallKey,
+        NetworkListener,
+        PeerTransport,
+        PeerTrust,
+    };
     use crate::seam::Mailbox;
-    use std::net::{Ipv4Addr, SocketAddr};
+    use std::net::{
+        Ipv4Addr,
+        SocketAddr,
+    };
 
     fn paired_peer_config(name: &str, port: u16, key: &InstallKey) -> PeerConfig {
         PeerConfig {

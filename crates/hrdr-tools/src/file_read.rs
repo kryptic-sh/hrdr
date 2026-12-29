@@ -12,14 +12,22 @@ use std::fs::File;
 #[cfg(unix)]
 use std::fs::OpenOptions;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 #[cfg(not(target_os = "linux"))]
 use crate::paths::file_identity;
 use crate::paths::guard_not_swapped_canon;
 #[cfg(not(target_os = "linux"))]
 use crate::paths::path_identity;
-use crate::{SandboxPolicy, display_path, guard_secret_reason, resolve_under};
+use crate::{
+    SandboxPolicy,
+    display_path,
+    guard_secret_reason,
+    resolve_under,
+};
 
 /// Why an open failed, for callers that distinguish a missing mention (left
 /// quiet) from an existing path that could not be attached (reported).
@@ -451,7 +459,13 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::{ReadTool, SandboxMode, Tool, ToolContext, tools::LsTool};
+    use crate::{
+        ReadTool,
+        SandboxMode,
+        Tool,
+        ToolContext,
+        tools::LsTool,
+    };
 
     fn jail_policy(root: &Path) -> SandboxPolicy {
         SandboxPolicy {
@@ -1175,7 +1189,10 @@ mod tests {
 
     #[cfg(windows)]
     fn short_path(path: &Path) -> Option<PathBuf> {
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::os::windows::ffi::{
+            OsStrExt,
+            OsStringExt,
+        };
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut buf = vec![0u16; 32768];
         // SAFETY: `wide` is NUL-terminated and `buf` is a live buffer of `buf.len()` u16s.

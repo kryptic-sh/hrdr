@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::PeerKind;
 
@@ -121,7 +124,14 @@ impl PeerMessage {
 mod tests {
     use super::*;
     use crate::{
-        Agent, AgentConfig, AgentEvent, EntryKind, Envelope, MessageOrigin, SessionState, Steer,
+        Agent,
+        AgentConfig,
+        AgentEvent,
+        EntryKind,
+        Envelope,
+        MessageOrigin,
+        SessionState,
+        Steer,
     };
 
     #[test]

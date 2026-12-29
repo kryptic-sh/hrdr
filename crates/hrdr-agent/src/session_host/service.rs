@@ -2,11 +2,25 @@
 //! a host through startup, and the table of live hosts this process owns.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
 
-use super::host::{LiveHosts, SessionHandle, SessionHost};
+use super::host::{
+    LiveHosts,
+    SessionHandle,
+    SessionHost,
+};
 use super::startup;
-use super::types::{Persistence, SessionError, SessionId, SessionServiceConfig, SessionSpec};
+use super::types::{
+    Persistence,
+    SessionError,
+    SessionId,
+    SessionServiceConfig,
+    SessionSpec,
+};
 
 /// Owns the live hosts this process started through it.
 pub struct SessionService {

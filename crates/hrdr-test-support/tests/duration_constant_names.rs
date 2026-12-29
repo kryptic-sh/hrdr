@@ -20,7 +20,10 @@
 // file the first time it ran).
 extern crate hrdr_test_support;
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 /// Words that mean "this constant is a span of time or a countdown".
 const DURATION_WORDS: [&str; 7] = [

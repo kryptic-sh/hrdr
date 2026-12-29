@@ -6,7 +6,10 @@ use std::time::Duration;
 use rand::RngExt as _;
 
 use crate::messaging::identity::fingerprint_from_bytes;
-use crate::messaging::peers::{PeerConfig, decode_noise_public_key};
+use crate::messaging::peers::{
+    PeerConfig,
+    decode_noise_public_key,
+};
 
 /// Default TCP address for inbound Noise IK node connections.
 pub const DEFAULT_HUB_LISTEN_ADDR: &str = "127.0.0.1:45850";

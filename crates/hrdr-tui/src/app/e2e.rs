@@ -8,9 +8,18 @@
 
 use std::cell::RefCell;
 use std::marker::PhantomData;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Arc,
+    RwLock,
+    RwLockReadGuard,
+    RwLockWriteGuard,
+};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -19,7 +28,15 @@ use ratatui::style::Color;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use super::{Action, App, Entry, EntryKind, LoginModal, StatusBarMode, TurnMsg};
+use super::{
+    Action,
+    App,
+    Entry,
+    EntryKind,
+    LoginModal,
+    StatusBarMode,
+    TurnMsg,
+};
 use crate::ui;
 use hrdr_agent::AgentConfig;
 
@@ -70,17 +87,43 @@ mod usage;
 mod user_shell;
 
 use harness::{
-    Harness, OFFLINE_ENDPOINT, SlowMarkerTool, TEST_LOGO, buffer_to_string, click_at,
-    install_png_clipboard, line_index_of, mock_clipboard, mouse_move, no_user_shell, offline_zen,
-    png_bytes, push_background_command, queued_peer, register_subagent_with_tool, screen_row_of,
-    subagent_entry, user_entries, without_bar,
+    Harness,
+    OFFLINE_ENDPOINT,
+    SlowMarkerTool,
+    TEST_LOGO,
+    buffer_to_string,
+    click_at,
+    install_png_clipboard,
+    line_index_of,
+    mock_clipboard,
+    mouse_move,
+    no_user_shell,
+    offline_zen,
+    png_bytes,
+    push_background_command,
+    queued_peer,
+    register_subagent_with_tool,
+    screen_row_of,
+    subagent_entry,
+    user_entries,
+    without_bar,
 };
 // The test constructors in `app::startup` are outside this module's tree.
 pub(crate) use harness::test_clipboard;
 use mock_hub::{
-    TestHub, connect_to_test_hub, pump_until_hub_ack, save_hub_test_session, wait_hub_event,
+    TestHub,
+    connect_to_test_hub,
+    pump_until_hub_ack,
+    save_hub_test_session,
+    wait_hub_event,
 };
-use mock_server::{GatedMcpServer, HeldEndpoint, MOCK_CONTEXT_WINDOW, MockReply, MockServer};
+use mock_server::{
+    GatedMcpServer,
+    HeldEndpoint,
+    MOCK_CONTEXT_WINDOW,
+    MockReply,
+    MockServer,
+};
 
 /// The process-wide lock over `XDG_DATA_HOME` / `XDG_CONFIG_HOME`.
 ///

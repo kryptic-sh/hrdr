@@ -14,16 +14,29 @@
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use futures_util::FutureExt;
 use ratatui::text::Span;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{App, StatusBarRenderer, TurnMsg};
+use super::{
+    App,
+    StatusBarRenderer,
+    TurnMsg,
+};
 
 /// How long one run may take before it is killed and its previous line kept.
 const TIMEOUT: Duration = Duration::from_secs(2);

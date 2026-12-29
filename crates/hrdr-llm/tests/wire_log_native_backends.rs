@@ -24,7 +24,12 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use futures_util::StreamExt;
-use hrdr_llm::{Backend, ChatMessage, Client, serve_response};
+use hrdr_llm::{
+    Backend,
+    ChatMessage,
+    Client,
+    serve_response,
+};
 
 /// The one wire-log path every test in this binary shares.
 ///

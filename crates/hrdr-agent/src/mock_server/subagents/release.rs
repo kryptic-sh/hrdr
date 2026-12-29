@@ -145,7 +145,10 @@ async fn cancelling_a_settled_run_still_delivers_its_report() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_a_running_continuation_keeps_its_owed_report() {
     use hrdr_tools::Tool;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{
+        AtomicBool,
+        Ordering,
+    };
 
     let second_started = Arc::new(AtomicBool::new(false));
     let release = Arc::new(AtomicBool::new(false));

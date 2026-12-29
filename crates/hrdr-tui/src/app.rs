@@ -1,15 +1,35 @@
 //! The `App` struct and the wiring of its modules; the event loop is in `tui.rs`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime};
+use std::sync::atomic::{
+    AtomicBool,
+    AtomicU8,
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Instant,
+    SystemTime,
+};
 
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    KeyCode,
+    KeyEvent,
+    KeyModifiers,
+};
 use hjkl_clipboard::Clipboard;
 use hjkl_holler::HollerBus;
-use hrdr_agent::{Agent, AgentConfig, AgentEvent, Todo};
+use hrdr_agent::{
+    Agent,
+    AgentConfig,
+    AgentEvent,
+    Todo,
+};
 use hrdr_editor::TuiEditorEngine;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -52,17 +72,37 @@ mod user_shell;
 mod util;
 mod workspace;
 
-pub(crate) use activity::{LISTENING_TICK, TickRate};
+pub(crate) use activity::{
+    LISTENING_TICK,
+    TickRate,
+};
 #[cfg(test)]
 pub(crate) use alerts::ERROR_TOAST_COOLDOWN;
 use file_watch::track_watched_tool_event;
 #[cfg(test)]
 use input::MAX_PASTE_CHARS;
-use turn_msg::{EventSender, TUI_EVENT_CAP};
-pub(crate) use turn_msg::{RoundCursor, TurnMsg};
+use turn_msg::{
+    EventSender,
+    TUI_EVENT_CAP,
+};
+pub(crate) use turn_msg::{
+    RoundCursor,
+    TurnMsg,
+};
 pub(crate) use types::{
-    Action, CancelOutcome, HitRect, HubDisconnectState, LoginModal, MouseSelection, NoticePopup,
-    PendingJailedResume, PopupKind, SelectionArea, SelectionSpan, StashedDraft, UserShell,
+    Action,
+    CancelOutcome,
+    HitRect,
+    HubDisconnectState,
+    LoginModal,
+    MouseSelection,
+    NoticePopup,
+    PendingJailedResume,
+    PopupKind,
+    SelectionArea,
+    SelectionSpan,
+    StashedDraft,
+    UserShell,
     UserShellCancelOutcome,
 };
 #[cfg(test)]
@@ -73,13 +113,27 @@ pub(crate) use completion::Completions;
 use hrdr_agent::display_dir_with_style;
 use hrdr_app::git_branch;
 pub(crate) use selector::{
-    CommandSelector, EffortSelector, LoginProviderSelector, ModelSelector, Selector,
-    SessionSelector, ThemeSelector, command_selector, effort_selector, login_provider_selector,
-    model_selector, session_selector, theme_selector,
+    CommandSelector,
+    EffortSelector,
+    LoginProviderSelector,
+    ModelSelector,
+    Selector,
+    SessionSelector,
+    ThemeSelector,
+    command_selector,
+    effort_selector,
+    login_provider_selector,
+    model_selector,
+    session_selector,
+    theme_selector,
 };
 // Re-exported so the `tui` driver module (which owns the event loop + terminal)
 // can reach these terminal-facing helpers.
-pub(crate) use util::{draft_for_editor, draft_from_editor, run_editor};
+pub(crate) use util::{
+    draft_for_editor,
+    draft_from_editor,
+    run_editor,
+};
 
 // The display-mode enums live in the shared `hrdr-app` core so every frontend
 // resolve/persist these settings identically.
@@ -89,7 +143,10 @@ pub(crate) use hrdr_app::StatusBarRenderer;
 // The transcript item model + its representation-independent queries
 // (search/count/export) live in the shared `hrdr-app` core.
 use hrdr_agent::EntryId;
-pub(crate) use hrdr_app::{Entry, EntryKind};
+pub(crate) use hrdr_app::{
+    Entry,
+    EntryKind,
+};
 
 pub(crate) struct App {
     agent: hrdr_agent::AgentHandle,

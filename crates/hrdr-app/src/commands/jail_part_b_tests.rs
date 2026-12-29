@@ -6,7 +6,11 @@ use super::*;
 /// non-interactive stays jailed unless a typed flag says otherwise.
 #[test]
 fn jailed_resume_decision_table() {
-    use JailedResumeAction::{Ask, Proceed, StayJailed};
+    use JailedResumeAction::{
+        Ask,
+        Proceed,
+        StayJailed,
+    };
     assert_eq!(jailed_resume_action(false, false, true, false), Proceed);
     assert_eq!(jailed_resume_action(true, true, true, false), Proceed);
     assert_eq!(jailed_resume_action(true, false, true, false), Ask);

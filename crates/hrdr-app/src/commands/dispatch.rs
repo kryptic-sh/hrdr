@@ -1,7 +1,11 @@
 use std::path::Path;
 
 use super::conversation::export_conversation;
-use super::helpers::{RESUME_BUSY_MSG, busy_generic, busy_guard};
+use super::helpers::{
+    RESUME_BUSY_MSG,
+    busy_generic,
+    busy_guard,
+};
 use super::host::CommandHost;
 use super::model::endpoint_health_warning;
 use super::types::ExpandMode;
@@ -479,7 +483,10 @@ pub fn dispatch(host: &mut dyn CommandHost, input: &str) -> bool {
             host.send_prompt(grill_me_prompt(&arg), false);
         }
         "goal" => {
-            use hrdr_agent::{GoalOp, GoalOutcome};
+            use hrdr_agent::{
+                GoalOp,
+                GoalOutcome,
+            };
             // `pause`, `resume` and `clear` are reserved: never goal text. None
             // of `/goal` waits for the agent, so it all works while a turn runs.
             let reply = match arg.trim().to_ascii_lowercase().as_str() {
@@ -929,7 +936,10 @@ mod tests {
     use crate::Session;
     use crate::commands::types::LineKind;
     use crate::commands::with_isolated_config;
-    use hrdr_agent::{Agent, AgentConfig};
+    use hrdr_agent::{
+        Agent,
+        AgentConfig,
+    };
     use std::sync::Arc;
 
     /// The endpoint `TestHost` reports and its agent is built against. A remote

@@ -4,7 +4,10 @@
 
 extern crate hrdr_test_support;
 
-use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+use std::os::unix::process::{
+    CommandExt as _,
+    ExitStatusExt as _,
+};
 use std::process::Command;
 
 /// A shell that interrupts itself, started as from a parent that ignores `SIGINT`.

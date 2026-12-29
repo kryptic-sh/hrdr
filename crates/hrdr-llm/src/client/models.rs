@@ -1,10 +1,20 @@
 //! The `/v1/models` listing and the context-window probe.
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 use serde::Deserialize;
 
-use super::{ChatError, Client, classify_status};
-use crate::capped_read::{MAX_DIAGNOSTIC_BYTES, MAX_STRUCTURED_JSON_BYTES};
+use super::{
+    ChatError,
+    Client,
+    classify_status,
+};
+use crate::capped_read::{
+    MAX_DIAGNOSTIC_BYTES,
+    MAX_STRUCTURED_JSON_BYTES,
+};
 
 impl Client {
     /// List available models from `GET {base_url}/models`.

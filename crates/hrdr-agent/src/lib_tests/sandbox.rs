@@ -156,7 +156,10 @@ async fn set_cwd_preserves_wrap_tool_results_choice_and_jail_invariant() {
 
 #[tokio::test]
 async fn ask_answer_stays_unwrapped_under_default_agent_policy() {
-    use hrdr_tools::{AskQueue, AskReply};
+    use hrdr_tools::{
+        AskQueue,
+        AskReply,
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let agent = Agent::new(sandbox_config(dir.path(), hrdr_tools::SandboxMode::Write)).unwrap();
@@ -286,7 +289,11 @@ async fn a_jailed_agent_may_read_the_user_skill_roots() {
 /// tool set), while the **built-in `prisoner`** keeps `jail` under every flag.
 #[tokio::test]
 async fn flag_overrides_declared_sandbox_except_builtin_prisoner_and_config_env() {
-    use crate::{SubagentProfile, builtin_subagent_profiles, config_for_agent_profile};
+    use crate::{
+        SubagentProfile,
+        builtin_subagent_profiles,
+        config_for_agent_profile,
+    };
     let dir = tempfile::tempdir().unwrap();
     let profiles = builtin_subagent_profiles();
     let by = |n: &str| profiles.iter().find(|p| p.name == n).unwrap().clone();
@@ -727,7 +734,10 @@ fn a_read_only_agent_gets_read_confinement() {
 #[tokio::test]
 async fn a_delegated_child_inherits_the_parents_mode_not_its_declaration() {
     use crate::{
-        SubagentProfile, builtin_subagent_profiles, config_for_agent_profile, subagent_base_config,
+        SubagentProfile,
+        builtin_subagent_profiles,
+        config_for_agent_profile,
+        subagent_base_config,
     };
     let dir = tempfile::tempdir().unwrap();
     let profiles = builtin_subagent_profiles();
@@ -901,7 +911,11 @@ async fn a_delegated_child_inherits_the_parents_mode_not_its_declaration() {
 /// assertion can tell the gate from the config.
 #[tokio::test]
 async fn a_jailed_agent_builds_no_language_server_and_connects_no_mcp() {
-    use crate::{LspMode, LspServerEntry, McpServerConfig};
+    use crate::{
+        LspMode,
+        LspServerEntry,
+        McpServerConfig,
+    };
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("Cargo.toml"),

@@ -6,17 +6,36 @@ extern crate hrdr_test_support;
 mod common;
 
 use common::{
-    acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
+    acp_agent_config,
+    handle_init_and_session_new,
+    make_duplex_pair,
+    read_json_line,
+    send_json_line,
 };
 use hrdr_agent::acp::AcpBilling;
 use hrdr_agent::{
-    Agent, AgentConfig, AgentEvent, AgentHandle, BudgetCapReached, Envelope, Mailbox,
-    ProviderConfig, ProviderProtocol, Steer, UnpricedBudgetRefusal,
+    Agent,
+    AgentConfig,
+    AgentEvent,
+    AgentHandle,
+    BudgetCapReached,
+    Envelope,
+    Mailbox,
+    ProviderConfig,
+    ProviderProtocol,
+    Steer,
+    UnpricedBudgetRefusal,
 };
 use hrdr_llm::Role;
 use hrdr_tools::SandboxMode;
-use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite};
+use serde_json::{
+    Value,
+    json,
+};
+use tokio::io::{
+    AsyncBufRead,
+    AsyncWrite,
+};
 
 fn custom_acp_config(
     provider: &str,

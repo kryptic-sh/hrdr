@@ -10,7 +10,12 @@
 //! [`UiConfig::validate`](crate::UiConfig::validate) can emit a startup warning
 //! instead of failing to launch.
 
-pub use capr::{ColorDepth, ColorMode, GlyphMode, Glyphs};
+pub use capr::{
+    ColorDepth,
+    ColorMode,
+    GlyphMode,
+    Glyphs,
+};
 
 /// Parse a configured `glyph_mode` string via [`GlyphMode`]'s
 /// [`FromStr`](std::str::FromStr); absent or unrecognized values fall back to

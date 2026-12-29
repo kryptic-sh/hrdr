@@ -26,8 +26,14 @@
 //! tool. Frontend-only concerns — the `:`-completion popup and the `/commands`
 //! picker filter — stay in `hrdr-app` on top of this.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
 // The commands hrdr ships with, baked into the binary: the content lives in
 // `src/templates/commands/*.md`, one file per command, and `build.rs` emits the

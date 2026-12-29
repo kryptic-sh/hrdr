@@ -1,23 +1,51 @@
 //! Tests for the detached session owner, owner metadata and IPC protocol.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    SystemTime,
+};
 
 use hrdr_tools::local_ipc::Connection;
 use hrdr_tools::mcp::protocol::MAX_MCP_MESSAGE_BYTES;
 use serde_json::Value;
 
-use super::ipc::{self, IpcResponse};
+use super::ipc::{
+    self,
+    IpcResponse,
+};
 use super::owner::{
-    OwnerDescriptor, OwnerRequest, STALE_FAILURE_AGE, all_records_at, find_live_owner,
-    find_owner_started_by, list_live_owners, read_owner_record, run_owner, take_owner_failure,
+    OwnerDescriptor,
+    OwnerRequest,
+    STALE_FAILURE_AGE,
+    all_records_at,
+    find_live_owner,
+    find_owner_started_by,
+    list_live_owners,
+    read_owner_record,
+    run_owner,
+    take_owner_failure,
     write_owner_failure,
 };
 use super::types::{
-    AskPolicy, Narrowing, Persistence, ResumeOptions, SessionError, SessionId,
-    SessionServiceConfig, SessionSpec, TrustMode,
+    AskPolicy,
+    Narrowing,
+    Persistence,
+    ResumeOptions,
+    SessionError,
+    SessionId,
+    SessionServiceConfig,
+    SessionSpec,
+    TrustMode,
 };
-use super::{OwnerClient, SessionClient, SessionService};
+use super::{
+    OwnerClient,
+    SessionClient,
+    SessionService,
+};
 use crate::mock_server::MockServer;
 
 fn block_on<F: std::future::Future<Output = ()>>(future: F) {

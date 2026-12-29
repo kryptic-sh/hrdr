@@ -2,7 +2,12 @@
 
 use std::sync::OnceLock;
 
-use hrdr_agent::{ModelRef, ModelSpec, ProviderName, catalog_provider_key};
+use hrdr_agent::{
+    ModelRef,
+    ModelSpec,
+    ProviderName,
+    catalog_provider_key,
+};
 use libfuzzer_sys::fuzz_target;
 
 static BASE_MODEL_REF: OnceLock<ModelRef> = OnceLock::new();

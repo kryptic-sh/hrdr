@@ -23,81 +23,208 @@ mod system_prompt;
 pub use agents_dir::split_fence;
 
 pub use auth::{
-    auth_file_path, auth_key, auth_token, load_auth_tokens, save_auth_token, write_atomic,
+    auth_file_path,
+    auth_key,
+    auth_token,
+    load_auth_tokens,
+    save_auth_token,
+    write_atomic,
 };
 mod oauth;
 pub use oauth::{
-    CALLBACK_TIMEOUT, CHATGPT_LOGIN_BACKSTOP, OAuthAccess, OAuthCreds, OPENAI_CLIENT_ID,
-    OPENAI_ISSUER, OPENAI_OAUTH_PORT, OPENAI_REDIRECT_URI, OpenAiTokens, await_oauth_code_on,
-    await_oauth_code_within, bind_callback_listener, canonical_oauth_key, coordinated_oauth_access,
-    generate_pkce, generate_state, has_oauth_credentials, load_oauth, load_oauth_for,
-    oauth_file_path, openai_authorize_url, openai_exchange, openai_refresh,
-    openrouter_authorize_url, openrouter_callback_url, openrouter_exchange, parse_account_id,
-    save_oauth, save_oauth_for, valid_access_token,
+    CALLBACK_TIMEOUT,
+    CHATGPT_LOGIN_BACKSTOP,
+    OAuthAccess,
+    OAuthCreds,
+    OPENAI_CLIENT_ID,
+    OPENAI_ISSUER,
+    OPENAI_OAUTH_PORT,
+    OPENAI_REDIRECT_URI,
+    OpenAiTokens,
+    await_oauth_code_on,
+    await_oauth_code_within,
+    bind_callback_listener,
+    canonical_oauth_key,
+    coordinated_oauth_access,
+    generate_pkce,
+    generate_state,
+    has_oauth_credentials,
+    load_oauth,
+    load_oauth_for,
+    oauth_file_path,
+    openai_authorize_url,
+    openai_exchange,
+    openai_refresh,
+    openrouter_authorize_url,
+    openrouter_callback_url,
+    openrouter_exchange,
+    parse_account_id,
+    save_oauth,
+    save_oauth_for,
+    valid_access_token,
 };
 mod chatgpt_models;
 pub use chatgpt_models::{
-    CODEX_CATALOG_COMPAT_VERSION, CatalogSource, ChatGptCatalogResult, ChatGptModel,
-    chatgpt_model_catalog, parse_catalog,
+    CODEX_CATALOG_COMPAT_VERSION,
+    CatalogSource,
+    ChatGptCatalogResult,
+    ChatGptModel,
+    chatgpt_model_catalog,
+    parse_catalog,
 };
 mod paths;
 pub use paths::{
-    cwd_slug, display_dir, display_dir_with_style, display_discovery_source, in_git_repo,
+    cwd_slug,
+    display_dir,
+    display_dir_with_style,
+    display_discovery_source,
+    in_git_repo,
 };
 mod commands;
 pub use commands::{
-    Command, builtin_commands, command_match_key, discover_commands, expand_body, expand_command,
+    Command,
+    builtin_commands,
+    command_match_key,
+    discover_commands,
+    expand_body,
+    expand_command,
 };
 mod skills;
-pub use skills::{DiscoveredSkills, InvalidSkill, Skill, discover_skills, expand_invocation};
+pub use skills::{
+    DiscoveredSkills,
+    InvalidSkill,
+    Skill,
+    discover_skills,
+    expand_invocation,
+};
 mod model_ref;
-pub use model_ref::{ModelRef, ModelRefError, ModelSpec, ProviderName, catalog_provider_key};
+pub use model_ref::{
+    ModelRef,
+    ModelRefError,
+    ModelSpec,
+    ProviderName,
+    catalog_provider_key,
+};
 mod resolve;
-pub use resolve::{AuthContext, ResolvedModel, oauth_derived, resolve, resolve_in};
+pub use resolve::{
+    AuthContext,
+    ResolvedModel,
+    oauth_derived,
+    resolve,
+    resolve_in,
+};
 mod validate;
 pub use validate::{
-    Entitlements, Identity, NotEntitled, PLACEHOLDER_MODEL, Unconfirmed, confirm_identity,
-    confirm_identity_with, validate_identity, validate_placeholder_model,
+    Entitlements,
+    Identity,
+    NotEntitled,
+    PLACEHOLDER_MODEL,
+    Unconfirmed,
+    confirm_identity,
+    confirm_identity_with,
+    validate_identity,
+    validate_placeholder_model,
 };
 mod models;
 mod provider_catalog;
 pub use provider_catalog::{
-    cached_models as cached_provider_models, list_provider_models, refresh_all as refresh_models,
-    refresh_provider, refresh_providers,
+    cached_models as cached_provider_models,
+    list_provider_models,
+    refresh_all as refresh_models,
+    refresh_provider,
+    refresh_providers,
 };
 mod input_queue;
-pub use input_queue::{Admitted, Due, InputQueue, InputRefused, QueuedCommand};
+pub use input_queue::{
+    Admitted,
+    Due,
+    InputQueue,
+    InputRefused,
+    QueuedCommand,
+};
 mod idle_nudge;
 pub use idle_nudge::{
-    IDLE_NUDGE_NOTICE, IdleNudgePoll, IdleNudgeSnapshot, IdleNudgeTracker, IdleWaitTask,
+    IDLE_NUDGE_NOTICE,
+    IdleNudgePoll,
+    IdleNudgeSnapshot,
+    IdleNudgeTracker,
+    IdleWaitTask,
 };
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
-    AgentEntry, AgentRegistry, CrossSessionPeerContext, DeclineReason, EventLog, EventTap,
-    MAIN_KEY, PromptDelivery, ReleaseOutcome, RemotePeerContext, RestoredRun, Retention, RunGuard,
-    SiblingPeer, SubmitReservation, TurnOutcome, age_completed_todos, event_log,
+    AgentEntry,
+    AgentRegistry,
+    CrossSessionPeerContext,
+    DeclineReason,
+    EventLog,
+    EventTap,
+    MAIN_KEY,
+    PromptDelivery,
+    ReleaseOutcome,
+    RemotePeerContext,
+    RestoredRun,
+    Retention,
+    RunGuard,
+    SiblingPeer,
+    SubmitReservation,
+    TurnOutcome,
+    age_completed_todos,
+    event_log,
 };
 pub mod session_host;
 pub use session_host::{
-    AgentRef, AskPolicy, CommandAck, EventCursor, FailureKind, Narrowing, Persistence,
-    PromptContext, ResumeOptions, SessionClient, SessionCommand, SessionError, SessionEvent,
-    SessionEventBody, SessionHandle, SessionId, SessionPolicy, SessionReport, SessionService,
-    SessionServiceConfig, SessionSnapshot, SessionSpec, SessionStatus, SessionSummary, SubagentId,
-    SubmitOutcome, TrustMode, WaitOutcome,
+    AgentRef,
+    AskPolicy,
+    CommandAck,
+    EventCursor,
+    FailureKind,
+    Narrowing,
+    Persistence,
+    PromptContext,
+    ResumeOptions,
+    SessionClient,
+    SessionCommand,
+    SessionError,
+    SessionEvent,
+    SessionEventBody,
+    SessionHandle,
+    SessionId,
+    SessionPolicy,
+    SessionReport,
+    SessionService,
+    SessionServiceConfig,
+    SessionSnapshot,
+    SessionSpec,
+    SessionStatus,
+    SessionSummary,
+    SubagentId,
+    SubmitOutcome,
+    TrustMode,
+    WaitOutcome,
 };
 mod stamp;
-pub use stamp::{EventStamp, StampSource, StampedEvent};
+pub use stamp::{
+    EventStamp,
+    StampSource,
+    StampedEvent,
+};
 mod transcript;
 mod transcript_log;
 pub use transcript::*;
 pub use transcript_log::{
-    DEFAULT_TAIL_RESUME_TURNS, TailTranscriptLoad, TranscriptCost, read_transcript_prefix,
+    DEFAULT_TAIL_RESUME_TURNS,
+    TailTranscriptLoad,
+    TranscriptCost,
+    read_transcript_prefix,
     read_transcript_tail,
 };
 mod attachment_store;
 pub use attachment_store::{
-    AttachmentLoss, AttachmentLossReason, AttachmentRef, MessageAttachments,
+    AttachmentLoss,
+    AttachmentLossReason,
+    AttachmentRef,
+    MessageAttachments,
 };
 mod session;
 pub use session::*;
@@ -108,7 +235,12 @@ mod turn_failure;
 pub use turn::TurnStats;
 pub use turn_failure::TurnFailure;
 mod budget;
-pub use budget::{BudgetCapReached, UnpricedBudgetRefusal, trusted_spend, valid_max_cost};
+pub use budget::{
+    BudgetCapReached,
+    UnpricedBudgetRefusal,
+    trusted_spend,
+    valid_max_cost,
+};
 mod config;
 mod hooks;
 pub use hooks::UserPromptHookBlocked;
@@ -116,10 +248,17 @@ mod servers;
 mod shell_failure_note;
 pub mod trust;
 mod turn_loop;
-pub(crate) use turn_loop::{drain_stream, is_context_overflow};
+pub(crate) use turn_loop::{
+    drain_stream,
+    is_context_overflow,
+};
 mod agent_handle;
 mod agent_impl;
-pub use agent_handle::{AgentGuard, AgentHandle, AgentHandover};
+pub use agent_handle::{
+    AgentGuard,
+    AgentHandle,
+    AgentHandover,
+};
 pub use agent_impl::SwitchOutcome;
 mod events;
 pub use events::*;
@@ -128,37 +267,83 @@ pub mod hub;
 pub mod messaging;
 mod router;
 pub mod seam;
-pub use seam::{Address, AgentId, Envelope, InProcess, Mailbox, Origin, PeerKind, Transport};
+pub use seam::{
+    Address,
+    AgentId,
+    Envelope,
+    InProcess,
+    Mailbox,
+    Origin,
+    PeerKind,
+    Transport,
+};
 pub mod session_tools;
 pub use session_tools::{
-    CallerRole, MessagingView, SessionListTool, SessionMessageTool, format_send_status,
-    resolve_target, resolve_target_optional, running, send_remote_text,
+    CallerRole,
+    MessagingView,
+    SessionListTool,
+    SessionMessageTool,
+    format_send_status,
+    resolve_target,
+    resolve_target_optional,
+    running,
+    send_remote_text,
 };
 mod peer;
-pub use peer::{PeerAttachment, PeerIdentity, PeerMessage};
+pub use peer::{
+    PeerAttachment,
+    PeerIdentity,
+    PeerMessage,
+};
 mod redact;
-pub use redact::{redact_secrets, secrets_from_config};
+pub use redact::{
+    redact_secrets,
+    secrets_from_config,
+};
 mod compaction;
 mod turn_state;
 pub use compaction::{
-    AutoCompactThreshold, CompactionPolicy, CompactionReport, ShrinkStage, auto_compact_threshold,
-    compaction_trigger, should_auto_compact,
+    AutoCompactThreshold,
+    CompactionPolicy,
+    CompactionReport,
+    ShrinkStage,
+    auto_compact_threshold,
+    compaction_trigger,
+    should_auto_compact,
 };
 #[cfg(test)]
-pub(crate) use compaction::{compaction_tail_start, mega_turn_tail_start};
 pub(crate) use compaction::{
-    estimate_tokens, estimate_tokens_in_messages, estimate_tokens_in_tools,
+    compaction_tail_start,
+    mega_turn_tail_start,
+};
+pub(crate) use compaction::{
+    estimate_tokens,
+    estimate_tokens_in_messages,
+    estimate_tokens_in_tools,
 };
 mod delegation;
 #[cfg(test)]
-pub(crate) use delegation::{BACKGROUND_REPORT_MAX_BYTES, ChildDirCell, apply_task_overrides};
 pub(crate) use delegation::{
-    BgHandles, SubagentSlots, SubagentTool, TaskCancelTool, TaskPeerAccessTool, TaskReleaseTool,
-    bg_handles, subagent_base_config,
+    BACKGROUND_REPORT_MAX_BYTES,
+    ChildDirCell,
+    apply_task_overrides,
+};
+pub(crate) use delegation::{
+    BgHandles,
+    SubagentSlots,
+    SubagentTool,
+    TaskCancelTool,
+    TaskPeerAccessTool,
+    TaskReleaseTool,
+    bg_handles,
+    subagent_base_config,
 };
 pub use delegation::{
-    builtin_subagent_profiles, config_for_agent_profile, rebuild_restored_agent,
-    resolve_agent_profiles, resolve_main_agent_profile,
+    builtin_subagent_profiles,
+    config_for_agent_profile,
+    rebuild_restored_agent,
+    resolve_agent_profiles,
+    resolve_main_agent_profile,
 };
 mod provider_usage;
 mod usage;
@@ -251,26 +436,71 @@ pub use config::{
     session_sandbox_after_profile,
 };
 pub use models::{
-    AvailableModel, LastModels, ModelChoice, ModelSource, acp_model_choices, available_models,
-    builtin_catalog_key, chatgpt_model_choices, filter_model_choices, fuzzy_filter,
-    fuzzy_match_hay, last_model_on, load_last_model, load_last_models, load_model_usage,
-    merge_acp_choices, merge_chatgpt_choices, model_choice_haystack, model_choices,
-    model_for_provider, model_for_provider_in, model_for_resolved_provider,
-    model_for_resolved_provider_in, record_last_model, record_model_use,
+    AvailableModel,
+    LastModels,
+    ModelChoice,
+    ModelSource,
+    acp_model_choices,
+    available_models,
+    builtin_catalog_key,
+    chatgpt_model_choices,
+    filter_model_choices,
+    fuzzy_filter,
+    fuzzy_match_hay,
+    last_model_on,
+    load_last_model,
+    load_last_models,
+    load_model_usage,
+    merge_acp_choices,
+    merge_chatgpt_choices,
+    model_choice_haystack,
+    model_choices,
+    model_for_provider,
+    model_for_provider_in,
+    model_for_resolved_provider,
+    model_for_resolved_provider_in,
+    record_last_model,
+    record_model_use,
 };
 pub use provider_usage::{
-    AcpLiveQuota, MONTH_WINDOW_SECS, OpenRouterKeyUsage, PROVIDER_USAGE_HTTP_TIMEOUT, PeriodTotals,
-    PrepaidBalance, ProviderAuthKind, ProviderBilling, ProviderUsageSnapshot, QuotaMeter,
-    QuotaMeterStatus, QuotaPool, QuotaPoolState, QuotaReport, USAGE_LEDGER_MAX_BYTES,
-    UsageLedgerEntry, UsageRoute, UsageSource, WEEK_WINDOW_SECS, aggregate_usage_ledger,
-    aggregate_usage_ledger_at, apply_refusal_quota, collect_connected_provider_usage,
-    fetch_deepseek_balance, fetch_openrouter_key_usage, record_usage_ledger_entry,
-    record_usage_ledger_entry_at, usage_ledger_path,
+    AcpLiveQuota,
+    MONTH_WINDOW_SECS,
+    OpenRouterKeyUsage,
+    PROVIDER_USAGE_HTTP_TIMEOUT,
+    PeriodTotals,
+    PrepaidBalance,
+    ProviderAuthKind,
+    ProviderBilling,
+    ProviderUsageSnapshot,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
+    QuotaReport,
+    USAGE_LEDGER_MAX_BYTES,
+    UsageLedgerEntry,
+    UsageRoute,
+    UsageSource,
+    WEEK_WINDOW_SECS,
+    aggregate_usage_ledger,
+    aggregate_usage_ledger_at,
+    apply_refusal_quota,
+    collect_connected_provider_usage,
+    fetch_deepseek_balance,
+    fetch_openrouter_key_usage,
+    record_usage_ledger_entry,
+    record_usage_ledger_entry_at,
+    usage_ledger_path,
 };
 pub use usage::AgentUsage;
 pub use usage_report::{
-    CachedProviderUsage, ProviderUsageCache, fmt_cost, fmt_cost_maybe_partial, fmt_count,
-    render_provider_cards, render_usage_page,
+    CachedProviderUsage,
+    ProviderUsageCache,
+    fmt_cost,
+    fmt_cost_maybe_partial,
+    fmt_count,
+    render_provider_cards,
+    render_usage_page,
 };
 
 #[cfg(feature = "fuzzing")]
@@ -297,20 +527,44 @@ pub mod fuzz {
     }
 }
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 use futures_util::FutureExt;
 use futures_util::StreamExt;
 use hrdr_llm::{
-    Accumulator, Backend, ChatMessage, ChatStream, Client, RetryAttempt, RetryBudget, Role,
-    ToolDef, UNNAMED_MODEL,
+    Accumulator,
+    Backend,
+    ChatMessage,
+    ChatStream,
+    Client,
+    RetryAttempt,
+    RetryBudget,
+    Role,
+    ToolDef,
+    UNNAMED_MODEL,
 };
-use hrdr_tools::{TodoItem, ToolContext, ToolRegistry};
+use hrdr_tools::{
+    TodoItem,
+    ToolContext,
+    ToolRegistry,
+};
 
 #[derive(Clone)]
 struct PublicModelRuntime {
@@ -346,10 +600,22 @@ struct DelegationRuntime {
 type SharedDelegationRuntime = Arc<Mutex<DelegationRuntime>>;
 
 pub(crate) use models_tool::ModelsTool;
-pub use prompt::{ProjectInstructions, gather_agent_docs, render_system};
-pub(crate) use system_prompt::{MemoryIndex, build_system_prompt, gather_memory, memory_dirs};
+pub use prompt::{
+    ProjectInstructions,
+    gather_agent_docs,
+    render_system,
+};
+pub(crate) use system_prompt::{
+    MemoryIndex,
+    build_system_prompt,
+    gather_memory,
+    memory_dirs,
+};
 #[cfg(test)]
-pub(crate) use system_prompt::{build_system_prompt_sections, persona_section};
+pub(crate) use system_prompt::{
+    build_system_prompt_sections,
+    persona_section,
+};
 
 /// Current time in epoch milliseconds.
 pub fn unix_millis() -> u64 {
@@ -848,17 +1114,34 @@ pub use hrdr_llm::is_hrdr_temp_name;
 /// Whether a reasoning-effort label is a level actually sent as `reasoning_effort`
 /// (`minimal`/`low`/`medium`/`high`) rather than a display-only label.
 pub use hrdr_llm::normalize_effort;
-pub use hrdr_llm::{CompactionReason, MessageOrigin};
+pub use hrdr_llm::{
+    CompactionReason,
+    MessageOrigin,
+};
 /// The provider's own rate-limit/quota report ([`AgentUsage::rate_limits`]) —
 /// re-exported so a frontend can name it without a direct `hrdr-llm`
 /// dependency, the same way [`RetryPolicy`] is.
-pub use hrdr_llm::{RateLimitBucket, RateLimits};
+pub use hrdr_llm::{
+    RateLimitBucket,
+    RateLimits,
+};
 pub use hrdr_tools::TodoItem as Todo;
 pub use hrdr_tools::{
-    AskQueue, AskReply, AskRequest, DEFAULT_MAX_ASK_OPTIONS, MAX_ASK_OPTIONS, MIN_ASK_OPTIONS,
+    AskQueue,
+    AskReply,
+    AskRequest,
+    DEFAULT_MAX_ASK_OPTIONS,
+    MAX_ASK_OPTIONS,
+    MIN_ASK_OPTIONS,
     SessionIds,
 };
-pub use hrdr_tools::{Goal, GoalOp, GoalOutcome, GoalStatus, apply_goal_op};
+pub use hrdr_tools::{
+    Goal,
+    GoalOp,
+    GoalOutcome,
+    GoalStatus,
+    apply_goal_op,
+};
 
 /// Downgrade `messages` out of the tool-call protocol entirely — no
 /// `Role::Tool` message and no assistant `tool_calls` survive.

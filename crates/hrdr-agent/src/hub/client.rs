@@ -1,28 +1,67 @@
 //! Outbound persistent Noise IK client connecting a `hrdr` session to `hrdr hub`.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::collections::{
+    BTreeMap,
+    VecDeque,
+};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{
+    mpsc,
+    oneshot,
+    watch,
+};
 use tokio::task::JoinHandle;
-use tokio::time::{interval, sleep, timeout};
+use tokio::time::{
+    interval,
+    sleep,
+    timeout,
+};
 
 use super::protocol::{
-    HUB_MAX_CHILDREN_PER_SESSION, HUB_PRODUCER_SEQ_MAX, HubChildRegistration, HubCommand, HubEvent,
-    HubEventUpload, HubFrame, HubSessionRegistration, bound_hub_event, generate_hub_epoch,
-    is_valid_child_id, noise_connect_to_hub, read_hub_frame_unbounded,
-    validate_hub_child_registration, validate_hub_event_upload, validate_hub_registration,
+    HUB_MAX_CHILDREN_PER_SESSION,
+    HUB_PRODUCER_SEQ_MAX,
+    HubChildRegistration,
+    HubCommand,
+    HubEvent,
+    HubEventUpload,
+    HubFrame,
+    HubSessionRegistration,
+    bound_hub_event,
+    generate_hub_epoch,
+    is_valid_child_id,
+    noise_connect_to_hub,
+    read_hub_frame_unbounded,
+    validate_hub_child_registration,
+    validate_hub_event_upload,
+    validate_hub_registration,
     write_hub_frame,
 };
 use crate::config::HubConfig;
 use crate::messaging::identity::{
-    DEFAULT_CLOCK_SKEW_SECS, InstallKey, NOISE_KEY_LENGTH, RequestDedupe, fingerprint_from_bytes,
+    DEFAULT_CLOCK_SKEW_SECS,
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    RequestDedupe,
+    fingerprint_from_bytes,
     unix_now_secs,
 };
-use crate::messaging::peers::{decode_ed25519_public_key, decode_noise_public_key};
+use crate::messaging::peers::{
+    decode_ed25519_public_key,
+    decode_noise_public_key,
+};
 
 /// Initial backoff delay after a failed hub connection attempt.
 pub const HUB_RECONNECT_INITIAL_DELAY: Duration = Duration::from_secs(1);

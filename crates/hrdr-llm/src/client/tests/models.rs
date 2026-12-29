@@ -26,7 +26,10 @@ async fn oversized_probe_body_is_dropped_not_buffered() {
 /// Serve one canned JSON body (with `Connection: close`, so the client reads
 /// to EOF) — enough to drive the `/v1/models` context probe.
 async fn serve_json_once(body: &'static str) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncReadExt,
+        AsyncWriteExt,
+    };
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

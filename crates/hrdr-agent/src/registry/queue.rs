@@ -6,7 +6,10 @@ use super::AgentRegistry;
 use crate::Mailbox;
 use crate::messaging::SendStatus;
 use crate::router::Refused;
-use crate::{Envelope, Origin};
+use crate::{
+    Envelope,
+    Origin,
+};
 
 /// Queue presentation preserves peer provenance without exposing terminal
 /// controls. A harness note (`/goal <text>`'s, [`Origin::System`]) is not

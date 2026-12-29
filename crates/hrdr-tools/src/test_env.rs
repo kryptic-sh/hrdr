@@ -5,8 +5,14 @@
 //! [`hrdr_test_support::skip_for_want_of`]), so a runner missing a prerequisite
 //! cannot report a test that exercised nothing as passed.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use crate::Shell;
 

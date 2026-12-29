@@ -362,7 +362,10 @@ impl EventSender {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hrdr_agent::{AgentEvent, StampSource};
+    use hrdr_agent::{
+        AgentEvent,
+        StampSource,
+    };
 
     /// Coalescing two streamed deltas into the backlog tail mutates the first
     /// message's payload but keeps that message's `StampedEvent` stamp (kind

@@ -6,12 +6,29 @@
 //! [`ACP_BRIDGE_URL_ENV`] and [`ACP_BRIDGE_TOKEN_ENV`] from the ACP session's
 //! stdio `mcpServers` entry.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{
+    Ipv4Addr,
+    SocketAddr,
+};
 
-use anyhow::{Context, Result, bail};
-use hrdr_agent::acp::{ACP_BRIDGE_TOKEN_ENV, ACP_BRIDGE_URL_ENV};
-use hrdr_tools::mcp::protocol::{LineRead, read_bounded_line};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use anyhow::{
+    Context,
+    Result,
+    bail,
+};
+use hrdr_agent::acp::{
+    ACP_BRIDGE_TOKEN_ENV,
+    ACP_BRIDGE_URL_ENV,
+};
+use hrdr_tools::mcp::protocol::{
+    LineRead,
+    read_bounded_line,
+};
+use tokio::io::{
+    AsyncReadExt,
+    AsyncWriteExt,
+    BufReader,
+};
 use tokio::net::TcpStream;
 
 /// Cap on one JSON-RPC frame body, both stdin frames and bridge responses.

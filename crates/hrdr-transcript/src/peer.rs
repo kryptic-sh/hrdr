@@ -1,6 +1,9 @@
 //! Peer sender identity carried by the transcript record.
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 use crate::Harness;
 

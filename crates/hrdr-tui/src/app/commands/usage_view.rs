@@ -394,8 +394,16 @@ mod quota_status_tests {
 
     #[test]
     fn the_worst_quota_status_ranks_exhausted_over_exceeded_over_warning_and_ignores_unknown() {
-        use hrdr_app::QuotaMeterStatus::{Exceeded, Ok, Unknown, Warning};
-        use hrdr_app::QuotaPoolState::{Available, Exhausted};
+        use hrdr_app::QuotaMeterStatus::{
+            Exceeded,
+            Ok,
+            Unknown,
+            Warning,
+        };
+        use hrdr_app::QuotaPoolState::{
+            Available,
+            Exhausted,
+        };
         assert_eq!(
             worst_quota_status(&[&pool(Some(Available), &[Warning, Exceeded, Ok])]),
             Some("exceeded")

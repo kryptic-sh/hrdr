@@ -1,41 +1,91 @@
 use std::{
-    ffi::{OsString, c_void},
+    ffi::{
+        OsString,
+        c_void,
+    },
     fs::File,
     io,
-    mem::{size_of, zeroed},
+    mem::{
+        size_of,
+        zeroed,
+    },
     os::windows::{
         ffi::OsStringExt,
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        io::{
+            AsRawHandle,
+            FromRawHandle,
+            OwnedHandle,
+        },
     },
-    path::{Path, PathBuf},
-    ptr::{null, null_mut},
+    path::{
+        Path,
+        PathBuf,
+    },
+    ptr::{
+        null,
+        null_mut,
+    },
 };
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_TOKEN, INVALID_HANDLE_VALUE,
+        ERROR_ALREADY_EXISTS,
+        ERROR_INSUFFICIENT_BUFFER,
+        ERROR_NO_TOKEN,
+        INVALID_HANDLE_VALUE,
         LocalFree,
     },
     Security::{
-        ACCESS_ALLOWED_ACE, ACL,
+        ACCESS_ALLOWED_ACE,
+        ACL,
         Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            GetSecurityInfo, SE_FILE_OBJECT,
+            ConvertSidToStringSidW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo,
+            SE_FILE_OBJECT,
         },
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
-        GetTokenInformation, IsValidAcl, OWNER_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED,
-        SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        DACL_SECURITY_INFORMATION,
+        EqualSid,
+        GetAce,
+        GetSecurityDescriptorControl,
+        GetTokenInformation,
+        IsValidAcl,
+        OWNER_SECURITY_INFORMATION,
+        PSID,
+        SE_DACL_PROTECTED,
+        SECURITY_ATTRIBUTES,
+        TOKEN_QUERY,
+        TOKEN_USER,
+        TokenUser,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFileInformationByHandle, OPEN_EXISTING, READ_CONTROL,
+        BY_HANDLE_FILE_INFORMATION,
+        CreateDirectoryW,
+        CreateFileW,
+        FILE_ALL_ACCESS,
+        FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+        GetFileInformationByHandle,
+        OPEN_EXISTING,
+        READ_CONTROL,
     },
     System::{
         Com::CoTaskMemFree,
-        Threading::{GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken},
+        Threading::{
+            GetCurrentProcess,
+            GetCurrentThread,
+            OpenProcessToken,
+            OpenThreadToken,
+        },
     },
-    UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+    UI::Shell::{
+        FOLDERID_LocalAppData,
+        SHGetKnownFolderPath,
+    },
 };
 
 struct LocalAllocation(*mut c_void);
@@ -155,7 +205,10 @@ impl User {
 
     #[cfg(test)]
     pub(super) fn different_for_test() -> Self {
-        use windows_sys::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount};
+        use windows_sys::Win32::Security::{
+            GetSidSubAuthority,
+            GetSidSubAuthorityCount,
+        };
         let user = Self::current().unwrap();
         // SAFETY: current() owns a valid SID; mutate its last existing subauthority
         // without changing its size or layout. No OS token is modified.

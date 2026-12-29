@@ -1,6 +1,9 @@
 //! Agent harness identity and peer delivery shape.
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use std::fmt;
 use std::io;
 use std::str::FromStr;

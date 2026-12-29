@@ -6,7 +6,10 @@
 //! writers. Bookkeeping events (usage, quota, history, TODO updates and turn
 //! done) carry no stamp and never advance the sequence.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering,
+};
 
 use crate::AgentEvent;
 

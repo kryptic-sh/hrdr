@@ -27,7 +27,10 @@
 //! named base-16 ratatui colours; [`ColorDepth::None`] resets colours to
 //! [`ratatui::style::Color::Reset`].
 
-use hrdr_app::{ColorDepth, Glyphs};
+use hrdr_app::{
+    ColorDepth,
+    Glyphs,
+};
 use ratatui::buffer::Buffer;
 
 /// hrdr-specific ASCII replacements checked before [`capr`]'s shared table.
@@ -77,9 +80,19 @@ pub(crate) fn sanitize(buf: &mut Buffer, glyphs: Glyphs, depth: ColorDepth) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::layout::{Position, Rect};
-    use ratatui::style::{Color, Modifier, Style};
-    use ratatui::text::{Line, Span};
+    use ratatui::layout::{
+        Position,
+        Rect,
+    };
+    use ratatui::style::{
+        Color,
+        Modifier,
+        Style,
+    };
+    use ratatui::text::{
+        Line,
+        Span,
+    };
     use unicode_width::UnicodeWidthStr;
 
     /// A one-row buffer whose cells exercise the whole pass: the inventory's
@@ -411,7 +424,10 @@ mod tests {
     /// foreground plus bold — parsed into the `Color::Indexed` cell it emits.
     fn rendered_frame(depth: ColorDepth) -> Buffer {
         use ratatui::widgets::Paragraph;
-        use ratatui::{Terminal, backend::TestBackend};
+        use ratatui::{
+            Terminal,
+            backend::TestBackend,
+        };
 
         let theme = crate::theme::Theme::default();
         let mut spans = vec![

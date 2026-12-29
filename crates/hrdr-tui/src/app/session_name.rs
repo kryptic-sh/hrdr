@@ -5,16 +5,33 @@
 //! `/new <name>` — is pinned: retention must not purge it and the agent must not
 //! quietly replace it, so the tool refuses and asks the user to do it.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc,
+    Mutex,
+};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{
+    Result,
+    anyhow,
+    bail,
+};
 use async_trait::async_trait;
 use hrdr_agent::messaging::CONTENT_TYPE_SESSION_RENAME;
-use hrdr_tools::{Tool, ToolContext};
-use serde_json::{Value, json};
+use hrdr_tools::{
+    Tool,
+    ToolContext,
+};
+use serde_json::{
+    Value,
+    json,
+};
 
 use super::messaging_tools::{
-    MessagingView, RemoteMessaging, format_send_status, resolve_target_optional, running,
+    MessagingView,
+    RemoteMessaging,
+    format_send_status,
+    resolve_target_optional,
+    running,
     send_remote_text,
 };
 

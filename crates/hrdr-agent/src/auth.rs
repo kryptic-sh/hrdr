@@ -13,7 +13,10 @@
 //! ([`create_dir_owner_only`]) remains here because it is shared by every store.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use crate::ProviderName;
 

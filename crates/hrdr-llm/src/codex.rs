@@ -31,12 +31,26 @@
 //!
 //! [`Accumulator`]: crate::Accumulator
 
-use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use anyhow::{
+    Context,
+    Result,
+};
+use serde_json::{
+    Value,
+    json,
+};
 
 use crate::sse::SseDecoder;
 use crate::types::{
-    ChatChunk, ChatMessage, ChunkChoice, Delta, Role, ToolDef, Usage, reasoning_chunk, text_chunk,
+    ChatChunk,
+    ChatMessage,
+    ChunkChoice,
+    Delta,
+    Role,
+    ToolDef,
+    Usage,
+    reasoning_chunk,
+    text_chunk,
     tool_call_chunk,
 };
 
@@ -945,7 +959,12 @@ pub(crate) fn fuzz_events(events: &[Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Accumulator, FunctionCall, MessageOrigin, ToolCall};
+    use crate::types::{
+        Accumulator,
+        FunctionCall,
+        MessageOrigin,
+        ToolCall,
+    };
     use futures_util::StreamExt;
 
     fn sys(t: &str) -> ChatMessage {
@@ -1111,7 +1130,10 @@ mod tests {
     /// `input_text` one.
     #[test]
     fn attachments_render_before_the_input_text_item() {
-        use crate::media::tests::{pdf_attachment, png_attachment};
+        use crate::media::tests::{
+            pdf_attachment,
+            png_attachment,
+        };
         let mut m = ChatMessage::user("what is in these");
         m.attachments = vec![png_attachment("a.png"), pdf_attachment("b.pdf")];
         let body = body_of(&[m]);

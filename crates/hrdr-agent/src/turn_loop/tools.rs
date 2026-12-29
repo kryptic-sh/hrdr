@@ -1,6 +1,11 @@
 //! Running a batch of tool calls and recording each result.
 
-use super::park::{ParkSpec, TimedResult, ToolBatchGuard, ToolCallTask};
+use super::park::{
+    ParkSpec,
+    TimedResult,
+    ToolBatchGuard,
+    ToolCallTask,
+};
 use super::repeat::RepeatGuard;
 use super::*;
 

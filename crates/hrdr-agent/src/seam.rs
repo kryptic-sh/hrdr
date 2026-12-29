@@ -7,17 +7,32 @@
 //! machine → machine) is a send on a mailbox, carried by whichever transport
 //! reaches it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{
+    HashMap,
+    VecDeque,
+};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc,
+    Mutex,
+    MutexGuard,
+    PoisonError,
+};
 
 use hrdr_llm::MessageOrigin;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tokio::sync::Notify;
 
 use crate::messaging::SendStatus;
-use crate::{PeerIdentity, PeerMessage, Steer};
+use crate::{
+    PeerIdentity,
+    PeerMessage,
+    Steer,
+};
 
 /// Most envelopes a [`Mailbox`] will queue.
 pub const MAX_INBOX_MESSAGES: usize = 128;
@@ -740,7 +755,10 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::poll;
-    use hrdr_llm::media::{Attachment, MediaType};
+    use hrdr_llm::media::{
+        Attachment,
+        MediaType,
+    };
 
     use super::*;
 

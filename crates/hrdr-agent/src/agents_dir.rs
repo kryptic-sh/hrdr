@@ -25,9 +25,15 @@
 //! file replaces a same-named user file whole. The caller layers these over the
 //! built-in agents, and `[[subagent]]` config over these.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
-use anyhow::{Result, bail};
+use anyhow::{
+    Result,
+    bail,
+};
 
 use crate::SubagentProfile;
 

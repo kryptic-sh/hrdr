@@ -7,15 +7,30 @@
 //! files are easy to manage by hand and startup auto-resume scopes to a project.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::io::{
+    Read,
+    Write,
+};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Mutex,
+    OnceLock,
+};
 use std::time::SystemTime;
 
 use crate::Message;
 use crate::cwd_slug;
-use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use anyhow::{
+    Context,
+    Result,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 mod lock;
 mod naming;
@@ -24,19 +39,38 @@ mod state;
 
 use lock::acquire_existing_open_lock;
 pub use lock::{
-    LiveSessionLock, Reservation, SessionBusy, SessionLock, acquire_open_lock,
-    acquire_session_lock, list_live_session_locks, unique_session_id,
+    LiveSessionLock,
+    Reservation,
+    SessionBusy,
+    SessionLock,
+    acquire_open_lock,
+    acquire_session_lock,
+    list_live_session_locks,
+    unique_session_id,
 };
 pub use naming::{
-    SESSION_NAME_MAX_CHARS, SessionNaming, default_session_name, sanitize_display_label,
-    sanitize_name, session_name_from,
+    SESSION_NAME_MAX_CHARS,
+    SessionNaming,
+    default_session_name,
+    sanitize_display_label,
+    sanitize_name,
+    session_name_from,
 };
 pub use retention::{
-    RetentionPolicy, sweep_sessions, sweep_sessions_with_policy, sweep_sessions_with_policy_keeping,
+    RetentionPolicy,
+    sweep_sessions,
+    sweep_sessions_with_policy,
+    sweep_sessions_with_policy_keeping,
 };
 pub use state::{
-    FailedTurn, LAST_LOG_MAX_CHARS, PersistedAcpSession, PersistedBackgroundTask,
-    PersistedSubagentRun, RESTART_TOOL_RESULT, SessionState, SessionUsage,
+    FailedTurn,
+    LAST_LOG_MAX_CHARS,
+    PersistedAcpSession,
+    PersistedBackgroundTask,
+    PersistedSubagentRun,
+    RESTART_TOOL_RESULT,
+    SessionState,
+    SessionUsage,
 };
 
 use state::persisted_messages;

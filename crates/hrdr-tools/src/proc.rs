@@ -35,9 +35,15 @@
 //! job. Unix needs none of that: `process_group(0)` is applied pre-exec,
 //! atomically with the spawn.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::{
+    OsStr,
+    OsString,
+};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
@@ -68,7 +74,10 @@ pub fn resolve_current_exe() -> io::Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn resolve_deleted_exe(program: PathBuf) -> PathBuf {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::os::unix::ffi::{
+        OsStrExt,
+        OsStringExt,
+    };
 
     let bytes = program.as_os_str().as_bytes();
     let Some(stripped) = bytes.strip_suffix(DELETED_EXE_SUFFIX) else {
@@ -644,7 +653,10 @@ pub fn current_process_lease() -> Option<ProcessLease> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::FILETIME;
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess,
+            GetProcessTimes,
+        };
 
         let mut created = FILETIME::default();
         let mut exited = FILETIME::default();
@@ -686,9 +698,15 @@ pub fn process_lease_liveness(lease: ProcessLease) -> ProcessLiveness {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, GetLastError};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle,
+            FILETIME,
+            GetLastError,
+        };
         use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, OpenProcess, WaitForSingleObject,
+            GetProcessTimes,
+            OpenProcess,
+            WaitForSingleObject,
         };
 
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
@@ -872,8 +890,14 @@ pub fn process_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-        use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle,
+            GetLastError,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess,
+            WaitForSingleObject,
+        };
 
         // Fixed Win32 ABI values, spelled out: the names are what move between
         // `windows-sys` releases.
@@ -1363,9 +1387,13 @@ mod windows_job {
 
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject,
+        CreateJobObjectW,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+        TerminateJobObject,
     };
 
     /// A Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` set:
@@ -1390,10 +1418,17 @@ mod windows_job {
     pub(crate) fn resume(child: &tokio::process::Child) -> io::Result<()> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+            CreateToolhelp32Snapshot,
+            TH32CS_SNAPTHREAD,
+            THREADENTRY32,
+            Thread32First,
+            Thread32Next,
         };
         use windows_sys::Win32::System::Threading::{
-            OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess,
+            OpenThread,
+            ResumeThread,
+            THREAD_SUSPEND_RESUME,
+            TerminateProcess,
         };
 
         let Some(pid) = child.id() else {
@@ -1556,7 +1591,10 @@ mod tests {
     #[test]
     fn a_deleted_suffix_resolves_to_the_replaced_binary() {
         use std::ffi::OsString;
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::ffi::{
+            OsStrExt,
+            OsStringExt,
+        };
 
         let dir = tempfile::tempdir().expect("temp dir");
         let real = dir.path().join("hrdr");
@@ -1593,7 +1631,10 @@ mod tests {
     #[test]
     fn a_non_utf8_deleted_suffix_resolves_to_the_replaced_binary() {
         use std::ffi::OsString;
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::os::unix::ffi::{
+            OsStrExt,
+            OsStringExt,
+        };
 
         let dir = tempfile::tempdir().expect("temp dir");
         let real = dir.path().join(OsString::from_vec(b"h\xFFrdr".to_vec()));

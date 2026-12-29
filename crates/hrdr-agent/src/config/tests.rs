@@ -2,7 +2,10 @@ use super::*;
 
 use crate::config::env::parse_env_model;
 use crate::delegation::named_spec_ref;
-use crate::model_ref::{r, spec};
+use crate::model_ref::{
+    r,
+    spec,
+};
 use crate::resolve;
 
 #[cfg(test)]
@@ -1636,7 +1639,10 @@ bogus_key = true
 
     #[test]
     fn each_acp_preset_has_its_default_billing() {
-        use crate::acp::{AcpBilling, PROVISIONAL_ACP_BILLING};
+        use crate::acp::{
+            AcpBilling,
+            PROVISIONAL_ACP_BILLING,
+        };
         let cfg = AgentConfig::default();
         for (name, billing) in [
             ("claude-acp", AcpBilling::Subscription),

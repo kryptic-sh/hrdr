@@ -7,11 +7,21 @@
 //! so it needn't be cached). Both are synchronous OS calls on the caller's
 //! thread.
 
-use std::time::{Duration, Instant};
+use std::time::{
+    Duration,
+    Instant,
+};
 
-use hjkl_clipboard::{Clipboard, MimeType, Selection};
+use hjkl_clipboard::{
+    Clipboard,
+    MimeType,
+    Selection,
+};
 use hjkl_engine::types::Viewport;
-use hjkl_engine::{CursorShape, Host};
+use hjkl_engine::{
+    CursorShape,
+    Host,
+};
 
 pub struct HrdrHost {
     clipboard: Option<Clipboard>,

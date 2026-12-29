@@ -18,7 +18,13 @@ pub fn display_path(path: &Path, unix_style_paths: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EditTool, ReplaceTool, Tool, ToolContext, WriteTool};
+    use crate::{
+        EditTool,
+        ReplaceTool,
+        Tool,
+        ToolContext,
+        WriteTool,
+    };
     use serde_json::json;
 
     #[test]

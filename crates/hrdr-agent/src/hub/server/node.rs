@@ -3,16 +3,37 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::net::{
+    TcpListener,
+    TcpStream,
+};
+use tokio::sync::{
+    mpsc,
+    oneshot,
+    watch,
+};
 use tokio::time::timeout;
 
-use super::config::{HUB_NODE_COMMAND_QUEUE_CAPACITY, HUB_NODE_HANDSHAKE_TIMEOUT};
-use super::lifecycle::{AbortTaskOnDrop, wait_for_shutdown};
-use super::state::{HubServerState, RegisterSessionError};
+use super::config::{
+    HUB_NODE_COMMAND_QUEUE_CAPACITY,
+    HUB_NODE_HANDSHAKE_TIMEOUT,
+};
+use super::lifecycle::{
+    AbortTaskOnDrop,
+    wait_for_shutdown,
+};
+use super::state::{
+    HubServerState,
+    RegisterSessionError,
+};
 use crate::hub::client::HUB_IO_DEADLINE;
 use crate::hub::protocol::{
-    HubFrame, HubNoiseReader, SignedHubCommand, noise_accept_node, read_hub_frame, write_hub_frame,
+    HubFrame,
+    HubNoiseReader,
+    SignedHubCommand,
+    noise_accept_node,
+    read_hub_frame,
+    write_hub_frame,
 };
 use crate::messaging::identity::fingerprint_from_bytes;
 

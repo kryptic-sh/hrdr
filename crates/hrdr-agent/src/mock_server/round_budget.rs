@@ -527,7 +527,10 @@ async fn a_wrap_up_reply_that_calls_tools_is_ignored_and_keeps_history_valid() {
 /// dangling tool protocol as the cause of a gateway stall on wrap-up.
 #[tokio::test]
 async fn the_wrap_up_request_omits_tools_and_the_tool_protocol() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
 
     let dir = tempfile::tempdir().unwrap();
     let test_file = dir.path().join("data.txt");

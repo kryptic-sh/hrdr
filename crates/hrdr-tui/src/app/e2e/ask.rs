@@ -546,7 +546,10 @@ async fn too_small_area_draws_nothing_leaves_ask_hits_empty_and_esc_still_cancel
 
 #[tokio::test]
 async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
-    use hrdr_agent::hub::{HubCommand, HubEvent};
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+    };
 
     let mut h = Harness::new(vec![
         ask_call("Q1", &["A", "B"]),
@@ -708,7 +711,11 @@ async fn hub_ask_reply_validates_then_applies_option_cancel_and_chat() {
 
 #[tokio::test]
 async fn hub_guardrail_approval_is_an_ask_prompt_deny_fails_closed_and_allow_once_is_per_call() {
-    use hrdr_agent::hub::{HubCommand, HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubCommand,
+        HubEvent,
+        HubRunState,
+    };
 
     if no_user_shell() {
         return;
@@ -878,7 +885,10 @@ async fn hub_prompt_queued_while_ask_is_open_delivers_after_the_ask_is_answered(
 
 #[tokio::test]
 async fn hub_ask_lifecycle_publishes_waiting_ask_running_and_idle_states() {
-    use hrdr_agent::hub::{HubEvent, HubRunState};
+    use hrdr_agent::hub::{
+        HubEvent,
+        HubRunState,
+    };
 
     // Open -> WaitingAsk + AskPrompt; answering returns to Running then Idle.
     let mut h = Harness::new(vec![

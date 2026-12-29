@@ -9,7 +9,10 @@ extern crate hrdr_test_support;
 use std::{
     fs,
     path::Path,
-    process::{Command, Output},
+    process::{
+        Command,
+        Output,
+    },
 };
 
 fn bin() -> &'static str {

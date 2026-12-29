@@ -1,13 +1,24 @@
 //! Registry reservation: one entries lock enqueues the message and opens the
 //! turn, so concurrent submits reserve exactly one turn.
 
-use std::sync::{Arc, Barrier};
+use std::sync::{
+    Arc,
+    Barrier,
+};
 
 use super::*;
 use crate::messaging::SendStatus;
 use crate::registry::tests::entry;
-use crate::seam::{MAX_INBOX_BYTES, MAX_INBOX_MESSAGES};
-use crate::{Envelope, InputRefused, QueuedCommand, Steer};
+use crate::seam::{
+    MAX_INBOX_BYTES,
+    MAX_INBOX_MESSAGES,
+};
+use crate::{
+    Envelope,
+    InputRefused,
+    QueuedCommand,
+    Steer,
+};
 
 fn idle_main() -> AgentRegistry {
     let live = AgentRegistry::new();

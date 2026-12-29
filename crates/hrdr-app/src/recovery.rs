@@ -12,7 +12,11 @@
 //! the same decision: an e2e test can only reach what this crate exports, and a
 //! second copy of the notice would be a second copy to drift.
 
-use hrdr_agent::{ModelRef, NotEntitled, ProviderName};
+use hrdr_agent::{
+    ModelRef,
+    NotEntitled,
+    ProviderName,
+};
 
 /// The two ways a launch continues past a refused identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +95,10 @@ pub fn recover_refused(
 mod tests {
     use std::collections::HashMap;
 
-    use hrdr_agent::{AgentConfig, ProviderConfig};
+    use hrdr_agent::{
+        AgentConfig,
+        ProviderConfig,
+    };
 
     use super::*;
 

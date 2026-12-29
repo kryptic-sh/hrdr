@@ -15,7 +15,10 @@ fn child_transcript_id_slugifies_and_pads() {
 #[test]
 fn resolve_subagent_dir_reads_the_cell() {
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        Mutex,
+    };
     assert_eq!(resolve_child_dir(&None), None);
     let empty: ChildDirCell = Some(Arc::new(Mutex::new(None)));
     assert_eq!(resolve_child_dir(&empty), None);

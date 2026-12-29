@@ -1,10 +1,21 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{
+    Result,
+    anyhow,
+};
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{
+    Value,
+    json,
+};
 
-use crate::{Tool, ToolContext, truncate, truncate_inline};
+use crate::{
+    Tool,
+    ToolContext,
+    truncate,
+    truncate_inline,
+};
 
 use super::McpClient;
 
@@ -120,7 +131,10 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     use super::*;
-    use crate::mcp::{HttpTransport, Transport};
+    use crate::mcp::{
+        HttpTransport,
+        Transport,
+    };
 
     fn tool(exposed_name: &'static str, op: McpOp) -> McpTool {
         McpTool {

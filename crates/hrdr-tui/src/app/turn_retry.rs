@@ -4,12 +4,26 @@
 //! Every wake-up puts its message into the history before the request, so a
 //! failed turn leaves the message there and nobody to answer it.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use hrdr_agent::hub::{HUB_FAILED_TURN_NOTE_PREFIX, HubRunState};
-use hrdr_agent::{FailedTurn, TurnFailure};
+use hrdr_agent::hub::{
+    HUB_FAILED_TURN_NOTE_PREFIX,
+    HubRunState,
+};
+use hrdr_agent::{
+    FailedTurn,
+    TurnFailure,
+};
 
-use super::{App, Entry};
+use super::{
+    App,
+    Entry,
+};
 
 /// The pauses after the first failures in a row; [`LONGEST_PAUSE`] after that.
 /// The client has retried for minutes by then where retrying at once can help.

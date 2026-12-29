@@ -21,8 +21,14 @@
 extern crate hrdr_test_support;
 
 use hrdr_agent::{
-    AgentConfig, ProviderAuthState, builtin_provider, model_choices, provider_auth_state,
-    public_api_key, resolve_api_key, resolve_api_key_or_public,
+    AgentConfig,
+    ProviderAuthState,
+    builtin_provider,
+    model_choices,
+    provider_auth_state,
+    public_api_key,
+    resolve_api_key,
+    resolve_api_key_or_public,
 };
 
 /// A models.dev catalog for `opencode` with one free model and one priced one,

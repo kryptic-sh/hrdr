@@ -34,7 +34,10 @@ pub(crate) async fn serve_response_with_headers(
     extra_headers: &'static str,
     body: impl Into<String>,
 ) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncReadExt,
+        AsyncWriteExt,
+    };
     use tokio::net::TcpListener;
 
     let body = body.into();
@@ -127,7 +130,10 @@ pub(crate) async fn serve_hang() -> String {
 /// idle stall.
 #[cfg(test)]
 pub(crate) async fn serve_sse_then_hang(body: impl Into<String>) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{
+        AsyncReadExt,
+        AsyncWriteExt,
+    };
     use tokio::net::TcpListener;
 
     let body = body.into();

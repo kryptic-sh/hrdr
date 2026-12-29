@@ -1,12 +1,27 @@
-use super::{Snapshot, UserDirectory, push_name};
+use super::{
+    Snapshot,
+    UserDirectory,
+    push_name,
+};
 use crate::local_ipc::platform;
 use std::{
-    ffi::{CStr, CString, OsString},
+    ffi::{
+        CStr,
+        CString,
+        OsString,
+    },
     fs::File,
     io,
     os::{
-        fd::{AsRawFd, FromRawFd, IntoRawFd},
-        unix::{ffi::OsStringExt, fs::MetadataExt},
+        fd::{
+            AsRawFd,
+            FromRawFd,
+            IntoRawFd,
+        },
+        unix::{
+            ffi::OsStringExt,
+            fs::MetadataExt,
+        },
     },
     ptr::NonNull,
 };

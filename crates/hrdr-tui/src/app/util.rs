@@ -192,7 +192,12 @@ pub(crate) fn draft_from_editor(text: &str) -> String {
 mod tests {
     #[cfg(unix)]
     use super::run_editor_with;
-    use super::{draft_for_editor, draft_from_editor, editor_start_dir, split_words};
+    use super::{
+        draft_for_editor,
+        draft_from_editor,
+        editor_start_dir,
+        split_words,
+    };
 
     /// The editor starts in the draft file's directory in jail; outside jail it
     /// inherits hrdr's working directory (`None`).

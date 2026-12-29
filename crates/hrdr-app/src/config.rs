@@ -20,7 +20,12 @@
 use hrdr_agent::parse_env_bool;
 
 use crate::display::{
-    ColorDepth, ColorMode, GlyphMode, Glyphs, parse_color_mode, parse_glyph_mode,
+    ColorDepth,
+    ColorMode,
+    GlyphMode,
+    Glyphs,
+    parse_color_mode,
+    parse_glyph_mode,
 };
 
 /// Default lifetime (in turns) a completed TODO item stays visible before it's

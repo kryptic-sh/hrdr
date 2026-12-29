@@ -4,12 +4,27 @@
 //! fuzzy filter function; only what Enter *does* with the highlighted choice
 //! differs, and that lives in each picker's key handler.
 
-use hrdr_agent::{ModelChoice, filter_model_choices, model_choice_haystack};
+use hrdr_agent::{
+    ModelChoice,
+    filter_model_choices,
+    model_choice_haystack,
+};
 use hrdr_app::{
-    EffortChoice, LoginProviderChoice, PromptEntry, SessionMeta, ThemeChoice,
-    effort_choice_haystack, filter_effort_choices, filter_login_providers, filter_prompt_entries,
-    filter_sessions, filter_themes, login_provider_haystack, prompt_entry_haystack,
-    session_haystack, theme_choice_haystack,
+    EffortChoice,
+    LoginProviderChoice,
+    PromptEntry,
+    SessionMeta,
+    ThemeChoice,
+    effort_choice_haystack,
+    filter_effort_choices,
+    filter_login_providers,
+    filter_prompt_entries,
+    filter_sessions,
+    filter_themes,
+    login_provider_haystack,
+    prompt_entry_haystack,
+    session_haystack,
+    theme_choice_haystack,
 };
 
 pub(crate) struct Selector<T> {
@@ -104,7 +119,10 @@ pub(super) fn selector_key<T>(
     sel: &mut Option<Selector<T>>,
     key: crossterm::event::KeyEvent,
 ) -> SelectorKey {
-    use crossterm::event::{KeyCode, KeyModifiers};
+    use crossterm::event::{
+        KeyCode,
+        KeyModifiers,
+    };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match key.code {
         KeyCode::Esc => SelectorKey::Close,

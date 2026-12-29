@@ -29,10 +29,18 @@
 //! it tells the model what the bar is, so that clearing a lower one is a visible
 //! choice rather than an accident.
 
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use crate::verification::{
-    CheckKind, Scope, classify, classify_segment, normalized_tokens, segments,
+    CheckKind,
+    Scope,
+    classify,
+    classify_segment,
+    normalized_tokens,
+    segments,
 };
 
 /// The operating system a CI gate check targets.

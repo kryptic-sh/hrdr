@@ -1,6 +1,10 @@
 //! The note that names the sandbox as the likely cause of a refused write.
 
-use super::{SandboxMode, SandboxPolicy, join_paths};
+use super::{
+    SandboxMode,
+    SandboxPolicy,
+    join_paths,
+};
 
 /// What a write refused on Windows prints, in `cmd` (`Access is denied.`) and in
 /// PowerShell (`Access to the path '…' is denied.`) — captured from a

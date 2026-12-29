@@ -15,19 +15,41 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ed25519_dalek::{PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH, Signature, VerifyingKey};
+use ed25519_dalek::{
+    PUBLIC_KEY_LENGTH,
+    SIGNATURE_LENGTH,
+    Signature,
+    VerifyingKey,
+};
 use rand::RngExt as _;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::tcp::{
+    OwnedReadHalf,
+    OwnedWriteHalf,
+};
 use tokio::time::timeout;
 
 use crate::messaging::identity::{
-    InstallKey, NOISE_KEY_LENGTH, NoiseKeypair, fingerprint_from_bytes, unix_now_secs,
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    NoiseKeypair,
+    fingerprint_from_bytes,
+    unix_now_secs,
 };
 use crate::messaging::network::{
-    LENGTH_PREFIX_BYTES, NOISE_CHUNK_MAX_BYTES, NOISE_MESSAGE_MAX_BYTES, noise_err, noise_params,
-    read_raw_frame, read_raw_frame_inner, write_raw_frame, write_raw_frame_inner,
+    LENGTH_PREFIX_BYTES,
+    NOISE_CHUNK_MAX_BYTES,
+    NOISE_MESSAGE_MAX_BYTES,
+    noise_err,
+    noise_params,
+    read_raw_frame,
+    read_raw_frame_inner,
+    write_raw_frame,
+    write_raw_frame_inner,
 };
 use crate::messaging::outbox::is_valid_request_id;
 

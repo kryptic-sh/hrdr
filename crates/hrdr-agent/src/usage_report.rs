@@ -4,14 +4,33 @@
 //! agent reads cannot drift from what the page shows.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    SystemTime,
+    UNIX_EPOCH,
+};
 
-use crate::acp::{AcpBilling, AcpBillingSource};
+use crate::acp::{
+    AcpBilling,
+    AcpBillingSource,
+};
 use crate::{
-    PaneSet, PeriodTotals, PrepaidBalance, ProviderAuthKind, ProviderBilling,
-    ProviderUsageSnapshot, QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, SessionUsage,
-    UsageRoute, UsageSource,
+    PaneSet,
+    PeriodTotals,
+    PrepaidBalance,
+    ProviderAuthKind,
+    ProviderBilling,
+    ProviderUsageSnapshot,
+    QuotaMeter,
+    QuotaMeterStatus,
+    QuotaPool,
+    QuotaPoolState,
+    SessionUsage,
+    UsageRoute,
+    UsageSource,
 };
 
 /// Compact token count: `840`, `12.4k`, `1.8M`.

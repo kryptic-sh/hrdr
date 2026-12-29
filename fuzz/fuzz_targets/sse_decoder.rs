@@ -1,6 +1,10 @@
 #![no_main]
 
-use hrdr_llm::{SseDecoder, SseEvent, SseOverflow};
+use hrdr_llm::{
+    SseDecoder,
+    SseEvent,
+    SseOverflow,
+};
 use libfuzzer_sys::fuzz_target;
 
 fn decode_all(input: &[u8]) -> Result<Vec<SseEvent>, SseOverflow> {

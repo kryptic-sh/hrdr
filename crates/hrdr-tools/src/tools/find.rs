@@ -1,9 +1,16 @@
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{Tool, ToolContext, truncate};
+use crate::{
+    Tool,
+    ToolContext,
+    truncate,
+};
 
 // ---- glob ----
 

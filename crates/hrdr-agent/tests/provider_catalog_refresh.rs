@@ -9,15 +9,34 @@
 
 extern crate hrdr_test_support;
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{
+    Read,
+    Write,
+};
+use std::net::{
+    TcpListener,
+    TcpStream,
+};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+    SystemTime,
+};
 
 use hrdr_agent::{
-    AgentConfig, BUILTIN_PROVIDERS, ProviderConfig, cached_provider_models, refresh_models,
-    refresh_provider, refresh_providers, save_auth_token,
+    AgentConfig,
+    BUILTIN_PROVIDERS,
+    ProviderConfig,
+    cached_provider_models,
+    refresh_models,
+    refresh_provider,
+    refresh_providers,
+    save_auth_token,
 };
 use serde_json::json;
 

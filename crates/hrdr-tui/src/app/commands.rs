@@ -8,7 +8,10 @@ mod popup;
 mod usage_view;
 
 use super::*;
-use hrdr_app::{is_known_command, resolve_alias};
+use hrdr_app::{
+    is_known_command,
+    resolve_alias,
+};
 
 pub(super) use host::TuiHost;
 

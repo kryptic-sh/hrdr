@@ -2,8 +2,16 @@
 //! state, plus the handle clients drive it through.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+    Weak,
+};
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
@@ -14,14 +22,35 @@ use super::events::HostEvents;
 use super::stream;
 use super::turns;
 use super::types::{
-    CommandAck, EventCursor, FailureKind, Persistence, PromptContext, SessionCommand, SessionError,
-    SessionEventBody, SessionId, SessionPolicy, SessionReport, SessionSnapshot, SessionStatus,
-    SubmitOutcome, TurnOutcome, WaitOutcome,
+    CommandAck,
+    EventCursor,
+    FailureKind,
+    Persistence,
+    PromptContext,
+    SessionCommand,
+    SessionError,
+    SessionEventBody,
+    SessionId,
+    SessionPolicy,
+    SessionReport,
+    SessionSnapshot,
+    SessionStatus,
+    SubmitOutcome,
+    TurnOutcome,
+    WaitOutcome,
 };
 use super::wait;
 use crate::{
-    AgentHandle, AgentRegistry, InputRefused, MAIN_KEY, Mailbox, ModelRef, SessionNaming,
-    SessionState, Steer, SubmitReservation,
+    AgentHandle,
+    AgentRegistry,
+    InputRefused,
+    MAIN_KEY,
+    Mailbox,
+    ModelRef,
+    SessionNaming,
+    SessionState,
+    Steer,
+    SubmitReservation,
 };
 
 /// The key a live host is held under: its normalized working directory and its

@@ -6,7 +6,11 @@
 //! set into a flat list of rows for the TUI's pane switcher, and picks the marker
 //! a row shows given a frontend-supplied running spinner.
 
-use crate::{PaneId, PaneSet, PaneStatus};
+use crate::{
+    PaneId,
+    PaneSet,
+    PaneStatus,
+};
 
 /// One row of the pane switcher: the main agent first, then each sub-agent.
 #[derive(Debug, Clone, PartialEq, Eq)]

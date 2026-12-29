@@ -2,8 +2,15 @@
 //! sharing one popup.
 
 use hrdr_app::{
-    active_file_token, arg_completions, command_arg_offset, command_match_key, prompt_completions,
-    rank_agent_matches, rank_file_matches, resolve_alias, slash_completions,
+    active_file_token,
+    arg_completions,
+    command_arg_offset,
+    command_match_key,
+    prompt_completions,
+    rank_agent_matches,
+    rank_file_matches,
+    resolve_alias,
+    slash_completions,
 };
 
 impl super::App {
@@ -345,7 +352,10 @@ fn build_file_watcher(
     dir: &std::path::Path,
     tx: tokio::sync::mpsc::Sender<super::TurnMsg>,
 ) -> Option<notify::RecommendedWatcher> {
-    use notify::{RecursiveMode, Watcher};
+    use notify::{
+        RecursiveMode,
+        Watcher,
+    };
     let root = dir.to_path_buf();
     let canonical_root = std::fs::canonicalize(dir).unwrap_or_else(|_| root.clone());
     notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {

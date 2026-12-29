@@ -4,8 +4,14 @@ use super::*;
 
 #[tokio::test]
 async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
-    use crate::tui::{Wake, wait_for_event};
-    use std::time::{Duration, Instant};
+    use crate::tui::{
+        Wake,
+        wait_for_event,
+    };
+    use std::time::{
+        Duration,
+        Instant,
+    };
 
     let mut h = Harness::new(vec![]).await;
     let mut term = Terminal::new(TestBackend::new(90, 30)).unwrap();
@@ -138,7 +144,10 @@ async fn idle_logo_redraws_on_timer_only_while_its_glyphs_are_visible() {
 
 #[tokio::test]
 async fn idle_logo_overlays_do_not_suppress_production_wait() {
-    use crate::tui::{Wake, wait_for_event};
+    use crate::tui::{
+        Wake,
+        wait_for_event,
+    };
     use std::time::Duration;
 
     let mut h = Harness::new(vec![]).await;

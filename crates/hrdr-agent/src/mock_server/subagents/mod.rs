@@ -3,7 +3,11 @@
 
 use super::*;
 
-use crate::{ChildDirCell, SubagentTool, transcript_log};
+use crate::{
+    ChildDirCell,
+    SubagentTool,
+    transcript_log,
+};
 
 mod child_setup;
 mod continuations;

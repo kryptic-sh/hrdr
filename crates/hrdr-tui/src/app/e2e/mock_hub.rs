@@ -29,9 +29,16 @@ impl Drop for TestHub {
 impl TestHub {
     pub(super) async fn start() -> Self {
         use hrdr_agent::hub::{
-            HubFrame, SignedHubCommand, noise_accept_node, read_hub_frame, write_hub_frame,
+            HubFrame,
+            SignedHubCommand,
+            noise_accept_node,
+            read_hub_frame,
+            write_hub_frame,
         };
-        use hrdr_agent::messaging::identity::{InstallKey, unix_now_secs};
+        use hrdr_agent::messaging::identity::{
+            InstallKey,
+            unix_now_secs,
+        };
         use std::time::Duration;
 
         let key = InstallKey::generate();
@@ -260,7 +267,10 @@ impl TestHub {
 /// Connect the session to the hub and read the status it says on every connect,
 /// so that the next event is what the test does. Returns that status's note.
 pub(super) async fn connect_to_test_hub(h: &mut Harness, hub: &mut TestHub) -> Option<String> {
-    use hrdr_agent::hub::{HubConnectionStatus, HubEvent};
+    use hrdr_agent::hub::{
+        HubConnectionStatus,
+        HubEvent,
+    };
 
     hub.configure(&mut h.app);
     h.submit("/remote-control on").await;

@@ -10,27 +10,62 @@
 //!   `config.toml`, never auto-trusted, and never exposing session rows until
 //!   explicitly paired.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{
+    HashMap,
+    HashSet,
+};
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::net::{
+    IpAddr,
+    Ipv4Addr,
+    SocketAddr,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+};
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use ed25519_dalek::PUBLIC_KEY_LENGTH;
 use futures_util::StreamExt as _;
-use serde::{Deserialize, Serialize};
-use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{Notify, oneshot};
+use serde::{
+    Deserialize,
+    Serialize,
+};
+use tokio::net::{
+    TcpStream,
+    UdpSocket,
+};
+use tokio::sync::{
+    Notify,
+    oneshot,
+};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::identity::{InstallKey, NOISE_KEY_LENGTH, fingerprint_from_bytes};
-use super::network::{NetworkSessionInfo, NetworkTransport};
+use super::identity::{
+    InstallKey,
+    NOISE_KEY_LENGTH,
+    fingerprint_from_bytes,
+};
+use super::network::{
+    NetworkSessionInfo,
+    NetworkTransport,
+};
 use super::peers::{
-    PairingCandidate, PeerConfig, decode_ed25519_public_key, decode_noise_public_key,
+    PairingCandidate,
+    PeerConfig,
+    decode_ed25519_public_key,
+    decode_noise_public_key,
     is_valid_peer_name,
 };
-use super::protocol::{DEADLINE, SendStatus};
+use super::protocol::{
+    DEADLINE,
+    SendStatus,
+};
 
 /// Wire version for UDP presence beacons.
 pub const PRESENCE_PROTOCOL_VERSION: u32 = 1;
@@ -771,7 +806,11 @@ pub(crate) async fn resolve_socket_addr(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::messaging::{NetworkListener, PeerTransport, PeerTrust};
+    use crate::messaging::{
+        NetworkListener,
+        PeerTransport,
+        PeerTrust,
+    };
     use crate::seam::Mailbox;
 
     #[tokio::test]

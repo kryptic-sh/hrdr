@@ -1,4 +1,7 @@
-use super::super::tests::{state, with_test_env};
+use super::super::tests::{
+    state,
+    with_test_env,
+};
 use super::super::*;
 use super::*;
 use crate::Entry;
@@ -721,7 +724,10 @@ mod roundtrip_audit {
     /// tool args and results intact. This is what a resume actually rebuilds from.
     #[test]
     fn transcript_rebuilds_from_the_sibling_jsonl() {
-        use crate::transcript_log::{Record, TranscriptLog};
+        use crate::transcript_log::{
+            Record,
+            TranscriptLog,
+        };
         with_test_env(|_tmp| {
             let cwd = std::env::current_dir()
                 .unwrap()

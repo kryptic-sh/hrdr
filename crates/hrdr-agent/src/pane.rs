@@ -15,7 +15,13 @@
 //! coalesces, reasoning coalesces, tool calls open and close.
 
 use crate::{
-    AgentEntry, AgentEvent, AgentRegistry, Entry, SessionState, StampedEvent, TranscriptMutation,
+    AgentEntry,
+    AgentEvent,
+    AgentRegistry,
+    Entry,
+    SessionState,
+    StampedEvent,
+    TranscriptMutation,
     apply_event,
 };
 

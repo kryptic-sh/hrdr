@@ -9,8 +9,15 @@ use std::sync::PoisonError;
 
 use super::AgentRef;
 use super::host::SessionHost;
-use super::types::{Persistence, SessionError};
-use crate::{AgentEvent, MAIN_KEY, Session};
+use super::types::{
+    Persistence,
+    SessionError,
+};
+use crate::{
+    AgentEvent,
+    MAIN_KEY,
+    Session,
+};
 
 /// One live snapshot of the agent fields a session save carries.
 struct AgentSnapshot {

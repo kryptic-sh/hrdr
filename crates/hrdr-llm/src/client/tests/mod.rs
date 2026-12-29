@@ -5,20 +5,48 @@ use super::*;
 use futures_util::StreamExt;
 use serde_json::json;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::Mutex;
 
 use super::auth::is_auth_header_name;
 use super::backend::is_opencode_go;
-use super::models::{MAX_ADVERTISED_CONTEXT, ModelsResponse, context_field, json_u32};
+use super::models::{
+    MAX_ADVERTISED_CONTEXT,
+    ModelsResponse,
+    context_field,
+    json_u32,
+};
 use super::request::{
-    ANTHROPIC_MAX_TOKENS, openrouter_pdf_plugins, replays_reasoning_content,
+    ANTHROPIC_MAX_TOKENS,
+    openrouter_pdf_plugins,
+    replays_reasoning_content,
     uses_max_completion_tokens,
 };
-use super::retry_after::{parse_imf_fixdate, retry_after_unix};
-use super::wire_log::{REQUEST_LOG, WireLog, open_wire_log, rotate_wire_log, wire_log_over_cap};
-use crate::capped_read::{MAX_LOG_FILE_BYTES, MAX_STRUCTURED_JSON_BYTES};
-use crate::types::{CacheMode, ChatChunk, ChatMessage, Role, ToolDef};
+use super::retry_after::{
+    parse_imf_fixdate,
+    retry_after_unix,
+};
+use super::wire_log::{
+    REQUEST_LOG,
+    WireLog,
+    open_wire_log,
+    rotate_wire_log,
+    wire_log_over_cap,
+};
+use crate::capped_read::{
+    MAX_LOG_FILE_BYTES,
+    MAX_STRUCTURED_JSON_BYTES,
+};
+use crate::types::{
+    CacheMode,
+    ChatChunk,
+    ChatMessage,
+    Role,
+    ToolDef,
+};
 
 mod attachments;
 mod auth;

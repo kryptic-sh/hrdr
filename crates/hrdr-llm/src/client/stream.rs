@@ -2,17 +2,35 @@
 
 use std::pin::Pin;
 
-use anyhow::{Context, Result};
+use anyhow::{
+    Context,
+    Result,
+};
 use futures_util::Stream;
 
-use super::errors::{CHAT_ENDPOINT_PHRASE, error_and_body_from_response};
+use super::errors::{
+    CHAT_ENDPOINT_PHRASE,
+    error_and_body_from_response,
+};
 use super::retry_after::retry_after_unix;
 use super::{
-    Backend, ChatError, ChatErrorKind, Client, classify_status, error_from_response, log_wire,
-    now_unix, retry_after_from_headers, truncate_error_text,
+    Backend,
+    ChatError,
+    ChatErrorKind,
+    Client,
+    classify_status,
+    error_from_response,
+    log_wire,
+    now_unix,
+    retry_after_from_headers,
+    truncate_error_text,
 };
 use crate::sse::SseDecoder;
-use crate::types::{ChatChunk, ChatMessage, ToolDef};
+use crate::types::{
+    ChatChunk,
+    ChatMessage,
+    ToolDef,
+};
 
 /// Boxed stream of decoded streaming chunks.
 pub type ChatStream = Pin<Box<dyn Stream<Item = Result<ChatChunk>> + Send>>;

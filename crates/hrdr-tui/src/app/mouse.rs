@@ -2,7 +2,11 @@
 //! wheel, drag selection and copying it.
 
 use super::*;
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    MouseButton,
+    MouseEvent,
+    MouseEventKind,
+};
 
 /// Rows scrolled per mouse-wheel notch.
 const MOUSE_SCROLL_LINES: usize = 3;

@@ -11,8 +11,16 @@ use tokio::task::JoinHandle;
 
 use super::AgentRef;
 use super::host::SessionHost;
-use super::types::{FailureKind, TurnOutcome};
-use crate::{AgentEvent, ERROR_NOTICE_MARKER, RunGuard, StampedEvent};
+use super::types::{
+    FailureKind,
+    TurnOutcome,
+};
+use crate::{
+    AgentEvent,
+    ERROR_NOTICE_MARKER,
+    RunGuard,
+    StampedEvent,
+};
 
 /// Spawn the task that runs one reserved turn on `key`, gated until the host
 /// registers its handle so a cancel/close can never miss a turn that has not
