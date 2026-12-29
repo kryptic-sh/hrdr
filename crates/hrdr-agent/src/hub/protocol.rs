@@ -90,6 +90,13 @@ pub const HUB_MAX_CHILDREN_PER_SESSION: usize = 32;
 /// Maximum accepted producer upload sequence number (rejects poisoned cursors).
 pub const HUB_PRODUCER_SEQ_MAX: u64 = 1_000_000_000;
 
+/// How the `detail` of a [`HubEvent::StatusUpdate`] begins when a failed turn
+/// waits for its next try. The page tells such a status by it and offers to stop
+/// the retries (`FAILED_TURN_NOTE_PREFIX` in `web/hub/src/lib/stream-core.js`).
+/// Plain text, so that no peer refuses it: a stopgap until a protocol version
+/// has a field for it.
+pub const HUB_FAILED_TURN_NOTE_PREFIX: &str = "failed turn:";
+
 /// Visible marker appended when a hub event string field is truncated, counted
 /// inside the field's byte cap.
 const HUB_EVENT_TRUNCATION_MARKER: &str = "…[truncated]";
@@ -1123,6 +1130,13 @@ pub(crate) async fn read_hub_frame_unbounded(reader: &mut HubNoiseReader) -> io:
 mod tests {
     use super::*;
     use crate::messaging::identity::DEFAULT_CLOCK_SKEW_SECS;
+
+    #[test]
+    fn the_failed_turn_note_begins_as_the_page_expects() {
+        // The page has its own copy, checked against the same words in
+        // `web/hub/tests/stream-core.test.js`.
+        assert_eq!(HUB_FAILED_TURN_NOTE_PREFIX, "failed turn:");
+    }
 
     #[test]
     fn signed_hub_command_verifies_valid_signature_and_rejects_wrong_fingerprint_or_tampering() {

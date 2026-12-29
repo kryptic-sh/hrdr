@@ -178,6 +178,41 @@ test("renders live transcript, tool cards, ask replies, prompts and cancel", asy
   expect(pageErrors).toEqual([]);
 });
 
+test("says that a failed turn waits and stops the retries", async ({ page }) => {
+  const note = "failed turn: next try 14:32 (UTC+08:00)";
+  const cancels = [];
+  let streamCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/auth") return respondJson(route, { mode: "bearer" });
+    if (pathname === "/api/sessions") {
+      return respondJson(route, [makeSession({ run_state: "idle" })]);
+    }
+    if (pathname === "/api/sessions/hs_a/stream") {
+      streamCalls += 1;
+      return route.fulfill({
+        status: 200,
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
+        body:
+          streamCalls === 1
+            ? sseFrame(1, "status_update", { run_state: "idle", detail: note })
+            : "",
+      });
+    }
+    if (pathname === "/api/sessions/hs_a/cancel") {
+      cancels.push(request.method());
+      return respondJson(route, { ok: true });
+    }
+    return respondJson(route, { error: "unexpected " + pathname }, 404);
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#failed-turn")).toHaveText(note);
+  await page.getByRole("button", { name: "Don't retry" }).click();
+  await expect.poll(() => cancels).toEqual(["POST"]);
+});
+
 test("preserves the transcript across offline and resumes the stream with Last-Event-ID", async ({
   page,
 }) => {

@@ -39,7 +39,8 @@ impl App {
         self.park_intent
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
         // The turn can be the retry of a failed one, and it never reaches `Done`.
-        // A compaction is no turn: the failed one goes on waiting.
+        // Before the abort, which tells the hub that the session is idle: nothing
+        // waits then. A compaction is no turn: the failed one goes on waiting.
         if self.turn_handle_is_compaction() {
             self.postpone_overdue_retry();
         } else {
