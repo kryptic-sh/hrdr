@@ -1634,3 +1634,85 @@ fn an_unreadable_session_stops_the_blob_gc() {
         );
     });
 }
+
+/// The main session jsonl has no `Record::Start` lines, so tail-first resume
+/// used to fold the whole file. `Record::Steered` boundaries make it skip the
+/// older turns, and the prefix read reassembles the rest.
+#[test]
+fn load_path_tail_first_skips_older_turns_on_main_jsonl() {
+    use crate::transcript_log::{Record, TranscriptLog, read_transcript, read_transcript_prefix};
+
+    with_test_env(|_tmp| {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let id = "tail-first-main";
+        let json_path = session_file_path(&cwd, id);
+        Session::new(state("Tail First", &cwd))
+            .save(id, true)
+            .unwrap();
+        let jsonl = session_transcript_path(&cwd, id);
+        let mut log = TranscriptLog::append(&jsonl).unwrap();
+        for turn in 0..6u64 {
+            log.write_stamped(
+                &Record::Steered {
+                    text: format!("prompt turn {turn}"),
+                },
+                crate::EventStamp {
+                    seq: turn * 2 + 1,
+                    at_ms: 1_700_000_000_000 + turn as i64 * 1_000,
+                },
+            );
+            log.write_stamped(
+                &Record::Text {
+                    chunk: format!("reply turn {turn}"),
+                },
+                crate::EventStamp {
+                    seq: turn * 2 + 2,
+                    at_ms: 1_700_000_000_500 + turn as i64 * 1_000,
+                },
+            );
+        }
+        log.flush();
+        drop(log);
+
+        let file_len = std::fs::metadata(&jsonl).unwrap().len();
+        let (session, backfill) = Session::load_path_tail_first(&json_path, true, 2).unwrap();
+        let backfill = backfill.expect("older turns are skipped and backfilled");
+        assert_eq!(backfill.path, jsonl);
+        assert!(
+            backfill.end_offset > 0 && backfill.end_offset < file_len,
+            "end_offset {} should lie inside the {file_len}-byte file",
+            backfill.end_offset
+        );
+
+        let mut expected = Vec::new();
+        for turn in 4..6u64 {
+            expected.push(EntryKind::User(format!("prompt turn {turn}")));
+            expected.push(EntryKind::Assistant(format!("reply turn {turn}")));
+        }
+        assert_eq!(
+            session
+                .state
+                .transcript
+                .iter()
+                .map(|e| e.kind.clone())
+                .collect::<Vec<_>>(),
+            expected,
+            "only the newest 2 turns are folded"
+        );
+
+        let mut combined = read_transcript_prefix(&jsonl, backfill.end_offset).unwrap();
+        combined.extend(session.state.transcript.iter().cloned());
+        let full = read_transcript(&jsonl);
+        let kinds = |entries: &[Entry]| -> Vec<EntryKind> {
+            entries.iter().map(|e| e.kind.clone()).collect()
+        };
+        let stamps = |entries: &[Entry]| -> Vec<(Option<u64>, Option<i64>)> {
+            entries.iter().map(|e| (e.seq, e.first_at_ms)).collect()
+        };
+        assert_eq!(kinds(&combined), kinds(&full));
+        assert_eq!(stamps(&combined), stamps(&full));
+    });
+}

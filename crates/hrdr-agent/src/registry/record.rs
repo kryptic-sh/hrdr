@@ -120,6 +120,10 @@ impl AgentRegistry {
     pub fn record(&self, key: u64, ev: impl Into<StampedEvent>) -> StampedEvent {
         let ev = ev.into();
         let is_usage = matches!(ev.event(), AgentEvent::Usage { .. });
+        // The session's own `Steered` event marks a turn boundary in its jsonl:
+        // a cost checkpoint written right after it lets a tail-first resume read
+        // the session's spend from the folded tail instead of scanning the prefix.
+        let is_steered = matches!(ev.event(), AgentEvent::Steered(_));
         // Record usage/turn/events under the registry lock; the transcript
         // writers are cloned out so the file I/O below runs outside it.
         let (recorded, out, cost) = self.with(|v| {
@@ -131,11 +135,18 @@ impl AgentRegistry {
             // Read before the event lands: the session's own `Usage` event moves
             // the figure itself.
             let before = if is_usage { spend(v) } else { None };
+            let mut cost = None;
             let (recorded, out) = match v.iter_mut().find(|e| e.key == key) {
-                Some(e) => record_event_on_entry(e, ev),
+                Some(e) => {
+                    let session_steered = is_steered && e.owns_session();
+                    let out = record_event_on_entry(e, ev);
+                    if session_steered {
+                        cost = e.transcript.clone();
+                    }
+                    out
+                }
                 None => (ev, None),
             };
-            let mut cost = None;
             if is_usage && let Some(main) = v.iter_mut().find(|e| e.owns_session()) {
                 self.fold_session_spend(&mut main.usage);
                 // A call by ANY agent moves the session's total, so it is written

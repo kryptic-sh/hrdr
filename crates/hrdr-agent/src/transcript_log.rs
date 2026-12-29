@@ -619,7 +619,7 @@ fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
 pub const DEFAULT_TAIL_RESUME_TURNS: usize = 8;
 
 /// Chunk size used when scanning a JSONL transcript backward from EOF for
-/// `Record::Start` turn boundaries.
+/// `Record::Steered` user-turn boundaries (and `Record::Cost` lines).
 const REVERSE_READ_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Result of a tail-first transcript read: the folded entries for the newest
@@ -629,33 +629,40 @@ const REVERSE_READ_CHUNK_BYTES: usize = 64 * 1024;
 pub struct TailTranscriptLoad {
     pub entries: Vec<crate::Entry>,
     pub prefix_end_offset: u64,
-    /// The session's spend: the last `Record::Cost` in the whole file,
-    /// skipped prefix included.
+    /// The session's spend as the read found it: the last `Record::Cost` in the
+    /// folded tail, or, when the tail holds none, the last one within
+    /// `LAST_COST_SCAN_BYTES` before `prefix_end_offset`.
     pub cost: Option<TranscriptCost>,
 }
 
-fn is_start_record_line(line: &[u8]) -> bool {
+/// Whether `line` is a main-session user-turn boundary: a `Record::Steered`
+/// record. `Record::Start` remains sub-agent run framing, not a main turn.
+fn is_turn_boundary_line(line: &[u8]) -> bool {
     if line.is_empty() {
         return false;
     }
     let Ok(s) = std::str::from_utf8(line) else {
         return false;
     };
-    // Fast pre-filter before full JSON deserialization: every `Record::Start`
-    // carries `"t":"start"` (or `"t": "start"`).
-    if !s.contains("\"start\"") {
+    // Fast pre-filter before full JSON deserialization: every `Record::Steered`
+    // carries `"t":"steered"` (or `"t": "steered"`).
+    if !s.contains("\"steered\"") {
         return false;
     }
-    matches!(serde_json::from_str::<Record>(s), Ok(Record::Start { .. }))
+    matches!(
+        serde_json::from_str::<Record>(s),
+        Ok(Record::Steered { .. })
+    )
 }
 
 /// Read the newest `target_turns` turns from an uncompressed `.jsonl`
 /// transcript by scanning backward in `REVERSE_READ_CHUNK_BYTES` chunks for
-/// `Record::Start` boundaries, then folding `prefix_end_offset..file_len`
-/// through the same [`hrdr_transcript::apply_event`] reducer as
-/// `read_transcript`.
+/// `Record::Steered` user-turn boundaries, then folding
+/// `prefix_end_offset..file_len` through the same
+/// [`hrdr_transcript::apply_event`] reducer as `read_transcript` (while
+/// `Record::Start` remains sub-agent run framing).
 ///
-/// When fewer than `target_turns` `Start` records exist (or none are found),
+/// When fewer than `target_turns` `Steered` records exist (or none are found),
 /// `prefix_end_offset` is `0` and the entire file is folded.
 pub fn read_transcript_tail(
     path: &Path,
@@ -666,12 +673,12 @@ pub fn read_transcript_tail(
     let (entries, prefix_end_offset, cost) = if target_turns == 0 {
         (Vec::new(), file_len, None)
     } else {
-        let mut found_starts = 0usize;
+        let mut found_boundaries = 0usize;
         let mut tail_start_offset: Option<u64> = None;
-        visit_lines_rev(&mut file, file_len, |line_start, line| {
-            if is_start_record_line(line) {
-                found_starts += 1;
-                if found_starts >= target_turns {
+        visit_lines_rev(&mut file, 0, file_len, |line_start, line| {
+            if is_turn_boundary_line(line) {
+                found_boundaries += 1;
+                if found_boundaries >= target_turns {
                     tail_start_offset = Some(line_start);
                     return true;
                 }
@@ -684,9 +691,9 @@ pub fn read_transcript_tail(
         let (entries, _, cost) = fold_lines(lines, jiff::Timestamp::now());
         (entries, prefix_end_offset, cost)
     };
-    // The total is the last `cost` line in the file. When the folded tail has
-    // none, it is in the skipped prefix, if anywhere: found by reading that
-    // backward to its last such line, not by folding it.
+    // The total is the last `cost` line in the folded tail; when the folded
+    // tail has none, `last_cost_before` scans within `LAST_COST_SCAN_BYTES`
+    // before `prefix_end_offset` instead of folding the skipped prefix.
     let cost = match cost {
         Some(cost) => Some(cost),
         None => last_cost_before(&mut file, prefix_end_offset)?,
@@ -698,20 +705,28 @@ pub fn read_transcript_tail(
     })
 }
 
-/// Visit the lines of `file[..end]` from the last to the first, each with the
-/// byte offset it starts at, until `f` returns `true`. Reads backward in
+/// Visit the lines of `file[start..end]` from the last to the first, each with
+/// the byte offset it starts at, until `f` returns `true`. Reads backward in
 /// [`REVERSE_READ_CHUNK_BYTES`] chunks, so a visit that stops near the end
-/// never reads the rest. A single line longer than
-/// [`crate::session::MAX_SESSION_FILE_BYTES`] ends the visit there.
+/// never reads the rest, and never reads below `start`.
+///
+/// When `start > 0` the bytes at `start` may be the middle of a line cut by
+/// the lower bound, so that first partial line is not passed to `f` (only
+/// `start == 0`, the file's real beginning, passes its first line). A single
+/// line longer than [`crate::session::MAX_SESSION_FILE_BYTES`] ends the visit
+/// there.
 fn visit_lines_rev(
     file: &mut File,
+    start: u64,
     end: u64,
     mut f: impl FnMut(u64, &[u8]) -> bool,
 ) -> std::io::Result<()> {
     let mut pos = end;
     let mut carry: Vec<u8> = Vec::new();
-    while pos > 0 {
-        let chunk_start = pos.saturating_sub(REVERSE_READ_CHUNK_BYTES as u64);
+    while pos > start {
+        let chunk_start = pos
+            .saturating_sub(REVERSE_READ_CHUNK_BYTES as u64)
+            .max(start);
         let chunk_len = (pos - chunk_start) as usize;
         let mut buf = vec![0u8; chunk_len];
         file.seek(SeekFrom::Start(chunk_start))?;
@@ -729,8 +744,10 @@ fn visit_lines_rev(
             }
         }
 
-        if chunk_start == 0 {
-            f(0, &buf[..line_end]);
+        if chunk_start == start {
+            if start == 0 {
+                f(0, &buf[..line_end]);
+            }
             return Ok(());
         }
         if line_end as u64 > crate::session::MAX_SESSION_FILE_BYTES {
@@ -742,13 +759,31 @@ fn visit_lines_rev(
     Ok(())
 }
 
-/// The last [`Record::Cost`] in `file[..end]`, read backward.
-///
-/// Costs one backward read of the prefix up to its last cost line — linear in
-/// the prefix when it holds none — and runs once per tail-first resume.
+/// How far back [`last_cost_before`] looks for a `cost` line. A tail-first
+/// resume reads the newest turns from the end; walking the whole skipped prefix
+/// backward on every resume whose tail has no `cost` line would cost linear in
+/// the transcript's length. Per-turn checkpoints (a `Record::Cost` after each
+/// `Record::Steered` on the session's own agent) keep the needed line recent,
+/// and this bounds the fallback for older logs that hold no checkpoint.
+const LAST_COST_SCAN_BYTES: u64 = 1024 * 1024;
+
+/// The last [`Record::Cost`] in `file[..end]`, reading backward at most
+/// [`LAST_COST_SCAN_BYTES`] (see [`last_cost_before_within`]).
 fn last_cost_before(file: &mut File, end: u64) -> std::io::Result<Option<TranscriptCost>> {
+    last_cost_before_within(file, end, LAST_COST_SCAN_BYTES)
+}
+
+/// The last [`Record::Cost`] in `file[start..end]`, reading backward from `end`
+/// at most `max_bytes` (never below byte 0). A line cut by that lower bound is
+/// ignored, since its fragment is not a whole record.
+fn last_cost_before_within(
+    file: &mut File,
+    end: u64,
+    max_bytes: u64,
+) -> std::io::Result<Option<TranscriptCost>> {
+    let start = end.saturating_sub(max_bytes);
     let mut cost = None;
-    visit_lines_rev(file, end, |_, line| {
+    visit_lines_rev(file, start, end, |_, line| {
         // Cheap pre-filter before the parse: a cost line's tag is `"cost"`,
         // which a JSON string holding that word would have escaped.
         if !line.windows(6).any(|w| w == b"\"cost\"") {
@@ -1212,28 +1247,33 @@ mod tests {
     }
 
     /// A tail-first read folds only the newest turns, but the session's total
-    /// is the file's last `cost` line wherever it is — here only in the
-    /// skipped prefix, behind a tail that holds none.
+    /// is the last `cost` line within `LAST_COST_SCAN_BYTES` before
+    /// `prefix_end_offset` — here only in the skipped prefix, behind a tail
+    /// that holds none.
     #[test]
     fn a_tail_read_finds_the_last_cost_line_in_the_skipped_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("000-x.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        let start = |prompt: &str| Record::Start {
-            model: "m".into(),
-            label: "x".into(),
-            prompt: prompt.into(),
-            ts: 1,
-        };
-        t.write_framing(&start("first"));
+        t.write_stamped(
+            &Record::Steered {
+                text: "first".into(),
+            },
+            stamp(1, 1_000),
+        );
         t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.25, false)));
         t.write_framing(&Record::Cost(TranscriptCost::from_usd(1.5, true)));
-        t.write_framing(&start("second"));
+        t.write_stamped(
+            &Record::Steered {
+                text: "second".into(),
+            },
+            stamp(2, 2_000),
+        );
         t.write_stamped(
             &Record::Text {
                 chunk: "tail".into(),
             },
-            stamp(1, 1_000),
+            stamp(3, 2_100),
         );
         drop(t);
 
@@ -1244,6 +1284,107 @@ mod tests {
             read_transcript_tail(&path, 0).unwrap().cost,
             tail.cost,
             "a read that folds nothing still finds it"
+        );
+    }
+
+    /// The fallback cost scan is bounded: a `cost` line beyond the window is
+    /// not found, one inside it is, and a line the lower bound cuts is ignored
+    /// even when its suffix would parse as a `Record::Cost`.
+    #[test]
+    fn last_cost_before_within_stays_inside_its_window_and_ignores_a_cut_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.jsonl");
+        let window = 512u64;
+        let mut t = TranscriptLog::append(&path).unwrap();
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.25, false)));
+        t.write_stamped(
+            &Record::Text {
+                chunk: "x".repeat((window * 2) as usize),
+            },
+            stamp(1, 1_000),
+        );
+        drop(t);
+
+        let mut file = File::open(&path).unwrap();
+        let end = file.metadata().unwrap().len();
+        assert_eq!(
+            last_cost_before_within(&mut file, end, window).unwrap(),
+            None,
+            "the only cost line is beyond the window"
+        );
+
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let near = TranscriptCost::from_usd(1.5, true);
+        t.write_framing(&Record::Cost(near));
+        drop(t);
+        let end = file.metadata().unwrap().len();
+        assert_eq!(
+            last_cost_before_within(&mut file, end, window).unwrap(),
+            Some(near),
+            "a cost line inside the window is found"
+        );
+
+        // A record line with junk before the window start: the suffix from the
+        // window start is valid `Record::Cost` JSON, so handing the cut
+        // fragment to the parser would falsely report it.
+        let cut_path = dir.path().join("cut.jsonl");
+        let valid =
+            serde_json::to_string(&Record::Cost(TranscriptCost::from_usd(2.5, false))).unwrap();
+        let prefix = "not-a-record:";
+        let body = format!("{prefix}{valid}\n");
+        std::fs::write(&cut_path, &body).unwrap();
+        let mut cut = File::open(&cut_path).unwrap();
+        let cut_end = body.len() as u64;
+        assert_eq!(
+            last_cost_before_within(&mut cut, cut_end, cut_end - prefix.len() as u64).unwrap(),
+            None,
+            "a line cut by the window's lower bound is ignored"
+        );
+    }
+
+    /// A main-shaped log — a `Steered` boundary, the per-turn `Cost`
+    /// checkpoint written right after it, then the turn's records — carries the
+    /// session's spend inside the tail, so the tail-first read needs no
+    /// backward prefix scan for it.
+    #[test]
+    fn a_tail_read_of_main_shaped_turns_takes_the_cost_checkpoint_in_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let mut seq = 0u64;
+        for (prompt, cost) in [("first", 0.25), ("second", 1.5)] {
+            seq += 1;
+            t.write_stamped(
+                &Record::Steered {
+                    text: prompt.into(),
+                },
+                stamp(seq, 1_000 + seq as i64),
+            );
+            t.write_framing(&Record::Cost(TranscriptCost::from_usd(cost, false)));
+            seq += 1;
+            t.write_stamped(
+                &Record::Text {
+                    chunk: format!("reply to {prompt}"),
+                },
+                stamp(seq, 1_000 + seq as i64),
+            );
+        }
+        t.flush();
+        drop(t);
+
+        let tail = read_transcript_tail(&path, 1).unwrap();
+        assert!(tail.prefix_end_offset > 0, "the first turn was skipped");
+        assert_eq!(
+            tail.cost,
+            Some(TranscriptCost::from_usd(1.5, false)),
+            "the checkpoint in the folded tail is the session's spend"
+        );
+        assert_eq!(
+            normalised_kinds(&tail.entries),
+            vec![
+                crate::EntryKind::User("second".into()),
+                crate::EntryKind::Assistant("reply to second".into()),
+            ]
         );
     }
 
@@ -1992,7 +2133,7 @@ mod tests {
             (&stamped_path, &stamped_entries),
             (&legacy_path, &legacy_entries),
         ] {
-            // The newest turn starts at the second `Start` line.
+            // The newest turn starts at the second `Steered` line.
             let tail = read_transcript_tail(path, 1).unwrap();
             assert!(tail.prefix_end_offset > 0, "{}", path.display());
             assert_eq!(tail.cost, stamped_cost);
@@ -2791,20 +2932,20 @@ mod tests {
         let payload = "x".repeat(6_000);
         for turn in 0..14u64 {
             let event_stamp = |offset: u64| {
-                let seq = turn * 4 + offset;
+                let seq = turn * 5 + offset;
                 stamp(seq, 1_700_000_000_000 + seq as i64)
             };
-            log.write_framing(&Record::Start {
-                model: "local://test".into(),
-                label: "main".into(),
-                prompt: format!("user prompt turn {turn}"),
-                ts: 1_700_000_000 + turn,
-            });
+            log.write_stamped(
+                &Record::Steered {
+                    text: format!("user prompt turn {turn}"),
+                },
+                event_stamp(1),
+            );
             log.write_stamped(
                 &Record::Reasoning {
                     text: format!("thinking for turn {turn}: {payload}"),
                 },
-                event_stamp(1),
+                event_stamp(2),
             );
             log.write_stamped(
                 &Record::ToolStart {
@@ -2812,7 +2953,7 @@ mod tests {
                     name: "read_file".into(),
                     args: format!("{{\"path\":\"file_{turn}.rs\"}}"),
                 },
-                event_stamp(2),
+                event_stamp(3),
             );
             log.write_stamped(
                 &Record::ToolEnd {
@@ -2821,13 +2962,13 @@ mod tests {
                     result: format!("file content {turn}: {payload}"),
                     ok: true,
                 },
-                event_stamp(3),
+                event_stamp(4),
             );
             log.write_stamped(
                 &Record::Text {
                     chunk: format!("assistant reply turn {turn}: {payload}"),
                 },
-                event_stamp(4),
+                event_stamp(5),
             );
             log.write_framing(&Record::End {
                 status: EndStatus::Ok,
@@ -2885,17 +3026,17 @@ mod tests {
         let mut log = TranscriptLog::append(&path).unwrap();
 
         for turn in 0..3u64 {
-            log.write_framing(&Record::Start {
-                model: "local://test".into(),
-                label: "main".into(),
-                prompt: format!("short prompt {turn}"),
-                ts: 1_700_000_000 + turn,
-            });
+            log.write_stamped(
+                &Record::Steered {
+                    text: format!("short prompt {turn}"),
+                },
+                stamp(turn * 2 + 1, 1_700_000_000_000 + turn as i64),
+            );
             log.write_stamped(
                 &Record::Text {
                     chunk: format!("short reply {turn}"),
                 },
-                stamp(turn + 1, 1_700_000_000_000 + turn as i64),
+                stamp(turn * 2 + 2, 1_700_000_000_500 + turn as i64),
             );
             log.write_framing(&Record::End {
                 status: EndStatus::Ok,

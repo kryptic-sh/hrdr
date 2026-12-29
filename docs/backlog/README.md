@@ -10,7 +10,6 @@
 
 - [One session seam](../plan/agent-seam.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
-- [The main session's tail-first resume never skips anything](main-tail-first-resume-skips-nothing.md)
 - [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
 - [`hrdr mcp`: hrdr as an MCP server](hrdr-mcp-server.md)

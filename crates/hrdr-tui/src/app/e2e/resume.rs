@@ -1476,32 +1476,22 @@ async fn tail_first_async_auto_resume_renders_latest_turns_then_backfills_older_
     let saved_id = outcome.id.clone();
     drop(outcome);
 
-    // Write the sibling `<id>.jsonl` with `total_turns` Start/Text/End turns.
+    // Write the sibling `<id>.jsonl` with `total_turns` main-shaped
+    // Steered/Text turns.
     let jsonl_path = hrdr_app::session_transcript_path(&cwd_str, &saved_id);
     let mut jsonl = String::new();
     for turn in 0..total_turns {
-        let start = serde_json::json!({
-            "t": "start",
-            "model": "local://test-model",
-            "label": "main",
-            "prompt": format!("prompt turn {turn:02}"),
-            "ts": 1_700_000_000u64 + turn as u64,
+        let steered = serde_json::json!({
+            "t": "steered",
+            "text": format!("prompt turn {turn:02}"),
         });
         let text = serde_json::json!({
             "t": "text",
             "chunk": format!("reply turn {turn:02}\nline two of turn {turn:02}\nline three of turn {turn:02}"),
         });
-        let end = serde_json::json!({
-            "t": "end",
-            "status": "ok",
-            "bytes": 64,
-            "ts": 1_700_000_100u64 + turn as u64,
-        });
-        jsonl.push_str(&start.to_string());
+        jsonl.push_str(&steered.to_string());
         jsonl.push('\n');
         jsonl.push_str(&text.to_string());
-        jsonl.push('\n');
-        jsonl.push_str(&end.to_string());
         jsonl.push('\n');
     }
     std::fs::write(&jsonl_path, jsonl).unwrap();

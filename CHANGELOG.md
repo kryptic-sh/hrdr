@@ -40,6 +40,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-llm`).
 - **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
   request (`crates/hrdr-llm`).
+- **A tail-first resume now skips the main session's older turns.** Main session
+  turn boundaries are `Record::Steered` lines, so `read_transcript_tail` finally
+  finds them (previously it counted only sub-agent `Record::Start` lines), and
+  every main-session `Steered` boundary writes a per-turn `Record::Cost`
+  checkpoint so the folded tail carries the session's spend. The fallback
+  `last_cost_before` scan is bounded by `LAST_COST_SCAN_BYTES`
+  (`crates/hrdr-agent`).
 
 ## [0.38.0] - 2026-12-28
 

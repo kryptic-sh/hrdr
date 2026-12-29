@@ -186,17 +186,13 @@ The durable contract every writer of session files has to match
   `time`, and a thought's `took_ms` comes from the next stamped event's `at_ms`;
   legacy lines without a stamp fold with neither.
 - **Tail-first reads** (`read_transcript_tail`) scan backward in
-  `REVERSE_READ_CHUNK_BYTES` chunks for `Start` lines, fold the newest
+  `REVERSE_READ_CHUNK_BYTES` chunks for `Record::Steered` user-turn boundaries
+  (`Record::Start` remains sub-agent run framing), fold the newest
   `DEFAULT_TAIL_RESUME_TURNS` turns, and hand the skipped prefix back as a byte
   offset (`BackfillSpec { path, end_offset }`, `read_transcript_prefix`); the
-  last `cost` line is found backward too (`last_cost_before`). Tail reads work
-  on plaintext only: a `.jsonl.zst` folds whole. **The main session's jsonl has
-  no `Start` lines** — only `delegation/worker.rs` writes `Record::Start`, while
-  the main log carries `Record::Steered` — so `prefix_end_offset` is always 0
-  and `Session::load_path_tail_first` folds the whole file. Once tail-first
-  resume skips a prefix, `last_cost_before` will read that prefix backward on
-  every resume whose tail has no `cost` line
-  ([backlog item](backlog/main-tail-first-resume-skips-nothing.md)).
+  last `cost` line is found backward too, bounded by `LAST_COST_SCAN_BYTES`
+  (`last_cost_before`). Tail reads work on plaintext only: a `.jsonl.zst` folds
+  whole.
 - **Compression:** retention zstd-compresses (level 3, atomic) an idle
   `<id>.json` and `<id>.jsonl` to `<…>.zst`; readers resolve plaintext first,
   then `.zst` (`resolve_transcript_path`), and `TranscriptLog::append`
@@ -342,15 +338,19 @@ since carries them forward like the token counts.
 `cost` line (`transcript_log::Record::Cost`, holding a `TranscriptCost`: whole
 `cost_micro_usd`, an integer so it survives a JSON round trip exactly, and
 `cost_partial` when the total is a floor) each time a model call by any agent in
-the session changes the total (`AgentRegistry::record`). The line holds the
+the session changes the total (`AgentRegistry::record`), plus a checkpoint line
+right after every `Record::Steered` turn boundary on the session's own agent, so
+a tail-first resume's newest turns hold a recent total. The line holds the
 shared counter as read under the transcript writer's lock, so lines land in
 counter order and the last one is the total. A resume (`Session::load_path`)
 raises the snapshot's total to the last line's and sets the floor mark if either
 has it (`transcript_log::apply_to`), so a process that died between saves
 resumes with the spend it made since, and a torn final line — skipped on read —
-cannot lower a total the snapshot already holds; a tail-first load reads the
-skipped prefix backward for that line when the folded tail has none. Sub-agent
-transcripts carry no `cost` line; a run's figures are in its own snapshot.
+cannot lower a total the snapshot already holds; a tail-first load takes the
+last line in its folded tail, and when the tail has none, scans back only
+`LAST_COST_SCAN_BYTES` from the prefix end (`last_cost_before`), ignoring a line
+cut by that bound. Sub-agent transcripts carry no `cost` line; a run's figures
+are in its own snapshot.
 
 **A resume seeds the session's spend before attaching its transcript.**
 `App::adopt_state_inner` sets the shared counter and floor mark
