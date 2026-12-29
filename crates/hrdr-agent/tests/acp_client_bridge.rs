@@ -1,6 +1,7 @@
 //! Integration tests for the ACP client bridge: `_meta` forwarding on
-//! `session/resume` and `session/load`, prompt `stopReason` notices, and
-//! image-prompt capability gating.
+//! `session/resume` and `session/load`, prompt `stopReason` notices,
+//! image-prompt capability gating, `configOptions`-driven model and mode
+//! state, and `authRequired` error mapping.
 
 extern crate hrdr_test_support;
 
@@ -62,6 +63,25 @@ async fn answer_initialize_with_auth_methods<R, W>(
                 "agentInfo": { "name": "fake-acp", "version": "1.0.0" },
                 "authMethods": auth_methods
             }
+        }),
+    )
+    .await;
+}
+
+/// Answer a `session/prompt` turn with `end_turn`.
+async fn answer_prompt_end_turn<R, W>(server_in: &mut R, server_out: &mut W)
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let prompt = read_json_line(server_in).await.expect("session/prompt");
+    assert_eq!(prompt["method"], "session/prompt");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": prompt["id"],
+            "result": { "stopReason": "end_turn" }
         }),
     )
     .await;
@@ -943,5 +963,894 @@ async fn session_set_model_auth_required_keeps_the_live_session_binding() {
         "the live session binding survives an unauthenticated model switch"
     );
     drop(agent);
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn a_config_options_only_agent_switches_model_with_set_config_option_on_create_and_reuse() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-b", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-config-only",
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("post-attach session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["sessionId"], "sess-config-only");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-b",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("reuse-path session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["sessionId"], "sess-config-only");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-a");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("first"), &mut events)
+        .await
+        .expect("first turn succeeds");
+    agent
+        .set_model_ref("agy://model-a".parse().expect("model ref"))
+        .expect("switch model");
+    run_one_turn(&mut agent, Steer::plain("second"), &mut events)
+        .await
+        .expect("second turn succeeds on the reused session");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn set_model_method_not_found_falls_back_to_set_config_option() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-b", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-both",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [
+                            { "modelId": "model-a", "name": "Model A" },
+                            { "modelId": "model-b", "name": "Model B" }
+                        ]
+                    },
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+
+        let set_model = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_model");
+        assert_eq!(set_model["method"], "session/set_model");
+        assert_eq!(set_model["params"]["modelId"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_model["id"],
+                "error": { "code": -32601, "message": "method not found: session/set_model" }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("fallback session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-b",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("turn succeeds after the fallback");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn config_option_update_during_a_turn_updates_session_config_options_and_modes() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-update",
+                    "configOptions": [{
+                        "id": "model-v1",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in)
+            .await
+            .expect("session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-update",
+                    "update": {
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": [
+                            {
+                                "id": "model-v2",
+                                "name": "Model",
+                                "category": "model",
+                                "currentValue": "model-a",
+                                "options": [
+                                    { "value": "model-a", "name": "Model A" },
+                                    { "value": "model-b", "name": "Model B" }
+                                ]
+                            },
+                            {
+                                "id": "mode-v2",
+                                "name": "Mode",
+                                "category": "mode",
+                                "currentValue": "plan",
+                                "options": [
+                                    { "value": "default", "name": "Default" },
+                                    { "value": "plan", "name": "Plan" }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("reuse-path session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "model-v2");
+        assert_eq!(switch["params"]["value"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": { "configOptions": [] }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("first"), &mut events)
+        .await
+        .expect("first turn succeeds");
+    let modes = agent
+        .acp_modes()
+        .expect("modes derived from config_option_update");
+    assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+    let mode_ids: Vec<&str> = modes
+        .available_modes
+        .iter()
+        .map(|mode| mode.id.as_str())
+        .collect();
+    assert_eq!(mode_ids, ["default", "plan"]);
+
+    agent
+        .set_model_ref("agy://model-b".parse().expect("model ref"))
+        .expect("switch model");
+    run_one_turn(&mut agent, Steer::plain("second"), &mut events)
+        .await
+        .expect("second turn succeeds");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn set_acp_mode_falls_back_to_set_config_option_when_set_mode_is_not_found() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-mode",
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "currentValue": "model-a",
+                            "options": [{ "value": "model-a", "name": "Model A" }]
+                        },
+                        {
+                            "id": "mode",
+                            "name": "Mode",
+                            "category": "mode",
+                            "currentValue": "default",
+                            "options": [
+                                { "value": "default", "name": "Default" },
+                                { "value": "plan", "name": "Plan" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+
+        let set_mode = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_mode");
+        assert_eq!(set_mode["method"], "session/set_mode");
+        assert_eq!(set_mode["params"]["modeId"], "plan");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_mode["id"],
+                "error": { "code": -32601, "message": "method not found: session/set_mode" }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("fallback session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["sessionId"], "sess-mode");
+        assert_eq!(switch["params"]["configId"], "mode");
+        assert_eq!(switch["params"]["value"], "plan");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "mode",
+                        "name": "Mode",
+                        "category": "mode",
+                        "currentValue": "plan",
+                        "options": [
+                            { "value": "default", "name": "Default" },
+                            { "value": "plan", "name": "Plan" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("turn succeeds");
+    agent
+        .set_acp_mode("plan")
+        .await
+        .expect("set_acp_mode falls back to config options");
+    let modes = agent.acp_modes().expect("modes state present");
+    assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn a_mid_turn_config_option_update_moves_the_model_and_the_next_turn_switches_back() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-model-drift",
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("first prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-model-drift",
+                    "update": {
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": [{
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "currentValue": "model-b",
+                            "options": [
+                                { "value": "model-a", "name": "Model A" },
+                                { "value": "model-b", "name": "Model B" }
+                            ]
+                        }]
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("the next turn switches the drifted model back");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-a");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("first"), &mut events)
+        .await
+        .expect("first turn succeeds");
+    run_one_turn(&mut agent, Steer::plain("second"), &mut events)
+        .await
+        .expect("second turn switches the drifted model back");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn an_empty_config_option_update_keeps_the_cached_config_options() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-b", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-empty-update",
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("post-attach session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-b",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        // A malformed update: `null` reads as no options at all.
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-empty-update",
+                    "update": {
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": null
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("reuse-path session/set_config_option on the cached config id");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-a");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": {
+                    "configOptions": [{
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "model-a",
+                        "options": [
+                            { "value": "model-a", "name": "Model A" },
+                            { "value": "model-b", "name": "Model B" }
+                        ]
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("first"), &mut events)
+        .await
+        .expect("first turn succeeds");
+    agent
+        .set_model_ref("agy://model-a".parse().expect("model ref"))
+        .expect("switch model");
+    run_one_turn(&mut agent, Steer::plain("second"), &mut events)
+        .await
+        .expect("the cached config option still drives the model switch");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn session_resume_config_options_populate_the_model_and_mode_state() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-b", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_session_binding(Some(PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-resume-config".to_string(),
+        reported_cost: Default::default(),
+    }));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(
+            &mut server_in,
+            &mut server_out,
+            json!({ "sessionCapabilities": { "resume": {} } }),
+        )
+        .await;
+        let resume = read_json_line(&mut server_in)
+            .await
+            .expect("session/resume");
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "sess-resume-config");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume["id"],
+                "result": {
+                    // A stale legacy `modes` state the `configOptions` override.
+                    "modes": {
+                        "currentModeId": "default",
+                        "availableModes": [{ "id": "default", "name": "Default" }]
+                    },
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "currentValue": "model-a",
+                            "options": [
+                                { "value": "model-a", "name": "Model A" },
+                                { "value": "model-b", "name": "Model B" }
+                            ]
+                        },
+                        {
+                            "id": "mode",
+                            "name": "Mode",
+                            "category": "mode",
+                            "currentValue": "plan",
+                            "options": [
+                                { "value": "default", "name": "Default" },
+                                { "value": "plan", "name": "Plan" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("post-attach session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "model");
+        assert_eq!(switch["params"]["value"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "result": { "configOptions": [] }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("continue"), &mut events)
+        .await
+        .expect("resumed turn succeeds");
+    let modes = agent
+        .acp_modes()
+        .expect("modes state derived from the resumed configOptions");
+    assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+    let mode_ids: Vec<&str> = modes
+        .available_modes
+        .iter()
+        .map(|mode| mode.id.as_str())
+        .collect();
+    assert_eq!(mode_ids, ["default", "plan"]);
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn set_acp_mode_maps_auth_required_on_set_mode_and_on_the_config_option_fallback() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({}),
+            advertised_auth_methods(),
+        )
+        .await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-mode-auth",
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "currentValue": "model-a",
+                            "options": [{ "value": "model-a", "name": "Model A" }]
+                        },
+                        {
+                            "id": "mode",
+                            "name": "Mode",
+                            "category": "mode",
+                            "currentValue": "default",
+                            "options": [
+                                { "value": "default", "name": "Default" },
+                                { "value": "plan", "name": "Plan" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+
+        let set_mode = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_mode");
+        assert_eq!(set_mode["method"], "session/set_mode");
+        assert_eq!(set_mode["params"]["modeId"], "plan");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_mode["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Login first" }
+            }),
+        )
+        .await;
+
+        let set_mode = read_json_line(&mut server_in)
+            .await
+            .expect("second session/set_mode");
+        assert_eq!(set_mode["method"], "session/set_mode");
+        assert_eq!(set_mode["params"]["modeId"], "default");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_mode["id"],
+                "error": { "code": -32601, "message": "method not found: session/set_mode" }
+            }),
+        )
+        .await;
+
+        let switch = read_json_line(&mut server_in)
+            .await
+            .expect("fallback session/set_config_option");
+        assert_eq!(switch["method"], "session/set_config_option");
+        assert_eq!(switch["params"]["configId"], "mode");
+        assert_eq!(switch["params"]["value"], "default");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": switch["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Login first" }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("turn succeeds");
+
+    let err = agent
+        .set_acp_mode("plan")
+        .await
+        .expect_err("authRequired on session/set_mode");
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "agy");
+    assert_eq!(message, "Login first");
+    assert_eq!(methods.len(), 2);
+    assert_eq!(
+        agent
+            .acp_modes()
+            .expect("modes state present")
+            .current_mode_id
+            .as_deref(),
+        Some("default"),
+        "a refused session/set_mode leaves the mode unchanged"
+    );
+
+    let err = agent
+        .set_acp_mode("default")
+        .await
+        .expect_err("authRequired on the config option fallback");
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "agy");
+    assert_eq!(message, "Login first");
+    assert_eq!(methods.len(), 2);
     server.await.expect("server task");
 }

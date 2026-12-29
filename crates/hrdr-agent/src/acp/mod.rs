@@ -36,16 +36,20 @@ use hrdr_tools::mcp::protocol::{
     read_bounded_line,
 };
 
+pub(crate) use protocol::acp_auth_required_error;
 pub use protocol::{
     ACP_AUTH_REQUIRED_CODE, ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpAuthMethod, AcpBilling,
-    AcpBillingSource, AcpCommandInfo, AcpCost, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult,
-    AcpServerSpec, AcpUsage, AgentInfo, AuthenticateParams, ClientInfo, ContentBlock,
-    DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult,
-    JsonRpcError, PROVISIONAL_ACP_BILLING, PermissionOption, PermissionOptionKind,
-    PermissionOutcome, PermissionRequestParams, PermissionResponse, SessionCancelParams,
-    SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams,
-    SessionNewResult, SessionPromptParams, SessionPromptResult, SessionResumeParams,
-    SessionSetModeParams, SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
+    AcpBillingSource, AcpCommandInfo, AcpConfigOption, AcpConfigOptionValue, AcpCost, AcpError,
+    AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo,
+    AuthenticateParams, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT,
+    DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult, JsonRpcError,
+    PROVISIONAL_ACP_BILLING, PermissionOption, PermissionOptionKind, PermissionOutcome,
+    PermissionRequestParams, PermissionResponse, SessionCancelParams, SessionLoadParams,
+    SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams, SessionNewResult,
+    SessionPromptParams, SessionPromptResult, SessionResumeParams, SessionSetConfigOptionParams,
+    SessionSetConfigOptionResult, SessionSetModeParams, SessionSetModelParams, SessionUpdate,
+    SessionUpdateNotification, config_option_id_by_category, config_options_mode_state,
+    config_options_model_state,
 };
 pub use quota::{
     ACP_QUOTA_EXCEEDED_CODE, ACP_QUOTA_STATUS_TIMEOUT, AcpQuota, AcpQuotaMeter, AcpQuotaPool,
@@ -539,6 +543,32 @@ impl AcpClient {
         };
         let _: Value = self.call("session/set_mode", &params).await?;
         Ok(())
+    }
+
+    /// Set a config option on an existing ACP session with
+    /// `session/set_config_option`, returning the session's updated
+    /// `configOptions` (empty when the agent's reply carries none).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AcpError::Rpc`] when the agent refuses the option or does not
+    /// implement the method (`-32601`), and the underlying request's transport
+    /// errors (I/O, JSON encoding, a closed connection or an unexpected protocol
+    /// frame).
+    pub async fn session_set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<Vec<AcpConfigOption>, AcpError> {
+        let params = SessionSetConfigOptionParams {
+            session_id: session_id.to_string(),
+            config_id: config_id.to_string(),
+            value: value.to_string(),
+        };
+        let result: Option<SessionSetConfigOptionResult> =
+            self.call("session/set_config_option", &params).await?;
+        Ok(result.map(|r| r.config_options).unwrap_or_default())
     }
 
     /// Send a `session/prompt` request and stream incoming `session/update`
@@ -1075,11 +1105,15 @@ pub async fn probe_acp_client(
     timeout(timeout_duration, async {
         let init = client.initialize().await?;
         let session = client.session_new(cwd).await?;
-        let (current_model_id, available_models) = match session.models {
+        let models = session
+            .models
+            .or_else(|| config_options_model_state(&session.config_options));
+        let modes = config_options_mode_state(&session.config_options).or(session.modes);
+        let (current_model_id, available_models) = match models {
             Some(models) => (models.current_model_id, models.available_models),
             None => (None, Vec::new()),
         };
-        let (current_mode_id, available_modes) = match session.modes {
+        let (current_mode_id, available_modes) = match modes {
             Some(modes) => (modes.current_mode_id, modes.available_modes),
             None => (None, Vec::new()),
         };
@@ -3324,5 +3358,141 @@ mod tests {
             configured.cached().billing_source,
             Some(AcpBillingSource::Configured)
         );
+    }
+
+    #[tokio::test]
+    async fn session_set_config_option_sends_camel_case_params_and_returns_config_options() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let req = read_json_line(&mut server_in)
+                .await
+                .expect("session/set_config_option");
+            assert_eq!(req["method"], "session/set_config_option");
+            assert_eq!(req["params"]["sessionId"], "sess-opt");
+            assert_eq!(req["params"]["configId"], "model");
+            assert_eq!(req["params"]["value"], "m-2");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {
+                        "configOptions": [{
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "currentValue": "m-2",
+                            "options": [
+                                { "value": "m-1", "name": "Model 1" },
+                                { "value": "m-2", "name": "Model 2" }
+                            ]
+                        }]
+                    }
+                }),
+            )
+            .await;
+        });
+
+        let options = client
+            .session_set_config_option("sess-opt", "model", "m-2")
+            .await
+            .expect("session_set_config_option succeeds");
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].current_value.as_deref(), Some("m-2"));
+        assert_eq!(options[0].parsed_values().len(), 2);
+
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn probe_acp_client_synthesizes_models_and_modes_from_config_options() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+
+        let server = tokio::spawn(async move {
+            let init_req = read_json_line(&mut server_in).await.expect("init");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": init_req["id"],
+                    "result": {
+                        "protocolVersion": 1,
+                        "agentInfo": { "name": "config-acp", "version": "0.1.0" }
+                    }
+                }),
+            )
+            .await;
+
+            let new_req = read_json_line(&mut server_in).await.expect("session/new");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": new_req["id"],
+                    "result": {
+                        "sessionId": "probe-conf",
+                        "configOptions": [
+                            {
+                                "id": "model",
+                                "name": "Model",
+                                "category": "model",
+                                "currentValue": "m-2",
+                                "options": [
+                                    { "value": "m-1", "name": "Model 1" },
+                                    {
+                                        "group": "Pro",
+                                        "name": "Pro",
+                                        "options": [
+                                            {
+                                                "value": "m-2",
+                                                "name": "Model 2",
+                                                "description": "Pro tier"
+                                            }
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "id": "mode",
+                                "name": "Mode",
+                                "category": "mode",
+                                "currentValue": "plan",
+                                "options": [
+                                    { "value": "code", "name": "Code" },
+                                    { "value": "plan", "name": "Plan" }
+                                ]
+                            }
+                        ]
+                    }
+                }),
+            )
+            .await;
+        });
+
+        let probed = probe_acp_client(&client, Path::new("/tmp"), Duration::from_secs(5))
+            .await
+            .expect("probe");
+        assert_eq!(probed.current_model_id.as_deref(), Some("m-2"));
+        let model_ids: Vec<&str> = probed
+            .available_models
+            .iter()
+            .map(|model| model.model_id.as_str())
+            .collect();
+        assert_eq!(model_ids, ["m-1", "m-2"]);
+        assert_eq!(
+            probed.available_models[1].description.as_deref(),
+            Some("Pro tier")
+        );
+        assert_eq!(probed.current_mode_id.as_deref(), Some("plan"));
+        let mode_ids: Vec<&str> = probed
+            .available_modes
+            .iter()
+            .map(|mode| mode.id.as_str())
+            .collect();
+        assert_eq!(mode_ids, ["code", "plan"]);
+
+        client.shutdown().await;
+        server.await.expect("server task");
     }
 }

@@ -41,12 +41,18 @@ impl Agent {
     }
 
     /// Lazily spawn (or reuse) the live ACP session for `spec` and `self.ctx.cwd`.
-    /// When only the requested model ID changed on the same ACP provider, calls
-    /// `session/set_model` on the existing session instead of recreating it.
-    /// When a persisted ACP session binding is pending for `spec.name`, tries
-    /// `session/resume` (preferred) or `session/load` before falling back to
-    /// `session/new`. The last of what it returns is whether the session is new, so
-    /// that the agent has seen nothing of the conversation.
+    /// When only the requested model ID changed on the same ACP provider, switch
+    /// the model on the existing session instead of recreating it: through
+    /// `session/set_config_option` when the session advertised no `models` state
+    /// and has a `category: "model"` config option, otherwise `session/set_model`
+    /// with a `-32601` fallback to the config option. The model state prefers the
+    /// legacy `models` state and falls back to a `category: "model"`
+    /// `configOptions` entry; the mode state prefers a `category: "mode"`
+    /// `configOptions` entry and falls back to the legacy `modes` state. When a
+    /// persisted ACP session binding is pending for `spec.name`, tries
+    /// `session/resume` (preferred) or `session/load` before
+    /// falling back to `session/new`. The last of what it returns is whether the
+    /// session is new, so that the agent has seen nothing of the conversation.
     async fn ensure_acp_session<F>(
         &mut self,
         spec: &acp::AcpServerSpec,
@@ -68,13 +74,25 @@ impl Agent {
             if requested_model != DEFAULT_MODEL
                 && session.model_id.as_deref() != Some(requested_model.as_str())
             {
-                let mapped = session
-                    .client
-                    .session_set_model(&session.session_id, &requested_model)
-                    .await
-                    .map_err(|err| acp_auth_required_error(spec, &session.auth_methods, err));
-                match mapped {
-                    Ok(()) => session.model_id = Some(requested_model),
+                let switched = switch_acp_model(
+                    &session.client,
+                    &session.session_id,
+                    session.models_advertised,
+                    &session.config_options,
+                    &requested_model,
+                )
+                .await
+                .map_err(|err| acp::acp_auth_required_error(spec, &session.auth_methods, err));
+                match switched {
+                    Ok(updated) => {
+                        session.model_id = Some(requested_model);
+                        if let Some(updated) = updated {
+                            // A reply that carries a model option's current value
+                            // wins over the requested id; `apply_config_options`
+                            // takes it from `updated`.
+                            session.apply_config_options(updated);
+                        }
+                    }
                     // An authRequired reply leaves the live session alive so
                     // the caller can authenticate and retry; any other error
                     // drops the broken session.
@@ -188,6 +206,7 @@ impl Agent {
                                 saved.session_id,
                                 loaded.models,
                                 loaded.modes,
+                                loaded.config_options,
                                 tier,
                                 saved.reported_cost,
                             ))
@@ -233,6 +252,7 @@ impl Agent {
                                 saved.session_id,
                                 loaded.models,
                                 loaded.modes,
+                                loaded.config_options,
                                 tier,
                                 saved.reported_cost,
                             ))
@@ -270,35 +290,59 @@ impl Agent {
         self.ensure_not_retired()?;
         let is_new = resumed.is_none();
         // A reattached session counts on from the cost saved with its binding.
-        let (session_id, models, modes, tier, reported_cost) = match resumed {
-            Some(resumed) => resumed,
-            None => {
-                let created = client
-                    .session_new_with_options(&self.ctx.cwd, mcp_servers, session_meta)
-                    .await
-                    .map_err(|err| acp_auth_required_error(spec, &auth_methods, err))?;
-                let tier = created.acp_tier();
-                (
-                    created.session_id,
-                    created.models,
-                    created.modes,
-                    tier,
-                    std::collections::BTreeMap::new(),
-                )
-            }
-        };
+        let (session_id, models_state, modes_state, config_options, tier, reported_cost) =
+            match resumed {
+                Some(resumed) => resumed,
+                None => {
+                    let created = client
+                        .session_new_with_options(&self.ctx.cwd, mcp_servers, session_meta)
+                        .await
+                        .map_err(|err| acp::acp_auth_required_error(spec, &auth_methods, err))?;
+                    let tier = created.acp_tier();
+                    (
+                        created.session_id,
+                        created.models,
+                        created.modes,
+                        created.config_options,
+                        tier,
+                        std::collections::BTreeMap::new(),
+                    )
+                }
+            };
 
+        let models_advertised = models_state.is_some();
+        let models = models_state.or_else(|| acp::config_options_model_state(&config_options));
+        let mut modes = acp::config_options_mode_state(&config_options).or(modes_state);
+        let mut config_options = config_options;
         let mut model_id = models
             .as_ref()
             .and_then(|models| models.current_model_id.clone());
         if requested_model != DEFAULT_MODEL && model_id.as_deref() != Some(requested_model.as_str())
         {
-            let set_model = client
-                .session_set_model(&session_id, &requested_model)
-                .await
-                .map_err(|err| acp_auth_required_error(spec, &auth_methods, err));
+            let set_model = switch_acp_model(
+                &client,
+                &session_id,
+                models_advertised,
+                &config_options,
+                &requested_model,
+            )
+            .await
+            .map_err(|err| acp::acp_auth_required_error(spec, &auth_methods, err));
             match set_model {
-                Ok(()) => model_id = Some(requested_model),
+                Ok(updated) => {
+                    model_id = updated
+                        .as_deref()
+                        .and_then(acp::config_options_model_state)
+                        .and_then(|state| state.current_model_id)
+                        .filter(|id| !id.trim().is_empty())
+                        .or(Some(requested_model));
+                    if let Some(updated) = updated {
+                        if let Some(synced) = acp::config_options_mode_state(&updated) {
+                            modes = Some(synced);
+                        }
+                        config_options = updated;
+                    }
+                }
                 // The resume binding is already taken from the pending slot and
                 // the session is not live yet, so an authRequired reply gives
                 // the binding back before the turn fails.
@@ -320,6 +364,8 @@ impl Agent {
             session_id: session_id.clone(),
             model_id,
             modes,
+            config_options,
+            models_advertised,
             tier,
             available_commands: Vec::new(),
             auth_methods,
@@ -482,6 +528,7 @@ impl Agent {
         );
         let mut latest_mode_id: Option<String> = None;
         let mut latest_available_commands: Option<Vec<acp::AcpCommandInfo>> = None;
+        let mut latest_config_options: Option<Vec<acp::AcpConfigOption>> = None;
         let max_cost = self.max_cost;
         let cost_total = Arc::clone(&self.cost_total);
         let cancel_client = Arc::clone(&client);
@@ -687,6 +734,9 @@ impl Agent {
                             latest_mode_id = Some(current_mode_id);
                         }
                     }
+                    acp::SessionUpdate::ConfigOptionUpdate { config_options } => {
+                        latest_config_options = Some(config_options);
+                    }
                     acp::SessionUpdate::AvailableCommandsUpdate { available_commands } => {
                         latest_available_commands = Some(available_commands);
                     }
@@ -735,7 +785,7 @@ impl Agent {
             Ok(result) => Ok(result),
             Err(err) if mid_turn_cap_hit.is_some() || quota_exceeded.is_some() => Err(err),
             Err(err) => {
-                let err = acp_auth_required_error(
+                let err = acp::acp_auth_required_error(
                     spec,
                     self.acp_session
                         .as_ref()
@@ -763,6 +813,9 @@ impl Agent {
         }
 
         if let Some(session) = self.acp_session.as_mut() {
+            if let Some(config_options) = latest_config_options {
+                session.apply_config_options(config_options);
+            }
             if let Some(mode_id) = latest_mode_id {
                 match &mut session.modes {
                     Some(modes) => modes.current_mode_id = Some(mode_id),
@@ -912,24 +965,49 @@ impl Agent {
     }
 }
 
-/// Map an ACP `authRequired` (`-32000`) JSON-RPC error onto the typed
-/// [`acp::AcpError::AuthRequired`] naming the provider and the advertised auth
-/// methods; any other error passes through unchanged.
-fn acp_auth_required_error(
-    spec: &acp::AcpServerSpec,
-    auth_methods: &[acp::AcpAuthMethod],
-    err: acp::AcpError,
-) -> acp::AcpError {
-    match err {
-        acp::AcpError::Rpc(rpc) if rpc.code == acp::ACP_AUTH_REQUIRED_CODE => {
-            acp::AcpError::AuthRequired {
-                provider: spec.name.clone(),
-                message: rpc.message,
-                methods: auth_methods.to_vec(),
-            }
-        }
-        other => other,
+/// Switch an ACP session to `model_id`, preferring `session/set_config_option`
+/// when the session advertised no `models` state and has a `category: "model"`
+/// config option; otherwise `session/set_model`, falling back to
+/// `session/set_config_option` when the agent answers `-32601` (Method Not
+/// Found). Returns the updated config options when the switch went through
+/// `session/set_config_option` and the agent returned any; `None` otherwise.
+async fn switch_acp_model(
+    client: &acp::AcpClient,
+    session_id: &str,
+    models_advertised: bool,
+    config_options: &[acp::AcpConfigOption],
+    model_id: &str,
+) -> Result<Option<Vec<acp::AcpConfigOption>>, acp::AcpError> {
+    let model_config_id = acp::config_option_id_by_category(config_options, "model");
+    if !models_advertised && let Some(config_id) = model_config_id {
+        return set_model_config_option(client, session_id, config_id, model_id).await;
     }
+    match client.session_set_model(session_id, model_id).await {
+        Ok(()) => Ok(None),
+        Err(acp::AcpError::Rpc(rpc))
+            if rpc.code == hrdr_tools::mcp::protocol::JSONRPC_METHOD_NOT_FOUND =>
+        {
+            let Some(config_id) = model_config_id else {
+                return Err(acp::AcpError::Rpc(rpc));
+            };
+            set_model_config_option(client, session_id, config_id, model_id).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Switch the model through the session's `category: "model"` config option;
+/// `None` when the agent's reply carried no config options.
+async fn set_model_config_option(
+    client: &acp::AcpClient,
+    session_id: &str,
+    config_id: &str,
+    model_id: &str,
+) -> Result<Option<Vec<acp::AcpConfigOption>>, acp::AcpError> {
+    let updated = client
+        .session_set_config_option(session_id, config_id, model_id)
+        .await?;
+    Ok((!updated.is_empty()).then_some(updated))
 }
 
 /// The notice for an ACP `stopReason` that stopped a turn short, or `None` for

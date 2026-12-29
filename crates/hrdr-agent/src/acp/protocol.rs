@@ -354,6 +354,24 @@ impl From<serde_json::Error> for AcpError {
     }
 }
 
+/// Map an ACP `authRequired` (`-32000`) JSON-RPC error onto the typed
+/// [`AcpError::AuthRequired`] naming the provider and the advertised auth
+/// methods; any other error passes through unchanged.
+pub(crate) fn acp_auth_required_error(
+    spec: &AcpServerSpec,
+    auth_methods: &[AcpAuthMethod],
+    err: AcpError,
+) -> AcpError {
+    match err {
+        AcpError::Rpc(rpc) if rpc.code == ACP_AUTH_REQUIRED_CODE => AcpError::AuthRequired {
+            provider: spec.name.clone(),
+            message: rpc.message,
+            methods: auth_methods.to_vec(),
+        },
+        other => other,
+    }
+}
+
 /// Client metadata sent during `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -596,6 +614,187 @@ pub struct SessionModeState {
     pub available_modes: Vec<AcpModeInfo>,
 }
 
+/// One selectable value of an [`AcpConfigOption`], either a flat option or an
+/// entry inside a grouped option's `options` array.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigOptionValue {
+    /// Wire value sent as `value` in `session/set_config_option`.
+    pub value: String,
+    /// Human-readable label; a blank one falls back to [`Self::value`].
+    pub name: String,
+    /// Optional longer description the agent advertised for the value.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// One config option advertised by an ACP agent (`configOptions` in
+/// `session/new`, `session/load`, `session/resume`, `config_option_update` and
+/// `session/set_config_option` replies).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpConfigOption {
+    /// Option identifier sent as `configId` in `session/set_config_option`.
+    pub id: String,
+    /// Human-readable label for the option.
+    #[serde(default)]
+    pub name: String,
+    /// Optional longer description the agent advertised for the option.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Option category such as `"model"`, `"mode"` or `"thought_level"`.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Wire type of the option (for example `"select"`).
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// Currently selected `value`, when the agent reports one as a string: a
+    /// boolean (ACP's boolean options), a number, an object or `null` reads as
+    /// `None` instead of failing the frame.
+    #[serde(default, deserialize_with = "lenient_opt_string")]
+    pub current_value: Option<String>,
+    /// Raw selectable options: either flat `{value, name, description}`
+    /// objects or grouped `{group, name, options: [...]}` arrays. Use
+    /// [`Self::parsed_values`] to flatten them.
+    #[serde(default)]
+    pub options: Vec<Value>,
+}
+
+/// Read an option's `currentValue` leniently: only a string is a value.
+fn lenient_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(match raw {
+        Some(Value::String(value)) => Some(value),
+        _ => None,
+    })
+}
+
+/// Read a `configOptions` array leniently: the ACP v1 schema types it as
+/// `["array", "null"]` with skip-invalid-items, so `null` or a non-array reads
+/// as empty and an element that does not parse as an [`AcpConfigOption`] is
+/// skipped instead of failing the whole frame.
+fn lenient_config_options<'de, D>(deserializer: D) -> Result<Vec<AcpConfigOption>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(raw) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = raw else {
+        return Ok(Vec::new());
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|item| serde_json::from_value::<AcpConfigOption>(item).ok())
+        .collect())
+}
+
+fn push_config_option_values(raw: &Value, out: &mut Vec<AcpConfigOptionValue>) {
+    if let Some(grouped) = raw.get("options").and_then(Value::as_array) {
+        for item in grouped {
+            push_config_option_values(item, out);
+        }
+        return;
+    }
+    let Some(obj) = raw.as_object() else {
+        return;
+    };
+    let Some(value) = obj
+        .get("value")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(value)
+        .to_string();
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+        .map(str::to_string);
+    out.push(AcpConfigOptionValue {
+        value: value.to_string(),
+        name,
+        description,
+    });
+}
+
+impl AcpConfigOption {
+    /// Flatten [`Self::options`] into selectable values, whether the agent sent
+    /// flat `{value, name, description}` entries or grouped
+    /// `{group, name, options: [...]}` arrays. Entries with a blank `value` are
+    /// skipped, and a blank `name` defaults to `value`.
+    pub fn parsed_values(&self) -> Vec<AcpConfigOptionValue> {
+        let mut values = Vec::new();
+        for raw in &self.options {
+            push_config_option_values(raw, &mut values);
+        }
+        values
+    }
+}
+
+/// Build a [`SessionModelState`] from an agent's `configOptions` when they
+/// advertise a `category: "model"` option.
+pub fn config_options_model_state(options: &[AcpConfigOption]) -> Option<SessionModelState> {
+    let option = options
+        .iter()
+        .find(|option| option.category.as_deref() == Some("model"))?;
+    Some(SessionModelState {
+        current_model_id: option.current_value.clone(),
+        available_models: option
+            .parsed_values()
+            .into_iter()
+            .map(|value| AcpModelInfo {
+                model_id: value.value,
+                name: value.name,
+                description: value.description,
+            })
+            .collect(),
+    })
+}
+
+/// Build a [`SessionModeState`] from an agent's `configOptions` when they
+/// advertise a `category: "mode"` option.
+pub fn config_options_mode_state(options: &[AcpConfigOption]) -> Option<SessionModeState> {
+    let option = options
+        .iter()
+        .find(|option| option.category.as_deref() == Some("mode"))?;
+    Some(SessionModeState {
+        current_mode_id: option.current_value.clone(),
+        available_modes: option
+            .parsed_values()
+            .into_iter()
+            .map(|value| AcpModeInfo {
+                id: value.value,
+                name: value.name,
+                description: value.description,
+            })
+            .collect(),
+    })
+}
+
+/// The `id` of the first config option in `category` whose id is not blank.
+pub fn config_option_id_by_category<'a>(
+    options: &'a [AcpConfigOption],
+    category: &str,
+) -> Option<&'a str> {
+    options
+        .iter()
+        .find(|option| option.category.as_deref() == Some(category) && !option.id.trim().is_empty())
+        .map(|option| option.id.trim())
+}
+
 /// Result of `session/new`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -605,6 +804,10 @@ pub struct SessionNewResult {
     pub models: Option<SessionModelState>,
     #[serde(default)]
     pub modes: Option<SessionModeState>,
+    /// The session's `configOptions`; `null` or a non-array reads as empty and
+    /// an element that does not parse as an [`AcpConfigOption`] is skipped.
+    #[serde(default, deserialize_with = "lenient_config_options")]
+    pub config_options: Vec<AcpConfigOption>,
     #[serde(default, rename = "_meta")]
     pub meta: Option<Value>,
 }
@@ -636,6 +839,10 @@ pub struct SessionLoadResult {
     pub models: Option<SessionModelState>,
     #[serde(default)]
     pub modes: Option<SessionModeState>,
+    /// The session's `configOptions`; `null` or a non-array reads as empty and
+    /// an element that does not parse as an [`AcpConfigOption`] is skipped.
+    #[serde(default, deserialize_with = "lenient_config_options")]
+    pub config_options: Vec<AcpConfigOption>,
     #[serde(default, rename = "_meta")]
     pub meta: Option<Value>,
 }
@@ -692,6 +899,28 @@ pub struct SessionSetModelParams {
 pub struct SessionSetModeParams {
     pub session_id: String,
     pub mode_id: String,
+}
+
+/// Parameters for `session/set_config_option`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSetConfigOptionParams {
+    /// Session whose config option is being set.
+    pub session_id: String,
+    /// The config option's `id`.
+    pub config_id: String,
+    /// The selected value from the option's `options`.
+    pub value: String,
+}
+
+/// Result of `session/set_config_option`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSetConfigOptionResult {
+    /// The session's config options after the change; empty when the agent
+    /// omitted them, sent `null`, or sent an array with no parseable option.
+    #[serde(default, deserialize_with = "lenient_config_options")]
+    pub config_options: Vec<AcpConfigOption>,
 }
 
 /// One slash command advertised by an ACP server via `available_commands_update`.
@@ -861,6 +1090,14 @@ pub enum SessionUpdate {
     CurrentModeUpdate {
         #[serde(default)]
         current_mode_id: String,
+    },
+    /// The session's config options after an agent-side change; `null` or a
+    /// non-array reads as empty and an element that does not parse as an
+    /// [`AcpConfigOption`] is skipped.
+    #[serde(rename_all = "camelCase")]
+    ConfigOptionUpdate {
+        #[serde(default, deserialize_with = "lenient_config_options")]
+        config_options: Vec<AcpConfigOption>,
     },
     #[serde(rename_all = "camelCase")]
     AvailableCommandsUpdate {
@@ -1453,6 +1690,316 @@ mod tests {
             format!(
                 "ACP provider 'agy' requires authentication: Sign in at {url} or run `agy login` then retry"
             )
+        );
+    }
+
+    fn config_option(
+        id: &str,
+        category: &str,
+        current_value: Option<&str>,
+        options: Vec<Value>,
+    ) -> AcpConfigOption {
+        AcpConfigOption {
+            id: id.to_string(),
+            name: id.to_string(),
+            category: Some(category.to_string()),
+            current_value: current_value.map(str::to_string),
+            options,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn parsed_values_flattens_flat_and_grouped_options() {
+        let option: AcpConfigOption = serde_json::from_value(json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "currentValue": "m-2",
+            "options": [
+                { "value": "m-1", "name": "Model 1", "description": " First " },
+                { "value": " m-2 ", "name": "  " },
+                { "value": "   ", "name": "Blank value" },
+                {
+                    "group": "Pro",
+                    "name": "Pro models",
+                    "options": [
+                        { "value": "m-3", "name": "Model 3" },
+                        { "value": "", "name": "Skipped" },
+                        { "name": "No value" }
+                    ]
+                }
+            ]
+        }))
+        .expect("deserialize AcpConfigOption");
+        assert_eq!(
+            option.parsed_values(),
+            vec![
+                AcpConfigOptionValue {
+                    value: "m-1".to_string(),
+                    name: "Model 1".to_string(),
+                    description: Some("First".to_string()),
+                },
+                AcpConfigOptionValue {
+                    value: "m-2".to_string(),
+                    name: "m-2".to_string(),
+                    description: None,
+                },
+                AcpConfigOptionValue {
+                    value: "m-3".to_string(),
+                    name: "Model 3".to_string(),
+                    description: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn config_options_derive_model_and_mode_state_from_their_categories() {
+        let options = vec![
+            config_option(
+                "thought",
+                "thought_level",
+                Some("high"),
+                vec![json!({ "value": "high", "name": "High" })],
+            ),
+            config_option(
+                "model",
+                "model",
+                Some("m-2"),
+                vec![
+                    json!({ "value": "m-1", "name": "Model 1" }),
+                    json!({
+                        "group": "Pro",
+                        "name": "Pro",
+                        "options": [
+                            { "value": "m-2", "name": "Model 2", "description": "Two" }
+                        ]
+                    }),
+                ],
+            ),
+            config_option(
+                "mode",
+                "mode",
+                Some("plan"),
+                vec![
+                    json!({ "value": "code", "name": "Code" }),
+                    json!({ "value": "plan", "name": "Plan" }),
+                ],
+            ),
+        ];
+        assert_eq!(
+            config_options_model_state(&options),
+            Some(SessionModelState {
+                current_model_id: Some("m-2".to_string()),
+                available_models: vec![
+                    AcpModelInfo {
+                        model_id: "m-1".to_string(),
+                        name: "Model 1".to_string(),
+                        description: None,
+                    },
+                    AcpModelInfo {
+                        model_id: "m-2".to_string(),
+                        name: "Model 2".to_string(),
+                        description: Some("Two".to_string()),
+                    },
+                ],
+            })
+        );
+        assert_eq!(
+            config_options_mode_state(&options),
+            Some(SessionModeState {
+                current_mode_id: Some("plan".to_string()),
+                available_modes: vec![
+                    AcpModeInfo {
+                        id: "code".to_string(),
+                        name: "Code".to_string(),
+                        description: None,
+                    },
+                    AcpModeInfo {
+                        id: "plan".to_string(),
+                        name: "Plan".to_string(),
+                        description: None,
+                    },
+                ],
+            })
+        );
+        assert_eq!(
+            config_option_id_by_category(&options, "model"),
+            Some("model")
+        );
+        assert_eq!(config_option_id_by_category(&options, "mode"), Some("mode"));
+        assert_eq!(
+            config_option_id_by_category(&options, "thought_level"),
+            Some("thought")
+        );
+        assert_eq!(config_option_id_by_category(&options, "missing"), None);
+        assert_eq!(config_options_model_state(&[]), None);
+        assert_eq!(config_options_mode_state(&[]), None);
+    }
+
+    #[test]
+    fn session_update_deserializes_config_option_update_and_results_carry_config_options() {
+        let note: SessionUpdateNotification = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "config_option_update",
+                "configOptions": [{
+                    "id": "mode",
+                    "name": "Mode",
+                    "category": "mode",
+                    "currentValue": "plan",
+                    "options": []
+                }]
+            }
+        }))
+        .expect("deserialize config_option_update");
+        assert_eq!(
+            note.update,
+            SessionUpdate::ConfigOptionUpdate {
+                config_options: vec![AcpConfigOption {
+                    id: "mode".to_string(),
+                    name: "Mode".to_string(),
+                    category: Some("mode".to_string()),
+                    current_value: Some("plan".to_string()),
+                    ..Default::default()
+                }],
+            }
+        );
+
+        let created: SessionNewResult = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "configOptions": [{ "id": "model", "name": "Model", "category": "model", "options": [] }]
+        }))
+        .expect("deserialize session/new with configOptions");
+        assert_eq!(created.config_options.len(), 1);
+        let loaded: SessionLoadResult = serde_json::from_value(json!({
+            "configOptions": [{ "id": "mode", "name": "Mode", "category": "mode", "options": [] }]
+        }))
+        .expect("deserialize session/load with configOptions");
+        assert_eq!(loaded.config_options.len(), 1);
+        assert_eq!(loaded.config_options[0].category.as_deref(), Some("mode"));
+    }
+
+    #[test]
+    fn session_set_config_option_params_and_result_use_camel_case() {
+        let params = serde_json::to_value(SessionSetConfigOptionParams {
+            session_id: "sess-1".to_string(),
+            config_id: "model".to_string(),
+            value: "m-2".to_string(),
+        })
+        .expect("serialize SessionSetConfigOptionParams");
+        assert_eq!(
+            params,
+            json!({ "sessionId": "sess-1", "configId": "model", "value": "m-2" })
+        );
+        let result: SessionSetConfigOptionResult = serde_json::from_value(json!({
+            "configOptions": [{
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": "m-2",
+                "options": []
+            }]
+        }))
+        .expect("deserialize SessionSetConfigOptionResult");
+        assert_eq!(result.config_options.len(), 1);
+        assert_eq!(
+            result.config_options[0].current_value.as_deref(),
+            Some("m-2")
+        );
+    }
+
+    #[test]
+    fn config_options_deserialize_leniently_across_null_booleans_and_invalid_items() {
+        let created: SessionNewResult = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "configOptions": null
+        }))
+        .expect("a null configOptions reads as empty on session/new");
+        assert!(created.config_options.is_empty());
+
+        let loaded: SessionLoadResult = serde_json::from_value(json!({
+            "configOptions": null
+        }))
+        .expect("a null configOptions reads as empty on session/load");
+        assert!(loaded.config_options.is_empty());
+
+        let set_result: SessionSetConfigOptionResult = serde_json::from_value(json!({
+            "configOptions": "not-an-array"
+        }))
+        .expect("a non-array configOptions reads as empty");
+        assert!(set_result.config_options.is_empty());
+
+        let null_update: SessionUpdateNotification = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "update": { "sessionUpdate": "config_option_update", "configOptions": null }
+        }))
+        .expect("a null configOptions reads as empty on config_option_update");
+        assert_eq!(
+            null_update.update,
+            SessionUpdate::ConfigOptionUpdate {
+                config_options: Vec::new(),
+            }
+        );
+
+        let note: SessionUpdateNotification = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "config_option_update",
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "name": "Model",
+                        "category": "model",
+                        "currentValue": "m-2",
+                        "options": [{ "value": "m-2", "name": "Model 2" }]
+                    },
+                    {
+                        "id": "auto_approve",
+                        "name": "Auto approve",
+                        "currentValue": true,
+                        "options": []
+                    },
+                    { "id": "budget", "currentValue": 5 },
+                    { "id": "extra", "currentValue": { "nested": true } },
+                    { "name": "Missing id" },
+                    "not-an-object"
+                ]
+            }
+        }))
+        .expect("invalid config options are skipped, not fatal");
+        let SessionUpdate::ConfigOptionUpdate { config_options } = note.update else {
+            panic!("a config_option_update");
+        };
+        assert_eq!(
+            config_options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["model", "auto_approve", "budget", "extra"],
+            "the invalid items are skipped while valid options survive"
+        );
+        assert_eq!(config_options[0].current_value.as_deref(), Some("m-2"));
+        assert_eq!(
+            config_options[1].current_value, None,
+            "a boolean currentValue reads as none"
+        );
+        assert_eq!(
+            config_options[2].current_value, None,
+            "a numeric currentValue reads as none"
+        );
+        assert_eq!(
+            config_options[3].current_value, None,
+            "an object currentValue reads as none"
+        );
+        assert_eq!(
+            config_options[1].name, "Auto approve",
+            "the name of a boolean option survives"
+        );
+        assert_eq!(
+            config_options[2].name, "",
+            "an option missing name does not fail the frame"
         );
     }
 }

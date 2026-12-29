@@ -12,8 +12,8 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{
-    AcpClient, AcpCommandInfo, AcpServerSpec, ContentBlock, PermissionOption, PermissionOptionKind,
-    PermissionOutcome, PermissionRequestParams, SessionModeState,
+    AcpClient, AcpCommandInfo, AcpConfigOption, AcpServerSpec, ContentBlock, PermissionOption,
+    PermissionOptionKind, PermissionOutcome, PermissionRequestParams, SessionModeState,
 };
 
 /// Live ACP subprocess session owned by an [`crate::Agent`].
@@ -28,6 +28,14 @@ pub(crate) struct AcpSession {
     pub(crate) session_id: String,
     pub(crate) model_id: Option<String>,
     pub(crate) modes: Option<SessionModeState>,
+    /// The session's current ACP config options (`configOptions`), seeded from
+    /// `session/new` / `session/load` / `session/resume` and updated by
+    /// `config_option_update` and `session/set_config_option` replies.
+    pub(crate) config_options: Vec<AcpConfigOption>,
+    /// Whether the session result advertised a `models` state. A session
+    /// without one switches models through its `category: "model"` config
+    /// option instead of `session/set_model`.
+    pub(crate) models_advertised: bool,
     pub(crate) tier: Option<String>,
     pub(crate) available_commands: Vec<AcpCommandInfo>,
     /// The auth methods the server advertised in `initialize`, kept so an
@@ -49,6 +57,28 @@ pub(crate) struct AcpSession {
 }
 
 impl AcpSession {
+    /// Replace the session's config options and keep the state they advertise
+    /// in sync: a `category: "model"` option's non-blank current value becomes
+    /// [`Self::model_id`], and a `category: "mode"` option replaces
+    /// [`Self::modes`] with its current value and choices. An empty batch is
+    /// ignored, so an empty or malformed `config_option_update` never wipes
+    /// the cached options.
+    pub(crate) fn apply_config_options(&mut self, config_options: Vec<AcpConfigOption>) {
+        if config_options.is_empty() {
+            return;
+        }
+        if let Some(model_id) = super::config_options_model_state(&config_options)
+            .and_then(|models| models.current_model_id)
+            .filter(|id| !id.trim().is_empty())
+        {
+            self.model_id = Some(model_id);
+        }
+        if let Some(modes) = super::config_options_mode_state(&config_options) {
+            self.modes = Some(modes);
+        }
+        self.config_options = config_options;
+    }
+
     /// The session's last reported cumulative cost per currency.
     pub(crate) fn reported_cost(&self) -> std::collections::BTreeMap<String, f64> {
         self.cost

@@ -82,7 +82,11 @@ impl Agent {
             .unwrap_or_default()
     }
 
-    /// Switch the active ACP session's mode via `session/set_mode`.
+    /// Switch the active ACP session's mode via `session/set_mode`, falling back
+    /// to `session/set_config_option` on the session's `category: "mode"` config
+    /// option when the agent answers `-32601` (Method Not Found). A `-32000`
+    /// (`authRequired`) reply on either call becomes the typed
+    /// [`acp::AcpError::AuthRequired`].
     ///
     /// Returns an error if the agent is not on an ACP provider, no live ACP
     /// session has been started yet, or the requested mode is not in the
@@ -112,17 +116,54 @@ impl Agent {
                 available.join(", ")
             );
         }
-        session
+        // A reply that carries a `category: "mode"` option already set the
+        // session's mode state; `mode_id` is only written when no reply did.
+        let mut mode_from_reply = false;
+        match session
             .client
             .session_set_mode(&session.session_id, mode_id)
-            .await?;
-        match &mut session.modes {
-            Some(modes) => modes.current_mode_id = Some(mode_id.to_string()),
-            None => {
-                session.modes = Some(acp::SessionModeState {
-                    current_mode_id: Some(mode_id.to_string()),
-                    available_modes: Vec::new(),
-                });
+            .await
+        {
+            Ok(()) => {}
+            Err(acp::AcpError::Rpc(rpc))
+                if rpc.code == hrdr_tools::mcp::protocol::JSONRPC_METHOD_NOT_FOUND =>
+            {
+                let Some(config_id) =
+                    acp::config_option_id_by_category(&session.config_options, "mode")
+                        .map(str::to_string)
+                else {
+                    return Err(acp::AcpError::Rpc(rpc).into());
+                };
+                let updated = session
+                    .client
+                    .session_set_config_option(&session.session_id, &config_id, mode_id)
+                    .await
+                    .map_err(|err| {
+                        acp::acp_auth_required_error(&session.spec, &session.auth_methods, err)
+                    })?;
+                if !updated.is_empty() {
+                    mode_from_reply = acp::config_options_mode_state(&updated).is_some();
+                    session.apply_config_options(updated);
+                }
+            }
+            Err(err) => {
+                return Err(acp::acp_auth_required_error(
+                    &session.spec,
+                    &session.auth_methods,
+                    err,
+                )
+                .into());
+            }
+        }
+        if !mode_from_reply {
+            match &mut session.modes {
+                Some(modes) => modes.current_mode_id = Some(mode_id.to_string()),
+                None => {
+                    session.modes = Some(acp::SessionModeState {
+                        current_mode_id: Some(mode_id.to_string()),
+                        available_modes: Vec::new(),
+                    });
+                }
             }
         }
         Ok(())

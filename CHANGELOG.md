@@ -22,6 +22,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its advertised auth methods (keeping a pending resume binding instead of
   starting a fresh session, and keeping the live session binding alive so the
   caller can authenticate and retry) (`crates/hrdr-agent`).
+- **ACP client bridge:** ACP `configOptions` (`session/new`, `session/load`,
+  `session/resume`, `config_option_update` and `session/set_config_option`) now
+  parse and drive model and mode discovery and switching: `AcpConfigOption`,
+  `AcpConfigOptionValue`, `SessionUpdate::ConfigOptionUpdate`,
+  `AcpClient::session_set_config_option`, with fallbacks from
+  `session/set_model` and `session/set_mode` (`-32601`) to
+  `session/set_config_option` (`crates/hrdr-agent`).
 
 ## [0.39.0] - 2026-12-30
 

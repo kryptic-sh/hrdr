@@ -671,6 +671,8 @@ mod tests {
             session_id: "sess-live".to_string(),
             model_id: None,
             modes: None,
+            config_options: Vec::new(),
+            models_advertised: false,
             tier: Some("Max".to_string()),
             available_commands: Vec::new(),
             auth_methods: Vec::new(),
