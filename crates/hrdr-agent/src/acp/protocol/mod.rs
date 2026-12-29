@@ -16,6 +16,55 @@ use serde::{
 };
 use serde_json::Value;
 
+mod server;
+
+#[cfg(test)]
+mod tests;
+
+pub use super::stdio::ACP_LINE_MAX_BYTES;
+pub use server::{
+    AgentCapabilities,
+    CancelRequestParams,
+    ClientCapabilities,
+    ClientSessionCapabilities,
+    ContentBlock,
+    ElicitationCapabilities,
+    ElicitationCreateParams,
+    ElicitationCreateResult,
+    ElicitationMode,
+    FileSystemCapabilities,
+    METHOD_AUTHENTICATE,
+    METHOD_CANCEL_REQUEST,
+    METHOD_ELICITATION_CREATE,
+    METHOD_INITIALIZE,
+    METHOD_SESSION_CANCEL,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_LIST,
+    METHOD_SESSION_LOAD,
+    METHOD_SESSION_NEW,
+    METHOD_SESSION_PROMPT,
+    METHOD_SESSION_REQUEST_PERMISSION,
+    METHOD_SESSION_RESUME,
+    METHOD_SESSION_SET_CONFIG_OPTION,
+    METHOD_SESSION_UPDATE,
+    McpCapabilities,
+    PlanEntry,
+    PlanUpdateContent,
+    PromptCapabilities,
+    SessionCapabilities,
+    SessionCloseParams,
+    SessionCloseResult,
+    SessionInfo,
+    SessionListParams,
+    SessionListResult,
+    SessionResumeResult,
+    SessionUpdate,
+    SessionUpdateNotification,
+    StopReason,
+    ToolCallContent,
+    ToolCallLocation,
+};
+
 /// ACP protocol version negotiated during `initialize`.
 pub const ACP_PROTOCOL_VERSION: u32 = 1;
 
@@ -23,9 +72,9 @@ pub const ACP_PROTOCOL_VERSION: u32 = 1;
 /// before the request can be served (`authRequired`, per the ACP specification).
 pub const ACP_AUTH_REQUIRED_CODE: i64 = -32000;
 
-/// Maximum byte length of a single newline-delimited JSON-RPC frame accepted
-/// from an ACP server (4 MiB).
-pub const ACP_LINE_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// JSON-RPC error code an ACP server returns when a turn reaches the
+/// configured budget cap (after any partial streamed output).
+pub const ACP_BUDGET_EXCEEDED_CODE: i64 = -32900;
 
 /// Default timeout for the ACP `initialize` handshake.
 pub const DEFAULT_ACP_INIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -392,6 +441,14 @@ pub struct InitializeParams {
     pub client_info: ClientInfo,
 }
 
+impl InitializeParams {
+    /// The client capabilities as typed values; an absent or malformed value
+    /// reads as default capabilities.
+    pub fn parsed_client_capabilities(&self) -> ClientCapabilities {
+        serde_json::from_value(self.client_capabilities.clone()).unwrap_or_default()
+    }
+}
+
 /// Agent metadata returned by `initialize`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,6 +506,12 @@ pub struct InitializeResult {
 }
 
 impl InitializeResult {
+    /// The advertised `agentCapabilities` as typed values; an absent or
+    /// malformed value reads as default capabilities.
+    pub fn parsed_agent_capabilities(&self) -> AgentCapabilities {
+        serde_json::from_value(self.agent_capabilities.clone()).unwrap_or_default()
+    }
+
     /// The advertised `authMethods` as typed descriptors. An entry without a
     /// string `id` (or with a blank one) is skipped; each id is trimmed and a
     /// blank `name` falls back to the id. [`Self::auth_methods`] stays the raw
@@ -679,7 +742,9 @@ where
 /// `["array", "null"]` with skip-invalid-items, so `null` or a non-array reads
 /// as empty and an element that does not parse as an [`AcpConfigOption`] is
 /// skipped instead of failing the whole frame.
-fn lenient_config_options<'de, D>(deserializer: D) -> Result<Vec<AcpConfigOption>, D::Error>
+pub(super) fn lenient_config_options<'de, D>(
+    deserializer: D,
+) -> Result<Vec<AcpConfigOption>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -968,38 +1033,6 @@ where
     }))
 }
 
-/// Content block used in `session/prompt` requests and streaming update chunks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ContentBlock {
-    Text {
-        text: String,
-    },
-    Image {
-        data: String,
-        #[serde(rename = "mimeType")]
-        mime_type: String,
-    },
-    /// Any future or unsupported content block type is ignored cleanly.
-    #[serde(other)]
-    Unknown,
-}
-
-impl ContentBlock {
-    /// Construct a plain-text content block.
-    pub fn text(text: impl Into<String>) -> Self {
-        Self::Text { text: text.into() }
-    }
-
-    /// Construct a base64-encoded image content block.
-    pub fn image(data: impl Into<String>, mime_type: impl Into<String>) -> Self {
-        Self::Image {
-            data: data.into(),
-            mime_type: mime_type.into(),
-        }
-    }
-}
-
 /// Parameters for `session/prompt`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1035,19 +1068,6 @@ pub struct AcpCost {
     pub currency: String,
 }
 
-/// Read a `usage_update` cost, or none when it is absent or malformed (not an
-/// object of a finite, non-negative `amount` and a non-blank `currency`): a
-/// bad cost must not cost the update its context size.
-fn lenient_cost<'de, D>(deserializer: D) -> Result<Option<AcpCost>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Option::<Value>::deserialize(deserializer)?;
-    Ok(raw
-        .and_then(|v| serde_json::from_value::<AcpCost>(v).ok())
-        .filter(|c| c.amount.is_finite() && c.amount >= 0.0 && !c.currency.trim().is_empty()))
-}
-
 /// Result of `session/prompt`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1065,116 +1085,6 @@ pub struct SessionPromptResult {
 #[serde(rename_all = "camelCase")]
 pub struct SessionCancelParams {
     pub session_id: String,
-}
-
-/// Notification payload for `session/update`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionUpdateNotification {
-    pub session_id: String,
-    pub update: SessionUpdate,
-}
-
-/// Discriminated update variants delivered via `session/update`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "sessionUpdate", rename_all = "snake_case")]
-pub enum SessionUpdate {
-    AgentMessageChunk {
-        content: ContentBlock,
-    },
-    AgentThoughtChunk {
-        content: ContentBlock,
-    },
-    #[serde(rename_all = "camelCase")]
-    ToolCall {
-        tool_call_id: String,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default)]
-        kind: Option<String>,
-        #[serde(default)]
-        status: Option<String>,
-        #[serde(default)]
-        raw_input: Option<Value>,
-        #[serde(default)]
-        locations: Vec<Value>,
-    },
-    #[serde(rename_all = "camelCase")]
-    ToolCallUpdate {
-        tool_call_id: String,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default)]
-        kind: Option<String>,
-        #[serde(default)]
-        status: Option<String>,
-        #[serde(default)]
-        raw_input: Option<Value>,
-        #[serde(default)]
-        raw_output: Option<Value>,
-        #[serde(default)]
-        content: Option<Value>,
-        #[serde(default)]
-        locations: Vec<Value>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Plan {
-        #[serde(default)]
-        entries: Vec<Value>,
-    },
-    #[serde(rename_all = "camelCase")]
-    CurrentModeUpdate {
-        #[serde(default)]
-        current_mode_id: String,
-    },
-    /// The session's config options after an agent-side change; `null` or a
-    /// non-array reads as empty and an element that does not parse as an
-    /// [`AcpConfigOption`] is skipped.
-    #[serde(rename_all = "camelCase")]
-    ConfigOptionUpdate {
-        #[serde(default, deserialize_with = "lenient_config_options")]
-        config_options: Vec<AcpConfigOption>,
-    },
-    #[serde(rename_all = "camelCase")]
-    AvailableCommandsUpdate {
-        #[serde(default)]
-        available_commands: Vec<AcpCommandInfo>,
-    },
-    #[serde(rename_all = "camelCase")]
-    UsageUpdate {
-        #[serde(default)]
-        used: Option<u64>,
-        #[serde(default)]
-        size: Option<u64>,
-        /// The session's cumulative cost so far, descendant sessions included
-        /// (ACP Session Context Size and Cost RFD). A cost that does not parse
-        /// reads as none rather than failing the update.
-        #[serde(default, deserialize_with = "lenient_cost")]
-        cost: Option<AcpCost>,
-        #[serde(rename = "_meta", default)]
-        meta: Option<Value>,
-    },
-    /// Any unrecognized future `sessionUpdate` kind is ignored cleanly.
-    #[serde(other)]
-    Unknown,
-}
-
-impl SessionUpdate {
-    /// Extract structured per-turn token usage from a
-    /// [`SessionUpdate::UsageUpdate`] `_meta` payload when present (for example
-    /// `_meta.antigravity.turnUsage`).
-    pub fn usage_update_turn_usage(&self) -> Option<AcpUsage> {
-        let Self::UsageUpdate {
-            meta: Some(meta), ..
-        } = self
-        else {
-            return None;
-        };
-        let turn_usage = meta
-            .pointer("/antigravity/turnUsage")
-            .or_else(|| meta.get("turnUsage"))?;
-        serde_json::from_value(turn_usage.clone()).ok()
-    }
 }
 
 /// Kind of permission option presented by an ACP server.
@@ -1239,903 +1149,4 @@ pub struct AcpProbeResult {
     pub available_models: Vec<AcpModelInfo>,
     pub current_mode_id: Option<String>,
     pub available_modes: Vec<AcpModeInfo>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// The cost a `usage_update` carries, or `None` for one that is not a
-    /// usable cost; the update's context size survives either way.
-    fn update_cost(cost: serde_json::Value) -> Option<AcpCost> {
-        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
-            "sessionUpdate": "usage_update",
-            "used": 10,
-            "size": 100,
-            "cost": cost,
-        }))
-        .expect("a bad cost does not fail the update");
-        let SessionUpdate::UsageUpdate { used, cost, .. } = update else {
-            panic!("a usage_update");
-        };
-        assert_eq!(used, Some(10), "the context size survives");
-        cost
-    }
-
-    #[test]
-    fn a_usage_update_cost_is_read_when_it_is_a_usable_cost() {
-        assert_eq!(
-            update_cost(serde_json::json!({ "amount": 0.25, "currency": "USD" })),
-            Some(AcpCost {
-                amount: 0.25,
-                currency: "USD".to_string()
-            })
-        );
-        assert_eq!(
-            update_cost(serde_json::json!({ "amount": 0.0, "currency": "EUR" })),
-            Some(AcpCost {
-                amount: 0.0,
-                currency: "EUR".to_string()
-            }),
-            "a zero cost is a cost"
-        );
-    }
-
-    #[test]
-    fn a_usage_update_cost_that_is_not_usable_reads_as_none() {
-        for bad in [
-            serde_json::json!({ "amount": -0.5, "currency": "USD" }),
-            // JSON has no non-finite number: one arrives as `null` or a string.
-            serde_json::json!({ "amount": f64::INFINITY, "currency": "USD" }),
-            serde_json::json!({ "amount": "NaN", "currency": "USD" }),
-            serde_json::json!({ "amount": 1.0, "currency": "" }),
-            serde_json::json!({ "amount": 1.0, "currency": "  " }),
-            serde_json::json!({ "amount": 1.0 }),
-            serde_json::json!("1.00 USD"),
-            serde_json::Value::Null,
-        ] {
-            assert_eq!(update_cost(bad.clone()), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn session_results_extract_acp_tier_from_string_or_object_meta() {
-        let string_new: SessionNewResult = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "_meta": {
-                "antigravity": {
-                    "tier": " Ultra "
-                }
-            }
-        }))
-        .expect("deserialize SessionNewResult with string tier");
-        assert_eq!(string_new.acp_tier().as_deref(), Some("Ultra"));
-
-        let object_name_new: SessionNewResult = serde_json::from_value(json!({
-            "sessionId": "sess-2",
-            "_meta": {
-                "antigravity": {
-                    "tier": {
-                        "id": "g1-pro-tier",
-                        "name": "Google AI Pro"
-                    }
-                }
-            }
-        }))
-        .expect("deserialize SessionNewResult with object tier");
-        assert_eq!(object_name_new.acp_tier().as_deref(), Some("Google AI Pro"));
-
-        let object_id_load: SessionLoadResult = serde_json::from_value(json!({
-            "_meta": {
-                "antigravity": {
-                    "tier": {
-                        "name": "   ",
-                        "id": "g1-ultra-tier"
-                    }
-                }
-            }
-        }))
-        .expect("deserialize SessionLoadResult with id fallback");
-        assert_eq!(object_id_load.acp_tier().as_deref(), Some("g1-ultra-tier"));
-
-        let missing: SessionLoadResult =
-            serde_json::from_value(json!({})).expect("deserialize empty SessionLoadResult");
-        assert_eq!(missing.acp_tier(), None);
-
-        let blank: SessionNewResult = serde_json::from_value(json!({
-            "sessionId": "sess-3",
-            "_meta": {
-                "antigravity": {
-                    "tier": "   "
-                }
-            }
-        }))
-        .expect("deserialize blank tier");
-        assert_eq!(blank.acp_tier(), None);
-    }
-
-    #[test]
-    fn an_auth_kind_maps_to_how_the_agent_bills() {
-        assert_eq!(
-            AcpBilling::from_auth_kind(" account "),
-            Some(AcpBilling::Subscription)
-        );
-        for kind in ["api_key", "external", "gateway"] {
-            assert_eq!(
-                AcpBilling::from_auth_kind(kind),
-                Some(AcpBilling::Metered),
-                "{kind}"
-            );
-        }
-        for kind in ["none", "", "  ", "_vendor_kind"] {
-            assert_eq!(AcpBilling::from_auth_kind(kind), None, "{kind}");
-        }
-    }
-
-    #[test]
-    fn auth_status_payloads_report_billing_from_the_extension_or_active_account() {
-        assert_eq!(
-            AcpBilling::from_auth_status(&json!({ "authStatus": { "kind": "account" } })),
-            Some(AcpBilling::Subscription)
-        );
-        for kind in ["api_key", "external", "gateway"] {
-            assert_eq!(
-                AcpBilling::from_auth_status(&json!({ "authStatus": { "kind": kind } })),
-                Some(AcpBilling::Metered),
-                "{kind}"
-            );
-        }
-        let claude_reply = |kind: &str, active: bool| {
-            json!({
-                "state": "authenticated",
-                "accounts": [{
-                    "label": "Claude Max",
-                    "active": active,
-                    "_meta": { "claudeCode": { "kind": kind } }
-                }]
-            })
-        };
-        assert_eq!(
-            AcpBilling::from_auth_status(&claude_reply("account", true)),
-            Some(AcpBilling::Subscription)
-        );
-        assert_eq!(
-            AcpBilling::from_auth_status(&claude_reply("api_key", true)),
-            Some(AcpBilling::Metered)
-        );
-        assert_eq!(
-            AcpBilling::from_auth_status(&claude_reply("account", false)),
-            None,
-            "an inactive account is not in effect"
-        );
-        assert_eq!(
-            AcpBilling::from_auth_status(&json!({ "state": "unauthenticated" })),
-            None
-        );
-        assert_eq!(
-            AcpBilling::from_auth_status(&json!({ "authStatus": { "kind": "none" } })),
-            None
-        );
-        assert_eq!(
-            AcpBilling::from_auth_status(&json!({
-                "state": "authenticated",
-                "accounts": [{ "label": "OpenAI API key", "active": true }]
-            })),
-            None,
-            "an account without a vendor kind reports no billing"
-        );
-    }
-
-    #[test]
-    fn effective_billing_prefers_configured_then_detected_then_default() {
-        let spec = |billing, billing_configured| AcpServerSpec {
-            name: "probe".to_string(),
-            command: "probe".to_string(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            billing,
-            billing_configured,
-            reports_cost: true,
-        };
-        assert_eq!(
-            spec(AcpBilling::Metered, true).effective_billing(Some(AcpBilling::Subscription)),
-            (AcpBilling::Metered, AcpBillingSource::Configured),
-            "config billing always wins"
-        );
-        assert_eq!(
-            spec(AcpBilling::Subscription, false).effective_billing(Some(AcpBilling::Metered)),
-            (AcpBilling::Metered, AcpBillingSource::Detected),
-            "the agent's auth kind replaces an unset billing"
-        );
-        assert_eq!(
-            spec(AcpBilling::Subscription, false).effective_billing(None),
-            (AcpBilling::Subscription, AcpBillingSource::Default),
-            "the preset default applies when nothing is detected"
-        );
-    }
-
-    #[test]
-    fn initialize_result_detects_the_auth_status_capability() {
-        let caps = |v: Value| InitializeResult {
-            agent_capabilities: v,
-            ..Default::default()
-        };
-        assert!(!InitializeResult::default().supports_auth_status());
-        assert!(!caps(json!({ "auth": {} })).supports_auth_status());
-        assert!(!caps(json!({ "auth": { "status": null } })).supports_auth_status());
-        assert!(!caps(json!({ "auth": { "status": false } })).supports_auth_status());
-        assert!(caps(json!({ "auth": { "status": {} } })).supports_auth_status());
-    }
-
-    #[test]
-    fn session_load_and_resume_params_carry_meta_only_when_present() {
-        let meta = json!({
-            "antigravity": { "systemPrompt": { "append": "use hrdr tools" } }
-        });
-        let load = serde_json::to_value(SessionLoadParams {
-            session_id: "sess-1".to_string(),
-            cwd: "/tmp/project".to_string(),
-            mcp_servers: Vec::new(),
-            meta: Some(meta.clone()),
-        })
-        .expect("serialize SessionLoadParams");
-        assert_eq!(load["_meta"], meta);
-        assert!(load.get("meta").is_none());
-
-        let resume = serde_json::to_value(SessionResumeParams {
-            session_id: "sess-1".to_string(),
-            cwd: "/tmp/project".to_string(),
-            mcp_servers: Vec::new(),
-            meta: Some(meta.clone()),
-        })
-        .expect("serialize SessionResumeParams");
-        assert_eq!(resume["_meta"], meta);
-        assert!(resume.get("meta").is_none());
-
-        let without = serde_json::to_value(SessionLoadParams {
-            session_id: "sess-1".to_string(),
-            cwd: "/tmp/project".to_string(),
-            mcp_servers: Vec::new(),
-            meta: None,
-        })
-        .expect("serialize SessionLoadParams without meta");
-        assert!(
-            without.get("_meta").is_none(),
-            "a session without meta omits the key: {without}"
-        );
-
-        let resume_without = serde_json::to_value(SessionResumeParams {
-            session_id: "sess-1".to_string(),
-            cwd: "/tmp/project".to_string(),
-            mcp_servers: Vec::new(),
-            meta: None,
-        })
-        .expect("serialize SessionResumeParams without meta");
-        assert!(
-            resume_without.get("_meta").is_none(),
-            "a resume without meta omits the key: {resume_without}"
-        );
-    }
-
-    #[test]
-    fn initialize_result_detects_image_prompt_support() {
-        let caps = |v: Value| InitializeResult {
-            agent_capabilities: v,
-            ..Default::default()
-        };
-        assert!(InitializeResult::default().supports_image_prompt());
-        assert!(caps(json!({})).supports_image_prompt());
-        assert!(caps(json!({ "promptCapabilities": {} })).supports_image_prompt());
-        assert!(caps(json!({ "promptCapabilities": { "image": true } })).supports_image_prompt());
-        assert!(
-            caps(json!({ "promptCapabilities": { "image": null } })).supports_image_prompt(),
-            "an agent that omits the flag keeps receiving images"
-        );
-        assert!(!caps(json!({ "promptCapabilities": { "image": false } })).supports_image_prompt());
-    }
-
-    #[test]
-    fn parsed_auth_methods_keeps_valid_entries_and_defaults_blank_names() {
-        let init = InitializeResult {
-            auth_methods: vec![
-                json!({
-                    "id": " oauth ",
-                    "name": " Google login ",
-                    "description": " Sign in with your Google account ",
-                    "_meta": { "vendor": { "tier": "free" } }
-                }),
-                json!({ "id": "api-key", "name": "   " }),
-                json!({ "id": "no-name" }),
-                json!({ "id": "   ", "name": "Blank id" }),
-                json!({ "name": "Missing id" }),
-                json!("not-an-object"),
-            ],
-            ..Default::default()
-        };
-        assert_eq!(
-            init.parsed_auth_methods(),
-            vec![
-                AcpAuthMethod {
-                    id: "oauth".to_string(),
-                    name: "Google login".to_string(),
-                    description: Some("Sign in with your Google account".to_string()),
-                    meta: Some(json!({ "vendor": { "tier": "free" } })),
-                },
-                AcpAuthMethod {
-                    id: "api-key".to_string(),
-                    name: "api-key".to_string(),
-                    description: None,
-                    meta: None,
-                },
-                AcpAuthMethod {
-                    id: "no-name".to_string(),
-                    name: "no-name".to_string(),
-                    description: None,
-                    meta: None,
-                },
-            ]
-        );
-        assert_eq!(
-            init.auth_methods.len(),
-            6,
-            "the raw auth_methods stay available for vendor extensions"
-        );
-    }
-
-    #[test]
-    fn authenticate_params_serialize_the_method_id_as_camel_case() {
-        let params = serde_json::to_value(AuthenticateParams {
-            method_id: "oauth".to_string(),
-        })
-        .expect("serialize AuthenticateParams");
-        assert_eq!(params, json!({ "methodId": "oauth" }));
-    }
-
-    #[test]
-    fn auth_required_error_names_the_provider_message_and_methods() {
-        let with_methods = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: "Authentication required".to_string(),
-            methods: vec![
-                AcpAuthMethod {
-                    id: "oauth".to_string(),
-                    name: "Google login".to_string(),
-                    ..Default::default()
-                },
-                AcpAuthMethod {
-                    id: "api-key".to_string(),
-                    name: "api-key".to_string(),
-                    ..Default::default()
-                },
-            ],
-        };
-        assert_eq!(
-            with_methods.to_string(),
-            "ACP provider 'agy' requires authentication: Authentication required — available auth methods: Google login (oauth), api-key"
-        );
-
-        let without_methods = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: "Authentication required".to_string(),
-            methods: Vec::new(),
-        };
-        assert_eq!(
-            without_methods.to_string(),
-            "ACP provider 'agy' requires authentication: Authentication required"
-        );
-
-        let blank_message = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: "   ".to_string(),
-            methods: Vec::new(),
-        };
-        assert_eq!(
-            blank_message.to_string(),
-            "ACP provider 'agy' requires authentication"
-        );
-    }
-
-    #[test]
-    fn auth_required_error_sanitizes_provider_message_and_method_labels() {
-        let err = AcpError::AuthRequired {
-            provider: "agy\u{200b}".to_string(),
-            message: "login \u{200b}now\nsecond line".to_string(),
-            methods: vec![AcpAuthMethod {
-                id: "oauth\u{200b}".to_string(),
-                name: "\u{202e}Google".to_string(),
-                ..Default::default()
-            }],
-        };
-        assert_eq!(
-            err.to_string(),
-            "ACP provider 'agy' requires authentication: login now second line — available auth methods: Google (oauth)"
-        );
-    }
-
-    #[test]
-    fn auth_required_error_labels_a_method_without_a_name_by_its_id() {
-        let err = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: "Authentication required".to_string(),
-            methods: vec![AcpAuthMethod {
-                id: "oauth".to_string(),
-                name: String::new(),
-                ..Default::default()
-            }],
-        };
-        assert_eq!(
-            err.to_string(),
-            "ACP provider 'agy' requires authentication: Authentication required — available auth methods: oauth"
-        );
-    }
-
-    #[test]
-    fn auth_required_error_skips_methods_whose_sanitized_id_is_empty() {
-        let err = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: "Authentication required".to_string(),
-            methods: vec![
-                AcpAuthMethod {
-                    id: "\u{200b} ".to_string(),
-                    name: "Invisible".to_string(),
-                    ..Default::default()
-                },
-                AcpAuthMethod {
-                    id: "oauth".to_string(),
-                    name: "Google login".to_string(),
-                    ..Default::default()
-                },
-            ],
-        };
-        assert_eq!(
-            err.to_string(),
-            "ACP provider 'agy' requires authentication: Authentication required — available auth methods: Google login (oauth)"
-        );
-
-        let only_invisible = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: String::new(),
-            methods: vec![AcpAuthMethod {
-                id: "\u{200b}".to_string(),
-                name: "Invisible".to_string(),
-                ..Default::default()
-            }],
-        };
-        assert_eq!(
-            only_invisible.to_string(),
-            "ACP provider 'agy' requires authentication"
-        );
-    }
-
-    #[test]
-    fn auth_required_error_keeps_a_long_multi_line_message_intact() {
-        let url = "https://accounts.example.com/oauth/authorize?client_id=hrdr-agent-bridge\
-                   &redirect_uri=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback&scope=session%20offline_access";
-        assert!(
-            url.chars().count() > hrdr_tools::DISPLAY_LABEL_MAX_CHARS,
-            "the message must exceed the display label cap to prove it is not truncated"
-        );
-        let err = AcpError::AuthRequired {
-            provider: "agy".to_string(),
-            message: format!("Sign in at\n{url}\nor run `agy login`\r\n\u{200b}then retry"),
-            methods: Vec::new(),
-        };
-        assert_eq!(
-            err.to_string(),
-            format!(
-                "ACP provider 'agy' requires authentication: Sign in at {url} or run `agy login` then retry"
-            )
-        );
-    }
-
-    fn config_option(
-        id: &str,
-        category: &str,
-        current_value: Option<&str>,
-        options: Vec<Value>,
-    ) -> AcpConfigOption {
-        AcpConfigOption {
-            id: id.to_string(),
-            name: id.to_string(),
-            category: Some(category.to_string()),
-            current_value: current_value.map(str::to_string),
-            options,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn parsed_values_flattens_flat_and_grouped_options() {
-        let option: AcpConfigOption = serde_json::from_value(json!({
-            "id": "model",
-            "name": "Model",
-            "category": "model",
-            "currentValue": "m-2",
-            "options": [
-                { "value": "m-1", "name": "Model 1", "description": " First " },
-                { "value": " m-2 ", "name": "  " },
-                { "value": "   ", "name": "Blank value" },
-                {
-                    "group": "Pro",
-                    "name": "Pro models",
-                    "options": [
-                        { "value": "m-3", "name": "Model 3" },
-                        { "value": "", "name": "Skipped" },
-                        { "name": "No value" }
-                    ]
-                }
-            ]
-        }))
-        .expect("deserialize AcpConfigOption");
-        assert_eq!(
-            option.parsed_values(),
-            vec![
-                AcpConfigOptionValue {
-                    value: "m-1".to_string(),
-                    name: "Model 1".to_string(),
-                    description: Some("First".to_string()),
-                },
-                AcpConfigOptionValue {
-                    value: "m-2".to_string(),
-                    name: "m-2".to_string(),
-                    description: None,
-                },
-                AcpConfigOptionValue {
-                    value: "m-3".to_string(),
-                    name: "Model 3".to_string(),
-                    description: None,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn config_options_derive_model_and_mode_state_from_their_categories() {
-        let options = vec![
-            config_option(
-                "thought",
-                "thought_level",
-                Some("high"),
-                vec![json!({ "value": "high", "name": "High" })],
-            ),
-            config_option(
-                "model",
-                "model",
-                Some("m-2"),
-                vec![
-                    json!({ "value": "m-1", "name": "Model 1" }),
-                    json!({
-                        "group": "Pro",
-                        "name": "Pro",
-                        "options": [
-                            { "value": "m-2", "name": "Model 2", "description": "Two" }
-                        ]
-                    }),
-                ],
-            ),
-            config_option(
-                "mode",
-                "mode",
-                Some("plan"),
-                vec![
-                    json!({ "value": "code", "name": "Code" }),
-                    json!({ "value": "plan", "name": "Plan" }),
-                ],
-            ),
-        ];
-        assert_eq!(
-            config_options_model_state(&options),
-            Some(SessionModelState {
-                current_model_id: Some("m-2".to_string()),
-                available_models: vec![
-                    AcpModelInfo {
-                        model_id: "m-1".to_string(),
-                        name: "Model 1".to_string(),
-                        description: None,
-                    },
-                    AcpModelInfo {
-                        model_id: "m-2".to_string(),
-                        name: "Model 2".to_string(),
-                        description: Some("Two".to_string()),
-                    },
-                ],
-            })
-        );
-        assert_eq!(
-            config_options_mode_state(&options),
-            Some(SessionModeState {
-                current_mode_id: Some("plan".to_string()),
-                available_modes: vec![
-                    AcpModeInfo {
-                        id: "code".to_string(),
-                        name: "Code".to_string(),
-                        description: None,
-                    },
-                    AcpModeInfo {
-                        id: "plan".to_string(),
-                        name: "Plan".to_string(),
-                        description: None,
-                    },
-                ],
-            })
-        );
-        assert_eq!(
-            config_option_id_by_category(&options, "model"),
-            Some("model")
-        );
-        assert_eq!(config_option_id_by_category(&options, "mode"), Some("mode"));
-        assert_eq!(
-            config_option_id_by_category(&options, "thought_level"),
-            Some("thought")
-        );
-        assert_eq!(config_option_id_by_category(&options, "missing"), None);
-        assert_eq!(config_options_model_state(&[]), None);
-        assert_eq!(config_options_mode_state(&[]), None);
-    }
-
-    #[test]
-    fn session_update_deserializes_config_option_update_and_results_carry_config_options() {
-        let note: SessionUpdateNotification = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "update": {
-                "sessionUpdate": "config_option_update",
-                "configOptions": [{
-                    "id": "mode",
-                    "name": "Mode",
-                    "category": "mode",
-                    "currentValue": "plan",
-                    "options": []
-                }]
-            }
-        }))
-        .expect("deserialize config_option_update");
-        assert_eq!(
-            note.update,
-            SessionUpdate::ConfigOptionUpdate {
-                config_options: vec![AcpConfigOption {
-                    id: "mode".to_string(),
-                    name: "Mode".to_string(),
-                    category: Some("mode".to_string()),
-                    current_value: Some("plan".to_string()),
-                    ..Default::default()
-                }],
-            }
-        );
-
-        let created: SessionNewResult = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "configOptions": [{ "id": "model", "name": "Model", "category": "model", "options": [] }]
-        }))
-        .expect("deserialize session/new with configOptions");
-        assert_eq!(created.config_options.len(), 1);
-        let loaded: SessionLoadResult = serde_json::from_value(json!({
-            "configOptions": [{ "id": "mode", "name": "Mode", "category": "mode", "options": [] }]
-        }))
-        .expect("deserialize session/load with configOptions");
-        assert_eq!(loaded.config_options.len(), 1);
-        assert_eq!(loaded.config_options[0].category.as_deref(), Some("mode"));
-    }
-
-    #[test]
-    fn session_set_config_option_params_and_result_use_camel_case() {
-        let params = serde_json::to_value(SessionSetConfigOptionParams {
-            session_id: "sess-1".to_string(),
-            config_id: "model".to_string(),
-            value: "m-2".to_string(),
-        })
-        .expect("serialize SessionSetConfigOptionParams");
-        assert_eq!(
-            params,
-            json!({ "sessionId": "sess-1", "configId": "model", "value": "m-2" })
-        );
-        let result: SessionSetConfigOptionResult = serde_json::from_value(json!({
-            "configOptions": [{
-                "id": "model",
-                "name": "Model",
-                "category": "model",
-                "currentValue": "m-2",
-                "options": []
-            }]
-        }))
-        .expect("deserialize SessionSetConfigOptionResult");
-        assert_eq!(result.config_options.len(), 1);
-        assert_eq!(
-            result.config_options[0].current_value.as_deref(),
-            Some("m-2")
-        );
-    }
-
-    #[test]
-    fn config_options_deserialize_leniently_across_null_booleans_and_invalid_items() {
-        let created: SessionNewResult = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "configOptions": null
-        }))
-        .expect("a null configOptions reads as empty on session/new");
-        assert!(created.config_options.is_empty());
-
-        let loaded: SessionLoadResult = serde_json::from_value(json!({
-            "configOptions": null
-        }))
-        .expect("a null configOptions reads as empty on session/load");
-        assert!(loaded.config_options.is_empty());
-
-        let set_result: SessionSetConfigOptionResult = serde_json::from_value(json!({
-            "configOptions": "not-an-array"
-        }))
-        .expect("a non-array configOptions reads as empty");
-        assert!(set_result.config_options.is_empty());
-
-        let null_update: SessionUpdateNotification = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "update": { "sessionUpdate": "config_option_update", "configOptions": null }
-        }))
-        .expect("a null configOptions reads as empty on config_option_update");
-        assert_eq!(
-            null_update.update,
-            SessionUpdate::ConfigOptionUpdate {
-                config_options: Vec::new(),
-            }
-        );
-
-        let note: SessionUpdateNotification = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "update": {
-                "sessionUpdate": "config_option_update",
-                "configOptions": [
-                    {
-                        "id": "model",
-                        "name": "Model",
-                        "category": "model",
-                        "currentValue": "m-2",
-                        "options": [{ "value": "m-2", "name": "Model 2" }]
-                    },
-                    {
-                        "id": "auto_approve",
-                        "name": "Auto approve",
-                        "currentValue": true,
-                        "options": []
-                    },
-                    { "id": "budget", "currentValue": 5 },
-                    { "id": "extra", "currentValue": { "nested": true } },
-                    { "name": "Missing id" },
-                    "not-an-object"
-                ]
-            }
-        }))
-        .expect("invalid config options are skipped, not fatal");
-        let SessionUpdate::ConfigOptionUpdate { config_options } = note.update else {
-            panic!("a config_option_update");
-        };
-        assert_eq!(
-            config_options
-                .iter()
-                .map(|option| option.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["model", "auto_approve", "budget", "extra"],
-            "the invalid items are skipped while valid options survive"
-        );
-        assert_eq!(config_options[0].current_value.as_deref(), Some("m-2"));
-        assert_eq!(
-            config_options[1].current_value, None,
-            "a boolean currentValue reads as none"
-        );
-        assert_eq!(
-            config_options[2].current_value, None,
-            "a numeric currentValue reads as none"
-        );
-        assert_eq!(
-            config_options[3].current_value, None,
-            "an object currentValue reads as none"
-        );
-        assert_eq!(
-            config_options[1].name, "Auto approve",
-            "the name of a boolean option survives"
-        );
-        assert_eq!(
-            config_options[2].name, "",
-            "an option missing name does not fail the frame"
-        );
-    }
-
-    #[test]
-    fn acp_command_info_deserializes_input_hint() {
-        let info: AcpCommandInfo = serde_json::from_value(json!({
-            "name": "review",
-            "description": "Review a file",
-            "input": { "hint": "src/lib.rs" }
-        }))
-        .expect("deserialize command input hint");
-        assert_eq!(
-            info,
-            AcpCommandInfo {
-                name: "review".to_string(),
-                description: "Review a file".to_string(),
-                input: Some(AcpCommandInput {
-                    hint: "src/lib.rs".to_string(),
-                }),
-            }
-        );
-    }
-
-    #[test]
-    fn available_commands_update_survives_malformed_command_inputs() {
-        let note: SessionUpdateNotification = serde_json::from_value(json!({
-            "sessionId": "sess-1",
-            "update": {
-                "sessionUpdate": "available_commands_update",
-                "availableCommands": [
-                    {
-                        "name": "valid",
-                        "description": "Valid input",
-                        "input": { "hint": "a file" }
-                    },
-                    { "name": "text-input", "input": "text" },
-                    { "name": "null-input", "input": null },
-                    { "name": "null-hint", "input": { "hint": null } },
-                    { "name": "number-hint", "input": { "hint": 42 } }
-                ]
-            }
-        }))
-        .expect("malformed command input does not drop the frame");
-        let SessionUpdate::AvailableCommandsUpdate { available_commands } = note.update else {
-            panic!("an available_commands_update");
-        };
-        assert_eq!(
-            available_commands
-                .iter()
-                .map(|command| command.name.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "valid",
-                "text-input",
-                "null-input",
-                "null-hint",
-                "number-hint"
-            ]
-        );
-        assert_eq!(
-            available_commands[0].input,
-            Some(AcpCommandInput {
-                hint: "a file".to_string(),
-            })
-        );
-        for command in &available_commands[1..] {
-            assert_eq!(
-                command.input, None,
-                "`{}` keeps a malformed input as none",
-                command.name
-            );
-        }
-    }
-
-    #[test]
-    fn acp_command_info_treats_null_input_as_none() {
-        let info: AcpCommandInfo = serde_json::from_value(json!({
-            "name": "compact",
-            "description": "Compact context",
-            "input": null
-        }))
-        .expect("deserialize null input");
-        assert_eq!(info.input, None);
-        assert_eq!(info.name, "compact");
-        assert_eq!(info.description, "Compact context");
-    }
-
-    #[test]
-    fn acp_command_info_treats_missing_input_as_none() {
-        let info: AcpCommandInfo = serde_json::from_value(json!({
-            "name": "plan"
-        }))
-        .expect("deserialize command without input");
-        assert_eq!(
-            info,
-            AcpCommandInfo {
-                name: "plan".to_string(),
-                description: String::new(),
-                input: None,
-            }
-        );
-    }
 }

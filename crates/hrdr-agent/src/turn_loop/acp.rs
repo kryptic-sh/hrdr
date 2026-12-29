@@ -765,6 +765,15 @@ impl Agent {
                     }
                     acp::SessionUpdate::AgentMessageChunk { .. }
                     | acp::SessionUpdate::AgentThoughtChunk { .. }
+                    | acp::SessionUpdate::SessionInfoUpdate { .. }
+                    | acp::SessionUpdate::Notice { .. }
+                    | acp::SessionUpdate::SubagentUpdate { .. }
+                    | acp::SessionUpdate::SessionMessage { .. }
+                    | acp::SessionUpdate::SessionMessageChunk { .. }
+                    | acp::SessionUpdate::CompactionUpdate { .. }
+                    | acp::SessionUpdate::CompactionSummaryChunk { .. }
+                    | acp::SessionUpdate::PlanUpdate { .. }
+                    | acp::SessionUpdate::PlanRemoved { .. }
                     | acp::SessionUpdate::Unknown => {}
                 },
                 |params| {

@@ -9,6 +9,7 @@ pub(crate) mod mcp_bridge;
 pub mod protocol;
 pub mod quota;
 pub(crate) mod session;
+pub mod stdio;
 pub(crate) mod tools;
 
 pub use mcp_bridge::{
@@ -65,15 +66,21 @@ use hrdr_tools::SandboxMode;
 use hrdr_tools::mcp::protocol::{
     JSONRPC_INVALID_PARAMS,
     JSONRPC_METHOD_NOT_FOUND,
-    LineRead,
     jsonrpc_error,
     jsonrpc_result,
-    read_bounded_line,
+};
+
+pub use stdio::{
+    BoxWriter,
+    SharedWriter,
+    read_acp_line,
+    write_json_line_shared,
 };
 
 pub(crate) use protocol::acp_auth_required_error;
 pub use protocol::{
     ACP_AUTH_REQUIRED_CODE,
+    ACP_BUDGET_EXCEEDED_CODE,
     ACP_LINE_MAX_BYTES,
     ACP_PROTOCOL_VERSION,
     AcpAuthMethod,
@@ -90,22 +97,55 @@ pub use protocol::{
     AcpProbeResult,
     AcpServerSpec,
     AcpUsage,
+    AgentCapabilities,
     AgentInfo,
     AuthenticateParams,
+    CancelRequestParams,
+    ClientCapabilities,
     ClientInfo,
+    ClientSessionCapabilities,
     ContentBlock,
     DEFAULT_ACP_INIT_TIMEOUT,
     DEFAULT_ACP_PROBE_TIMEOUT,
+    ElicitationCapabilities,
+    ElicitationCreateParams,
+    ElicitationCreateResult,
+    ElicitationMode,
+    FileSystemCapabilities,
     InitializeParams,
     InitializeResult,
     JsonRpcError,
+    METHOD_AUTHENTICATE,
+    METHOD_CANCEL_REQUEST,
+    METHOD_ELICITATION_CREATE,
+    METHOD_INITIALIZE,
+    METHOD_SESSION_CANCEL,
+    METHOD_SESSION_CLOSE,
+    METHOD_SESSION_LIST,
+    METHOD_SESSION_LOAD,
+    METHOD_SESSION_NEW,
+    METHOD_SESSION_PROMPT,
+    METHOD_SESSION_REQUEST_PERMISSION,
+    METHOD_SESSION_RESUME,
+    METHOD_SESSION_SET_CONFIG_OPTION,
+    METHOD_SESSION_UPDATE,
+    McpCapabilities,
     PROVISIONAL_ACP_BILLING,
     PermissionOption,
     PermissionOptionKind,
     PermissionOutcome,
     PermissionRequestParams,
     PermissionResponse,
+    PlanEntry,
+    PlanUpdateContent,
+    PromptCapabilities,
     SessionCancelParams,
+    SessionCapabilities,
+    SessionCloseParams,
+    SessionCloseResult,
+    SessionInfo,
+    SessionListParams,
+    SessionListResult,
     SessionLoadParams,
     SessionLoadResult,
     SessionModeState,
@@ -115,12 +155,16 @@ pub use protocol::{
     SessionPromptParams,
     SessionPromptResult,
     SessionResumeParams,
+    SessionResumeResult,
     SessionSetConfigOptionParams,
     SessionSetConfigOptionResult,
     SessionSetModeParams,
     SessionSetModelParams,
     SessionUpdate,
     SessionUpdateNotification,
+    StopReason,
+    ToolCallContent,
+    ToolCallLocation,
     config_option_id_by_category,
     config_options_mode_state,
     config_options_model_state,
@@ -135,9 +179,6 @@ pub use quota::{
     AcpQuotaStatus,
     QuotaExceededErrorData,
 };
-
-type BoxWriter = Box<dyn AsyncWrite + Unpin + Send>;
-type SharedWriter = Arc<AsyncMutex<BoxWriter>>;
 
 enum IncomingEvent {
     Update(SessionUpdateNotification),
@@ -902,16 +943,15 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
     detected_billing: SharedDetectedBilling,
 ) {
     let close_reason = loop {
-        let line = match read_bounded_line(&mut reader, ACP_LINE_MAX_BYTES).await {
-            Ok(LineRead::Line(line)) => line,
-            Ok(LineRead::Eof) => break ClosedReason::Eof,
-            Ok(LineRead::TooLong) => {
-                break ClosedReason::LineTooLong {
-                    max_bytes: ACP_LINE_MAX_BYTES,
-                };
+        let line = match read_acp_line(&mut reader).await {
+            Ok(Some(line)) => line,
+            Ok(None) => break ClosedReason::Eof,
+            Err(AcpError::LineTooLong { max_bytes }) => {
+                break ClosedReason::LineTooLong { max_bytes };
             }
-            Err(err) if err.kind() == io::ErrorKind::InvalidData => continue,
-            Err(err) => break ClosedReason::Io(AcpError::Io(err).to_string()),
+            Err(AcpError::Io(err)) if err.kind() == io::ErrorKind::InvalidData => continue,
+            Err(AcpError::Io(err)) => break ClosedReason::Io(AcpError::Io(err).to_string()),
+            Err(err) => break ClosedReason::Io(err.to_string()),
         };
         let text = line.trim();
         if text.is_empty() {
@@ -1112,15 +1152,6 @@ async fn drain_trailing_updates<F>(
             }
         }
     }
-}
-
-async fn write_json_line_shared(writer: &SharedWriter, value: &Value) -> Result<(), AcpError> {
-    let mut bytes = serde_json::to_vec(value)?;
-    bytes.push(b'\n');
-    let mut guard = writer.lock().await;
-    guard.write_all(&bytes).await?;
-    guard.flush().await?;
-    Ok(())
 }
 
 /// Built-in ACP server presets supported out of the box, each with its
