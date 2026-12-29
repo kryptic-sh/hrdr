@@ -10,8 +10,9 @@ use hrdr_llm::SseDecoder;
 
 use crate::truncate;
 
+use super::protocol::DEFAULT_PROTOCOL_VERSION;
 use super::types::Pending;
-use super::{HttpTransport, PROTOCOL_VERSION, SseTransport, StdioTransport, response_id};
+use super::{HttpTransport, SseTransport, StdioTransport, response_id};
 
 /// Drop guard that removes `id` from `pending` unless disarmed.
 /// Covers future cancellation (no explicit remove path).
@@ -229,7 +230,7 @@ pub(crate) fn http_post(t: &HttpTransport, body: &Value) -> reqwest::RequestBuil
         .post(&t.url)
         .headers(t.headers.clone())
         .header(ACCEPT, "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", PROTOCOL_VERSION)
+        .header("MCP-Protocol-Version", DEFAULT_PROTOCOL_VERSION)
         .json(body);
     if let Some(sid) = t.session.lock().unwrap().clone() {
         req = req.header("Mcp-Session-Id", sid);

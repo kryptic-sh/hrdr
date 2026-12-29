@@ -8,6 +8,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use hrdr_tools::mcp::protocol::{
+    CallToolParams, CallToolResult, Content, InitializeResult, JSONRPC_INVALID_PARAMS,
+    JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, METHOD_INITIALIZE,
+    METHOD_PING, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ServerInfo, ToolDescriptor, jsonrpc_error,
+    jsonrpc_result,
+};
 use hrdr_tools::{Tool, ToolContext, ToolRegistry};
 use rand::RngExt as _;
 use serde_json::{Value, json};
@@ -15,7 +21,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::{jsonrpc_error, jsonrpc_result};
 use crate::McpServerConfig;
 use crate::servers::Servers;
 
@@ -365,7 +370,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<BridgeState>) -> io
     let req: Value = match serde_json::from_slice(&body) {
         Ok(val) => val,
         Err(err) => {
-            let reply = jsonrpc_error(Value::Null, -32700, &format!("parse error: {err}"));
+            let reply = jsonrpc_error(
+                Value::Null,
+                JSONRPC_PARSE_ERROR,
+                &format!("parse error: {err}"),
+            );
             send_json_response(&mut stream, 400, "Bad Request", &reply).await?;
             return Ok(());
         }
@@ -381,49 +390,50 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<BridgeState>) -> io
     };
 
     let reply = match rpc_method {
-        Some("initialize") => jsonrpc_result(
-            id,
-            json!({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": { "tools": {} },
-                "serverInfo": {
-                    "name": "hrdr",
-                    "version": env!("CARGO_PKG_VERSION"),
+        Some(METHOD_INITIALIZE) => {
+            let result = serde_json::to_value(InitializeResult {
+                protocol_version: MCP_PROTOCOL_VERSION.to_string(),
+                capabilities: json!({ "tools": {} }),
+                server_info: ServerInfo {
+                    name: "hrdr".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                 },
-            }),
-        ),
-        Some("ping") => jsonrpc_result(id, json!({})),
-        Some("tools/list") => {
-            let tools: Vec<Value> = state
+            })
+            .map_err(io::Error::other)?;
+            jsonrpc_result(id, result)
+        }
+        Some(METHOD_PING) => jsonrpc_result(id, json!({})),
+        Some(METHOD_TOOLS_LIST) => {
+            let tools: Vec<ToolDescriptor> = state
                 .tool_order
                 .iter()
                 .filter_map(|name| state.tools.get(name))
-                .map(|tool| {
-                    json!({
-                        "name": tool.name(),
-                        "description": tool.description(),
-                        "inputSchema": tool.parameters(),
-                    })
+                .map(|tool| ToolDescriptor {
+                    name: tool.name().to_string(),
+                    description: tool.description().to_string(),
+                    input_schema: tool.parameters(),
                 })
                 .collect();
+            let tools = serde_json::to_value(tools).map_err(io::Error::other)?;
             jsonrpc_result(id, json!({ "tools": tools }))
         }
-        Some("tools/call") => {
-            let params = req.get("params").and_then(Value::as_object);
-            let Some(tool_name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
-                let err_reply = jsonrpc_error(id, -32602, "missing params.name");
+        Some(METHOD_TOOLS_CALL) => {
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let Ok(call) = serde_json::from_value::<CallToolParams>(params) else {
+                let err_reply = jsonrpc_error(id, JSONRPC_INVALID_PARAMS, "missing params.name");
                 send_json_response(&mut stream, 200, "OK", &err_reply).await?;
                 return Ok(());
             };
-            let Some(tool) = state.tools.get(tool_name).cloned() else {
-                let err_reply = jsonrpc_error(id, -32602, &format!("unknown tool: {tool_name}"));
+            let Some(tool) = state.tools.get(call.name.as_str()).cloned() else {
+                let err_reply = jsonrpc_error(
+                    id,
+                    JSONRPC_INVALID_PARAMS,
+                    &format!("unknown tool: {}", call.name),
+                );
                 send_json_response(&mut stream, 200, "OK", &err_reply).await?;
                 return Ok(());
             };
-            let args = params
-                .and_then(|p| p.get("arguments"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let args = call.arguments;
             // A retired agent's tools run no more, and its caller gets nothing.
             if state.servers.is_retired() {
                 return Ok(());
@@ -437,19 +447,26 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<BridgeState>) -> io
                 Err(err) => Err(err),
             };
             let call_result = match result {
-                Ok(text) => json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": false,
-                }),
-                Err(err) => json!({
-                    "content": [{ "type": "text", "text": err.to_string() }],
-                    "isError": true,
-                }),
+                Ok(text) => CallToolResult {
+                    content: vec![Content::Text { text }],
+                    is_error: false,
+                },
+                Err(err) => CallToolResult {
+                    content: vec![Content::Text {
+                        text: err.to_string(),
+                    }],
+                    is_error: true,
+                },
             };
+            let call_result = serde_json::to_value(call_result).map_err(io::Error::other)?;
             jsonrpc_result(id, call_result)
         }
-        Some(other) => jsonrpc_error(id, -32601, &format!("method not found: {other}")),
-        None => jsonrpc_error(id, -32600, "missing method"),
+        Some(other) => jsonrpc_error(
+            id,
+            JSONRPC_METHOD_NOT_FOUND,
+            &format!("method not found: {other}"),
+        ),
+        None => jsonrpc_error(id, JSONRPC_INVALID_REQUEST, "missing method"),
     };
 
     send_json_response(&mut stream, 200, "OK", &reply).await

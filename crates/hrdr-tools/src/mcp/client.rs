@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
 use reqwest::header::ACCEPT;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex, watch};
 
@@ -16,53 +16,17 @@ use hrdr_llm::SseDecoder;
 use crate::Tool;
 
 use super::McpClient;
+use super::protocol::{
+    DEFAULT_PROTOCOL_VERSION, LineRead, MAX_MCP_MESSAGE_BYTES, METHOD_INITIALIZE,
+    METHOD_INITIALIZED, METHOD_PING, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, jsonrpc_result,
+    read_bounded_line, skip_line,
+};
 use super::{
-    CALL_TIMEOUT, Discovered, HANDSHAKE_TIMEOUT, HttpTransport, McpOp, McpTool, PROTOCOL_VERSION,
-    Pending, ReaderTask, ServerProcess, SseTransport, StdioTransport, Transport, build_headers,
+    CALL_TIMEOUT, Discovered, HANDSHAKE_TIMEOUT, HttpTransport, McpOp, McpTool, Pending,
+    ReaderTask, ServerProcess, SseTransport, StdioTransport, Transport, build_headers,
     http_request, http_send, sse_request, stdio_request,
 };
 use super::{extract_content_text, response_id, rpc_error_message, sanitize_tool_name};
-
-/// Read one newline-delimited stdio message without ever buffering more than
-/// the protocol cap. Oversized lines are drained through their newline so the
-/// next valid message remains parseable. An empty vector means EOF; `None`
-/// means an oversized line was discarded.
-async fn read_stdio_line_capped<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let mut out = Vec::new();
-    let mut oversized = false;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return if out.is_empty() && !oversized {
-                Ok(Some(Vec::new()))
-            } else if oversized {
-                Ok(None)
-            } else {
-                Ok(Some(out))
-            };
-        }
-        let take = available
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(available.len(), |index| index + 1);
-        if !oversized {
-            let remaining = super::MAX_MCP_MESSAGE_BYTES.saturating_sub(out.len());
-            if take > remaining {
-                oversized = true;
-                out.clear();
-            } else {
-                out.extend_from_slice(&available[..take]);
-            }
-        }
-        let ended = available[take - 1] == b'\n';
-        reader.consume(take);
-        if ended {
-            return if oversized { Ok(None) } else { Ok(Some(out)) };
-        }
-    }
-}
 
 impl McpClient {
     /// Spawn `command args…` (with extra `env`) and connect over stdio.
@@ -125,44 +89,49 @@ impl McpClient {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 loop {
-                    match read_stdio_line_capped(&mut reader).await {
-                        Ok(None) => continue,
-                        Err(_) => break,
-                        Ok(Some(buf)) if buf.is_empty() => break,
-                        Ok(Some(buf)) => {
-                            let Ok(line) = std::str::from_utf8(&buf) else {
-                                continue; // not valid UTF-8: not JSON either
-                            };
-                            let Ok(msg) = serde_json::from_str::<Value>(line.trim_end()) else {
-                                continue; // skip non-JSON (some servers emit banners)
-                            };
-                            // A message with a `method` field is a
-                            // server-initiated request/notification, never a
-                            // response — id spaces are per-sender, so its id
-                            // can legitimately collide with one of ours. Only
-                            // route messages that aren't requests.
-                            if let Some(id) = response_id(&msg) {
-                                if let Some(tx) = pending.lock().await.remove(&id) {
-                                    let _ = tx.send(msg);
-                                }
-                                // else: response to an id we're no longer
-                                // waiting on (already timed out) — drop it.
-                            } else if msg.get("method").and_then(Value::as_str) == Some("ping")
-                                && let Some(id) = msg.get("id").cloned()
-                            {
-                                // Cheap best-effort answer so a conformant
-                                // server doesn't consider us unresponsive.
-                                let reply = json!({"jsonrpc": "2.0", "id": id, "result": {}});
-                                // Best-effort, non-blocking: the reader task must
-                                // never block on stdin capacity (that would stall
-                                // response routing). Dropping a ping reply under
-                                // backpressure is harmless.
-                                let _ = stdin_tx.try_send(reply.to_string());
+                    let line = match read_bounded_line(&mut reader, MAX_MCP_MESSAGE_BYTES).await {
+                        Ok(LineRead::Line(line)) => line,
+                        Ok(LineRead::Eof) => break,
+                        Ok(LineRead::TooLong) => {
+                            // Drain the oversized line through its newline so
+                            // the next valid message remains parseable.
+                            if skip_line(&mut reader).await.is_err() {
+                                break;
                             }
-                            // other notifications / server-initiated requests
-                            // are otherwise ignored (v1).
+                            continue;
                         }
+                        // Not valid UTF-8: not JSON either.
+                        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => continue,
+                        Err(_) => break,
+                    };
+                    let Ok(msg) = serde_json::from_str::<Value>(line.trim_end()) else {
+                        continue; // skip non-JSON (some servers emit banners)
+                    };
+                    // A message with a `method` field is a
+                    // server-initiated request/notification, never a
+                    // response — id spaces are per-sender, so its id
+                    // can legitimately collide with one of ours. Only
+                    // route messages that aren't requests.
+                    if let Some(id) = response_id(&msg) {
+                        if let Some(tx) = pending.lock().await.remove(&id) {
+                            let _ = tx.send(msg);
+                        }
+                        // else: response to an id we're no longer
+                        // waiting on (already timed out) — drop it.
+                    } else if msg.get("method").and_then(Value::as_str) == Some(METHOD_PING)
+                        && let Some(id) = msg.get("id").cloned()
+                    {
+                        // Cheap best-effort answer so a conformant
+                        // server doesn't consider us unresponsive.
+                        let reply = jsonrpc_result(id, json!({}));
+                        // Best-effort, non-blocking: the reader task must
+                        // never block on stdin capacity (that would stall
+                        // response routing). Dropping a ping reply under
+                        // backpressure is harmless.
+                        let _ = stdin_tx.try_send(reply.to_string());
                     }
+                    // other notifications / server-initiated requests
+                    // are otherwise ignored (v1).
                 }
                 pending.lock().await.clear(); // closing drops senders → callers error
             });
@@ -275,7 +244,7 @@ impl McpClient {
                 let mut undecoded_bytes = 0usize;
                 while let Some(Ok(chunk)) = stream.next().await {
                     undecoded_bytes = undecoded_bytes.saturating_add(chunk.len());
-                    if undecoded_bytes > super::MAX_MCP_MESSAGE_BYTES {
+                    if undecoded_bytes > MAX_MCP_MESSAGE_BYTES {
                         break;
                     }
                     if decoder.push(&chunk).is_err() {
@@ -518,14 +487,14 @@ impl McpClient {
     /// Run the handshake; returns the server's advertised `capabilities`.
     async fn initialize(&self) -> Result<Value> {
         let params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
+            "protocolVersion": DEFAULT_PROTOCOL_VERSION,
             "capabilities": {},
             "clientInfo": { "name": "hrdr", "version": env!("CARGO_PKG_VERSION") },
         });
         let res = self
-            .request("initialize", params, HANDSHAKE_TIMEOUT)
+            .request(METHOD_INITIALIZE, params, HANDSHAKE_TIMEOUT)
             .await?;
-        self.notify("notifications/initialized", json!({})).await;
+        self.notify(METHOD_INITIALIZED, json!({})).await;
         Ok(res
             .get("capabilities")
             .cloned()
@@ -534,7 +503,7 @@ impl McpClient {
 
     pub(crate) async fn list_tools(&self) -> Result<Vec<Discovered>> {
         let res = self
-            .request("tools/list", json!({}), HANDSHAKE_TIMEOUT)
+            .request(METHOD_TOOLS_LIST, json!({}), HANDSHAKE_TIMEOUT)
             .await?;
         let mut out = Vec::new();
         for t in res
@@ -573,7 +542,7 @@ impl McpClient {
     pub(crate) async fn call_tool(&self, name: &str, args: Value) -> Result<String> {
         let res = self
             .request(
-                "tools/call",
+                METHOD_TOOLS_CALL,
                 json!({ "name": name, "arguments": args }),
                 CALL_TIMEOUT,
             )
@@ -713,18 +682,6 @@ impl McpClient {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn stdio_line_reader_drops_oversized_line_and_recovers() {
-        let input = format!(
-            "{}\n{{\"ok\":true}}\n",
-            "x".repeat(super::super::MAX_MCP_MESSAGE_BYTES + 1)
-        );
-        let mut reader = BufReader::new(input.as_bytes());
-        assert!(read_stdio_line_capped(&mut reader).await.unwrap().is_none());
-        let next = read_stdio_line_capped(&mut reader).await.unwrap().unwrap();
-        assert_eq!(next, b"{\"ok\":true}\n");
-    }
-
     // Regression for a MAJOR bug: `initialize()` awaits `notify()` for
     // `notifications/initialized`, and the HTTP notify path used to POST with
     // no deadline of any kind (`reqwest::Client::new()` has no timeout, and
@@ -770,7 +727,7 @@ mod tests {
 
         tokio::time::timeout(
             HANDSHAKE_TIMEOUT + Duration::from_secs(30),
-            client.notify("notifications/initialized", json!({})),
+            client.notify(METHOD_INITIALIZED, json!({})),
         )
         .await
         .expect(

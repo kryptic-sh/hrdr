@@ -23,13 +23,17 @@ use std::time::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use hrdr_tools::SandboxMode;
+use hrdr_tools::mcp::protocol::{
+    JSONRPC_INVALID_PARAMS, JSONRPC_METHOD_NOT_FOUND, LineRead, jsonrpc_error, jsonrpc_result,
+    read_bounded_line,
+};
 
 pub use protocol::{
     ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpBilling, AcpCommandInfo, AcpCost, AcpError,
@@ -660,22 +664,19 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
     event_sink: SharedEventSink,
     quota: SharedQuota,
 ) {
-    let mut line = Vec::new();
     let close_reason = loop {
-        line.clear();
-        match read_bounded_line(&mut reader, &mut line, ACP_LINE_MAX_BYTES).await {
-            Ok(0) => break ClosedReason::Eof,
-            Ok(_) => {}
-            Err(AcpError::LineTooLong { max_bytes }) => {
-                break ClosedReason::LineTooLong { max_bytes };
+        let line = match read_bounded_line(&mut reader, ACP_LINE_MAX_BYTES).await {
+            Ok(LineRead::Line(line)) => line,
+            Ok(LineRead::Eof) => break ClosedReason::Eof,
+            Ok(LineRead::TooLong) => {
+                break ClosedReason::LineTooLong {
+                    max_bytes: ACP_LINE_MAX_BYTES,
+                };
             }
-            Err(err) => break ClosedReason::Io(err.to_string()),
-        }
-
-        let Ok(text) = std::str::from_utf8(&line) else {
-            continue;
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => continue,
+            Err(err) => break ClosedReason::Io(AcpError::Io(err).to_string()),
         };
-        let text = text.trim();
+        let text = line.trim();
         if text.is_empty() {
             continue;
         }
@@ -762,8 +763,11 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                         }
                     }
                     Err(err) => {
-                        let reply =
-                            jsonrpc_error(id_val, -32602, &format!("invalid params: {err}"));
+                        let reply = jsonrpc_error(
+                            id_val,
+                            JSONRPC_INVALID_PARAMS,
+                            &format!("invalid params: {err}"),
+                        );
                         let writer_clone = Arc::clone(&writer);
                         tokio::spawn(async move {
                             let _ = write_json_line_shared(&writer_clone, &reply).await;
@@ -772,8 +776,11 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                 }
             }
             (Some(id_val), Some(other_method)) => {
-                let reply =
-                    jsonrpc_error(id_val, -32601, &format!("method not found: {other_method}"));
+                let reply = jsonrpc_error(
+                    id_val,
+                    JSONRPC_METHOD_NOT_FOUND,
+                    &format!("method not found: {other_method}"),
+                );
                 let writer_clone = Arc::clone(&writer);
                 tokio::spawn(async move {
                     let _ = write_json_line_shared(&writer_clone, &reply).await;
@@ -831,37 +838,6 @@ fn store_quota(slot: &SharedQuota, status: Option<AcpQuotaStatus>) {
     *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = status;
 }
 
-async fn read_bounded_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-    max_bytes: usize,
-) -> Result<usize, AcpError> {
-    let mut total = 0usize;
-    loop {
-        let available = reader.fill_buf().await.map_err(AcpError::Io)?;
-        if available.is_empty() {
-            return Ok(total);
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk_len = pos + 1;
-            if total.saturating_add(chunk_len) > max_bytes {
-                return Err(AcpError::LineTooLong { max_bytes });
-            }
-            buf.extend_from_slice(&available[..chunk_len]);
-            reader.consume(chunk_len);
-            total += chunk_len;
-            return Ok(total);
-        }
-        let chunk_len = available.len();
-        if total.saturating_add(chunk_len) > max_bytes {
-            return Err(AcpError::LineTooLong { max_bytes });
-        }
-        buf.extend_from_slice(available);
-        reader.consume(chunk_len);
-        total += chunk_len;
-    }
-}
-
 async fn drain_trailing_updates<F>(
     rx: &mut mpsc::UnboundedReceiver<IncomingEvent>,
     writer: &SharedWriter,
@@ -887,25 +863,6 @@ async fn write_json_line_shared(writer: &SharedWriter, value: &Value) -> Result<
     guard.write_all(&bytes).await?;
     guard.flush().await?;
     Ok(())
-}
-
-fn jsonrpc_result(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
-    })
-}
-
-fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message,
-        },
-    })
 }
 
 /// Built-in ACP server presets supported out of the box, each with its

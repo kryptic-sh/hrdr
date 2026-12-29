@@ -1,10 +1,11 @@
 # `hrdr mcp` (MCP server)
 
-Status: **planned** (owner, 2026-12-26). `hrdr mcp` is a stdio MCP translator
-over [agent-seam](agent-seam.md)'s `SessionService` / `SessionHandle`. It owns
-no agent, queue, event log or save writer; it carries messages and results
-between MCP and the seam. Sessions are saved (`Persistence::Save`) so a coder
-and a reviewer can return to them across client restarts.
+Status: **in progress** (owner, 2026-12-26). `hrdr mcp` is a stdio MCP
+translator over [agent-seam](agent-seam.md)'s `SessionService` /
+`SessionHandle`. It owns no agent, queue, event log or save writer; it carries
+messages and results between MCP and the seam. Sessions are saved
+(`Persistence::Save`) so a coder and a reviewer can return to them across client
+restarts.
 
 Prerequisites, decisions and safety rules are stated in
 [agent-seam](agent-seam.md) (Prerequisites, Direction, Design rules and decided
@@ -165,8 +166,7 @@ build them as decided, not as recommendations.
    client version and otherwise returns `2025-06-18` (the configured fallback
    version); both existing servers keep their fixed `2024-11-05` version and
    their wire tests stay green; each existing reader caller keeps its own limit
-   and its behaviour on an oversized line. Can start beside
-   [agent-seam](agent-seam.md) slices 1–2.
+   and its behaviour on an oversized line.
 2. **`hrdr mcp` stdio server and the nine tools (in-process owner).**
    `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`,
    `crates/hrdr-agent/src/session/state.rs`,

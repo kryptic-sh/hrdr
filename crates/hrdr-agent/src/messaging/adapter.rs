@@ -13,9 +13,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hrdr_tools::local_ipc::Harness;
+use hrdr_tools::mcp::protocol::{
+    CallToolParams, CallToolResult, Content, InitializeResult, JSONRPC_INVALID_REQUEST,
+    JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, LineRead, METHOD_INITIALIZE, METHOD_PING,
+    METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ServerInfo, ToolDescriptor, jsonrpc_error,
+    jsonrpc_result, read_bounded_line,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -527,24 +533,31 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut line = Vec::new();
     loop {
-        line.clear();
-        let bytes_read = read_bounded_line(&mut reader, &mut line, MCP_LINE_MAX_BYTES).await?;
-        if bytes_read == 0 {
-            break;
-        }
-        let text = match std::str::from_utf8(&line) {
-            Ok(s) => s.trim(),
-            Err(_) => {
+        let line = match read_bounded_line(&mut reader, MCP_LINE_MAX_BYTES).await {
+            Ok(LineRead::Line(line)) => line,
+            Ok(LineRead::Eof) => break,
+            Ok(LineRead::TooLong) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "MCP JSON-RPC line exceeds byte limit",
+                ));
+            }
+            Err(err) if err.kind() == io::ErrorKind::InvalidData => {
                 write_json_line(
                     &mut writer,
-                    &jsonrpc_error(Value::Null, -32700, "invalid UTF-8 in JSON-RPC request"),
+                    &jsonrpc_error(
+                        Value::Null,
+                        JSONRPC_PARSE_ERROR,
+                        "invalid UTF-8 in JSON-RPC request",
+                    ),
                 )
                 .await?;
                 continue;
             }
+            Err(err) => return Err(err),
         };
+        let text = line.trim();
         if text.is_empty() {
             continue;
         }
@@ -553,7 +566,11 @@ where
             Err(err) => {
                 write_json_line(
                     &mut writer,
-                    &jsonrpc_error(Value::Null, -32700, &format!("parse error: {err}")),
+                    &jsonrpc_error(
+                        Value::Null,
+                        JSONRPC_PARSE_ERROR,
+                        &format!("parse error: {err}"),
+                    ),
                 )
                 .await?;
                 continue;
@@ -562,7 +579,11 @@ where
         if !req.is_object() {
             write_json_line(
                 &mut writer,
-                &jsonrpc_error(Value::Null, -32600, "invalid request: expected JSON object"),
+                &jsonrpc_error(
+                    Value::Null,
+                    JSONRPC_INVALID_REQUEST,
+                    "invalid request: expected JSON object",
+                ),
             )
             .await?;
             continue;
@@ -577,85 +598,64 @@ where
         };
 
         let response = match method {
-            Some("initialize") => jsonrpc_result(
-                id,
-                json!({
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": { "tools": {} },
-                    "serverInfo": {
-                        "name": "hrdr-peer",
-                        "version": env!("CARGO_PKG_VERSION"),
+            Some(METHOD_INITIALIZE) => {
+                let result = serde_json::to_value(InitializeResult {
+                    protocol_version: MCP_PROTOCOL_VERSION.to_string(),
+                    capabilities: json!({ "tools": {} }),
+                    server_info: ServerInfo {
+                        name: "hrdr-peer".to_string(),
+                        version: env!("CARGO_PKG_VERSION").to_string(),
                     },
-                }),
-            ),
-            Some("ping") => jsonrpc_result(id, json!({})),
-            Some("tools/list") => jsonrpc_result(id, json!({ "tools": mcp_tool_schemas() })),
-            Some("tools/call") => {
-                let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                match dispatch_tool_call(&ctx, tool_name, args).await {
-                    Ok(output) => jsonrpc_result(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": output }],
-                            "isError": false,
-                        }),
-                    ),
-                    Err(err) => jsonrpc_result(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": err }],
-                            "isError": true,
-                        }),
-                    ),
+                })
+                .map_err(io::Error::other)?;
+                jsonrpc_result(id, result)
+            }
+            Some(METHOD_PING) => jsonrpc_result(id, json!({})),
+            Some(METHOD_TOOLS_LIST) => {
+                let tools =
+                    serde_json::to_value(mcp_tool_descriptors()).map_err(io::Error::other)?;
+                jsonrpc_result(id, json!({ "tools": tools }))
+            }
+            Some(METHOD_TOOLS_CALL) => {
+                let call = serde_json::from_value::<CallToolParams>(params).unwrap_or_else(|_| {
+                    CallToolParams {
+                        name: String::new(),
+                        arguments: json!({}),
+                    }
+                });
+                match dispatch_tool_call(&ctx, &call.name, call.arguments).await {
+                    Ok(output) => {
+                        let result = serde_json::to_value(CallToolResult {
+                            content: vec![Content::Text { text: output }],
+                            is_error: false,
+                        })
+                        .map_err(io::Error::other)?;
+                        jsonrpc_result(id, result)
+                    }
+                    Err(err) => {
+                        let result = serde_json::to_value(CallToolResult {
+                            content: vec![Content::Text { text: err }],
+                            is_error: true,
+                        })
+                        .map_err(io::Error::other)?;
+                        jsonrpc_result(id, result)
+                    }
                 }
             }
-            Some(other) => jsonrpc_error(id, -32601, &format!("method not found: {other}")),
-            None => jsonrpc_error(id, -32600, "invalid request: missing method"),
+            Some(other) => jsonrpc_error(
+                id,
+                JSONRPC_METHOD_NOT_FOUND,
+                &format!("method not found: {other}"),
+            ),
+            None => jsonrpc_error(
+                id,
+                JSONRPC_INVALID_REQUEST,
+                "invalid request: missing method",
+            ),
         };
         write_json_line(&mut writer, &response).await?;
     }
     Ok(())
-}
-
-async fn read_bounded_line<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-    max_bytes: usize,
-) -> io::Result<usize> {
-    let mut total = 0usize;
-    loop {
-        let available = reader.fill_buf().await?;
-        if available.is_empty() {
-            return Ok(total);
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            let chunk_len = pos + 1;
-            if total + chunk_len > max_bytes {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "MCP JSON-RPC line exceeds byte limit",
-                ));
-            }
-            buf.extend_from_slice(&available[..chunk_len]);
-            reader.consume(chunk_len);
-            total += chunk_len;
-            return Ok(total);
-        }
-        let chunk_len = available.len();
-        if total + chunk_len > max_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "MCP JSON-RPC line exceeds byte limit",
-            ));
-        }
-        buf.extend_from_slice(available);
-        reader.consume(chunk_len);
-        total += chunk_len;
-    }
 }
 
 async fn write_json_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -> io::Result<()> {
@@ -665,40 +665,21 @@ async fn write_json_line<W: AsyncWrite + Unpin>(writer: &mut W, value: &Value) -
     writer.flush().await
 }
 
-fn jsonrpc_result(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result,
-    })
-}
-
-fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message,
-        },
-    })
-}
-
-fn mcp_tool_schemas() -> Value {
-    json!([
-        {
-            "name": "session_list",
-            "description": "List other running agent sessions across harnesses (hrdr, claude, codex, agy) you can message with `session_message`. Reports each session's `session_id`, `name`, `cwd`, `harness`, and `delivery` (`wake` or `prompt_boundary`).",
-            "inputSchema": {
+fn mcp_tool_descriptors() -> Vec<ToolDescriptor> {
+    vec![
+        ToolDescriptor {
+            name: "session_list".to_string(),
+            description: "List other running agent sessions across harnesses (hrdr, claude, codex, agy) you can message with `session_message`. Reports each session's `session_id`, `name`, `cwd`, `harness`, and `delivery` (`wake` or `prompt_boundary`).".to_string(),
+            input_schema: json!({
                 "type": "object",
                 "properties": {},
                 "additionalProperties": false
-            }
+            }),
         },
-        {
-            "name": "session_message",
-            "description": "Send a cryptographically signed message to another running session named by `session_id` and `cwd` from `session_list` (and optional `peer` for a paired remote machine).",
-            "inputSchema": {
+        ToolDescriptor {
+            name: "session_message".to_string(),
+            description: "Send a cryptographically signed message to another running session named by `session_id` and `cwd` from `session_list` (and optional `peer` for a paired remote machine).".to_string(),
+            input_schema: json!({
                 "type": "object",
                 "properties": {
                     "session_id": { "type": "string", "description": "Recipient session_id from `session_list`." },
@@ -708,18 +689,18 @@ fn mcp_tool_schemas() -> Value {
                 },
                 "required": ["session_id", "cwd", "message"],
                 "additionalProperties": false
-            }
+            }),
         },
-        {
-            "name": "drain_inbox",
-            "description": "Drain queued inbound peer messages for this session, framed as a verified peer agent message with verified sender provenance.",
-            "inputSchema": {
+        ToolDescriptor {
+            name: "drain_inbox".to_string(),
+            description: "Drain queued inbound peer messages for this session, framed as a verified peer agent message with verified sender provenance.".to_string(),
+            input_schema: json!({
                 "type": "object",
                 "properties": {},
                 "additionalProperties": false
-            }
-        }
-    ])
+            }),
+        },
+    ]
 }
 
 async fn dispatch_tool_call(

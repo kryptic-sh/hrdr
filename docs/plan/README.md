@@ -177,11 +177,12 @@ features. The backlog's Next list is the work queue.
   plan/README.md rename, shipped/retired plan cleanup); slices 2–9 (clippy lint
   tables, one module file style, naming violations, `#[allow]` reasons, stale
   plan/slice citations) remain after the jail work
-- [`hrdr mcp` (MCP server)](hrdr-mcp.md) — planned — nine session tools over the
-  [agent-seam](agent-seam.md) seam on stdio, classic handshake, 20–30 s bounded
-  calls, detached session owner, trust/policy/cost/two-writer safety, shared MCP
-  protocol module including `hrdr __peer mcp`, coder/reviewer first-use proof;
-  its open calls are decided (owner, 2026-12-26)
+- [`hrdr mcp` (MCP server)](hrdr-mcp.md) — in progress — nine session tools over
+  the [agent-seam](agent-seam.md) seam on stdio, classic handshake, 20–30 s
+  bounded calls, detached session owner, trust/policy/cost/two-writer safety,
+  shared MCP protocol module including `hrdr __peer mcp` (slice 1 done
+  2026-12-29), coder/reviewer first-use proof; its open calls are decided
+  (owner, 2026-12-26)
 - [`hrdr acp` (ACP server)](hrdr-acp.md) — planned — ACP v1 stable translator
   over the [agent-seam](agent-seam.md) seam, v1 methods/notifications mapped to
   `SessionCommand`/`SessionHandle`, capability-gated updates, `AskQueue`

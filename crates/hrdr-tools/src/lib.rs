@@ -31,7 +31,7 @@ mod hooks;
 mod items;
 pub mod local_ipc;
 mod lsp;
-mod mcp;
+pub mod mcp;
 pub mod memory;
 mod output;
 mod paths;

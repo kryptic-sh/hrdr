@@ -1,7 +1,7 @@
 //! Minimal MCP (Model Context Protocol) client.
 //!
 //! Connects to an MCP server, runs the `initialize` handshake, discovers its
-//! tools (`tools/list`), and exposes each as a [`Tool`] the model can call
+//! tools (`tools/list`), and exposes each as a [`crate::Tool`] the model can call
 //! (`tools/call`). If the server advertises `resources` / `prompts`
 //! capabilities, list/read/get operations are exposed as tools too. Three
 //! transports:
@@ -22,6 +22,7 @@
 //! optional GET stream there).
 
 mod client;
+pub mod protocol;
 mod tool;
 mod transport;
 mod types;
@@ -29,17 +30,9 @@ mod util;
 
 use std::time::Duration;
 
-/// MCP protocol version we advertise. Servers negotiate down if needed; the
-/// `tools/*` methods are stable across recent revisions.
-pub(crate) const PROTOCOL_VERSION: &str = "2025-06-18";
 pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Hard cap on a single JSON-RPC message read from a server — an HTTP
-/// response body (Streamable HTTP) or one stdio line — so a misbehaving or
-/// hostile MCP server streaming unbounded data can't grow this process's
-/// memory without limit. MCP messages are small JSON-RPC envelopes; this is
-/// generous headroom for a large tool result.
-pub(crate) const MAX_MCP_MESSAGE_BYTES: usize = 10 * 1024 * 1024;
+pub use protocol::MAX_MCP_MESSAGE_BYTES;
 /// Wall-clock cap on reading one HTTP response body, independent of the
 /// request's own `timeout` — guards a connection that opens promptly (so the
 /// request timeout's `send()` phase is satisfied) but then trickles bytes
