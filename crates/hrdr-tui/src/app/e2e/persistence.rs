@@ -501,6 +501,19 @@ async fn a_busy_resume_offers_a_fork_that_f_accepts() {
     }
 }
 
+/// A Ctrl+C that declines the offer is not the first or second of the two that quit.
+#[tokio::test]
+async fn a_ctrl_c_at_a_busy_resume_offer_leaves_quitting_disarmed() {
+    let mut h = Harness::new(vec![]).await;
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    h.app.on_key(ctrl_c);
+    assert!(h.app.quit_armed);
+    h.app.pending_fork = Some(("busy".to_string(), h._tmp.path().join("busy.json")));
+    h.app.on_key(ctrl_c);
+    assert!(h.app.pending_fork.is_none(), "declined");
+    assert!(!h.app.quit_armed && !h.app.should_quit);
+}
+
 /// A non-confirming key cancels the fork offer without forking.
 #[tokio::test]
 async fn a_busy_resume_offer_is_cancelled_by_any_other_key() {
