@@ -155,11 +155,12 @@ or to cancel it with `agent_cancel` or steer a sub-agent with `session_message`.
 It repeats after another full interval while the same work runs, and does not
 fire when nothing is running in the background. A repeating watch does not
 count, since listening for hours is its job, and none is sent while the last
-turn failed because of the provider. The TUI reads the setting live on each idle
-poll, so config reloads apply (unlike mid-turn goal reminders, which are fixed
-at agent construction). Headless `hrdr run` applies it only while waiting on
-active background work (sub-agents, running background commands, detached tool
-calls); delegated sub-agents are not idle-nudged directly.
+turn failed because of the provider or a refused key. The TUI reads the setting
+live on each idle poll, so config reloads apply (unlike mid-turn goal reminders,
+which are fixed at agent construction). Headless `hrdr run` applies it only
+while waiting on active background work (sub-agents, running background
+commands, detached tool calls); delegated sub-agents are not idle-nudged
+directly.
 
 ```toml
 idle_nudge_timeout_secs = 1800  # seconds of idle wait with running background work (0 disables)

@@ -27,7 +27,15 @@ const RETRY_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// The failed turns since the last success, a message from the user, a stop or a
 /// switch, and when the next try is due.
 #[derive(Default)]
-pub(super) struct TurnRetry(Option<Failures>);
+pub(super) struct TurnRetry {
+    failures: Option<Failures>,
+    /// Whether the running turn started with no switch under way, so on the agent as
+    /// it was before any switch that ends meanwhile.
+    before_switch: bool,
+    /// A switch landed after that turn had let go of the agent, but before its end was
+    /// handled. A failure it reports then is of the agent that was left.
+    switched_early: bool,
+}
 
 struct Failures {
     /// Why the last one failed.
@@ -61,7 +69,8 @@ impl TurnRetry {
     /// A turn failed at `now`. Returns the pause until it is tried again, `None`
     /// when time alone does not start it.
     fn failed(&mut self, now: Instant, failure: TurnFailure) -> Option<Duration> {
-        let failures = self.0.get_or_insert(Failures {
+        self.before_switch = false;
+        let failures = self.failures.get_or_insert(Failures {
             last: failure,
             attempts: 0,
             outage: None,
@@ -88,19 +97,22 @@ impl TurnRetry {
 
     /// Forget the failures: what follows is a new attempt.
     fn clear(&mut self) {
-        self.0 = None;
+        self.failures = None;
+        self.switched_early = false;
     }
 
     /// A turn started, whoever asked for it. The failures still count.
-    fn started(&mut self) {
-        if let Some(failures) = &mut self.0 {
+    fn started(&mut self, switch_in_flight: bool) {
+        self.before_switch = !switch_in_flight;
+        self.switched_early = false;
+        if let Some(failures) = &mut self.failures {
             failures.due = None;
         }
     }
 
     /// The model answered a request, so the provider is back, however the turn ends.
     fn answered(&mut self) {
-        if let Some(failures) = &mut self.0 {
+        if let Some(failures) = &mut self.failures {
             failures.outage = None;
         }
     }
@@ -108,8 +120,8 @@ impl TurnRetry {
     /// The agent switched: count anew, and try once at `now` a turn that a provider
     /// or a key failed.
     fn switched(&mut self, now: Instant) {
-        self.0 = self
-            .0
+        self.failures = self
+            .failures
             .take()
             .filter(|failures| failures.last != TurnFailure::Other)
             .map(|failures| Failures {
@@ -123,7 +135,7 @@ impl TurnRetry {
     /// Put off a try that is due by `now`. Returns its new pause, `None` when there is
     /// no such try.
     fn postpone_overdue(&mut self, now: Instant) -> Option<Duration> {
-        let failures = self.0.as_mut()?;
+        let failures = self.failures.as_mut()?;
         failures.due.filter(|due| *due <= now)?;
         let pause = failures
             .outage
@@ -134,16 +146,18 @@ impl TurnRetry {
     }
 
     fn due(&self) -> Option<Instant> {
-        self.0.as_ref()?.due
+        self.failures.as_ref()?.due
     }
 
     fn attempts(&self) -> u32 {
-        self.0.as_ref().map_or(0, |failures| failures.attempts)
+        self.failures
+            .as_ref()
+            .map_or(0, |failures| failures.attempts)
     }
 
     /// Why the last turn failed, when the provider or the key was at fault.
     fn waits_for(&self) -> Option<TurnFailure> {
-        self.0
+        self.failures
             .as_ref()
             .map(|failures| failures.last)
             .filter(|failure| *failure != TurnFailure::Other)
@@ -168,6 +182,11 @@ impl App {
             attempts: self.turn_retry.attempts(),
             next_try_at_ms: pause.map(|pause| failed_at_ms + pause.as_millis() as u64),
         });
+        if std::mem::take(&mut self.turn_retry.switched_early) {
+            // What would be said below is done already.
+            self.retry_turn_after_switch();
+            return;
+        }
         match failure {
             TurnFailure::Provider if pause.is_none() => self.push_entry(Entry::system(
                 "This turn has failed for 24 hours, so the timer no longer starts it. A message, \
@@ -194,7 +213,8 @@ impl App {
 
     /// A turn is starting, so none is due.
     pub(super) fn note_turn_started(&mut self) {
-        self.turn_retry.started();
+        let switch_in_flight = self.switch_in_flight();
+        self.turn_retry.started(switch_in_flight);
         self.unset_next_try();
     }
 
@@ -230,7 +250,11 @@ impl App {
     /// Let the time of the next try have passed.
     #[cfg(test)]
     pub(super) fn pass_the_next_try_for_test(&mut self) {
-        let failures = self.turn_retry.0.as_mut().expect("a failed turn waits");
+        let failures = self
+            .turn_retry
+            .failures
+            .as_mut()
+            .expect("a failed turn waits");
         failures.due = Some(Instant::now());
         self.state_mut()
             .failed_turn
@@ -252,6 +276,10 @@ impl App {
     /// the new agent would be sent nothing. The record stays then, as nothing was
     /// answered.
     pub(super) fn retry_turn_after_switch(&mut self) {
+        if self.turn_unsettled() && self.turn_retry.before_switch {
+            self.turn_retry.switched_early = true;
+            return;
+        }
         // The switch has released the agent. Should something else hold it, the turn
         // is tried: only an ACP agent can be sent nothing.
         let answers = self
@@ -263,7 +291,10 @@ impl App {
         } else {
             self.forget_failed_turns();
         }
-        self.unset_next_try();
+        // The file names the time of before the switch.
+        if self.unset_next_try() && self.state().id.is_some() {
+            self.enqueue_save();
+        }
     }
 
     /// Whether a failed turn is going to be started again by itself.
@@ -300,8 +331,9 @@ impl App {
             || !self.mailbox.is_empty()
             || self.queued_commands() > 0
             || self.held_startup_input.is_some()
-            // The answer is refused while a turn runs.
+            // Both ask for a key, and what it does is refused while a turn runs.
             || self.pending_jailed_resume.is_some()
+            || self.pending_fork.is_some()
             || self.switch_in_flight()
     }
 
@@ -411,7 +443,7 @@ mod tests {
         let mut retry = TurnRetry::default();
         let first = Instant::now();
         retry.failed(first, TurnFailure::Provider);
-        retry.started();
+        retry.started(false);
         retry.answered();
         assert_eq!(
             retry.failed(first + RETRY_FOR, TurnFailure::Provider),
@@ -461,7 +493,7 @@ mod tests {
         let mut retry = TurnRetry::default();
         let now = Instant::now();
         retry.failed(now, TurnFailure::Provider);
-        retry.started();
+        retry.started(false);
         assert_eq!(retry.due(), None);
         assert_eq!(retry.failed(now, TurnFailure::Provider), Some(10 * MINUTE));
     }

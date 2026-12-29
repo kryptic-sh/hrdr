@@ -214,6 +214,7 @@ impl App {
         });
         if slot_settled {
             self.user_shell = None;
+            self.cancel_armed = false;
         }
         // A user command's row is excluded as well as delivered above: it is
         // not a report that wakes the model.

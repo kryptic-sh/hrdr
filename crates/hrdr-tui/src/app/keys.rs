@@ -154,7 +154,8 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 // Ctrl+C, most-local-first: clear a non-empty input box, else
-                // interrupt what is in flight, else arm quit — and a second
+                // interrupt what is in flight or let go of a failed turn that
+                // waits, else arm quit — and a second
                 // consecutive Ctrl+C on that armed, idle, empty state quits.
                 KeyCode::Char('c') => {
                     // A pasted image is part of the half-written message, so a
@@ -240,12 +241,11 @@ impl App {
             }
         }
 
-        // Esc interrupts what is in flight — a turn or a user `!command` — or
-        // lets go of a failed turn that waits, but
-        // only on a second consecutive press, so a stray Esc can't kill a long
-        // turn. Only while the editor is idle: in vim, Esc first leaves Insert
-        // or Visual, or drops a half-typed chord or search (plain: always idle,
-        // since Esc is otherwise unused).
+        // Esc interrupts what is in flight — a turn or a user `!command` — or lets go
+        // of a failed turn that waits, but only on a second consecutive press, so a
+        // stray Esc can't kill a long turn. Only while the editor is idle: in vim, Esc
+        // first leaves Insert or Visual, or drops a half-typed chord or search (plain:
+        // always idle, since Esc is otherwise unused).
         if key.code == KeyCode::Esc
             && key.modifiers.is_empty()
             && self.editor.is_idle()

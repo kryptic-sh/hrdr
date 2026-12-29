@@ -399,8 +399,11 @@ async fn a_resumed_session_does_not_inherit_the_retry() {
     let mut h = after_first_turn(vec![refused(402)]).await;
     let resumed = hrdr_app::SessionState {
         messages: vec![hrdr_agent::Message::user("another question")],
+        failed_turn: failed_turn(&h).cloned(),
         ..Default::default()
     };
+    assert!(resumed.failed_turn.is_some());
+    let resumed = hrdr_app::Session::new(resumed).state;
     h.app
         .adopt_state_inner(resumed, Some("other".to_string()), false, None);
     assert!(!h.app.turn_retry_armed());
@@ -507,6 +510,109 @@ async fn a_switch_tries_once_at_once_and_a_refused_one_changes_nothing() {
     finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
     h.app.maybe_retry_turn_at(Instant::now());
     assert!(!h.app.running());
+}
+
+/// The turn lets go of the agent a moment before its end is handled, and a switch that
+/// waited for it can land in between.
+#[tokio::test]
+async fn a_switch_that_lands_just_before_the_failure_tries_at_once_too() {
+    let _data_home = isolated_data_home();
+    for (status, behind_a_switch) in [(401, false), (402, false), (402, true)] {
+        let mut h = Harness::new(vec![refused(status), MockReply::Text("hi".to_string())]).await;
+        h.render();
+        // A turn that starts behind a switch can run on the agent switched to.
+        let switches = usize::from(behind_a_switch);
+        h.app
+            .switches_in_flight
+            .fetch_add(switches as _, std::sync::atomic::Ordering::Relaxed);
+        h.type_str("hello there");
+        h.press(KeyCode::Enter);
+        let done = loop {
+            match h.rx.recv().await.expect("turn channel closed") {
+                TurnMsg::Done(outcome) => break outcome,
+                msg => h.app.on_turn_msg(msg),
+            }
+        };
+        finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+        assert!(!h.app.turn_retry_armed(), "not before the end is handled");
+        h.app.on_turn_msg(TurnMsg::Done(done));
+        if behind_a_switch {
+            due_after(&h, 5 * MINUTE);
+            continue;
+        }
+        assert!(!says(&h, "starts this turn again"), "it does so already");
+        assert_eq!(failed_turn(&h).unwrap().next_try_at_ms, None);
+        while h.app.running() {
+            tokio::task::yield_now().await;
+        }
+        h.app.maybe_retry_turn_at(Instant::now());
+        assert!(h.app.running(), "tried at once: {status}");
+        settle(&mut h).await;
+        assert_eq!(failed_turn(&h), None);
+    }
+}
+
+/// The time in the file is of before the switch, and a stop leaves none.
+#[tokio::test]
+async fn a_stop_after_a_switch_leaves_no_next_try_in_the_file() {
+    let _data_home = isolated_data_home();
+    let mut h = after_first_turn(vec![refused(402)]).await;
+    h.save_drain().await;
+    assert!(saved(&h)["failed_turn"]["next_try_at_ms"].is_u64());
+    // The switch that settles below, and a second one that holds the retry.
+    h.app
+        .switches_in_flight
+        .fetch_add(2, std::sync::atomic::Ordering::Relaxed);
+    finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
+    h.press(KeyCode::Esc);
+    h.press(KeyCode::Esc);
+    assert!(!h.app.turn_retry_armed(), "stopped");
+    h.save_drain().await;
+    let file = saved(&h);
+    assert_eq!(file["failed_turn"]["attempts"], 1);
+    assert!(file["failed_turn"].get("next_try_at_ms").is_none());
+}
+
+/// The first `Esc` was for what ran then. Alone it must not stop the retry later.
+#[tokio::test]
+async fn an_esc_armed_against_something_that_ended_does_not_count_for_the_retry() {
+    let _data_home = isolated_data_home();
+    // The turn itself.
+    let mut h = Harness::new(vec![refused(402)]).await;
+    h.render();
+    h.type_str("hello there");
+    h.press(KeyCode::Enter);
+    h.press(KeyCode::Esc);
+    settle(&mut h).await;
+    assert!(h.render().contains("Turn failed · next try "));
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "after a turn");
+    h.press(KeyCode::Left);
+
+    // A `!command` that ends by itself.
+    push_background_command(&mut h, 41, "!make", "");
+    h.app.user_shell = Some(crate::app::UserShell {
+        bg_id: 41,
+        command: "make".to_string(),
+    });
+    h.press(KeyCode::Esc);
+    {
+        let mut tasks = h.app.background_tasks.lock().unwrap();
+        tasks[0].user_command = Some("make".to_string());
+        tasks[0].done = true;
+        tasks[0].result = Some("built it".to_string());
+    }
+    h.app.maybe_deliver_background();
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "after a !command");
+
+    // A compaction.
+    let mut h = compacting_after_a_failed_turn().await;
+    h.press(KeyCode::Esc);
+    let end = next_compaction_end(&mut h).await;
+    h.app.on_turn_msg(end);
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "after a compaction");
 }
 
 /// A new key for the same provider and model is a switch like any other.
@@ -652,6 +758,24 @@ async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
         .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("wait")));
     assert_held(&mut h, "a queued message");
     assert!(h.app.mailbox.try_recv().is_some());
+
+    let queue = h.app.registry.input_queue(hrdr_agent::MAIN_KEY);
+    queue
+        .queue_command(hrdr_agent::QueuedCommand::Compact {
+            agent: hrdr_agent::MAIN_KEY,
+            instructions: None,
+        })
+        .expect("queued");
+    assert_held(&mut h, "a queued command");
+    h.app.registry.drain_pending(hrdr_agent::MAIN_KEY);
+    assert_eq!(h.app.queued_commands(), 0);
+
+    // `f` would be refused while a turn runs.
+    h.app.pending_fork = Some(("busy".to_string(), h._tmp.path().join("busy.json")));
+    assert_held(&mut h, "the offer to open a copy");
+    h.press(KeyCode::Esc);
+    assert!(h.app.pending_fork.is_none(), "declined");
+    h.press(KeyCode::Left);
 
     h.app.should_quit = true;
     assert_held(&mut h, "quitting");

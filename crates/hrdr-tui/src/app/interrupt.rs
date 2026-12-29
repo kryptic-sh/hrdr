@@ -8,8 +8,9 @@ use super::*;
 const INTERRUPTED_CALL_REASON: &str = "interrupted";
 
 impl App {
-    /// Interrupt whatever [`Self::in_flight`] reports, and say whether there was
-    /// anything to interrupt. The one cancel path behind both Esc and Ctrl+C.
+    /// Interrupt whatever [`Self::in_flight`] reports, or else let go of a failed turn
+    /// that waits, and say whether there was anything to stop. The one cancel path
+    /// behind both Esc and Ctrl+C.
     pub(super) fn cancel_in_flight(&mut self) -> bool {
         if self.running() {
             self.cancel_turn();

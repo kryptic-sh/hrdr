@@ -148,6 +148,8 @@ impl App {
                 }
                 self.note_idle_nudge_activity();
                 self.compaction_turn = None;
+                // An Esc armed against this turn is not for a failed one that waits.
+                self.cancel_armed = false;
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
@@ -503,6 +505,7 @@ impl App {
         if held {
             self.compaction_turn = None;
             self.turn_handle = None;
+            self.cancel_armed = false;
         }
         let latest = generation == self.registry.turn_generation(pane.key());
         (held || latest).then_some(latest)
