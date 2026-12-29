@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`hrdr run --json` canonical event lines carry `seq` and `at_ms`.** `prompt`,
+  `steer`, `text`, `reasoning`, `tool_start`, `tool_output`, `tool_end`, agent
+  `notice`, `peer` and `peer_relayed` lines carry the producer's per-agent `seq`
+  and unix-millisecond `at_ms`, strictly increasing within the turn stream;
+  `peer_relayed` carries the stamp assigned when recorded at acceptance and is
+  drained later, so it is not in global stdout `seq` order. `usage`, `history`,
+  `todo`, startup/heartbeat `notice`, `done` and `error` lines carry neither
+  (`apps/hrdr`).
 - **The hub page collapses each tool call to one line** naming the tool and its
   target (path, pattern, shell description or command), opened by a tap: a shell
   call shows its output once, a failure keeps its last lines visible, and

@@ -139,6 +139,38 @@ async fn finish(run: Run) -> std::process::Output {
     .unwrap()
 }
 
+/// Every `peer` and `peer_relayed` line on the `--json` stream carries an
+/// integer `seq` and `at_ms`, with `seq` strictly increasing in stream order,
+/// and both kinds are present.
+fn assert_peer_lines_stamped(stdout: &str) {
+    let events = common::json_events_from_str(stdout);
+    let mut last_seq = 0;
+    let mut kinds = Vec::new();
+    for ev in &events {
+        let kind = ev["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "peer" | "peer_relayed") {
+            continue;
+        }
+        let seq = ev["seq"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{kind} carries an integer seq: {ev}"));
+        assert!(
+            ev["at_ms"].as_i64().is_some(),
+            "{kind} carries an integer at_ms: {ev}"
+        );
+        assert!(
+            seq > last_seq,
+            "{kind} seq advances: {seq} after {last_seq} in {events:?}"
+        );
+        last_seq = seq;
+        kinds.push(kind.to_string());
+    }
+    assert!(
+        kinds.iter().any(|k| k == "peer_relayed") && kinds.iter().any(|k| k == "peer"),
+        "both peer lines carry stamps: {events:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_peer_message_joins_a_running_headless_turn_and_the_run_still_ends() {
     let (release, released) = std::sync::mpsc::channel();
@@ -323,6 +355,65 @@ async fn a_subagent_message_wakes_headless_main_and_records_verified_delivery() 
     assert!(
         stdout.contains("\"type\":\"peer\"") && stdout.contains("[Verified sub-agent message"),
         "PeerDelivered recorded/emitted: {stdout}"
+    );
+    let events: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("each stdout line is a JSON event"))
+        .collect();
+    let canonical = [
+        "prompt",
+        "steer",
+        "text",
+        "reasoning",
+        "tool_start",
+        "tool_output",
+        "tool_end",
+        "notice",
+        "peer",
+        "peer_relayed",
+    ];
+    let mut last_turn_seq = 0u64;
+    let mut seqs: Vec<u64> = Vec::new();
+    let mut peer_seq = None;
+    let mut relayed_seq = None;
+    for ev in &events {
+        let ty = ev["type"].as_str().unwrap_or_default();
+        if !canonical.contains(&ty) {
+            continue;
+        }
+        let seq = ev["seq"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{ty} carries integer seq: {ev}"));
+        assert!(ev["at_ms"].is_i64(), "{ty} carries integer at_ms: {ev}");
+        seqs.push(seq);
+        match ty {
+            "peer_relayed" => relayed_seq = Some(seq),
+            "peer" => peer_seq = Some(seq),
+            _ => {}
+        }
+        if ty != "peer_relayed" {
+            assert!(
+                seq > last_turn_seq,
+                "{ty} seq {seq} must be greater than {last_turn_seq}: {events:?}"
+            );
+            last_turn_seq = seq;
+        }
+    }
+    let mut distinct = seqs.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        seqs.len(),
+        "canonical seqs must be distinct: {seqs:?}"
+    );
+    let peer_seq = peer_seq.unwrap_or_else(|| panic!("peer line observed: {events:?}"));
+    let relayed_seq =
+        relayed_seq.unwrap_or_else(|| panic!("peer_relayed line observed: {events:?}"));
+    assert!(
+        relayed_seq < peer_seq,
+        "peer_relayed seq {relayed_seq} must be less than peer seq {peer_seq}: {events:?}"
     );
     let bodies = server.chat_bodies();
     let delivered = bodies.iter().find_map(|json| {
@@ -633,6 +724,7 @@ async fn a_retained_subagent_followup_runs_before_headless_exit_and_delivers_pro
         relayed < delivered,
         "PeerRelayed must precede PeerDelivered: {stdout}"
     );
+    assert_peer_lines_stamped(&stdout);
 
     let bodies = server.chat_bodies();
     let has = |needle_a: &str, needle_b: &str| {

@@ -127,11 +127,10 @@ features. The backlog's Next list is the work queue.
 - [Shared transcript core (Rust native + WebAssembly)](transcript-core.md) — in
   progress — design, measurements and decisions are in
   [transcript-core.md](../transcript-core.md); Slice 1 and 2a-1 shipped
-  `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); next 2a-2
-  moves `Record` and its fold, then stamped `Event`/`StampSource`/durable
-  continuation and display Slice A (being written now), the storage seam,
-  durable hub format, WASM/PWA consumption and parity guard; its owner calls are
-  decided
+  `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); 2a-2, 2b,
+  2c and 2e are done; next 2d adds the durable record fields and log coalescing,
+  then display Slice A (being written now), the storage seam, durable hub
+  format, WASM/PWA consumption and parity guard; its owner calls are decided
 - One session id space and the todo tools — shipped 2026-12-21 — one persisted
   `SessionIds` counter for every id the model or user refers to, seeded on
   resume; one id parser (`parse_id` / `id_arg`); `todo_list` / `todo_create` /

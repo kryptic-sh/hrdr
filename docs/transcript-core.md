@@ -405,9 +405,11 @@ asides keep their production stamps. A stamped canonical record's log line takes
 its `at_ms` from that stamp; framing records and an unstamped legacy write use
 the log-arrival time, a field of the line (`Line`), not of `Record`. That
 `at_ms` without a sequence is not a canonical stamp, so a legacy or pre-seq log
-file folds with `took_ms` `None`. **Not built:** serializing `seq` onto event
-log lines and seeding a continued agent's counter from the log's highest
-sequence, `hrdr run --json` stamps, the time in the hub and the panes, and
+file folds with `took_ms` `None`. `hrdr run --json` emits `seq` and `at_ms` on
+every canonical event line (`prompt`/`steer`, peer events included) and neither
+on `usage`, `history`, `todo`, startup/wait `notice`, `done` or `error`. **Not
+built:** serializing `seq` onto event log lines and seeding a continued agent's
+counter from the log's highest sequence, the time in the hub and the panes, and
 wiring `EntryKey` into panes to replace `EntryId`.
 
 Decided for the extraction (owner, 2026-12-21): every canonical event gets a

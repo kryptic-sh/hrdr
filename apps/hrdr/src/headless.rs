@@ -277,7 +277,7 @@ pub(crate) async fn run_headless(
                 saw_turn_done.set(true);
                 return;
             }
-            if let Some(line) = event_json(ev.event(), first_input) {
+            if let Some(line) = event_json(&ev, first_input) {
                 println!("{line}");
                 let _ = std::io::stdout().flush();
             }
@@ -527,9 +527,9 @@ fn drain_headless_notices(
 /// recorded outside the turn's event stream on `MAIN_KEY` (so the turn never
 /// printed it); `PeerDelivered` already travelled through the turn's `on_event`
 /// sink (and was recorded there), so it is not printed twice.
-fn emit_headless_main_notices(notices: Vec<AgentEvent>, json: bool, quiet: bool) {
+fn emit_headless_main_notices(notices: Vec<hrdr_agent::StampedEvent>, json: bool, quiet: bool) {
     for event in notices {
-        if !matches!(event, AgentEvent::PeerRelayed { .. }) {
+        if !matches!(event.event(), AgentEvent::PeerRelayed { .. }) {
             continue;
         }
         if json {
@@ -537,7 +537,7 @@ fn emit_headless_main_notices(notices: Vec<AgentEvent>, json: bool, quiet: bool)
                 println!("{line}");
                 let _ = std::io::stdout().flush();
             }
-        } else if !quiet && let AgentEvent::PeerRelayed { from, to, text } = &event {
+        } else if !quiet && let AgentEvent::PeerRelayed { from, to, text } = event.event() {
             chrome_line(
                 crossterm::style::Color::DarkGrey,
                 &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
@@ -549,6 +549,7 @@ fn emit_headless_main_notices(notices: Vec<AgentEvent>, json: bool, quiet: bool)
 
 #[test]
 fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
+    let source = hrdr_agent::StampSource::new();
     let sender = hrdr_agent::PeerIdentity {
         session_id: "peer-1".into(),
         session_name: "review\n\u{1b}".into(),
@@ -558,43 +559,65 @@ fn peer_event_json_preserves_sender_and_distinguishes_human_input() {
         fingerprint: None,
         harness: None,
     };
-    let encoded = event_json(
-        &AgentEvent::PeerDelivered {
-            sender: sender.clone(),
-            text: "framed peer text".into(),
-        },
-        false,
-    )
-    .expect("a peer message is on the stream");
+    let delivered = source.stamp(AgentEvent::PeerDelivered {
+        sender: sender.clone(),
+        text: "framed peer text".into(),
+    });
+    let stamp = delivered.stamp().expect("a peer message is stamped");
+    assert_eq!(stamp.seq, 1);
+    let encoded = event_json(&delivered, false).expect("a peer message is on the stream");
     assert!(!encoded.contains(['\n', '\u{1b}']));
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(value["type"], "peer");
-    assert_eq!(value["sender"], serde_json::to_value(sender).unwrap());
-    assert_eq!(value["text"], "framed peer text");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "type": "peer",
+            "sender": sender,
+            "text": "framed peer text",
+            "seq": stamp.seq,
+            "at_ms": stamp.at_ms
+        })
+    );
+    let prompt_ev = source.stamp(AgentEvent::Steered("human".into()));
+    let prompt_stamp = prompt_ev.stamp().expect("stamped");
+    assert_eq!(prompt_stamp.seq, 2);
     let prompt: serde_json::Value =
-        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into()), true).unwrap())
-            .unwrap();
+        serde_json::from_str(&event_json(&prompt_ev, true).unwrap()).unwrap();
     assert_eq!(
         prompt,
-        serde_json::json!({"type": "prompt", "text": "human"})
+        serde_json::json!({
+            "type": "prompt",
+            "text": "human",
+            "seq": prompt_stamp.seq,
+            "at_ms": prompt_stamp.at_ms
+        })
     );
+    let steer_ev = source.stamp(AgentEvent::Steered("human".into()));
+    let steer_stamp = steer_ev.stamp().expect("stamped");
+    assert_eq!(steer_stamp.seq, 3);
     let steer: serde_json::Value =
-        serde_json::from_str(&event_json(&AgentEvent::Steered("human".into()), false).unwrap())
-            .unwrap();
-    assert_eq!(steer, serde_json::json!({"type": "steer", "text": "human"}));
+        serde_json::from_str(&event_json(&steer_ev, false).unwrap()).unwrap();
+    assert_eq!(
+        steer,
+        serde_json::json!({
+            "type": "steer",
+            "text": "human",
+            "seq": steer_stamp.seq,
+            "at_ms": steer_stamp.at_ms
+        })
+    );
 }
 
 #[test]
 fn peer_relayed_event_json_preserves_from_to_and_text() {
-    let encoded = event_json(
-        &AgentEvent::PeerRelayed {
-            from: "task#1".into(),
-            to: "task#2".into(),
-            text: "found it".into(),
-        },
-        false,
-    )
-    .expect("a relayed peer message is on the stream");
+    let source = hrdr_agent::StampSource::new();
+    let relayed = source.stamp(AgentEvent::PeerRelayed {
+        from: "task#1".into(),
+        to: "task#2".into(),
+        text: "found it".into(),
+    });
+    let stamp = relayed.stamp().expect("a relayed peer message is stamped");
+    let encoded = event_json(&relayed, false).expect("a relayed peer message is on the stream");
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
     assert_eq!(
         value,
@@ -602,19 +625,101 @@ fn peer_relayed_event_json_preserves_from_to_and_text() {
             "type": "peer_relayed",
             "from": "task#1",
             "to": "task#2",
-            "text": "found it"
+            "text": "found it",
+            "seq": stamp.seq,
+            "at_ms": stamp.at_ms
         })
     );
 }
 
-/// One [`AgentEvent`] as a single-line JSON object (`hrdr run --json`), or
+#[test]
+fn bookkeeping_events_encode_without_stamps() {
+    let source = hrdr_agent::StampSource::new();
+    let usage = source.stamp(AgentEvent::Usage {
+        prompt_tokens: 1,
+        completion_tokens: 2,
+        decode_ms: 3,
+        cached_prompt_tokens: None,
+        cache_creation_tokens: None,
+        reasoning_tokens: None,
+        cost_usd: None,
+        session_cost_usd: None,
+        cost_partial: false,
+        rate_limits: None,
+        quota: None,
+    });
+    assert!(usage.stamp().is_none());
+    for (ev, want_type) in [
+        (usage, "usage"),
+        (source.stamp(AgentEvent::TodoUpdated(Vec::new())), "todo"),
+        (
+            source.stamp(AgentEvent::History(std::sync::Arc::new(Vec::new()))),
+            "history",
+        ),
+    ] {
+        let value: serde_json::Value =
+            serde_json::from_str(&event_json(&ev, false).expect("bookkeeping encodes")).unwrap();
+        assert_eq!(value["type"], want_type);
+        assert!(value.get("seq").is_none(), "{want_type}: {value}");
+        assert!(value.get("at_ms").is_none(), "{want_type}: {value}");
+    }
+}
+
+#[test]
+fn stamped_notice_encodes_with_its_stamp() {
+    let source = hrdr_agent::StampSource::new();
+    let notice = source.stamp(AgentEvent::Notice("hello".into()));
+    let stamp = notice.stamp().expect("a notice is stamped");
+    assert_eq!(stamp.seq, 1);
+    let value: serde_json::Value =
+        serde_json::from_str(&event_json(&notice, false).expect("a notice encodes")).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "type": "notice",
+            "text": "hello",
+            "seq": stamp.seq,
+            "at_ms": stamp.at_ms
+        })
+    );
+}
+
+#[test]
+fn unstamped_canonical_events_encode_without_a_stamp() {
+    for (ev, want_type) in [
+        (
+            hrdr_agent::StampedEvent::from(AgentEvent::Notice("hello".into())),
+            "notice",
+        ),
+        (
+            hrdr_agent::StampedEvent::from(AgentEvent::Text("hello".into())),
+            "text",
+        ),
+    ] {
+        assert!(
+            ev.stamp().is_none(),
+            "an event built through From starts unstamped"
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&event_json(&ev, false).expect("canonical encodes")).unwrap();
+        assert_eq!(value["type"], want_type);
+        assert!(
+            value.get("seq").is_none() && value.get("at_ms").is_none(),
+            "{want_type} encodes neither seq nor at_ms: {value}"
+        );
+    }
+}
+
+/// One [`hrdr_agent::StampedEvent`] as a single-line JSON object (`hrdr run --json`), or
 /// `None` for an event the stream does not carry. `first_input` labels a
 /// [`AgentEvent::Steered`] as `prompt` for the run's opening input and `steer`
-/// for later queued input. [`AgentEvent::TurnDone`] is emitted by
-/// [`emit_done_json`] so it can carry the turn's end reason.
-fn event_json(ev: &AgentEvent, first_input: bool) -> Option<String> {
+/// for later queued input. Canonical events carry the producer's `seq` and
+/// `at_ms` when stamped; bookkeeping events carry neither.
+/// [`AgentEvent::TurnDone`] is emitted by [`emit_done_json`] so it can carry
+/// the turn's end reason.
+fn event_json(ev: &hrdr_agent::StampedEvent, first_input: bool) -> Option<String> {
     use serde_json::json;
-    let v = match ev {
+    let mut v = match ev.event() {
         AgentEvent::Text(t) => json!({"type": "text", "text": t}),
         AgentEvent::Reasoning(t) => json!({"type": "reasoning", "text": t}),
         AgentEvent::ToolStart { id, name, args } => {
@@ -676,6 +781,12 @@ fn event_json(ev: &AgentEvent, first_input: bool) -> Option<String> {
         // `Usage` above.
         AgentEvent::Quota(_) => return None,
     };
+    if ev.is_canonical()
+        && let Some(stamp) = ev.stamp()
+    {
+        v["seq"] = json!(stamp.seq);
+        v["at_ms"] = json!(stamp.at_ms);
+    }
     Some(v.to_string())
 }
 

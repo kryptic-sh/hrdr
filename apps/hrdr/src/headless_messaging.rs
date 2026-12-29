@@ -269,17 +269,18 @@ impl MainNoticeSink {
         }
     }
 
-    pub(crate) fn drain_notices(&mut self) -> Vec<AgentEvent> {
-        let Some((events, next)) = self.registry.events_since(MAIN_KEY, self.cursor) else {
+    pub(crate) fn drain_notices(&mut self) -> Vec<hrdr_agent::StampedEvent> {
+        let Some((events, next)) = self.registry.timed_events_since(MAIN_KEY, self.cursor) else {
             return Vec::new();
         };
         self.cursor = next;
         self.registry.compact(MAIN_KEY, next);
         events
             .into_iter()
+            .map(|(event, _)| event)
             .filter(|event| {
                 matches!(
-                    event,
+                    event.event(),
                     AgentEvent::PeerRelayed { .. } | AgentEvent::PeerDelivered { .. }
                 )
             })
