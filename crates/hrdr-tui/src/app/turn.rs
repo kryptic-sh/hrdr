@@ -169,9 +169,11 @@ impl App {
     /// (`task_cancel`) never wakes anyone — the turn it would spawn has nothing
     /// to deliver.
     ///
-    /// Only fires when idle: a running turn already drains reports at its next
-    /// request, and a compaction is about to. A command that ends during a turn
-    /// is therefore delivered when that turn is over.
+    /// Only fires when this agent is idle: a running turn already drains reports at
+    /// its next request, and a compaction is about to. A command that ends during a
+    /// turn is therefore delivered when that turn is over. During a sub-agent's
+    /// compaction this agent is idle, so output shows, but a report waits: the turn
+    /// for it would take the one slot.
     pub(crate) fn maybe_deliver_background(&mut self) {
         // A flush in progress holds the queue for the turn it is about to start.
         // A call that finishes inside that window (a waited-out tool does land
@@ -179,9 +181,8 @@ impl App {
         if self.flush_in_flight {
             return;
         }
-        // The handle outlives `running` until the turn's `Done` is handled, which
-        // comes back here.
-        if self.running() || self.compacting() || self.turn_handle.is_some() {
+        // Also while the turn's `Done` is not handled yet, which comes back here.
+        if self.turn_unsettled() || self.compacting() {
             return;
         }
         if self.deliver_user_shell_results() {
@@ -218,7 +219,8 @@ impl App {
             .lock()
             .map(|v| v.iter().any(hrdr_tools::report_owed_to_model))
             .unwrap_or(false);
-        if ready {
+        // A sub-agent's compaction leaves this agent idle, but has the one slot.
+        if ready && self.turn_handle.is_none() {
             self.launch_turn();
         }
     }

@@ -1182,13 +1182,17 @@ impl super::App {
         }
     }
 
-    /// Why a resume is refused right now — the same condition the typed
-    /// `/resume` command's `is_busy` applies: a running turn or a compaction.
+    /// Why a resume or a fork is refused right now: a running turn or a compaction,
+    /// as the typed `/resume` command's `is_busy` has it, or a queued command. That
+    /// waits for a sub-agent's compaction while this agent is idle, and would run,
+    /// with the messages behind it, on the session switched to.
     pub(super) fn resume_refusal(&self) -> Option<String> {
         if self.turn_unsettled() {
             Some(hrdr_app::RESUME_BUSY_MSG.to_string())
         } else if self.compacting() {
             Some(hrdr_app::busy_generic())
+        } else if self.queued_commands() > 0 {
+            Some("a /compact is queued — wait for it before /resume".to_string())
         } else {
             None
         }

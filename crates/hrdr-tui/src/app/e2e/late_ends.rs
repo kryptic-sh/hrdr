@@ -289,3 +289,83 @@ async fn a_compaction_of_a_replaced_agent_only_frees_the_slot() {
         1
     );
 }
+
+/// One slot for both: the second would take it, and the first could not be stopped.
+#[tokio::test]
+async fn a_compact_behind_a_sub_agents_compaction_waits_for_it() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    for typed_on in [SUB, hrdr_app::PaneId::MAIN] {
+        let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+        let first = h.app.compaction_turn;
+        h.app.focus_pane(typed_on);
+        h.type_str("/compact");
+        h.press(KeyCode::Enter);
+        assert_eq!(h.app.queued_commands(), 1, "queued");
+        assert_eq!(h.app.compaction_turn, first, "the first keeps the slot");
+
+        h.app.on_turn_msg(end);
+        assert!(says(&h, "compact"), "the first says how it ended");
+        assert_eq!(h.app.queued_commands(), 0);
+        assert_eq!(
+            h.app.compaction_turn.map(|(pane, _)| pane),
+            Some(typed_on),
+            "the second runs"
+        );
+        settle(&mut h).await;
+    }
+}
+
+/// It needs no turn, so it does not wait for the slot.
+#[tokio::test]
+async fn a_user_commands_output_shows_during_a_sub_agents_compaction() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+    land_report(&mut h, 41, "built it");
+    h.app.background_tasks.lock().unwrap()[0].user_command = Some("make".to_string());
+    h.app.maybe_deliver_background();
+    assert!(h.app.background_tasks.lock().unwrap()[0].delivered);
+    assert!(!h.app.running(), "and starts no turn");
+    h.app.on_turn_msg(end);
+}
+
+/// It would run on the session switched to, and the message behind it would be sent
+/// there.
+#[tokio::test]
+async fn a_queued_compact_holds_back_a_resume_and_a_fork() {
+    let _data_home = isolated_data_home();
+    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
+    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
+    h.type_str("/compact");
+    h.press(KeyCode::Enter);
+    h.type_str("look at the lathe");
+    h.press(KeyCode::Enter);
+    let id = h.app.state().id.clone();
+    let other = |jailed| {
+        hrdr_app::Session::new(hrdr_app::SessionState {
+            messages: vec![hrdr_agent::Message::user("another question")],
+            jailed,
+            ..Default::default()
+        })
+    };
+    for jailed in [false, true] {
+        h.app.apply_session("other".to_string(), other(jailed));
+        assert_eq!(h.app.state().id, id, "refused, jailed: {jailed}");
+    }
+    let path = h._tmp.path().join("other.json");
+    h.app.fork_session("other".to_string(), &path);
+    let said = h.app.toasts.last_body().unwrap_or_default();
+    assert!(said.contains("a /compact is queued"), "{said}");
+
+    // Both run in the session they were typed in.
+    h.app.on_turn_msg(end);
+    h.wait_for("the /compact", |msg| {
+        matches!(msg, TurnMsg::Compacted { .. })
+    })
+    .await;
+    settle(&mut h).await;
+    assert_eq!(user_entries(&h), ["look at the lathe"]);
+    h.app.apply_session("other".to_string(), other(false));
+    assert_eq!(h.app.state().id.as_deref(), Some("other"));
+}
