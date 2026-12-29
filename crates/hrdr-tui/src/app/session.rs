@@ -424,8 +424,9 @@ impl super::App {
             // ([`Self::keep_saves_of_left_session`]).
             Err(hrdr_app::OpenError::Busy { pid, .. })
                 if pid == std::process::id()
-                    && self.save_in_flight
-                    && self.state().id.as_deref() != Some(id.as_str()) =>
+                    && self.state().id.as_deref() != Some(id.as_str())
+                    && (self.saving_id.as_ref() == Some(&id)
+                        || self.left_saves.iter().any(|left| left.id == id)) =>
             {
                 let message = format!("session {id} is still being saved — try again in a moment");
                 if from_hub {

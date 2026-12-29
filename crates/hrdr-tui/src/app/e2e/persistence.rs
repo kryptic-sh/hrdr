@@ -1058,6 +1058,21 @@ async fn a_session_without_a_save_is_free_as_soon_as_it_is_left() {
     assert!(hrdr_app::Session::open_path(&first, false).is_ok());
 }
 
+/// We hold the lock of a session that the jailed-resume question is about as well,
+/// and nothing of it is being saved.
+#[tokio::test]
+async fn a_session_locked_for_another_reason_is_not_said_to_be_saved() {
+    let _data_home = isolated_data_home();
+    let (mut h, _, _) = a_session_being_saved(false).await;
+    let (id, path) = jail_resume::save_jailed_session(&h, "asked about");
+    let _lock = hrdr_app::Session::open_path(&path, false).expect("free");
+    let refused = h
+        .app
+        .resume_locked_path_origin(id, &path, true)
+        .expect_err("it is locked");
+    assert!(!refused.contains("is still being saved"), "{refused}");
+}
+
 /// The first save of a session holds the name for it. It can be the one that waits
 /// when `/new` leaves the session.
 #[tokio::test]
