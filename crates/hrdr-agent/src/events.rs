@@ -116,7 +116,7 @@ pub enum AgentEvent {
 
 /// Why a turn ended, for a caller that reports the outcome rather than just
 /// that it finished (`hrdr run --json`'s `done.reason`, the exit status).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum TurnEndReason {
     /// The model finished within its tool-round budget.
     #[default]

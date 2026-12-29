@@ -118,6 +118,30 @@ impl Listener {
         })
     }
 
+    /// Tear down the listener and reclaim its endpoint generation's files.
+    ///
+    /// Dropping a [`Listener`] deliberately leaves the socket/lease for a later
+    /// guarded scan to reclaim; a clean owner shutdown calls this to remove its
+    /// own endpoint immediately.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint directory cannot be validated or its
+    /// released generation cannot be reclaimed.
+    pub fn close(self) -> io::Result<()> {
+        let Listener {
+            inner,
+            _lease,
+            endpoint: _,
+            directory,
+        } = self;
+        drop(inner);
+        drop(_lease);
+        let mutation = super::storage::MutationGuard::acquire(&directory)?;
+        let _ = mutation.reap(&directory)?;
+        Ok(())
+    }
+
     pub fn endpoint(&self) -> &EndpointId {
         &self.endpoint
     }
@@ -162,10 +186,24 @@ impl Connection {
     }
 
     pub async fn read_frame(&mut self, deadline: Duration) -> io::Result<Vec<u8>> {
+        self.read_frame_bounded(deadline, MAX_FRAME_BYTES).await
+    }
+
+    /// Read one length-delimited frame whose payload may not exceed `max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `max_bytes` is exceeded, the stream ends mid-frame,
+    /// or the deadline elapses. A failed read closes the connection.
+    pub async fn read_frame_bounded(
+        &mut self,
+        deadline: Duration,
+        max_bytes: usize,
+    ) -> io::Result<Vec<u8>> {
         let mut stream = self.stream.take().ok_or_else(closed)?;
         let payload = timeout(deadline, async {
             let length = stream.read_u32().await? as usize;
-            if length > MAX_FRAME_BYTES {
+            if length > max_bytes {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "IPC frame too large",
@@ -181,7 +219,23 @@ impl Connection {
     }
 
     pub async fn write_frame(&mut self, payload: &[u8], deadline: Duration) -> io::Result<()> {
-        if payload.len() > MAX_FRAME_BYTES {
+        self.write_frame_bounded(payload, deadline, MAX_FRAME_BYTES)
+            .await
+    }
+
+    /// Write one length-delimited frame whose payload may not exceed `max_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `max_bytes` is exceeded or the write fails or times
+    /// out. A failed write closes the connection.
+    pub async fn write_frame_bounded(
+        &mut self,
+        payload: &[u8],
+        deadline: Duration,
+        max_bytes: usize,
+    ) -> io::Result<()> {
+        if payload.len() > max_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "IPC frame too large",

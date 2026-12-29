@@ -3,18 +3,23 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hrdr_agent::session_host::{
+    OwnerClient, OwnerDescriptor, OwnerRequest, fetch_snapshot, find_live_owner, list_live_owners,
+    reap_owner_descriptor,
+};
 use hrdr_agent::{
     AgentRef, CommandAck, ModelRef, ModelSpec, Narrowing, Persistence, ResumeOptions,
-    SessionCommand, SessionError, SessionHandle, SessionId, SessionSpec, SessionStatus, Steer,
-    TrustMode,
+    SessionCommand, SessionError, SessionId, SessionSnapshot, SessionSpec, SessionStatus,
+    SessionSummary, Steer, TrustMode,
 };
 use serde_json::{Value, json};
 
+use super::owners::{DetachedOutcome, spawn_owner};
 use super::tools::{
     CancelArgs, CloseArgs, ListArgs, ReportArgs, ResumeArgs, SendArgs, StartArgs, StatusArgs,
     parse_args,
 };
-use super::{ServerState, json as json_out};
+use super::{ServerState, SessionTarget, json as json_out};
 
 pub(crate) async fn dispatch_tool(
     state: &Arc<ServerState>,
@@ -30,10 +35,10 @@ pub(crate) async fn dispatch_tool(
             let args = parse_args::<super::tools::WaitArgs>(name, &arguments)?;
             return super::wait::session_wait(state, args, progress_token, cancel).await;
         }
-        "session_status" => session_status(state, arguments)?,
-        "session_report" => session_report(state, arguments)?,
+        "session_status" => session_status(state, arguments).await?,
+        "session_report" => session_report(state, arguments).await?,
         "session_cancel" => session_cancel(state, arguments).await?,
-        "session_list" => session_list(state, arguments)?,
+        "session_list" => session_list(state, arguments).await?,
         "session_resume" => session_resume(state, arguments).await?,
         "session_close" => session_close(state, arguments).await?,
         other => {
@@ -64,14 +69,9 @@ async fn session_start(state: &Arc<ServerState>, arguments: Value) -> Result<Val
         persistence: Persistence::Save,
         narrowing,
     };
-    let handle = state
-        .service
-        .start_with_trust(spec, trust)
-        .await
-        .map_err(session_error_text)?;
-    let snapshot = handle.snapshot();
+    let (target, snapshot) = start_target(state, spec, trust).await?;
     let session_id = snapshot.id.as_str().to_string();
-    insert_session(state, &snapshot, handle);
+    insert_session(state, &snapshot, target);
     Ok(json!({
         "session_id": session_id,
         "cwd": snapshot.cwd.display().to_string(),
@@ -83,13 +83,45 @@ async fn session_start(state: &Arc<ServerState>, arguments: Value) -> Result<Val
     }))
 }
 
+async fn start_target(
+    state: &Arc<ServerState>,
+    spec: SessionSpec,
+    trust: TrustMode,
+) -> Result<(SessionTarget, SessionSnapshot), String> {
+    let cwd = spec.cwd.clone();
+    let request = OwnerRequest::Start {
+        spec: spec.clone(),
+        trust,
+        max_cost: state.max_cost,
+    };
+    match spawn_owner(&state.global_args, request, &cwd, None).await {
+        Ok(DetachedOutcome::Attached(client)) => {
+            let snapshot = client
+                .refresh_snapshot()
+                .await
+                .map_err(session_error_text)?;
+            Ok((SessionTarget::Owner(client), snapshot))
+        }
+        Ok(DetachedOutcome::FallbackInProcess) => {
+            let handle = state
+                .service
+                .start_with_trust(spec, trust)
+                .await
+                .map_err(session_error_text)?;
+            let snapshot = handle.snapshot();
+            Ok((SessionTarget::Local(handle), snapshot))
+        }
+        Err(error) => Err(session_error_text(error)),
+    }
+}
+
 async fn session_send(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
     let args: SendArgs = parse_args("session_send", &arguments)?;
     if args.text.trim().is_empty() {
         return Err("session_send needs a non-empty `text`".to_string());
     }
-    let handle = session_for(state, &args.session_id)?;
-    let ack = handle
+    let target = session_for(state, &args.session_id)?;
+    let ack = target
         .command(SessionCommand::Submit {
             to: AgentRef::Main,
             steer: Steer::plain(args.text),
@@ -102,7 +134,10 @@ async fn session_send(state: &Arc<ServerState>, arguments: Value) -> Result<Valu
                 hrdr_agent::SubmitOutcome::Started => "started",
                 hrdr_agent::SubmitOutcome::Queued => "queued",
             };
-            let queued = handle.snapshot().queued;
+            let queued = match target.snapshot().await {
+                Ok(snapshot) => snapshot.queued,
+                Err(_) => 0,
+            };
             Ok(json!({
                 "accepted": true,
                 "turn": turn,
@@ -116,27 +151,32 @@ async fn session_send(state: &Arc<ServerState>, arguments: Value) -> Result<Valu
     }
 }
 
-fn session_status(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
+async fn session_status(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
     let args: StatusArgs = parse_args("session_status", &arguments)?;
-    let handle = session_for(state, &args.session_id)?;
-    Ok(json_out::snapshot_json(&handle.snapshot()))
+    let target = session_for(state, &args.session_id)?;
+    let snapshot = target.snapshot().await.map_err(session_error_text)?;
+    Ok(json_out::snapshot_json(&snapshot))
 }
 
-fn session_report(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
+async fn session_report(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
     let args: ReportArgs = parse_args("session_report", &arguments)?;
-    let handle = session_for(state, &args.session_id)?;
-    let report = handle.report(args.from_cursor.map(hrdr_agent::EventCursor::new));
+    let target = session_for(state, &args.session_id)?;
+    let report = target
+        .report(args.from_cursor.map(hrdr_agent::EventCursor::new))
+        .await
+        .map_err(session_error_text)?;
     Ok(json_out::report_json(&report))
 }
 
 async fn session_cancel(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
     let args: CancelArgs = parse_args("session_cancel", &arguments)?;
-    let handle = session_for(state, &args.session_id)?;
+    let target = session_for(state, &args.session_id)?;
+    let before = target.snapshot().await.map_err(session_error_text)?;
     let was_running = matches!(
-        handle.snapshot().status,
+        before.status,
         SessionStatus::Running { .. } | SessionStatus::Cancelling
     );
-    let ack = handle
+    let ack = target
         .command(SessionCommand::Cancel {
             to: AgentRef::Main,
             restore_queued: true,
@@ -150,7 +190,7 @@ async fn session_cancel(state: &Arc<ServerState>, arguments: Value) -> Result<Va
     };
     let cancelled = was_running || !restored.is_empty();
     let restored: Vec<String> = restored.into_iter().map(|steer| steer.display).collect();
-    let snapshot = handle.snapshot();
+    let snapshot = target.snapshot().await.map_err(session_error_text)?;
     Ok(json!({
         "cancelled": cancelled,
         "restored": restored,
@@ -158,7 +198,7 @@ async fn session_cancel(state: &Arc<ServerState>, arguments: Value) -> Result<Va
     }))
 }
 
-fn session_list(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
+async fn session_list(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
     let args: ListArgs = parse_args("session_list", &arguments)?;
     let include_saved = args.include_saved.unwrap_or(true);
     let cwd = args.cwd.map(|raw| {
@@ -169,9 +209,43 @@ fn session_list(state: &Arc<ServerState>, arguments: Value) -> Result<Value, Str
         .service
         .list(cwd.as_deref())
         .map_err(session_error_text)?;
+    for descriptor in list_live_owners(cwd.as_deref()) {
+        let snapshot = match fetch_snapshot(&descriptor).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                maybe_reap_owner_descriptor(&descriptor, &error);
+                continue;
+            }
+        };
+        let key = session_key(&snapshot.cwd, snapshot.id.as_str());
+        let name = descriptor.name().map(str::to_string);
+        if let Some(existing) = sessions
+            .iter_mut()
+            .find(|session| session_key(&session.cwd, session.id.as_str()) == key)
+        {
+            existing.live = true;
+            existing.status = Some(snapshot.status);
+            existing.updated_at_ms = snapshot.updated_at_ms;
+            existing.model = Some(snapshot.model);
+            if name.is_some() {
+                existing.name = name;
+            }
+        } else {
+            sessions.push(SessionSummary {
+                id: snapshot.id,
+                cwd: snapshot.cwd,
+                name,
+                live: true,
+                status: Some(snapshot.status),
+                updated_at_ms: snapshot.updated_at_ms,
+                model: Some(snapshot.model),
+            });
+        }
+    }
     if !include_saved {
         sessions.retain(|session| session.live);
     }
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
     let sessions: Vec<Value> = sessions
         .into_iter()
         .map(|session| {
@@ -195,48 +269,203 @@ async fn session_resume(state: &Arc<ServerState>, arguments: Value) -> Result<Va
     let agent = clean_opt(args.agent);
     let trust = trust_for_cwd(&cwd, state.explicit_jail, agent.is_some())?;
     let model = parse_model(&state.base_model, args.model.as_deref())?;
+    let read_only_requested = args.read_only.unwrap_or(false);
     let narrowing = Narrowing {
-        read_only: args.read_only.unwrap_or(false),
+        read_only: read_only_requested,
         ..Default::default()
     };
     let options = ResumeOptions {
-        model,
-        profile: agent,
+        model: model.clone(),
+        profile: agent.clone(),
         narrowing,
         trust: Some(trust),
     };
     let id = SessionId::new(args.session_id.clone());
-    let handle = state
-        .service
-        .resume(&id, &cwd, options)
-        .await
-        .map_err(session_error_text)?;
-    let snapshot = handle.snapshot();
-    let session_id = snapshot.id.as_str().to_string();
-    insert_session(state, &snapshot, handle);
-    Ok(json!({
-        "session_id": session_id,
+    let _resume = state
+        .resume_locks
+        .lock(session_key(&cwd, id.as_str()))
+        .await;
+
+    if let Some(descriptor) = find_live_owner(&cwd, &id).map_err(io_error_text)? {
+        match OwnerClient::attach(descriptor.clone()).await {
+            Ok(client) => {
+                return attached_resume(
+                    state,
+                    client,
+                    &descriptor,
+                    model.as_ref(),
+                    agent.as_deref(),
+                    read_only_requested,
+                )
+                .await;
+            }
+            Err(error) => {
+                if !descriptor.is_live() || is_dead_endpoint_error(&error) {
+                    reap_owner_descriptor(&descriptor);
+                } else {
+                    return Err(session_error_text(error));
+                }
+            }
+        }
+    }
+
+    let request = OwnerRequest::Resume {
+        session_id: id.clone(),
+        cwd: cwd.clone(),
+        options: options.clone(),
+        max_cost: state.max_cost,
+    };
+    match spawn_owner(&state.global_args, request, &cwd, Some(&id)).await {
+        Ok(DetachedOutcome::Attached(client)) => {
+            let snapshot = client
+                .refresh_snapshot()
+                .await
+                .map_err(session_error_text)?;
+            insert_session(state, &snapshot, SessionTarget::Owner(client));
+            Ok(resume_json(&snapshot))
+        }
+        Ok(DetachedOutcome::FallbackInProcess) => {
+            let handle = state
+                .service
+                .resume(&id, &cwd, options)
+                .await
+                .map_err(session_error_text)?;
+            let snapshot = handle.snapshot();
+            insert_session(state, &snapshot, SessionTarget::Local(handle));
+            Ok(resume_json(&snapshot))
+        }
+        Err(error @ SessionError::Busy { .. }) => {
+            // Another frontend won a spawn race; attach to its owner once.
+            if let Some(descriptor) = find_live_owner(&cwd, &id).map_err(io_error_text)? {
+                match OwnerClient::attach(descriptor.clone()).await {
+                    Ok(client) => {
+                        return attached_resume(
+                            state,
+                            client,
+                            &descriptor,
+                            model.as_ref(),
+                            agent.as_deref(),
+                            read_only_requested,
+                        )
+                        .await;
+                    }
+                    Err(attach_error) => {
+                        maybe_reap_owner_descriptor(&descriptor, &attach_error);
+                        return Err(session_error_text(attach_error));
+                    }
+                }
+            }
+            Err(session_error_text(error))
+        }
+        Err(error) => Err(session_error_text(error)),
+    }
+}
+
+async fn attached_resume(
+    state: &Arc<ServerState>,
+    client: OwnerClient,
+    descriptor: &OwnerDescriptor,
+    requested_model: Option<&ModelRef>,
+    requested_agent: Option<&str>,
+    read_only_requested: bool,
+) -> Result<Value, String> {
+    let snapshot = match client.refresh_snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            maybe_reap_owner_descriptor(descriptor, &error);
+            return Err(session_error_text(error));
+        }
+    };
+    check_reattach_compatible(
+        &snapshot,
+        requested_model,
+        requested_agent,
+        read_only_requested,
+    )?;
+    insert_session(state, &snapshot, SessionTarget::Owner(client));
+    Ok(resume_json(&snapshot))
+}
+
+fn is_dead_endpoint_error(error: &SessionError) -> bool {
+    matches!(error, SessionError::Unreachable(_))
+}
+
+fn maybe_reap_owner_descriptor(descriptor: &OwnerDescriptor, error: &SessionError) {
+    if !descriptor.is_live() || is_dead_endpoint_error(error) {
+        reap_owner_descriptor(descriptor);
+    }
+}
+
+fn check_reattach_compatible(
+    snapshot: &SessionSnapshot,
+    requested_model: Option<&ModelRef>,
+    requested_agent: Option<&str>,
+    read_only_requested: bool,
+) -> Result<(), String> {
+    if let Some(model) = requested_model
+        && *model != snapshot.model
+    {
+        return Err(format!(
+            "session {} is live in a detached owner on model {}; resume it without a different \
+             `model` or close it first with session_close",
+            snapshot.id.as_str(),
+            snapshot.model
+        ));
+    }
+    if let Some(agent) = requested_agent
+        && snapshot.policy.profile.as_deref() != Some(agent)
+    {
+        return Err(format!(
+            "session {} is live in a detached owner with profile {:?}; close it first with \
+             session_close before resuming with profile {agent:?}",
+            snapshot.id.as_str(),
+            snapshot.policy.profile
+        ));
+    }
+    if read_only_requested && !snapshot.policy.read_only {
+        return Err(format!(
+            "session {} is live in a detached owner with a writable policy; `read_only: true` \
+             cannot be added to a live session — close it with session_close, then resume it \
+             read-only",
+            snapshot.id.as_str()
+        ));
+    }
+    Ok(())
+}
+
+fn resume_json(snapshot: &SessionSnapshot) -> Value {
+    json!({
+        "session_id": snapshot.id.as_str(),
         "cwd": snapshot.cwd.display().to_string(),
         "model": snapshot.model.to_string(),
         "status": json_out::status_str(&snapshot.status),
         "trusted": snapshot.trusted,
         "policy": json_out::policy_json(&snapshot.policy),
-    }))
+    })
 }
 
 async fn session_close(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
     let args: CloseArgs = parse_args("session_close", &arguments)?;
-    let handle = session_for(state, &args.session_id)?;
-    let snapshot = handle.snapshot();
-    let key = session_key(&snapshot.cwd, &args.session_id);
-    let result = handle.close().await;
+    let (key, target) = session_entry_for(state, &args.session_id)?;
     state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&key);
-    result.map_err(session_error_text)?;
-    Ok(json!({ "closed": true }))
+    let descriptor = match &target {
+        SessionTarget::Owner(client) => Some(client.descriptor().clone()),
+        SessionTarget::Local(_) => None,
+    };
+    match target.close().await {
+        Ok(_) => Ok(json!({ "closed": true })),
+        Err(error @ (SessionError::Closed | SessionError::Unreachable(_))) => {
+            if let Some(descriptor) = &descriptor {
+                maybe_reap_owner_descriptor(descriptor, &error);
+            }
+            Ok(json!({ "closed": true }))
+        }
+        Err(error) => Err(session_error_text(error)),
+    }
 }
 
 fn session_key(cwd: &Path, session_id: &str) -> (PathBuf, String) {
@@ -249,39 +478,45 @@ fn session_key(cwd: &Path, session_id: &str) -> (PathBuf, String) {
 fn insert_session(
     state: &Arc<ServerState>,
     snapshot: &hrdr_agent::SessionSnapshot,
-    handle: SessionHandle,
+    target: SessionTarget,
 ) {
     let key = session_key(&snapshot.cwd, snapshot.id.as_str());
     state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, handle);
+        .insert(key, target);
 }
 
 pub(super) fn session_for(
     state: &Arc<ServerState>,
     session_id: &str,
-) -> Result<SessionHandle, String> {
-    let matching: Vec<(PathBuf, SessionHandle)> = state
+) -> Result<SessionTarget, String> {
+    session_entry_for(state, session_id).map(|(_, target)| target)
+}
+
+fn session_entry_for(
+    state: &Arc<ServerState>,
+    session_id: &str,
+) -> Result<((PathBuf, String), SessionTarget), String> {
+    let mut matching: Vec<((PathBuf, String), SessionTarget)> = state
         .sessions
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
         .filter(|((_, id), _)| id == session_id)
-        .map(|((cwd, _), handle)| (cwd.clone(), handle.clone()))
+        .map(|(key, target)| (key.clone(), target.clone()))
         .collect();
-    let mut matching = matching;
     match matching.len() {
         0 => Err(format!(
             "unknown session_id {session_id:?}; call session_list to find a live session \
              (a closed session can be reopened with session_resume)"
         )),
-        1 => Ok(matching.remove(0).1),
+        1 => Ok(matching.remove(0)),
         _ => {
             let mut cwds: Vec<String> = matching
                 .into_iter()
-                .map(|(cwd, _)| cwd.display().to_string())
+                .map(|((cwd, _), _)| cwd.display().to_string())
                 .collect();
             cwds.sort();
             Err(format!(
@@ -293,6 +528,10 @@ pub(super) fn session_for(
             ))
         }
     }
+}
+
+fn io_error_text(error: std::io::Error) -> String {
+    format!("session owner metadata: {error}")
 }
 
 fn clean_opt(value: Option<String>) -> Option<String> {

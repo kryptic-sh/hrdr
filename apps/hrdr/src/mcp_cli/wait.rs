@@ -35,10 +35,16 @@ pub(crate) async fn session_wait(
     progress_token: Option<Value>,
     cancel: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<String, String> {
-    let handle = super::sessions::session_for(state, &args.session_id)?;
+    let target = super::sessions::session_for(state, &args.session_id)?;
     let from = match args.after_cursor {
         Some(cursor) => EventCursor::new(cursor),
-        None => handle.snapshot().event_head,
+        None => {
+            target
+                .snapshot()
+                .await
+                .map_err(session_error_text)?
+                .event_head
+        }
     };
     let timeout_ms = args.timeout_ms.unwrap_or(WAIT_DEFAULT_MS).min(WAIT_MAX_MS);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
@@ -85,13 +91,12 @@ pub(crate) async fn session_wait(
             biased;
             _ = &mut cancelled => WaitTurn::Cancelled,
             _ = &mut progress_tick => WaitTurn::Progress,
-            result = handle.wait(cursor, remaining) => WaitTurn::Waited(Box::new(result)),
+            result = target.wait(cursor, remaining) => WaitTurn::Waited(Box::new(result)),
         };
         match turn {
             WaitTurn::Progress => continue,
             WaitTurn::Cancelled => {
-                let snapshot = handle.snapshot();
-                if let Ok(page) = handle.wait(cursor, Duration::ZERO).await {
+                if let Ok(page) = target.wait(cursor, Duration::ZERO).await {
                     let records = collect_records(page.events);
                     if !records.is_empty() || page.turn_ended.is_some() {
                         let text = build_page(
@@ -115,13 +120,17 @@ pub(crate) async fn session_wait(
                     )
                     .to_string());
                 }
+                let snapshot = target.snapshot().await.map_err(session_error_text)?;
                 return Ok(page_json(&[], cursor.get(), false, false, None, &snapshot).to_string());
             }
             WaitTurn::Waited(result) => {
                 let page = match *result {
                     Ok(page) => page,
                     Err(hrdr_agent::SessionError::Closed) => {
-                        let snapshot = handle.snapshot();
+                        let snapshot = match target.snapshot().await {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => return Err(session_error_text(error)),
+                        };
                         return Ok(
                             page_json(&[], cursor.get(), false, false, None, &snapshot).to_string()
                         );

@@ -30,6 +30,7 @@ mod models;
 mod peer_cli;
 #[cfg(windows)]
 mod sandbox_exec;
+mod session_cli;
 mod startup;
 mod trust_gate;
 
@@ -71,6 +72,7 @@ async fn main() -> std::process::ExitCode {
 
 async fn run_main() -> u8 {
     let cli = Cli::parse();
+    let forwarded_config_args = cli.forwarded_config_args();
     // Clap checks `conflicts_with` per subcommand level and then propagates the
     // global flags, so both trust flags across levels — and either flag on the
     // commands that run no session — are refused here as clap's own usage error
@@ -653,6 +655,7 @@ async fn run_main() -> u8 {
                 config,
                 max_cost,
                 explicit_jail,
+                global_args: forwarded_config_args,
             })
             .await
             {
@@ -663,6 +666,13 @@ async fn run_main() -> u8 {
                 }
             }
         }
+        Some(Command::Session(args)) => match session_cli::run(config, args).await {
+            Ok(()) => 0,
+            Err(error) => {
+                print_error(&error);
+                run_exit::OTHER
+            }
+        },
         Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
             unreachable!("handled before provider setup")
         }

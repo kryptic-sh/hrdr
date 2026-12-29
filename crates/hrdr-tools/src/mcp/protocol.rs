@@ -50,6 +50,36 @@ pub const METHOD_CANCELLED: &str = "notifications/cancelled";
 /// MCP `notifications/progress` method name.
 pub const METHOD_PROGRESS: &str = "notifications/progress";
 
+/// A random 32-byte bearer token as 64 lowercase hex characters.
+pub fn generate_bearer_token() -> String {
+    use rand::RngExt as _;
+    use std::fmt::Write as _;
+
+    let mut bytes = [0u8; 32];
+    rand::rng().fill(&mut bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Constant-time equality over two byte strings of arbitrary length.
+///
+/// Different lengths answer `false` immediately because the length is not a
+/// secret; equal-length inputs scan every byte so a timing probe cannot learn
+/// the first differing position.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// The protocol version to answer an `initialize` request with.
 ///
 /// Echoes `requested` when it is one of [`SUPPORTED_PROTOCOL_VERSIONS`];

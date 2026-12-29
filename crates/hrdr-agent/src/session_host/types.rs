@@ -81,7 +81,7 @@ impl From<EventCursor> for u64 {
 
 /// Whether a session writes its state to disk or keeps it in memory for its
 /// lifetime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Persistence {
     /// Persist the session.
     Save,
@@ -90,7 +90,7 @@ pub enum Persistence {
 }
 
 /// The trust decision a frontend made for a session's working directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrustMode {
     /// The working directory is trusted; project instructions and hooks apply.
     Trusted,
@@ -125,7 +125,7 @@ pub struct PromptContext {
 }
 
 /// What a frontend asks the service to start.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSpec {
     /// The working directory the session's tools operate in.
     pub cwd: PathBuf,
@@ -143,7 +143,7 @@ pub struct SessionSpec {
 }
 
 /// Optional narrow-only changes applied when resuming a saved session.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeOptions {
     /// A model to run the resumed session on; `None` keeps the saved model
     /// (falling back to the service config when it no longer resolves).
@@ -234,7 +234,7 @@ pub enum CommandAck {
 }
 
 /// What a submit did with its message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubmitOutcome {
     /// The agent was idle; the host reserved and started a turn.
     Started,
@@ -280,7 +280,7 @@ pub enum SessionEventBody {
 }
 
 /// How one turn ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnOutcome {
     /// The turn finished normally.
     Ended(TurnEndReason),
@@ -296,7 +296,7 @@ pub enum TurnOutcome {
 }
 
 /// The class of a failed turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FailureKind {
     /// The session reached its cost cap.
     MaxCost,
@@ -309,7 +309,7 @@ pub enum FailureKind {
 }
 
 /// A point-in-time view of a session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {
     /// The session's durable identity.
     pub id: SessionId,
@@ -342,7 +342,7 @@ pub struct SessionSnapshot {
 }
 
 /// The outcome of a completed session turn as a report reports it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionReport {
     /// The main agent's final assistant text after `from_cursor`.
     pub final_text: String,
@@ -361,7 +361,7 @@ pub struct SessionReport {
 }
 
 /// What a session is doing now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionStatus {
     /// Nothing is running or queued.
     Idle,
@@ -401,7 +401,7 @@ pub struct WaitOutcome {
 }
 
 /// Why a session operation failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionError {
     /// No such session, agent or cursor target exists.
     Unknown,
@@ -422,6 +422,8 @@ pub enum SessionError {
     Provider(String),
     /// A filesystem or process I/O operation failed.
     Io(String),
+    /// The session owner's local IPC endpoint is dead or refused the connection.
+    Unreachable(String),
     /// Another live instance holds the session's open lock.
     Busy {
         /// Who holds the lock, when known (PID and start time).
@@ -442,6 +444,7 @@ impl fmt::Display for SessionError {
             Self::Config(message) => write!(f, "config: {message}"),
             Self::Provider(message) => write!(f, "provider: {message}"),
             Self::Io(message) => write!(f, "io: {message}"),
+            Self::Unreachable(message) => f.write_str(message),
             Self::Busy {
                 holder: Some(holder),
             } => write!(f, "session is busy ({holder})"),

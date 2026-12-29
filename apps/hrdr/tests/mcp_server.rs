@@ -8,8 +8,9 @@ mod common;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,8 @@ use common::{
     Chat, MockServer, hrdr_command, seed_trusted, stop_chunk, text_chunk, tool_args_chunk,
     tool_calls_stop_chunk, tool_start_chunk, write_config,
 };
+use hrdr_tools::local_ipc::{Connection, EndpointId, UserDirectory};
+use hrdr_tools::mcp::protocol::MAX_MCP_MESSAGE_BYTES;
 
 const TOOL_NAMES: [&str; 9] = [
     "session_start",
@@ -47,10 +50,27 @@ struct Mcp {
 }
 
 impl Mcp {
-    fn spawn(home: &Path, cwd: &Path, args: &[&str]) -> Self {
+    fn spawn(home: &Path, ipc: &Path, cwd: &Path, args: &[&str]) -> Self {
+        Self::spawn_with_env(home, ipc, cwd, args, &[("HRDR_SESSION_LINGER_SECS", "1")])
+    }
+
+    fn spawn_with_env(
+        home: &Path,
+        ipc: &Path,
+        cwd: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Self {
+        // Each test's home owns its own session-owner IPC directory, so
+        // detached owners from parallel tests in this binary never appear in
+        // another test's session_list.
+        let _ = std::fs::create_dir_all(ipc);
         let mut all = vec!["mcp"];
         all.extend_from_slice(args);
-        let mut command = hrdr_command(home, cwd, &all, &[]);
+        let ipc_text = ipc.display().to_string();
+        let mut merged = vec![("HRDR_IPC_DIR", ipc_text.as_str())];
+        merged.extend_from_slice(env);
+        let mut command = hrdr_command(home, cwd, &all, &merged);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -267,6 +287,13 @@ impl Mcp {
             }
         }
     }
+
+    /// Kill the MCP process abruptly without closing its stdin first, as a
+    /// client that dies leaves it.
+    fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl Drop for Mcp {
@@ -276,13 +303,89 @@ impl Drop for Mcp {
     }
 }
 
+/// A test's isolated session-owner IPC directory.
+///
+/// Unix socket paths are capped by `SUN_LEN`, so each test gets a short
+/// subdirectory under the suite's `HRDR_IPC_DIR` instead of one inside its
+/// temp home (which under a long `TMPDIR` exceeds the cap). Dropping it
+/// terminates any detached owner still using it before removing the directory.
+struct TestIpc {
+    path: PathBuf,
+    _fallback: Option<tempfile::TempDir>,
+}
+
+impl TestIpc {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        match std::env::var_os("HRDR_IPC_DIR").filter(|dir| !dir.is_empty()) {
+            Some(parent) => {
+                let path = PathBuf::from(parent)
+                    .join(format!("m{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+                std::fs::create_dir_all(&path).expect("create test IPC dir");
+                Self {
+                    path,
+                    _fallback: None,
+                }
+            }
+            None => {
+                let fallback = tempfile::tempdir().expect("temp IPC dir");
+                let path = fallback.path().to_path_buf();
+                Self {
+                    path,
+                    _fallback: Some(fallback),
+                }
+            }
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestIpc {
+    fn drop(&mut self) {
+        terminate_owners(&self.path);
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+struct TestHome {
+    // Dropped in declaration order: owners die before the home temp dir goes.
+    ipc: TestIpc,
+    dir: tempfile::TempDir,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        Self {
+            ipc: TestIpc::new(),
+            dir: tempfile::tempdir().expect("temp home"),
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn ipc(&self) -> &Path {
+        self.ipc.path()
+    }
+}
+
 struct TestEnv {
-    home: tempfile::TempDir,
+    home: TestHome,
     project: tempfile::TempDir,
 }
 
+impl TestEnv {
+    fn spawn(&self, args: &[&str]) -> Mcp {
+        Mcp::spawn(self.home.path(), self.home.ipc(), self.project.path(), args)
+    }
+}
+
 fn trusted_env(server: &MockServer) -> TestEnv {
-    let home = tempfile::tempdir().expect("temp home");
+    let home = TestHome::new();
     let project = tempfile::tempdir().expect("temp project");
     write_config(home.path(), &server.base_url());
     seed_trusted(home.path(), project.path());
@@ -290,7 +393,7 @@ fn trusted_env(server: &MockServer) -> TestEnv {
 }
 
 fn untrusted_env(server: &MockServer) -> TestEnv {
-    let home = tempfile::tempdir().expect("temp home");
+    let home = TestHome::new();
     let project = tempfile::tempdir().expect("temp project");
     write_config(home.path(), &server.base_url());
     TestEnv { home, project }
@@ -320,9 +423,10 @@ fn write_turn(id: &str, path: &Path, content: &str) -> Chat {
 
 fn wait_for_turn_end(mcp: &mut Mcp, session_id: &str, after_cursor: Option<u64>) -> Value {
     let mut cursor = after_cursor.unwrap_or(0);
+    let mut collected: Vec<Value> = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
-        let page = mcp.call_tool_json(
+        let mut page = mcp.call_tool_json(
             "session_wait",
             json!({
                 "session_id": session_id,
@@ -330,10 +434,14 @@ fn wait_for_turn_end(mcp: &mut Mcp, session_id: &str, after_cursor: Option<u64>)
                 "timeout_ms": 2000,
             }),
         );
+        if let Some(events) = page["events"].as_array() {
+            collected.extend(events.iter().cloned());
+        }
         if let Some(next) = page["next_cursor"].as_u64() {
             cursor = next;
         }
         if page["turn_ended"].is_object() {
+            page["events"] = Value::Array(collected);
             return page;
         }
         if Instant::now() >= deadline {
@@ -385,7 +493,7 @@ fn rpc_error_code(response: &Value) -> i64 {
 fn initialize_negotiates_lists_nine_tools_and_emits_json_only() {
     let server = MockServer::start(vec![]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
 
     let first = mcp.initialize("2025-11-25");
     assert_eq!(first["protocolVersion"], "2025-11-25");
@@ -483,7 +591,7 @@ fn initialize_negotiates_lists_nine_tools_and_emits_json_only() {
 fn untrusted_cwd_is_refused_with_a_trust_command_and_explicit_jail_opens_confined() {
     let server = MockServer::start(vec![]);
     let env = untrusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
 
     let refused = mcp.call_tool_err(
@@ -495,7 +603,7 @@ fn untrusted_cwd_is_refused_with_a_trust_command_and_explicit_jail_opens_confine
     assert!(refused.contains("--sandbox jail"), "{refused}");
     mcp.close();
 
-    let mut jailed = Mcp::spawn(env.home.path(), env.project.path(), &["--sandbox", "jail"]);
+    let mut jailed = env.spawn(&["--sandbox", "jail"]);
     jailed.initialize("2025-06-18");
     let started = session_start(&mut jailed, env.project.path(), json!({}));
     assert_eq!(started["trusted"], false, "{started}");
@@ -529,7 +637,7 @@ fn session_send_wait_pages_with_cursor_and_bounds_while_the_model_stalls() {
         ],
     }]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
 
     let started = session_start(&mut mcp, env.project.path(), json!({}));
@@ -574,7 +682,7 @@ fn session_send_wait_pages_with_cursor_and_bounds_while_the_model_stalls() {
         .iter()
         .filter_map(|event| event["record"]["body"]["text"].as_str())
         .collect();
-    assert_eq!(text, "hello from mock", "{events:?}");
+    assert_eq!(text, "hello from mock", "{page}");
     assert_eq!(page["turn_ended"]["status"], "ended");
     assert_eq!(page["turn_ended"]["reason"], "completed");
     let end_cursor = page["next_cursor"].as_u64().unwrap();
@@ -612,7 +720,7 @@ fn cancelled_notification_only_cancels_the_wait_and_other_requests_stay_responsi
         ],
     }]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({}));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -679,7 +787,7 @@ fn session_cancel_returns_restored_queued_texts() {
         ],
     }]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({}));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -725,7 +833,7 @@ fn status_report_list_close_and_resume_work_across_a_clean_reopen() {
         text_turn("m2", "second answer"),
     ]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({ "name": "life" }));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -795,7 +903,7 @@ fn status_report_list_close_and_resume_work_across_a_clean_reopen() {
     assert!(saved[0]["status"].is_null());
     mcp.close();
 
-    let mut reopened = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut reopened = env.spawn(&[]);
     reopened.initialize("2025-06-18");
     let resumed = reopened.call_tool_json(
         "session_resume",
@@ -840,7 +948,7 @@ fn session_wait_paginates_oversized_event_streams_under_the_16k_cap() {
     lines.push("[DONE]".to_string());
     let server = MockServer::start(vec![Chat::Sse(lines)]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({}));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -901,7 +1009,7 @@ fn session_wait_paginates_oversized_event_streams_under_the_16k_cap() {
 fn tool_argument_and_unknown_tool_errors_are_is_error_with_advice() {
     let server = MockServer::start(vec![]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
 
     let unknown_session =
@@ -947,7 +1055,7 @@ fn tool_argument_and_unknown_tool_errors_are_is_error_with_advice() {
 fn max_cost_flag_caps_a_session() {
     let server = MockServer::start(vec![]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &["--max-cost", "0"]);
+    let mut mcp = env.spawn(&["--max-cost", "0"]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({}));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -998,7 +1106,7 @@ fn progress_notification_arrives_with_the_requested_token() {
         ],
     }]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({}));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -1043,7 +1151,7 @@ fn progress_notification_arrives_with_the_requested_token() {
 fn no_messaging_hides_session_messaging_tools_from_the_model() {
     let server = MockServer::start(vec![text_turn("m1", "ok")]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let started = session_start(&mut mcp, env.project.path(), json!({}));
     let session_id = started["session_id"].as_str().unwrap().to_string();
@@ -1086,10 +1194,10 @@ fn read_only_is_sticky_across_resume_and_resume_can_confine_a_writable_session()
         scripted.push(text_turn(&format!("t{index}"), "done"));
     }
     let server = MockServer::start(scripted);
-    let home = tempfile::tempdir().expect("temp home");
+    let home = TestHome::new();
     write_config(home.path(), &server.base_url());
     seed_trusted(home.path(), project_dir.path());
-    let mut mcp = Mcp::spawn(home.path(), project_dir.path(), &[]);
+    let mut mcp = Mcp::spawn(home.path(), home.ipc(), project_dir.path(), &[]);
     mcp.initialize("2025-06-18");
 
     let attempt = |mcp: &mut Mcp, session_id: &str, text: &str| {
@@ -1189,7 +1297,7 @@ fn read_only_is_sticky_across_resume_and_resume_can_confine_a_writable_session()
 fn oversized_jsonrpc_line_is_skipped_and_ping_resyncs() {
     let server = MockServer::start(vec![]);
     let env = trusted_env(&server);
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
 
     let oversized = format!(
@@ -1211,7 +1319,7 @@ fn mcp_trust_flag_covers_only_the_process_cwd_and_agent_profiles_refuse_other_un
     let server = MockServer::start(vec![]);
     let env = untrusted_env(&server);
     let other = tempfile::tempdir().expect("other untrusted dir");
-    let mut mcp = Mcp::spawn(env.home.path(), env.project.path(), &["--trust"]);
+    let mut mcp = env.spawn(&["--trust"]);
     mcp.initialize("2025-06-18");
 
     let refused = mcp.call_tool_err(
@@ -1251,7 +1359,7 @@ fn cross_cwd_same_name_sessions_do_not_collide_and_ambiguous_ids_are_refused() {
     )
     .expect("seed both trusted dirs");
 
-    let mut mcp = Mcp::spawn(home, env.project.path(), &[]);
+    let mut mcp = env.spawn(&[]);
     mcp.initialize("2025-06-18");
     let first = session_start(&mut mcp, env.project.path(), json!({ "name": "same" }));
     let second = session_start(&mut mcp, other.path(), json!({ "name": "same" }));
@@ -1306,5 +1414,666 @@ fn cross_cwd_same_name_sessions_do_not_collide_and_ambiguous_ids_are_refused() {
         still_live, 2,
         "an ambiguous close must not close either session"
     );
+    mcp.close();
+}
+
+// ── detached owner / reattach process tests ─────────────────────────────────
+
+fn owner_records(ipc: &Path, cwd: &Path, session_id: &str) -> Vec<(PathBuf, Value)> {
+    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd_text = canonical.display().to_string();
+    let directory = ipc.join("sessions").join("owners");
+    let Ok(entries) = std::fs::read_dir(&directory) else {
+        return Vec::new();
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let some_json = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("owner-") && name.ends_with(".json"));
+        if !some_json {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if value["session_id"] == session_id && value["cwd"] == cwd_text {
+            records.push((path, value));
+        }
+    }
+    records
+}
+
+fn owner_record(ipc: &Path, cwd: &Path, session_id: &str) -> (PathBuf, Value) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(record) = owner_records(ipc, cwd, session_id).into_iter().next() {
+            return record;
+        }
+        if Instant::now() >= deadline {
+            panic!("no owner metadata record for session {session_id}");
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn session_lock_path(home: &Path, cwd: &Path, session_id: &str) -> PathBuf {
+    let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    home.join("hrdr")
+        .join("sessions")
+        .join(hrdr_agent::cwd_slug(&canonical.display().to_string()))
+        .join(format!(".{session_id}.open.lock"))
+}
+
+fn endpoint_dir(ipc: &Path) -> PathBuf {
+    ipc.join("sessions")
+}
+
+fn wait_until(timeout: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if check() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn ipc_round_trip(directory: &UserDirectory, endpoint: &EndpointId, payload: &[u8]) -> Value {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(async {
+        let mut connection = Connection::connect(directory, endpoint, Duration::from_secs(5))
+            .await
+            .expect("connect to owner endpoint");
+        connection
+            .write_frame_bounded(payload, Duration::from_secs(5), MAX_MCP_MESSAGE_BYTES)
+            .await
+            .expect("write request frame");
+        let reply = connection
+            .read_frame_bounded(Duration::from_secs(5), MAX_MCP_MESSAGE_BYTES)
+            .await
+            .expect("read response frame");
+        serde_json::from_slice(&reply).expect("response JSON")
+    })
+}
+
+#[cfg(unix)]
+fn kill_command(pid: u32) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+}
+
+#[cfg(windows)]
+fn kill_command(pid: u32) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .status()
+}
+
+fn kill_pid(pid: u32) {
+    let status = kill_command(pid).expect("run kill command");
+    assert!(status.success(), "terminating pid {pid} failed: {status}");
+}
+
+/// PIDs of detached owners recorded under `ipc`, from their metadata records
+/// or from endpoint files still present while an owner shuts down.
+fn owner_pids(ipc: &Path) -> Vec<u32> {
+    let sessions = ipc.join("sessions");
+    let mut pids = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(sessions.join("owners")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !(name.starts_with("owner-") && name.ends_with(".json")) {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            if let Some(pid) = value["pid"]
+                .as_u64()
+                .and_then(|pid| u32::try_from(pid).ok())
+            {
+                pids.push(pid);
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&sessions) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name == "owners" || !entry.path().is_dir() {
+                continue;
+            }
+            let Ok(files) = std::fs::read_dir(entry.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let file_name = file.file_name();
+                let Some(file_name) = file_name.to_str() else {
+                    continue;
+                };
+                if let Some((pid, _)) = file_name.split_once('-')
+                    && let Ok(pid) = pid.parse::<u32>()
+                {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+/// Kill every detached owner still attached to `ipc` and wait for it to exit.
+fn terminate_owners(ipc: &Path) {
+    let own_pid = std::process::id();
+    let pids = owner_pids(ipc);
+    for &pid in &pids {
+        if pid != own_pid && hrdr_tools::process_alive(pid) {
+            let _ = kill_command(pid);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for &pid in &pids {
+        while pid != own_pid && hrdr_tools::process_alive(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[test]
+fn killed_mcp_mid_turn_reattaches_to_live_owner_and_wait_sees_turn_end() {
+    let (arrived_tx, arrived_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let server = MockServer::start(vec![Chat::GatedOnRequest {
+        arrived: arrived_tx,
+        release: release_rx,
+        lines: vec![
+            text_chunk("m1", "survived the client kill"),
+            stop_chunk("m1"),
+            "[DONE]".to_string(),
+        ],
+    }]);
+    let env = trusted_env(&server);
+    let mut first = env.spawn(&[]);
+    first.initialize("2025-06-18");
+    let started = session_start(
+        &mut first,
+        env.project.path(),
+        json!({ "name": "survivor" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    first.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "stall mid-turn" }),
+    );
+    arrived_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("model request reaches the stalled server");
+    wait_for_running(&mut first, &session_id);
+
+    let (record_path, record) = owner_record(env.home.ipc(), env.project.path(), &session_id);
+    let owner_pid = record["pid"].as_u64().expect("owner pid") as u32;
+    assert_eq!(record["token"].as_str().unwrap().len(), 64);
+    first.kill();
+    assert!(
+        hrdr_tools::process_alive(owner_pid),
+        "the detached owner must outlive the killed hrdr mcp"
+    );
+    assert!(record_path.exists(), "owner metadata survives the mcp kill");
+
+    let mut second = env.spawn(&[]);
+    second.initialize("2025-06-18");
+    let listed = second.call_tool_json(
+        "session_list",
+        json!({
+            "cwd": env.project.path().canonicalize().unwrap().display().to_string(),
+            "include_saved": false,
+        }),
+    );
+    let live = listed["sessions"].as_array().expect("sessions");
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0]["session_id"], session_id, "{live:?}");
+    assert_eq!(live[0]["live"], true, "{live:?}");
+    assert_eq!(live[0]["status"], "running", "{live:?}");
+    let cwd = env.project.path().display().to_string();
+    let widened = second.call_tool_err(
+        "session_resume",
+        json!({ "session_id": session_id, "cwd": cwd, "read_only": true }),
+    );
+    assert!(
+        widened.contains("writable policy"),
+        "read_only cannot be added to a live writable owner: {widened}"
+    );
+    let wrong_model = second.call_tool_err(
+        "session_resume",
+        json!({
+            "session_id": session_id,
+            "cwd": cwd,
+            "model": "mock://another-model",
+        }),
+    );
+    assert!(
+        wrong_model.contains("live in a detached owner on model"),
+        "a different model is refused while the owner is live: {wrong_model}"
+    );
+
+    let resumed = second.call_tool_json(
+        "session_resume",
+        json!({ "session_id": session_id, "cwd": cwd }),
+    );
+    assert_eq!(resumed["session_id"], session_id, "{resumed}");
+    assert_eq!(resumed["status"], "running", "{resumed}");
+    assert_eq!(resumed["model"], "mock://mock-model", "{resumed}");
+
+    drop(release_tx);
+    let page = wait_for_turn_end(&mut second, &session_id, Some(0));
+    let events = page["events"].as_array().expect("events array");
+    let text: String = events
+        .iter()
+        .filter_map(|event| event["record"]["body"]["text"].as_str())
+        .collect();
+    assert_eq!(text, "survived the client kill", "{events:?}");
+    assert_eq!(page["turn_ended"]["status"], "ended", "{page}");
+    assert_eq!(page["turn_ended"]["reason"], "completed", "{page}");
+    second.call_tool_json("session_close", json!({ "session_id": session_id }));
+    second.close();
+}
+
+#[test]
+fn tokenless_and_wrong_token_ipc_connections_are_refused_by_the_live_owner() {
+    let server = MockServer::start(vec![]);
+    let env = trusted_env(&server);
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "auth-owner" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    let (_, record) = owner_record(env.home.ipc(), env.project.path(), &session_id);
+    let endpoint: EndpointId =
+        serde_json::from_value(record["endpoint"].clone()).expect("owner endpoint id");
+    let directory = UserDirectory::open_in(&endpoint_dir(env.home.ipc())).expect("user directory");
+
+    for payload in [
+        br#"{"op":"snapshot"}"#.to_vec(),
+        format!(r#"{{"op":"snapshot","token":"{}"}}"#, "ab".repeat(32)).into_bytes(),
+    ] {
+        let response = ipc_round_trip(&directory, &endpoint, &payload);
+        let text = response.to_string();
+        assert_eq!(response["kind"], "error", "{response}");
+        assert!(text.contains("unauthorized"), "{response}");
+    }
+
+    let token = record["token"].as_str().expect("token");
+    let authorized = format!(r#"{{"op":"snapshot","token":"{token}"}}"#);
+    let response = ipc_round_trip(&directory, &endpoint, authorized.as_bytes());
+    assert_eq!(response["kind"], "snapshot", "{response}");
+    assert_eq!(response["snapshot"]["id"], session_id, "{response}");
+
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+#[test]
+fn owner_exits_after_linger_window_and_cleans_up_metadata_lock_and_endpoint() {
+    let server = MockServer::start(vec![]);
+    let env = trusted_env(&server);
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "linger-owner" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    let (record_path, record) = owner_record(env.home.ipc(), env.project.path(), &session_id);
+    let owner_pid = record["pid"].as_u64().unwrap() as u32;
+    let endpoint: EndpointId =
+        serde_json::from_value(record["endpoint"].clone()).expect("owner endpoint id");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&record_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "owner metadata is owner-only");
+    }
+    let lock_path = session_lock_path(env.home.path(), env.project.path(), &session_id);
+    assert!(lock_path.exists(), "live owner holds SessionLock");
+
+    mcp.close();
+    assert!(
+        wait_until(Duration::from_secs(15), || {
+            !hrdr_tools::process_alive(owner_pid) && !record_path.exists() && !lock_path.exists()
+        }),
+        "owner {owner_pid} should exit after the linger window and clean up"
+    );
+    let directory = UserDirectory::open_in(&endpoint_dir(env.home.ipc())).expect("user dir");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let connected = runtime.block_on(async {
+        Connection::connect(&directory, &endpoint, Duration::from_millis(500))
+            .await
+            .is_ok()
+    });
+    assert!(!connected, "the owner's IPC endpoint must be removed");
+}
+
+#[test]
+fn stale_owner_metadata_and_lock_from_a_dead_pid_are_reaped_on_resume() {
+    let server = MockServer::start(vec![
+        text_turn("m1", "first answer"),
+        text_turn("m2", "second answer"),
+    ]);
+    let env = trusted_env(&server);
+    let mut first = env.spawn(&[]);
+    first.initialize("2025-06-18");
+    let started = session_start(
+        &mut first,
+        env.project.path(),
+        json!({ "name": "stale-owner" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    first.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "first" }),
+    );
+    wait_for_turn_end(&mut first, &session_id, None);
+
+    let (record_path, record) = owner_record(env.home.ipc(), env.project.path(), &session_id);
+    let dead_pid = record["pid"].as_u64().unwrap() as u32;
+    let lock_path = session_lock_path(env.home.path(), env.project.path(), &session_id);
+    assert!(lock_path.exists(), "live owner holds SessionLock");
+    let session_file = env
+        .home
+        .path()
+        .join("hrdr")
+        .join("sessions")
+        .join(hrdr_agent::cwd_slug(
+            &env.project
+                .path()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+        ))
+        .join(format!("{session_id}.json"));
+    assert!(
+        wait_until(Duration::from_secs(10), || session_file.exists()),
+        "the turn-end save lands before the owner is killed: {}",
+        session_file.display()
+    );
+
+    kill_pid(dead_pid);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            !hrdr_tools::process_alive(dead_pid)
+        }),
+        "owner process {dead_pid} is dead"
+    );
+    first.close();
+    assert!(
+        record_path.exists(),
+        "SIGKILL leaves the owner record behind"
+    );
+    assert!(lock_path.exists(), "SIGKILL leaves the open lock behind");
+    let original_lock = std::fs::read_to_string(&lock_path).unwrap();
+    let mut parts: Vec<String> = original_lock
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    assert!(!parts.is_empty());
+    parts[1] = "1".to_string();
+    std::fs::write(&lock_path, parts.join(" ")).unwrap();
+
+    let mut second = env.spawn(&[]);
+    second.initialize("2025-06-18");
+    let resumed = second.call_tool_json(
+        "session_resume",
+        json!({
+            "session_id": session_id,
+            "cwd": env.project.path().display().to_string(),
+        }),
+    );
+    assert_eq!(resumed["session_id"], session_id, "{resumed}");
+    assert_eq!(resumed["status"], "idle", "{resumed}");
+    let (_, new_record) = owner_record(env.home.ipc(), env.project.path(), &session_id);
+    let new_pid = new_record["pid"].as_u64().unwrap() as u32;
+    assert_ne!(new_pid, dead_pid, "resume spawned a fresh owner");
+    assert!(lock_path.exists(), "the resumed owner holds SessionLock");
+
+    let endpoint_dir_entries: Vec<String> = std::fs::read_dir(endpoint_dir(env.home.ipc()))
+        .expect("endpoint parent")
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| !name.starts_with("owners"))
+        })
+        .flat_map(|entry| std::fs::read_dir(entry.path()).into_iter().flatten())
+        .flatten()
+        .filter_map(|file| file.file_name().to_str().map(str::to_string))
+        .collect();
+    assert!(
+        !endpoint_dir_entries
+            .iter()
+            .any(|name| name.starts_with(&format!("{dead_pid}-"))),
+        "the dead owner's endpoint generation must be reaped: {endpoint_dir_entries:?}"
+    );
+
+    second.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "second" }),
+    );
+    wait_for_turn_end(&mut second, &session_id, None);
+    let report = second.call_tool_json("session_report", json!({ "session_id": session_id }));
+    assert_eq!(report["final_text"], "second answer", "{report}");
+    second.call_tool_json("session_close", json!({ "session_id": session_id }));
+    second.close();
+}
+
+#[test]
+fn resume_refuses_a_live_lock_held_by_another_frontend() {
+    let server = MockServer::start(vec![text_turn("m1", "saved answer")]);
+    let env = trusted_env(&server);
+    let mut first = env.spawn(&[]);
+    first.initialize("2025-06-18");
+    let started = session_start(
+        &mut first,
+        env.project.path(),
+        json!({ "name": "busy-owner" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    first.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "save me" }),
+    );
+    wait_for_turn_end(&mut first, &session_id, None);
+    let session_file = env
+        .home
+        .path()
+        .join("hrdr")
+        .join("sessions")
+        .join(hrdr_agent::cwd_slug(
+            &env.project
+                .path()
+                .canonicalize()
+                .unwrap()
+                .display()
+                .to_string(),
+        ))
+        .join(format!("{session_id}.json"));
+    assert!(
+        wait_until(Duration::from_secs(10), || session_file.exists()),
+        "the session saved before close"
+    );
+    first.call_tool_json("session_close", json!({ "session_id": session_id }));
+    first.close();
+
+    let lock_path = session_lock_path(env.home.path(), env.project.path(), &session_id);
+    let live_pid = std::process::id();
+    std::fs::write(&lock_path, format!("{live_pid} {}", hrdr_tools::unix_now()))
+        .expect("simulate another frontend's open lock");
+
+    let mut second = env.spawn(&[]);
+    second.initialize("2025-06-18");
+    let refused = second.call_tool_err(
+        "session_resume",
+        json!({
+            "session_id": session_id,
+            "cwd": env.project.path().display().to_string(),
+        }),
+    );
+    assert!(
+        refused.contains("held open by another frontend"),
+        "{refused}"
+    );
+    assert!(refused.contains(&live_pid.to_string()), "{refused}");
+    std::fs::remove_file(&lock_path).expect("remove simulated lock");
+    second.close();
+}
+
+#[test]
+fn trust_flag_session_survives_close_and_resume_into_a_new_owner() {
+    let server = MockServer::start(vec![
+        text_turn("m1", "first under trust"),
+        text_turn("m2", "second under trust"),
+    ]);
+    let env = untrusted_env(&server);
+    let mut mcp = env.spawn(&["--trust"]);
+    mcp.initialize("2025-06-18");
+    let cwd = env
+        .project
+        .path()
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
+
+    let started = session_start(&mut mcp, env.project.path(), json!({ "name": "trusted" }));
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    assert_eq!(started["trusted"], true, "{started}");
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "first" }),
+    );
+    wait_for_turn_end(&mut mcp, &session_id, None);
+    let report = mcp.call_tool_json("session_report", json!({ "session_id": session_id }));
+    assert_eq!(report["final_text"], "first under trust", "{report}");
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+
+    let resumed = mcp.call_tool_json(
+        "session_resume",
+        json!({ "session_id": session_id, "cwd": cwd }),
+    );
+    assert_eq!(resumed["session_id"], session_id, "{resumed}");
+    assert_eq!(resumed["trusted"], true, "{resumed}");
+    assert_eq!(resumed["status"], "idle", "{resumed}");
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "second" }),
+    );
+    wait_for_turn_end(&mut mcp, &session_id, None);
+    let report = mcp.call_tool_json("session_report", json!({ "session_id": session_id }));
+    assert_eq!(report["final_text"], "second under trust", "{report}");
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+#[test]
+fn session_close_is_idempotent_after_the_owner_already_exited() {
+    let server = MockServer::start(vec![]);
+    let env = trusted_env(&server);
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(&mut mcp, env.project.path(), json!({ "name": "gone" }));
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    let (record_path, record) = owner_record(env.home.ipc(), env.project.path(), &session_id);
+    let owner_pid = record["pid"].as_u64().unwrap() as u32;
+    kill_pid(owner_pid);
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            !hrdr_tools::process_alive(owner_pid)
+        }),
+        "owner process {owner_pid} is dead"
+    );
+
+    let closed = mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    assert_eq!(closed["closed"], true, "{closed}");
+    assert!(
+        wait_until(Duration::from_secs(10), || !record_path.exists()),
+        "the dead owner's metadata record is reaped"
+    );
+    let unknown = mcp.call_tool_err("session_status", json!({ "session_id": session_id }));
+    assert!(unknown.contains("unknown session_id"), "{unknown}");
+    mcp.close();
+}
+
+#[test]
+fn concurrent_session_resume_calls_attach_to_one_owner() {
+    let server = MockServer::start(vec![text_turn("m1", "seed")]);
+    let env = trusted_env(&server);
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(&mut mcp, env.project.path(), json!({ "name": "race" }));
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "seed" }),
+    );
+    wait_for_turn_end(&mut mcp, &session_id, None);
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+
+    let args = json!({
+        "session_id": session_id,
+        "cwd": env.project.path().canonicalize().unwrap().display().to_string(),
+    });
+    let first = mcp.start_tool_call("session_resume", args.clone(), None);
+    let second = mcp.start_tool_call("session_resume", args, None);
+    for id in [first, second] {
+        let response = mcp.wait_response(id, Duration::from_secs(30));
+        let result = response
+            .get("result")
+            .unwrap_or_else(|| panic!("session_resume without result: {response}"));
+        assert_eq!(result["isError"], false, "{response}");
+        let text = result["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("session_resume without text: {result}"));
+        let resumed: Value = serde_json::from_str(text).expect("resume result JSON");
+        assert_eq!(resumed["session_id"], session_id, "{resumed}");
+        assert_eq!(resumed["status"], "idle", "{resumed}");
+    }
+    let records = owner_records(env.home.ipc(), env.project.path(), &session_id);
+    assert_eq!(
+        records.len(),
+        1,
+        "exactly one owner record survives the resume race: {records:?}"
+    );
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
     mcp.close();
 }

@@ -34,8 +34,67 @@ interactive user" error and a blocked guardrail (`GuardrailAction::Ask`) fails
 closed. `session_report` carries the failed tool or turn error so the calling
 model can ask its own user and send the answer with `session_send`.
 
-On stdin EOF the server cleanly shuts down every live session it owns
-(cancelling a running turn, saving, releasing the open lock).
+On stdin EOF the server disconnects from live detached owners without stopping
+them: each owner keeps its turn running (or lingers briefly) so a later
+`hrdr mcp` can reattach with `session_resume`. Any in-process fallback session
+(cancelling a running turn, saving, releasing the open lock) still shuts down
+cleanly.
+
+## Detached owner lifecycle
+
+Each session lives in its own detached `hrdr __session serve` owner process,
+holding the session's open `SessionLock` and serving one `SessionHost` over a
+per-user, owner-only local IPC endpoint:
+
+- Linux: a Unix socket under `$XDG_RUNTIME_DIR/hrdr/sessions/` (falling back to
+  a per-user temp directory when `XDG_RUNTIME_DIR` is unset).
+- macOS: a short `/tmp/hrdr-<uid>-s/` parent so the socket path (including the
+  per-user `hrdr-ipc-<uid>` directory and longest endpoint name) stays under the
+  104-byte `sun_path` limit.
+- Windows: a per-user named pipe with a private DACL.
+- `HRDR_IPC_DIR` overrides the parent directory for tests, so no test touches
+  the real runtime directory.
+
+`hrdr mcp` spawns `hrdr __session serve` with the request (session spec or
+resume options, trust decision, narrowing, cost cap) written as one bounded JSON
+frame on the owner's stdin pipe; provider keys and headers are never put in
+argv. Non-secret config flags are forwarded to rebuild the same base config. The
+owner redirects stdout and stderr to null, so it never writes into `hrdr mcp`'s
+stdio pipes. On Unix it detaches with `setsid()`. On Windows it uses
+`CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`; if
+the caller's job forbids breakaway (access denied), `hrdr mcp` falls back to an
+in-process `SessionHost` for that session, which then lives and ends with the
+MCP process but remains resumable from disk. The macOS and Windows detach paths
+are compiled and exercised by CI; local verification ran on Linux.
+
+The owner publishes an owner-metadata record atomically with owner-only (0600)
+permissions, keyed by the session's normalized working directory and session id,
+carrying its endpoint, PID, start time and a fresh random 32-byte hex bearer
+token. Every IPC request must carry that token; it is checked in constant time
+before deserializing into a command or acting on it, and tokenless or
+wrong-token requests are refused. Local transport also authenticates the
+same-user peer. Frames are bounded by `MAX_MCP_MESSAGE_BYTES`.
+
+`session_resume` checks the owner record for `(canonical cwd, session_id)` and
+pings/attaches over IPC. A live owner is reattached and its current snapshot
+returned when compatible; `read_only: true` on a writable live owner, a
+different `model`, or a different `agent` profile is refused cleanly rather than
+widening or mutating a running session. A dead PID or dead endpoint is reaped
+(stale metadata removed; the fresh owner's bind reclaims the stale socket
+generation) and a fresh owner resumes the saved session from disk, which also
+reaps a stale `SessionLock` through the existing PID+lease staleness logic. A
+live lock held by another frontend with no owner record still refuses with the
+existing `Busy` error. `session_list` includes live detached owners marked
+`live: true` with their current status alongside saved sessions.
+
+The owner stays alive while a turn runs or the session has background work, even
+with no attached client. When no client is attached and the session is idle, the
+linger window starts (default 60 seconds); it is overridden by `--linger-secs`
+on `hrdr __session serve` or `HRDR_SESSION_LINGER_SECS` (tests use a short
+value). A new attachment cancels it. When it expires the owner saves, releases
+`SessionLock`, removes its owner metadata and closes its IPC endpoint, then
+exits. `session_close` cancels any running turn, saves, releases the lock,
+cleans up and exits immediately.
 
 ## Protocol
 
@@ -406,7 +465,10 @@ Resume loads the saved session, re-applies its persisted profile narrow-only and
 re-applies the `agent` profile narrow-only when given. A session saved
 `read_only` stays read-only when the parameter is omitted or `false`; passing
 `read_only: true` confines a previously writable session and persists that
-confinement. An untrusted `cwd`, a lock held by another frontend, and an `agent`
+confinement. If a live detached owner already serves the session, the call
+reattaches to it and returns its snapshot; it refuses `read_only: true` against
+a writable live owner and different `model` or `agent` values while the owner is
+live. An untrusted `cwd`, a lock held by another frontend, and an `agent`
 profile on an untrusted directory are refused.
 
 ### `session_close`
@@ -467,17 +529,27 @@ with `session_resume`.
 - **Persistence and locks.** Sessions are saved like any other hrdr session
   under the existing retention rules; task text and tool output live on disk.
   `session_close` releases the open lock, and a second live process holding the
-  lock makes `session_resume` fail with the holder's identity.
+  lock makes `session_resume` fail with the holder's identity. Detached owner
+  metadata lives in the same per-user private runtime directory with owner-only
+  permissions and carries the bearer token never exposed in command arguments or
+  results.
+- **Local IPC.** The owner endpoint only accepts the same OS user (kernel peer
+  credentials on Unix, named-pipe DACL and client PID/SID check on Windows), and
+  every request must carry the owner's 32-byte hex token, checked in constant
+  time before deserializing into a command or acting on it. Missing or wrong
+  tokens receive an authorization refusal; malformed or oversized frames fail
+  closed.
 
 ## Limits
 
-| Limit                    | Value                                            |
-| ------------------------ | ------------------------------------------------ |
-| JSON-RPC line size       | `MAX_MCP_MESSAGE_BYTES` (10 MiB)                 |
-| `session_wait` timeout   | 20,000 ms default, capped at 30,000 ms           |
-| `session_wait` page text | about 16 KiB of JSON                             |
-| Progress heartbeats      | on wait start, then about every 10 s             |
-| `session_list` scope     | live sessions of this server plus saved sessions |
+| Limit                    | Value                                                                                           |
+| ------------------------ | ----------------------------------------------------------------------------------------------- |
+| JSON-RPC line size       | `MAX_MCP_MESSAGE_BYTES` (10 MiB)                                                                |
+| `session_wait` timeout   | 20,000 ms default, capped at 30,000 ms                                                          |
+| `session_wait` page text | about 16 KiB of JSON                                                                            |
+| Progress heartbeats      | on wait start, then about every 10 s                                                            |
+| `session_list` scope     | live detached owners and in-process sessions, plus saved sessions                               |
+| Owner linger window      | 60 s default; `--linger-secs` on `hrdr __session serve` or `HRDR_SESSION_LINGER_SECS` overrides |
 
 Session ids are unique per working directory, not globally. `session_status`,
 `session_send`, `session_wait`, `session_report`, `session_cancel` and

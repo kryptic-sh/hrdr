@@ -3,7 +3,6 @@
 //! user-configured `[[mcp]]` servers.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -11,11 +10,10 @@ use std::sync::Arc;
 use hrdr_tools::mcp::protocol::{
     CallToolParams, CallToolResult, Content, InitializeResult, JSONRPC_INVALID_PARAMS,
     JSONRPC_INVALID_REQUEST, JSONRPC_METHOD_NOT_FOUND, JSONRPC_PARSE_ERROR, METHOD_INITIALIZE,
-    METHOD_PING, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ServerInfo, ToolDescriptor, jsonrpc_error,
-    jsonrpc_result,
+    METHOD_PING, METHOD_TOOLS_CALL, METHOD_TOOLS_LIST, ServerInfo, ToolDescriptor,
+    constant_time_eq, generate_bearer_token, jsonrpc_error, jsonrpc_result,
 };
 use hrdr_tools::{Tool, ToolContext, ToolRegistry};
-use rand::RngExt as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -198,27 +196,6 @@ fn sorted_kv_list(map: &HashMap<String, String>) -> Vec<Value> {
         .into_iter()
         .map(|(name, value)| json!({ "name": name, "value": value }))
         .collect()
-}
-
-fn generate_bearer_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rng().fill(&mut bytes);
-    let mut hex = String::with_capacity(64);
-    for byte in bytes {
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn is_authorized(header_value: Option<&str>, expected_token: &str) -> bool {

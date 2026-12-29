@@ -2,10 +2,13 @@
 //! host owns an agent's startup, turns, input queue, ask queue and event log.
 
 mod ask;
+mod detach;
 mod events;
 mod fork;
 mod host;
+mod ipc;
 mod list;
+mod owner;
 mod persist;
 mod resume;
 mod service;
@@ -16,12 +19,21 @@ mod types;
 mod wait;
 
 #[cfg(test)]
+mod owner_tests;
+#[cfg(test)]
 mod persist_tests;
 #[cfg(test)]
 mod tests;
 
+pub use detach::{DetachError, DetachSpec, DetachedOwner, spawn_detached};
 pub use host::SessionHandle;
 pub use hrdr_transcript::{AgentRef, SubagentId};
+pub use ipc::{OwnerClient, fetch_snapshot};
+pub use owner::{
+    OwnerDescriptor, OwnerRequest, find_live_owner, find_owner_started_by, list_live_owners,
+    read_owner_record, read_owner_request, reap_owner_descriptor, resolve_linger, run_owner,
+    take_owner_failure, write_owner_failure,
+};
 pub use service::SessionService;
 pub use types::{
     AskPolicy, CommandAck, EventCursor, FailureKind, Narrowing, Persistence, PromptContext,

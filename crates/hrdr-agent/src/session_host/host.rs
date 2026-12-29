@@ -852,6 +852,21 @@ impl SessionHandle {
         Arc::clone(&self.inner).command(command).await
     }
 
+    /// The session's display name: the explicit name it was given, or the
+    /// directory-derived default.
+    pub fn name(&self) -> String {
+        let state = self
+            .inner
+            .session_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.name.trim().is_empty() {
+            crate::default_session_name(&self.inner.cwd.display().to_string())
+        } else {
+            state.name.clone()
+        }
+    }
+
     /// The session's current snapshot.
     pub fn snapshot(&self) -> SessionSnapshot {
         self.inner.snapshot()

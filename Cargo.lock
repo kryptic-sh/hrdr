@@ -1665,6 +1665,7 @@ dependencies = [
  "hrdr-tools",
  "hrdr-transcript",
  "jiff",
+ "libc",
  "rand 0.10.5",
  "reqwest",
  "serde",

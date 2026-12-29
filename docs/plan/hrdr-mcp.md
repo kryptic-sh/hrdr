@@ -93,18 +93,18 @@ children similarly (treat as process-tree kill; not individually documented).
 
 The run continuing after its MCP client closes is decided (owner, 2026-12-26):
 it keeps going until it is told to stop, in a detached process
-([agent-seam](agent-seam.md), "Decided by the owner"). Until slice 3 lands,
-slice 2's in-process owner dies with `hrdr mcp` and the turn with it; a session
-closed cleanly stays resumable from disk.
+([agent-seam](agent-seam.md), "Decided by the owner"). Slice 2's in-process
+owner died with `hrdr mcp` and took the turn with it; slice 3 makes the owner
+detached and reattachable, with an in-process fallback when Windows job
+breakaway is refused.
 
 `hrdr mcp` is the translator. On `session_start`/`session_resume` it spawns or
 attaches to a hidden `hrdr __session serve --id <id>` (shaped like
 `hrdr __peer mcp`) which runs one `SessionHost`, holds `SessionLock`, and
 listens on a per-user owner-only local endpoint (Unix socket in
-`$XDG_RUNTIME_DIR/hrdr/sessions/` on Linux, short path under
-`~/Library/Caches/hrdr/run/` on macOS because of the 104-byte `sun_path` limit,
-named pipe on Windows) with a token and constant-time check. Unix detaches with
-`setsid()`; Windows tries
+`$XDG_RUNTIME_DIR/hrdr/sessions/` on Linux, short `/tmp/hrdr-<uid>-s/` path on
+macOS because of the 104-byte `sun_path` limit, named pipe on Windows) with a
+token and constant-time check. Unix detaches with `setsid()`; Windows tries
 `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` and
 falls back to an in-process host when the client's job forbids breakaway
 (documented: the run then ends with the client but remains resumable from disk).
@@ -192,13 +192,15 @@ build them as decided, not as recommendations.
    under `no_background` and messaging tools under `no_messaging`), start-time
    profile `max_steps` capped, resume saved-cwd and trust validation, oversized
    JSON-RPC line resync, and process tests for all of these.
-3. **Detached session owner and reattach.** `apps/hrdr/src/session_cli.rs`
-   (`__session serve`), `cli.rs`/`main.rs`,
-   `session_host/{owner,ipc,detach}.rs`, `mcp_cli.rs`. **Done:** kill `hrdr mcp`
-   mid-turn, start a new one, `session_resume` reattaches to the live owner and
-   `session_wait` sees the turn end; owner exits after linger; tokenless/
-   wrong-token IPC refused; stale lock reaped. Windows/macOS detach paths
-   compile only in CI — state that gap.
+3. **Detached session owner and reattach.** — **done** (2026-12-29).
+   `apps/hrdr/src/{session_cli,cli,main,trust_gate}.rs`,
+   `session_host/{owner,ipc,detach}.rs`,
+   `mcp_cli/{mod,sessions,wait,owners}.rs`. **Done:** kill `hrdr mcp` mid-turn,
+   start a new one, `session_resume` reattaches to the live owner and
+   `session_wait` sees the turn end; owner exits after linger;
+   tokenless/wrong-token IPC refused; stale lock reaped. Windows/macOS detach
+   paths compile only in CI — local verification was Linux (the gap is recorded
+   here and in `docs/mcp-server.md`).
 4. **Safety rules.** `session_host/writers.rs`, config tables
    (`mcp_max_cost_total`, `mcp_max_sessions`, `mcp_linger_secs`), `mcp_cli.rs`,
    `cli.rs`, `session_host/owner.rs`, docs. **Done:** second writer in the same

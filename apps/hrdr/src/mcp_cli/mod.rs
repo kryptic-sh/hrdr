@@ -1,5 +1,7 @@
 //! `hrdr mcp`: a stdio MCP server translating MCP session tools onto the
-//! in-process [`hrdr_agent::SessionService`] seam.
+//! session seam, with each session in a detached `hrdr __session serve` owner
+//! (or an in-process [`hrdr_agent::SessionService`] host when Windows job
+//! breakaway is refused).
 //!
 //! Stdout carries newline-delimited JSON-RPC 2.0 only; every diagnostic stays
 //! on stderr. Requests run concurrently with stdin reading so `session_wait`
@@ -7,17 +9,22 @@
 //! and `ping`/`session_status`/`session_cancel` are never blocked behind it.
 
 mod json;
+mod owners;
 mod sessions;
 mod tools;
 mod wait;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use hrdr_agent::session_host::{OwnerClient, SessionClient};
 use hrdr_agent::{
-    AgentConfig, AskPolicy, Narrowing, SessionHandle, SessionService, SessionServiceConfig,
-    TrustMode,
+    AgentConfig, AskPolicy, CommandAck, EventCursor, Narrowing, SessionCommand, SessionError,
+    SessionHandle, SessionReport, SessionService, SessionServiceConfig, SessionSnapshot, TrustMode,
+    WaitOutcome,
 };
 use hrdr_tools::mcp::protocol::{
     CallToolParams, CallToolResult, Content, InitializeParams, InitializeResult,
@@ -35,18 +42,139 @@ pub(crate) struct McpOptions {
     pub(crate) config: AgentConfig,
     pub(crate) max_cost: Option<f64>,
     pub(crate) explicit_jail: bool,
+    pub(crate) global_args: Vec<OsString>,
 }
 
-/// Shared server state: the session service, the live handles this MCP server
-/// exposed, the serialized stdout writer and the in-flight `session_wait`
-/// cancellation senders.
+/// One session behind the MCP tools: either a detached owner reached over its
+/// local IPC endpoint, or an in-process host used as the Windows fallback.
+#[derive(Clone)]
+pub(crate) enum SessionTarget {
+    Local(SessionHandle),
+    Owner(OwnerClient),
+}
+
+impl SessionTarget {
+    pub(crate) async fn command(
+        &self,
+        command: SessionCommand,
+    ) -> Result<CommandAck, SessionError> {
+        match self {
+            Self::Local(handle) => handle.command(command).await,
+            Self::Owner(client) => SessionClient::command(client, command).await,
+        }
+    }
+
+    pub(crate) async fn snapshot(&self) -> Result<SessionSnapshot, SessionError> {
+        match self {
+            Self::Local(handle) => Ok(handle.snapshot()),
+            Self::Owner(client) => client.refresh_snapshot().await,
+        }
+    }
+
+    pub(crate) async fn wait(
+        &self,
+        from: EventCursor,
+        timeout: Duration,
+    ) -> Result<WaitOutcome, SessionError> {
+        match self {
+            Self::Local(handle) => handle.wait(from, timeout).await,
+            Self::Owner(client) => SessionClient::wait(client, from, timeout).await,
+        }
+    }
+
+    pub(crate) async fn report(
+        &self,
+        from: Option<EventCursor>,
+    ) -> Result<SessionReport, SessionError> {
+        match self {
+            Self::Local(handle) => Ok(handle.report(from)),
+            Self::Owner(client) => client.report(from).await,
+        }
+    }
+
+    pub(crate) async fn close(&self) -> Result<Vec<String>, SessionError> {
+        match self {
+            Self::Local(handle) => handle.close().await,
+            Self::Owner(client) => SessionClient::close(client).await,
+        }
+    }
+}
+
+/// Shared server state: the session service, the targets this MCP server
+/// exposed, the serialized stdout writer, the in-flight `session_wait`
+/// cancellation senders and the per-session resume locks.
 pub(crate) struct ServerState {
     pub(crate) service: Arc<SessionService>,
-    pub(crate) sessions: Mutex<HashMap<(PathBuf, String), SessionHandle>>,
+    pub(crate) sessions: Mutex<HashMap<SessionKey, SessionTarget>>,
     pub(crate) stdout: tokio::sync::Mutex<tokio::io::Stdout>,
     pub(crate) base_model: hrdr_agent::ModelRef,
     pub(crate) explicit_jail: bool,
+    pub(crate) max_cost: Option<f64>,
+    pub(crate) global_args: Vec<OsString>,
+    pub(crate) resume_locks: SessionResumeLocks,
     in_flight: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+}
+
+/// Key for one live session: canonical working directory and session id.
+type SessionKey = (PathBuf, String);
+/// Shared map of per-session resume mutexes.
+type ResumeLockMap = Arc<Mutex<HashMap<SessionKey, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// Per-session mutexes serializing concurrent `session_resume` calls.
+#[derive(Clone, Default)]
+pub(crate) struct SessionResumeLocks {
+    locks: ResumeLockMap,
+}
+
+impl SessionResumeLocks {
+    /// Take the resume lock for `key`, waiting until any earlier resume ends.
+    pub(crate) async fn lock(&self, key: SessionKey) -> SessionResumeGuard {
+        let mutex = {
+            let mut locks = self
+                .locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(
+                locks
+                    .entry(key.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        let guard = Arc::clone(&mutex).lock_owned().await;
+        SessionResumeGuard {
+            key,
+            locks: Arc::clone(&self.locks),
+            mutex,
+            guard: Some(guard),
+        }
+    }
+}
+
+/// Held while one `session_resume` runs for a session key.
+pub(crate) struct SessionResumeGuard {
+    key: SessionKey,
+    locks: ResumeLockMap,
+    mutex: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for SessionResumeGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let mut locks = self
+            .locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Keep the entry while another caller has already cloned its handle;
+        // removing it then would let a later caller create a second mutex.
+        if locks
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.mutex))
+            && Arc::strong_count(&self.mutex) == 2
+        {
+            locks.remove(&self.key);
+        }
+    }
 }
 
 impl ServerState {
@@ -60,17 +188,20 @@ impl ServerState {
     }
 }
 
-/// Run the MCP stdio server until stdin closes, then cleanly shut down every
-/// live session it owns.
+/// Run the MCP stdio server until stdin closes. Detached session owners keep
+/// running (a later `hrdr mcp` reattaches with `session_resume`); only
+/// in-process fallback sessions are shut down.
 pub(crate) async fn run(options: McpOptions) -> anyhow::Result<()> {
     let McpOptions {
         mut config,
         max_cost,
         explicit_jail,
+        global_args,
     } = options;
     if let Some(cost) = max_cost {
         config.max_cost = Some(cost);
     }
+    let effective_max_cost = config.max_cost;
     let base_model = config.model.clone();
     // MCP sessions never get the cross-session messaging side door.
     config.narrowing = config.narrowing.merge(Narrowing {
@@ -88,10 +219,23 @@ pub(crate) async fn run(options: McpOptions) -> anyhow::Result<()> {
         stdout: tokio::sync::Mutex::new(tokio::io::stdout()),
         base_model,
         explicit_jail,
+        max_cost: effective_max_cost,
+        global_args,
+        resume_locks: SessionResumeLocks::default(),
         in_flight: Mutex::new(HashMap::new()),
     });
 
     let result = serve(&state).await;
+    // On stdin EOF detach from live owners without stopping them; the owner
+    // keeps running (and lingering) for the next `hrdr mcp` to reattach.
+    let targets: Vec<SessionTarget> = state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain()
+        .map(|(_, target)| target)
+        .collect();
+    drop(targets);
     let notes = service.shutdown().await;
     for note in notes {
         eprintln!("hrdr mcp: {note}");

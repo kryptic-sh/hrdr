@@ -40,6 +40,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   canonical directory and re-checks trust; `session_report` falls back to the
   durable transcript for a freshly resumed session's final text. See
   [docs/mcp-server.md](docs/mcp-server.md) (`apps/hrdr`).
+- **`hrdr mcp` sessions survive its client process through a detached owner.**
+  Each session runs in one detached `hrdr __session serve` process holding
+  `SessionLock` and serving the `SessionHost` over an owner-only local IPC
+  endpoint (Unix socket or Windows named pipe) with a 32-byte hex bearer token
+  checked in constant time on every request; tokenless and wrong-token
+  connections are refused. A new `hrdr mcp` reattaches with `session_resume` to
+  a live owner for the same canonical `(cwd, session_id)` and returns its
+  snapshot, refusing to add `read_only` or switch model/profile on a live owner;
+  dead PID or dead endpoint metadata is reaped and a fresh owner resumes from
+  disk (also reaping a stale open lock). `session_list` reports live detached
+  owners with their current status. When no client is attached and no turn runs,
+  the owner exits after a linger window (60 s default,
+  `HRDR_SESSION_LINGER_SECS` / `--linger-secs` override), saving, releasing
+  `SessionLock` and removing its metadata and endpoint; `session_close` stops it
+  immediately. Unix detaches with `setsid()`, Windows uses job breakaway and
+  falls back to an in-process host when the client's job forbids it (macOS and
+  Windows detach paths are CI-verified). See
+  [docs/mcp-server.md](docs/mcp-server.md) (`apps/hrdr`, `crates/hrdr-agent`,
+  `crates/hrdr-tools`).
 - **Session policy narrowing and reports.** `Narrowing` and `SessionPolicy`
   enforce read-only, no-background, no-watches and no-messaging in agent
   construction, the `ToolRegistry::execute` gate (which refuses `agent` under

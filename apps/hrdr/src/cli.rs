@@ -7,7 +7,7 @@ use hrdr_agent::AgentConfig;
 use crate::run_exit::run_exit_help;
 #[cfg(test)]
 use crate::startup::{settle_identity, startup_checks};
-use crate::{hub_cli, peer_cli};
+use crate::{hub_cli, peer_cli, session_cli};
 
 /// The `hrdr` wordmark: printed above `--help`, and animated in the TUI's
 /// session header (passed to [`hrdr_tui::run`], which embeds no art of its own).
@@ -485,6 +485,139 @@ pub(super) enum Command {
     /// Cross-harness peer messaging helpers and stdio MCP adapter (internal).
     #[command(name = "__peer", hide = true)]
     Peer(peer_cli::PeerArgs),
+    /// Detached session owner (internal).
+    #[command(name = "__session", hide = true)]
+    Session(session_cli::SessionArgs),
+}
+
+impl Cli {
+    /// CLI flags that shaped this process's `AgentConfig`, re-emitted for a
+    /// detached session owner spawned by `hrdr mcp`.
+    ///
+    /// The owner loads config.toml and the environment itself; forwarding only
+    /// these non-secret flags makes its base config match this process. Secrets
+    /// (provider keys, headers) never travel through argv.
+    pub(super) fn forwarded_config_args(&self) -> Vec<std::ffi::OsString> {
+        use std::ffi::OsString;
+
+        fn pair(args: &mut Vec<OsString>, flag: &str, value: impl Into<OsString>) {
+            args.push(OsString::from(flag));
+            args.push(value.into());
+        }
+
+        let mut args = Vec::new();
+        if let Some(value) = &self.model {
+            pair(&mut args, "--model", value);
+        }
+        if let Some(value) = &self.effort {
+            pair(&mut args, "--effort", value);
+        }
+        if let Some(value) = &self.subagent_model {
+            pair(&mut args, "--subagent-model", value);
+        }
+        if let Some(value) = &self.agent {
+            pair(&mut args, "--agent", value);
+        }
+        if let Some(value) = &self.memory_dir {
+            pair(&mut args, "--memory-dir", value.as_os_str());
+        }
+        if let Some(value) = &self.auto_compact {
+            pair(&mut args, "--auto-compact", value);
+        }
+        if let Some(value) = &self.auto_compact_size {
+            pair(&mut args, "--auto-compact-size", value);
+        }
+        if let Some(value) = self.compaction_reserved {
+            pair(&mut args, "--compaction-reserved", value.to_string());
+        }
+        if let Some(value) = self.max_readonly_subagents {
+            pair(&mut args, "--max-readonly-subagents", value.to_string());
+        }
+        if let Some(value) = self.max_write_subagents {
+            pair(&mut args, "--max-write-subagents", value.to_string());
+        }
+        if let Some(value) = &self.sandbox {
+            pair(&mut args, "--sandbox", value);
+        }
+        if self.no_sandbox {
+            args.push(OsString::from("--no-sandbox"));
+        }
+        if self.yolo {
+            args.push(OsString::from("--yolo"));
+        }
+        for root in &self.sandbox_writable_root {
+            pair(&mut args, "--sandbox-writable-root", root.as_os_str());
+        }
+        if let Some(value) = &self.prompt_cache {
+            pair(&mut args, "--prompt-cache", value);
+        }
+        if let Some(value) = self.peer_listen_addr {
+            pair(&mut args, "--peer-listen-addr", value.to_string());
+        }
+        if self.remote_control {
+            args.push(OsString::from("--remote-control"));
+        }
+        let retention = &self.retention;
+        if let Some(value) = retention.retention_session_compress_after {
+            pair(
+                &mut args,
+                "--retention-session-compress-after",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_session_purge_after {
+            pair(
+                &mut args,
+                "--retention-session-purge-after",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_subagent_compress_after {
+            pair(
+                &mut args,
+                "--retention-subagent-compress-after",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_subagent_purge_after {
+            pair(
+                &mut args,
+                "--retention-subagent-purge-after",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_command_purge_after {
+            pair(
+                &mut args,
+                "--retention-command-purge-after",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_sweep_start_after {
+            pair(
+                &mut args,
+                "--retention-sweep-start-after",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_sweep_idle_after {
+            pair(&mut args, "--retention-sweep-idle-after", value.to_string());
+        }
+        if let Some(value) = retention.retention_sweep_interval {
+            pair(&mut args, "--retention-sweep-interval", value.to_string());
+        }
+        if let Some(value) = retention.retention_purge_named_sessions {
+            pair(
+                &mut args,
+                "--retention-purge-named-sessions",
+                value.to_string(),
+            );
+        }
+        if let Some(value) = retention.retention_keep_recent {
+            pair(&mut args, "--retention-keep-recent", value.to_string());
+        }
+        args
+    }
 }
 
 #[cfg(test)]

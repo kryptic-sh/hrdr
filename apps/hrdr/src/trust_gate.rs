@@ -38,6 +38,9 @@ pub(crate) enum TrustGateMode<'a> {
     /// time instead of asking or refusing up front; the process cwd only takes
     /// the `--trust`/`--trust-always` flags.
     Mcp,
+    /// `hrdr __session serve`: one detached owner built by `hrdr mcp`; trust is
+    /// decided per session by the frontend that spawned it.
+    Session,
 }
 
 /// The trust mode for a command, and the inputs to compute a bare `hrdr`
@@ -53,6 +56,7 @@ pub(crate) fn trust_gate_mode<'a>(
         Some(Command::Run { .. }) => TrustGateMode::Run { explicit_jail },
         Some(Command::Models) => TrustGateMode::Models,
         Some(Command::Mcp { .. }) => TrustGateMode::Mcp,
+        Some(Command::Session(_)) => TrustGateMode::Session,
         Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
             unreachable!("handled before provider setup")
         }
@@ -248,7 +252,7 @@ fn trust_gate_with(
             eprintln!("{notice}");
             TrustGate::Jail
         }
-        TrustGateMode::Mcp => TrustGate::Proceed,
+        TrustGateMode::Mcp | TrustGateMode::Session => TrustGate::Proceed,
         TrustGateMode::Run { explicit_jail } => {
             if explicit_jail {
                 let notice = jail_notice(cwd, unix_style_paths);
