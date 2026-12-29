@@ -31,8 +31,9 @@ impl App {
 
         // A `/resume` refused a session held open elsewhere and armed an offer to
         // open a forked copy: `f`/`y` forks, any other key cancels (and is then
-        // handled normally — we don't swallow unrelated input). Mirrors the
-        // `quit_armed` armed-flag pattern.
+        // handled normally — we don't swallow unrelated input). Only Esc and Ctrl+C end
+        // here: they answer the offer, and must not go on to stop a failed turn that
+        // waits. Mirrors the `quit_armed` armed-flag pattern.
         if self.pending_fork.is_some() {
             let confirm = key.modifiers.is_empty()
                 && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('y'));
@@ -42,6 +43,9 @@ impl App {
                 return Action::None;
             }
             self.pending_fork = None;
+            if key.code == KeyCode::Esc || is_ctrl_c {
+                return Action::None;
+            }
         }
 
         // The `ask` question page outranks every other modal and owns every key
@@ -154,7 +158,8 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 // Ctrl+C, most-local-first: clear a non-empty input box, else
-                // interrupt what is in flight, else arm quit — and a second
+                // interrupt what is in flight or let go of a failed turn that
+                // waits, else arm quit — and a second
                 // consecutive Ctrl+C on that armed, idle, empty state quits.
                 KeyCode::Char('c') => {
                     // A pasted image is part of the half-written message, so a
@@ -240,15 +245,15 @@ impl App {
             }
         }
 
-        // Esc interrupts what is in flight — a turn or a user `!command` — but
-        // only on a second consecutive press, so a stray Esc can't kill a long
-        // turn. Only while the editor is idle: in vim, Esc first leaves Insert
-        // or Visual, or drops a half-typed chord or search (plain: always idle,
-        // since Esc is otherwise unused).
+        // Esc interrupts what is in flight — a turn or a user `!command` — or lets go
+        // of a failed turn that waits, but only on a second consecutive press, so a
+        // stray Esc can't kill a long turn. Only while the editor is idle: in vim, Esc
+        // first leaves Insert or Visual, or drops a half-typed chord or search (plain:
+        // always idle, since Esc is otherwise unused).
         if key.code == KeyCode::Esc
             && key.modifiers.is_empty()
             && self.editor.is_idle()
-            && self.in_flight()
+            && self.interruptible()
         {
             if std::mem::take(&mut self.cancel_armed) {
                 self.cancel_in_flight();

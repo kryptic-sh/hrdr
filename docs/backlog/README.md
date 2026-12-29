@@ -104,6 +104,7 @@
 - [Provider-named replay fields in session JSON](provider-replay-fields.md)
 - [Full review of the provider seams](provider-seam-review.md)
 - [Key the `reasoning_content` replay on the field](reasoning-content-keyed-on-field.md)
+- [Whether an undecodable stream event is retried depends on what it quotes](stream-decode-error-quotes-decide-retry.md)
 - [The usage ledger loses the next entry after a torn tail](usage-ledger-torn-tail.md)
 - [`/usage` rows: hide cost when nothing is priced; label OpenRouter calendar periods correctly](usage-rows-and-labels.md)
 
@@ -134,6 +135,7 @@
 - [`/resume <name>` takes the text as an id first](resume-takes-an-id-before-a-name.md)
 - [Session search is missing](session-search-missing.md)
 - [A sub-agent pane's watched-file notices and diffs are lost on resume](subagent-watched-file-notices-lost-on-resume.md)
+- [The turn retry has no place in the session seam](turn-retry-in-agent-seam.md)
 
 ## TUI and editor
 

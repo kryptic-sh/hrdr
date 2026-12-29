@@ -973,6 +973,7 @@ async fn hub_prompt_starts_an_idle_turn_and_queues_while_busy_without_touching_c
         agent_generation: h.app.agent_generation,
         pane: hrdr_app::PaneId::MAIN,
         generation: h.app.registry.turn_generation(hrdr_app::PaneId::MAIN.key()),
+        answered: false,
         result: Ok(hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,
             before: 3,

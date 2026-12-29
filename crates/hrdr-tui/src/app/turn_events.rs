@@ -49,6 +49,10 @@ impl App {
                     if completion.usage_emitted || completion.history_changed {
                         self.autosave();
                     }
+                    // A refused switch leaves the agent, and the timer, as they were.
+                    if completion.succeeded {
+                        self.retry_turn_after_switch();
+                    }
                     self.sync_hub_registration();
                 }
                 // A launch message held behind the startup model picker was waiting
@@ -135,7 +139,7 @@ impl App {
                 if outcome.generation != self.registry.turn_generation(hrdr_agent::MAIN_KEY) {
                     return;
                 }
-                let err = outcome.error;
+                let (err, failure) = (outcome.error, outcome.failure);
                 // A cancelled turn took the handle with it *and* marked the agent
                 // idle; a `Done` arriving after that is stale. Both signals are
                 // needed — see the `Event` arm above.
@@ -144,6 +148,8 @@ impl App {
                 }
                 self.note_idle_nudge_activity();
                 self.compaction_turn = None;
+                // An Esc armed against this turn is not for a failed one that waits.
+                self.cancel_armed = false;
                 self.drain_asks_cancelled();
                 self.registry.end_turn(hrdr_agent::MAIN_KEY);
                 self.turn_unseen = true;
@@ -163,6 +169,10 @@ impl App {
                 // the error as its `[error]` notice (`registry::turns`), and
                 // the transcript replays that record — a second push would put
                 // the same text in twice.
+                match &err {
+                    Some(e) => self.note_turn_failed(e, failure),
+                    None => self.note_turn_succeeded(),
+                }
                 // Flush any remaining debounced watched-file changes before
                 // closing the turn and appending its stats footer.
                 self.end_watched_turn();
@@ -408,6 +418,7 @@ impl App {
                 agent_generation,
                 pane,
                 generation,
+                answered,
                 result: res,
             } => {
                 let Some(latest) = self.settle_compaction(pane, generation) else {
@@ -438,6 +449,9 @@ impl App {
                     && report.shrank()
                 {
                     self.update_chrome(pane, |s| s.usage.set_last(Some((report.context_after, 0))));
+                }
+                if answered && pane == hrdr_app::PaneId::MAIN {
+                    self.note_model_answered();
                 }
                 // Without an agent, the pass was of the session that was left.
                 if self.agent_for(pane).is_some() {
@@ -491,6 +505,7 @@ impl App {
         if held {
             self.compaction_turn = None;
             self.turn_handle = None;
+            self.cancel_armed = false;
         }
         let latest = generation == self.registry.turn_generation(pane.key());
         (held || latest).then_some(latest)
@@ -514,6 +529,11 @@ impl App {
         // Mid-turn durability: the agent committed a round and sent its history.
         if let AgentEvent::History(messages) = ev.event() {
             self.persist_mid_turn(messages);
+        }
+        // One per answered request, so a turn that fails later has met a provider
+        // that was back.
+        if matches!(ev.event(), AgentEvent::Usage { .. }) {
+            self.note_model_answered();
         }
         // The event is already recorded on the agent's own entry — its transcript,
         // its counters and its turn clock — by the turn that produced it

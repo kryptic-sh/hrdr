@@ -8,15 +8,16 @@ use super::*;
 const INTERRUPTED_CALL_REASON: &str = "interrupted";
 
 impl App {
-    /// Interrupt whatever [`Self::in_flight`] reports, and say whether there was
-    /// anything to interrupt. The one cancel path behind both Esc and Ctrl+C.
+    /// Interrupt whatever [`Self::in_flight`] reports, or else let go of a failed turn
+    /// that waits, and say whether there was anything to stop. The one cancel path
+    /// behind both Esc and Ctrl+C.
     pub(super) fn cancel_in_flight(&mut self) -> bool {
         if self.running() {
             self.cancel_turn();
         } else if self.user_command_running() {
             self.cancel_user_shell();
         } else {
-            return false;
+            return self.stop_turn_retry();
         }
         true
     }
@@ -37,6 +38,13 @@ impl App {
         // turn a later Esc-Esc into a detach.
         self.park_intent
             .store(hrdr_tools::ParkIntent::Kill.as_u8(), Ordering::Release);
+        // The turn can be the retry of a failed one, and it never reaches `Done`.
+        // A compaction is no turn: the failed one goes on waiting.
+        if self.turn_handle_is_compaction() {
+            self.postpone_overdue_retry();
+        } else {
+            self.forget_failed_turns();
+        }
         self.abort_in_flight_turn();
         self.settle_interrupted_turn();
         self.end_watched_turn();

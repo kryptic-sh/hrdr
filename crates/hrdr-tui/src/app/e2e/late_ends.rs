@@ -48,7 +48,7 @@ pub(super) fn says(h: &Harness, text: &str) -> bool {
 }
 
 /// Handle messages up to the end of a compaction, which is returned unhandled.
-async fn next_compaction_end(h: &mut Harness) -> TurnMsg {
+pub(super) async fn next_compaction_end(h: &mut Harness) -> TurnMsg {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             match h.rx.recv().await.expect("turn channel closed") {

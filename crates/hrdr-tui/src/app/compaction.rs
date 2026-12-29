@@ -100,7 +100,9 @@ impl App {
         // and their tokens reached nothing.
         let live = self.registry.clone();
         let handle = tokio::spawn(async move {
+            let mut answered = false;
             let result = hrdr_app::run_compaction(agent, instructions, &mut |ev| {
+                answered |= matches!(ev, AgentEvent::Usage { .. });
                 live.record(id.key(), &ev);
             })
             .await;
@@ -109,6 +111,7 @@ impl App {
                     agent_generation,
                     pane: id,
                     generation,
+                    answered,
                     result,
                 })
                 .await;
@@ -130,6 +133,8 @@ impl App {
             || self.compacting()
             || self.turn_handle.is_some()
             || self.queued_commands() > 0
+            // It would send the whole history to a provider that just failed.
+            || self.waits_for_provider()
         {
             return;
         }

@@ -782,7 +782,13 @@ fn draw_input(f: &mut Frame, app: &mut App, area: Rect) {
                 _ => unreachable!("two pills in, two rects out"),
             }
         }
-        None => (None, None),
+        None => {
+            if let Some(label) = app.turn_retry_label() {
+                let pill = (format!(" ● {label} ● "), bold(Color::Black, app.theme.warn));
+                banner_row(f, area, &[pill]);
+            }
+            (None, None)
+        }
     };
     app.end_button = end;
     app.home_button = home;
@@ -797,6 +803,8 @@ fn confirmation_label(app: &App) -> Option<&'static str> {
         Some("Press Ctrl+C again to quit")
     } else if app.cancel_armed && app.in_flight() {
         Some("Press Esc again to interrupt")
+    } else if app.cancel_armed && app.waits_for_provider() {
+        Some("Press Esc again to stop trying the failed turn")
     } else {
         None
     }

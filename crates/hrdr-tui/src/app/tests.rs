@@ -803,6 +803,7 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
         agent_generation: app.agent_generation,
         pane: PaneId(key),
         generation: app.registry.turn_generation(PaneId(key).key()),
+        answered: false,
         result: Ok(hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,
             before: 10,
@@ -837,6 +838,7 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
         agent_generation: app.agent_generation,
         pane: PaneId(key),
         generation: app.registry.turn_generation(PaneId(key).key()),
+        answered: false,
         result: Ok(hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,
             before: 3,

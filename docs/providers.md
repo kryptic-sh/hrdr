@@ -136,6 +136,76 @@ vendor-doc facts.
   hides a truncation, folding to `length` calls a refusal truncated. Revisit
   only if a real reason turns up that wants a fourth answer.
 
+## Starting a failed turn again
+
+Every wake-up (a background report, a watch event, a peer message, the user's
+prompt) puts its message into the history before the request. When the request
+failed, the message stayed there and nobody answered it until the next wake-up.
+On 2026-12-26 a provider answered 402 for an hour, and a session with unread
+reports looked healthy all the time. So the TUI starts such a turn again
+(`crates/hrdr-tui/src/app/turn_retry.rs`), with no new message, so nothing is
+said twice and no tool of the failed turn runs again.
+
+- **What failed decides** (`TurnFailure::of`): a transient error, a spent quota,
+  a 402 or a status from 500 up is the provider's and goes on the timer. So is a
+  400 that is a usage limit ([above](#retry-and-stop-reason-behaviour)); one in
+  other words is only recorded. A 401 needs another key and waits for `/login`
+  or a switch. Everything else (400, 403, a hook's block, `max_cost`) is only
+  recorded. hrdr's own refusals and a request that is too long are sorted out
+  before the text is read for signs of a lost connection, since a hook can say
+  "timed out" too. An ACP agent keeps the conversation itself, and sending the
+  last message again could say it twice, so its failures are left out. A switch
+  to one does not try the turn either when a tool round came last: such a turn
+  would send nothing. Known limit: with a report or a `!command`'s note after
+  that round, only that is sent and the turn passes as answered. Another: an
+  error that the Anthropic or Codex stream reports inside a 200 has no status,
+  so a refused key there is only recorded, and so is an empty balance unless the
+  stream calls it a rate limit or a server error.
+- **Pauses of 5, 10 and 20 minutes, then every 30, for 12 tries** in a row in
+  which the turn never finishes. In an unbroken outage the pauses add up to
+  about five hours. A turn that failed for another reason ends the outage, and
+  so does any request the model answers, also in a turn that fails later or in a
+  `/compact`. The next pause then is 5 minutes again, but the tries count on:
+  with credits for one request at a time, every try gets an answer and the turn
+  still never ends. So only a turn that finishes resets them, or the user with a
+  message, a stop or a switch. They are the timer's own tries. A turn that an
+  event started does not count, or a busy watch would use them up within
+  minutes. `attempts` in the session file counts every failed turn. The pauses
+  start when the turn has ended, after the client's own retries. A provider that
+  answers 503 costs ten requests with the whole history per try. `max_cost` also
+  ends the retries.
+- **An event still starts its turn at once.** If that fails too, the pauses go
+  on growing. A message from the user, a stop, a switch of the main agent or a
+  success starts them anew. A switch tries once at once; a refused one changes
+  nothing.
+- **A stop is for this turn.** `Esc` twice, `Ctrl+C` on an empty input and the
+  hub's cancel request let go of the failed turn, also when it only waits for a
+  key, so a later switch does not start it. An event still starts a turn, and if
+  that fails because of the provider the retries begin again. Stopping a running
+  compaction or `!command` with `Esc` or `Ctrl+C` leaves the failed turn
+  waiting. If its time passed during the compaction, it gets a new pause, since
+  a stop must not start a turn: as long as the last one, or 5 minutes if the
+  model answered the compaction before. The hub's cancel request stops
+  everything and says so.
+- **What the user is choosing comes first.** A try that is due waits while a
+  session, a model, an effort or a login is being picked, or a question about a
+  resume is open, since the choice would be refused while a turn runs, or come
+  too late for it. Some logins end with the model picker.
+- **A running `!command` does not hold a try back**, since its end starts no
+  turn. What a command that has ended printed goes with the next try.
+- **Meanwhile hrdr asks the model nothing on its own**: no idle nudge, which
+  would add a note to the history every time, and no compaction before the
+  prompt cache expires. That holds after a 401 and after the last try as well.
+- **A retry gets a fresh `max_steps`**, like any turn. `max_cost` is checked
+  before each request and ends the retries.
+- **Not for `hrdr run`**, which ends with exit code 5 at the first failed turn,
+  nor for sub-agents, whose failure is reported to their parent.
+- **Not chosen:** marking a report as undelivered again. The idle wake would
+  start a turn on every pass of the run loop, and the report would be in the
+  history twice. Nor a count of the missed wake-ups on recovery: their messages
+  are all in the history, and `failed_turn` and the event log have the number of
+  failed turns.
+
 ## Reasoning replay diagnosis
 
 **Worth knowing before diagnosing the next report, because two plausible
