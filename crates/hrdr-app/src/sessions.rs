@@ -317,6 +317,7 @@ mod tests {
             name: name.to_string(),
             cwd: cwd.to_string(),
             updated: 0,
+            model: None,
             path: std::path::PathBuf::new(),
             error: None,
         };

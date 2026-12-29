@@ -129,15 +129,15 @@ The durable contract every writer of session files has to match
   `SessionBody`: `version` (`SESSION_VERSION`), `created`, `updated` (unix
   seconds of the last agent interaction, which retention reads), `attachments`
   (omitted when empty) and the flattened `SessionState` (`name`,
-  `named_by_user`, `read_only`, `jailed`, `model`, `base_url`, `cwd`, `messages`
-  through `persisted_messages`, `todos`, `goal`, `usage`, `turn_in_progress`,
-  `failed_turn`, `active_background_tasks`, `clean_shutdown`, `subagent_runs`,
-  `last_id`, `acp_session`). A file written before cron was removed still
-  carries a `crons` list: it loads, the list is ignored, and the next save
-  writes no `crons` key. A file from before `last_id` was saved no longer
-  reserves its old cron ids; nothing refers to them any more.
-  `SessionState.transcript` is never serialized (`skip_serializing`). Loads cap
-  at `MAX_SESSION_FILE_BYTES`, decompressed bytes included.
+  `named_by_user`, `read_only`, `jailed`, `profile`, `model`, `base_url`, `cwd`,
+  `messages` through `persisted_messages`, `todos`, `goal`, `usage`,
+  `turn_in_progress`, `failed_turn`, `active_background_tasks`,
+  `clean_shutdown`, `subagent_runs`, `last_id`, `acp_session`). A file written
+  before cron was removed still carries a `crons` list: it loads, the list is
+  ignored, and the next save writes no `crons` key. A file from before `last_id`
+  was saved no longer reserves its old cron ids; nothing refers to them any
+  more. `SessionState.transcript` is never serialized (`skip_serializing`).
+  Loads cap at `MAX_SESSION_FILE_BYTES`, decompressed bytes included.
 - **`failed_turn` tells a watcher outside that a session is stuck.** From the
   hub or the status line a session whose turns fail looks idle. The TUI writes
   the field with the turn-end save whenever a turn failed, whatever the reason:
@@ -150,15 +150,20 @@ The durable contract every writer of session files has to match
   (the timer does not run during a suspend, so the retry comes late), or that a
   compaction, a queued `/compact`, or a choice that the user has open, such as a
   session or a model, holds the retry back.
-- **`read_only` is informational on disk, never authority on resume**
-  (2026-12-25). The snapshot's `read_only` describes what a main session had;
-  `/resume` re-derives its capability from the active profile/config and
-  effective sandbox mode (`AgentConfig::is_read_only`; `jail` is always
-  read-only). A restored sub-agent run's recorded flag is a floor the rebuild is
-  not trusted to widen: `rebuild_restored_agent` keeps the run read-only when
-  the record or its recorded jail sandbox requires it, and fails closed when a
-  write-capable record faces a read-only or jailed parent. The mode a restored
-  run gets follows [precedence](sandbox.md#precedence).
+- **`read_only` on disk never grants authority on resume** (2026-12-25). The
+  snapshot's `read_only` describes what a main session had; `/resume` re-derives
+  its capability from the active profile/config and effective sandbox mode
+  (`AgentConfig::is_read_only`; `jail` is always read-only). A restored
+  sub-agent run's recorded flag is a floor the rebuild is not trusted to widen:
+  `rebuild_restored_agent` keeps the run read-only when the record or its
+  recorded jail sandbox requires it, and fails closed when a write-capable
+  record faces a read-only or jailed parent. The mode a restored run gets
+  follows [precedence](sandbox.md#precedence). `SessionService::resume` enforces
+  two narrowings of its own: a persisted `read_only: true` is sticky (a resume
+  may add it, never lift it), and a persisted `profile` is re-applied only when
+  it resolves and narrows the active config. Removing the profile from config or
+  letting it become wider on resume can therefore still widen a session that was
+  narrowed only by that profile.
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
   `transcript_log::Record` per line, tagged by `t` in snake case, plus the
   optional canonical line stamp (`seq`, `at_ms`). Written by `TranscriptLog`:

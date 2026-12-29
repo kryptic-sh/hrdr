@@ -383,6 +383,7 @@ mod roundtrip_audit {
             read_only: true,     // ditto — a revive reads the run's scope back off it
             jailed: true,        // ditto — a jailed conversation stays marked on resume
             id: Some("chat".into()), // NOT persisted: it is the file name
+            profile: Some("explorer".into()), // round-trips as the profile name
             hub_id: None,        // persisted when set; this audit has no hub conversation
             model: "go://m".parse().unwrap(),
             provider_unset: false,
@@ -490,6 +491,7 @@ mod roundtrip_audit {
 
         // Everything the file carries comes back byte-identical.
         assert_eq!(back.name, state.name);
+        assert_eq!(back.profile, state.profile);
         assert_eq!(back.model, state.model);
         assert_eq!(back.base_url, state.base_url);
         assert_eq!(back.cwd, state.cwd);

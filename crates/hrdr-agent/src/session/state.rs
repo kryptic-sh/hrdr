@@ -325,6 +325,10 @@ pub struct SessionState {
     /// The session's file id (stem). Derived from the filename, not stored in it.
     #[serde(skip)]
     pub id: Option<String>,
+    /// The agent profile the session ran as, when one was chosen. A resume
+    /// re-applies it only when that profile narrows the active config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The id under which this conversation is known to the hub. Set before the
     /// first registration when the conversation has no file id yet, so the id
     /// its first prompt mints does not change the id the hub knows it by;
@@ -453,6 +457,7 @@ impl Default for SessionState {
             read_only: false,
             jailed: false,
             id: None,
+            profile: None,
             hub_id: None,
             model: DEFAULT_MODEL_REF.parse().expect("a valid default identity"),
             provider_unset: false,
@@ -545,6 +550,9 @@ impl<'de> Deserialize<'de> for SessionState {
             read_only: bool,
             #[serde(default)]
             jailed: bool,
+            /// The agent profile the session ran as, when one was chosen.
+            #[serde(default)]
+            profile: Option<String>,
             /// The id this conversation is known to the hub by, when it had one.
             #[serde(default)]
             hub_id: Option<String>,
@@ -638,6 +646,7 @@ impl<'de> Deserialize<'de> for SessionState {
             read_only: raw.read_only,
             jailed: raw.jailed,
             id: None,
+            profile: raw.profile,
             hub_id: raw.hub_id,
             model,
             provider_unset,

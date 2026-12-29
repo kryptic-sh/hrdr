@@ -316,8 +316,9 @@ slices 4 and 5; its cross-load test also waits for hrdr-mcp slice 2.
    [transcript-core](transcript-core.md)'s storage seam or durable record
    fields, not any display slice.
 
-2. **Save, lock, list, resume, fork, close.** `session_host/persist.rs`,
-   `resume.rs`, `list.rs`, `fork.rs`; `SessionHost` becomes the sole writer.
+2. **Save, lock, list, resume, fork, close.** — **done** (2026-12-29).
+   `session_host/persist.rs`, `resume.rs`, `list.rs`, `fork.rs`; `SessionHost`
+   becomes the sole writer.
    `SessionService::{attach,list,resume,fork,shutdown}`,
    `SessionHandle::history` and `SessionEventBody::Closed`; trust re-check on
    resume; `close` gains save and unlock. `SessionSpec` gains `name` and

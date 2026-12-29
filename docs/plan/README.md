@@ -151,7 +151,7 @@ features. The backlog's Next list is the work queue.
   variants with `AgentRef` and line splitting (after
   [transcript-core](transcript-core.md) slice 2b), turn reservation lands in
   [agent-seam](agent-seam.md) slice 1
-- [One session seam](agent-seam.md) — in progress (slice 1 done) — one
+- [One session seam](agent-seam.md) — in progress (slices 1–2 done) — one
   `SessionService`/`SessionHost`/`SessionHandle` seam for `hrdr run`,
   `hrdr mcp`, `hrdr acp`, the TUI and the hub; `hrdr run` is ephemeral,
   `hrdr mcp` and `hrdr acp` save; host owns startup, save, all-agent canonical

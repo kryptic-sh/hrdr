@@ -490,6 +490,7 @@ async fn session_style_reload_repairs_metadata_and_preserves_picker_snapshot() {
         name: id.into(),
         cwd: String::new(),
         updated: 0,
+        model: None,
         path: h._tmp.path().join(format!("{id}.json")),
         error: None,
     };
@@ -621,6 +622,7 @@ async fn path_style_reload_updates_cwd_chrome_and_warm_session_picker() {
         name: "Path style".into(),
         cwd: raw_cwd.clone(),
         updated: jiff::Timestamp::now().as_second() as u64,
+        model: None,
         path: session_path.clone(),
         error: None,
     }]));

@@ -319,6 +319,7 @@ async fn session_selector_renders_columns_filters_and_closes() {
         name: name.to_string(),
         cwd: cwd.to_string(),
         updated: two_min_ago,
+        model: None,
         path: std::path::PathBuf::from(format!("/tmp/{id}.json")),
         error: None,
     };

@@ -70,45 +70,89 @@ pub fn apply_to(cost: TranscriptCost, usage: &mut crate::AgentUsage) {
 /// [`crate::AgentEvent`], which stays in `hrdr-agent`.
 pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
     use crate::AgentEvent;
-    match ev {
-        AgentEvent::Reasoning(t) => Some(Record::Reasoning { text: t.clone() }),
-        AgentEvent::Text(t) => Some(Record::Text { chunk: t.clone() }),
-        AgentEvent::ToolStart { id, name, args } => Some(Record::ToolStart {
+    let body = match ev {
+        AgentEvent::Reasoning(t) => hrdr_transcript::EventBody::Reasoning(t.clone()),
+        AgentEvent::Text(t) => hrdr_transcript::EventBody::Text(t.clone()),
+        AgentEvent::ToolStart { id, name, args } => hrdr_transcript::EventBody::ToolStart {
             id: id.clone(),
             name: name.clone(),
             args: args.clone(),
-        }),
-        AgentEvent::ToolOutput { id, chunk } => Some(Record::ToolOutput {
+        },
+        AgentEvent::ToolOutput { id, chunk } => hrdr_transcript::EventBody::ToolOutput {
             id: id.clone(),
             chunk: chunk.clone(),
-        }),
+        },
         AgentEvent::ToolEnd {
             id,
             name,
             result,
             ok,
-        } => Some(Record::ToolEnd {
+        } => hrdr_transcript::EventBody::ToolEnd {
             id: id.clone(),
             name: name.clone(),
             result: result.clone(),
             ok: *ok,
-        }),
-        AgentEvent::Notice(n) => Some(Record::Notice { msg: n.clone() }),
-        AgentEvent::PeerDelivered { sender, text } => Some(Record::PeerDelivered {
+        },
+        AgentEvent::Notice(n) => hrdr_transcript::EventBody::Notice(n.clone()),
+        AgentEvent::PeerDelivered { sender, text } => hrdr_transcript::EventBody::PeerDelivered {
             sender: sender.clone(),
             text: text.clone(),
-        }),
-        AgentEvent::PeerRelayed { from, to, text } => Some(Record::PeerRelayed {
+        },
+        AgentEvent::PeerRelayed { from, to, text } => hrdr_transcript::EventBody::PeerRelayed {
             from: from.clone(),
             to: to.clone(),
             text: text.clone(),
-        }),
-        AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
+        },
+        AgentEvent::Steered(s) => hrdr_transcript::EventBody::Steered(s.clone()),
         AgentEvent::Usage { .. }
         | AgentEvent::Quota(_)
         | AgentEvent::History(_)
         | AgentEvent::TodoUpdated(_)
-        | AgentEvent::TurnDone => None,
+        | AgentEvent::TurnDone => return None,
+    };
+    Some(record_from_body(&body))
+}
+
+/// Project a canonical transcript event body onto the [`Record`] a durable JSONL
+/// log stores for it.
+pub(crate) fn record_from_body(body: &hrdr_transcript::EventBody) -> Record {
+    use hrdr_transcript::EventBody;
+    match body {
+        EventBody::Reasoning(text) => Record::Reasoning { text: text.clone() },
+        EventBody::Text(text) => Record::Text {
+            chunk: text.clone(),
+        },
+        EventBody::ToolStart { id, name, args } => Record::ToolStart {
+            id: id.clone(),
+            name: name.clone(),
+            args: args.clone(),
+        },
+        EventBody::ToolOutput { id, chunk } => Record::ToolOutput {
+            id: id.clone(),
+            chunk: chunk.clone(),
+        },
+        EventBody::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } => Record::ToolEnd {
+            id: id.clone(),
+            name: name.clone(),
+            result: result.clone(),
+            ok: *ok,
+        },
+        EventBody::Notice(msg) => Record::Notice { msg: msg.clone() },
+        EventBody::PeerDelivered { sender, text } => Record::PeerDelivered {
+            sender: sender.clone(),
+            text: text.clone(),
+        },
+        EventBody::PeerRelayed { from, to, text } => Record::PeerRelayed {
+            from: from.clone(),
+            to: to.clone(),
+            text: text.clone(),
+        },
+        EventBody::Steered(text) => Record::Steered { text: text.clone() },
     }
 }
 
@@ -578,6 +622,17 @@ pub(crate) fn inspect_transcript_retention(path: &Path) -> Option<TranscriptRete
     Some(TranscriptRetentionInfo { last_ts, has_end })
 }
 
+/// Every parsable [`Record`] in a transcript (`.jsonl` or `.jsonl.zst`), in
+/// order. A torn or malformed line is skipped rather than truncating the rest,
+/// matching [`fold_lines`]'s tolerance.
+pub(crate) fn read_records(path: &Path) -> std::io::Result<Vec<Record>> {
+    let lines = text_lines_result(path)?;
+    Ok(lines
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Record>(&line).ok())
+        .collect())
+}
+
 /// A transcript's lines, as decoded text, in order.
 ///
 /// Splits on `\n` over **bytes** rather than using [`BufRead::lines`]: `lines()`
@@ -601,14 +656,17 @@ fn text_lines_from_reader<R: Read>(reader: R, max_bytes: u64) -> impl Iterator<I
 }
 
 fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
-    let file = File::open(path).ok()?;
+    text_lines_result(path).ok()
+}
+
+fn text_lines_result(path: &Path) -> std::io::Result<impl Iterator<Item = String>> {
+    let file = File::open(path)?;
     let reader: Box<dyn Read> = if is_zst_path(path) {
-        let dec = zstd::stream::read::Decoder::new(file).ok()?;
-        Box::new(dec)
+        Box::new(zstd::stream::read::Decoder::new(file)?)
     } else {
         Box::new(file)
     };
-    Some(text_lines_from_reader(
+    Ok(text_lines_from_reader(
         reader,
         crate::session::MAX_SESSION_FILE_BYTES,
     ))

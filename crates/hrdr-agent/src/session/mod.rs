@@ -151,6 +151,8 @@ pub struct SessionMeta {
     pub cwd: String,
     /// Unix seconds of the last agent interaction (`Session.updated`).
     pub updated: u64,
+    /// The model the session ran on, when the file parsed.
+    pub model: Option<crate::ModelRef>,
     /// Absolute path to the session file.
     pub path: PathBuf,
     /// `None` = valid session; `Some(reason)` = file could not be loaded.
@@ -166,6 +168,7 @@ impl SessionMeta {
             name: session.state.name,
             cwd: session.state.cwd,
             updated: session.updated,
+            model: Some(session.state.model),
             path: path.to_path_buf(),
             error: None,
         })
@@ -1014,6 +1017,7 @@ fn collect_sessions(dir: &Path, out: &mut Vec<SessionMeta>, unix_style_paths: bo
                     name: String::new(),
                     cwd: String::new(),
                     updated: ts,
+                    model: None,
                     path: path.clone(),
                     error: Some(format!("{err:#}")),
                 });

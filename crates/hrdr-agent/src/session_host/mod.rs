@@ -3,7 +3,11 @@
 
 mod ask;
 mod events;
+mod fork;
 mod host;
+mod list;
+mod persist;
+mod resume;
 mod service;
 mod startup;
 mod stream;
@@ -11,6 +15,8 @@ mod turns;
 mod types;
 mod wait;
 
+#[cfg(test)]
+mod persist_tests;
 #[cfg(test)]
 mod tests;
 
@@ -20,7 +26,7 @@ pub use service::SessionService;
 pub use types::{
     AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, PromptContext, SessionCommand,
     SessionError, SessionEvent, SessionEventBody, SessionId, SessionServiceConfig, SessionSnapshot,
-    SessionSpec, SessionStatus, SubmitOutcome, TrustMode, TurnOutcome, WaitOutcome,
+    SessionSpec, SessionStatus, SessionSummary, SubmitOutcome, TrustMode, TurnOutcome, WaitOutcome,
 };
 
 use std::time::Duration;

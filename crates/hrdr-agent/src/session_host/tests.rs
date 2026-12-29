@@ -38,6 +38,8 @@ fn ephemeral_spec(cwd: &Path) -> SessionSpec {
     SessionSpec {
         cwd: cwd.to_path_buf(),
         model: None,
+        name: None,
+        profile: None,
         persistence: Persistence::Ephemeral,
     }
 }
@@ -443,14 +445,16 @@ async fn close_runs_session_end_once_and_is_idempotent() {
         1,
         "SessionEnd runs exactly once: {runs:?}"
     );
-    let id = handle.snapshot().id;
-    let hosts = handle
+    let table = handle
         .inner
         .live_hosts
+        .upgrade()
+        .expect("the service table is alive");
+    let hosts = table
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     assert!(
-        !hosts.contains_key(&id),
+        !hosts.contains_key(&handle.inner.live_key),
         "close removes the host from the service table"
     );
 }
@@ -858,6 +862,8 @@ fn ephemeral_session_sets_waited_for_and_saved_session_does_not() {
                 .start(SessionSpec {
                     cwd: saved_dir.path().to_path_buf(),
                     model: None,
+                    name: None,
+                    profile: None,
                     persistence: Persistence::Save,
                 })
                 .await
@@ -1038,6 +1044,8 @@ async fn an_unknown_spec_model_is_a_config_error() {
     let spec = SessionSpec {
         cwd: dir.path().to_path_buf(),
         model: Some("ghost://model".parse().expect("model parses")),
+        name: None,
+        profile: None,
         persistence: Persistence::Ephemeral,
     };
     match service.start(spec).await {
@@ -1192,10 +1200,15 @@ async fn dropping_a_host_without_close_still_retires_the_agent() {
     let registry = handle.inner.registry.clone();
     assert!(registry.handle(MAIN_KEY).is_some());
     drop(handle);
+    drop(service);
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(
         registry.handle(MAIN_KEY).is_none(),
         "the drop backstop retired the agent"
+    );
+    assert!(
+        registry.event_tap().is_none(),
+        "the drop backstop breaks the registry/event-tap cycle"
     );
 }
 

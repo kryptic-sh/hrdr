@@ -83,7 +83,7 @@ pub use session_host::{
     AgentRef, AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, PromptContext,
     SessionClient, SessionCommand, SessionError, SessionEvent, SessionEventBody, SessionHandle,
     SessionId, SessionService, SessionServiceConfig, SessionSnapshot, SessionSpec, SessionStatus,
-    SubagentId, SubmitOutcome, TrustMode, WaitOutcome,
+    SessionSummary, SubagentId, SubmitOutcome, TrustMode, WaitOutcome,
 };
 mod stamp;
 pub use stamp::{EventStamp, StampSource, StampedEvent};

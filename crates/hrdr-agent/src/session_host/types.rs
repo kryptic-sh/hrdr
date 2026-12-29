@@ -129,8 +129,32 @@ pub struct SessionSpec {
     pub cwd: PathBuf,
     /// The model to run on; `None` uses the service config's model.
     pub model: Option<ModelRef>,
+    /// An explicit display name; `None` derives one from the working directory.
+    pub name: Option<String>,
+    /// The agent profile to run as; `None` uses the service config's setup.
+    pub profile: Option<String>,
     /// Whether the session saves its state.
     pub persistence: Persistence,
+}
+
+/// One session as the listing reports it: a live host or a saved session on
+/// disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    /// The session's durable identity.
+    pub id: SessionId,
+    /// The session's working directory.
+    pub cwd: PathBuf,
+    /// The session's display name, when it has one.
+    pub name: Option<String>,
+    /// Whether this process holds a live host for the session.
+    pub live: bool,
+    /// The live session's status; `None` for a session that is only on disk.
+    pub status: Option<SessionStatus>,
+    /// Unix milliseconds of the session's last change.
+    pub updated_at_ms: i64,
+    /// The model the session ran on, when it could be read.
+    pub model: Option<ModelRef>,
 }
 
 /// A command sent to a session host.
@@ -211,6 +235,8 @@ pub enum SessionEventBody {
         /// How the turn ended.
         outcome: TurnOutcome,
     },
+    /// The session host closed; no events follow it.
+    Closed,
 }
 
 /// How one turn ended.
@@ -324,6 +350,13 @@ pub enum SessionError {
     Provider(String),
     /// A filesystem or process I/O operation failed.
     Io(String),
+    /// Another live instance holds the session's open lock.
+    Busy {
+        /// Who holds the lock, when known (PID and start time).
+        holder: Option<String>,
+    },
+    /// The session handle was closed.
+    Closed,
 }
 
 impl fmt::Display for SessionError {
@@ -337,6 +370,11 @@ impl fmt::Display for SessionError {
             Self::Config(message) => write!(f, "config: {message}"),
             Self::Provider(message) => write!(f, "provider: {message}"),
             Self::Io(message) => write!(f, "io: {message}"),
+            Self::Busy {
+                holder: Some(holder),
+            } => write!(f, "session is busy ({holder})"),
+            Self::Busy { holder: None } => f.write_str("session is busy"),
+            Self::Closed => f.write_str("session is closed"),
         }
     }
 }

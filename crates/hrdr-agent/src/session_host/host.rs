@@ -2,7 +2,7 @@
 //! state, plus the handle clients drive it through.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
@@ -20,11 +20,28 @@ use super::types::{
 };
 use super::wait;
 use crate::{
-    AgentHandle, AgentRegistry, InputRefused, MAIN_KEY, Mailbox, ModelRef, Steer, SubmitReservation,
+    AgentHandle, AgentRegistry, InputRefused, MAIN_KEY, Mailbox, ModelRef, SessionNaming,
+    SessionState, Steer, SubmitReservation,
 };
 
-/// Every live host a [`crate::SessionService`] started, keyed by session id.
-pub(super) type LiveHosts = Arc<Mutex<HashMap<SessionId, Weak<SessionHost>>>>;
+/// The key a live host is held under: its normalized working directory and its
+/// session id. Session ids are only unique within a working directory, so the
+/// same slug in two directories must not collide in the live table.
+pub(super) type LiveKey = (String, SessionId);
+
+/// Every live host a [`crate::SessionService`] started, keyed by
+/// `(cwd_key, id)`.
+pub(super) type LiveHosts = Arc<Mutex<HashMap<LiveKey, Arc<SessionHost>>>>;
+
+/// Normalize a working directory to the slug the session store keys it by.
+pub(super) fn cwd_key(cwd: &Path) -> String {
+    crate::cwd_slug(&cwd.display().to_string())
+}
+
+/// The live-table key for `id` under `cwd`.
+pub(super) fn live_key(cwd: &Path, id: &SessionId) -> LiveKey {
+    (cwd_key(cwd), id.clone())
+}
 
 /// The pieces `SessionHost::new` assembles.
 pub(super) struct HostParts {
@@ -41,6 +58,10 @@ pub(super) struct HostParts {
     pub(super) session_id_reservation: Option<crate::Reservation>,
     pub(super) persistence: Persistence,
     pub(super) idle_nudge_timeout_secs: Option<u64>,
+    pub(super) profile: Option<String>,
+    pub(super) naming: SessionNaming,
+    pub(super) unix_style_paths: bool,
+    pub(super) session_state: SessionState,
 }
 
 /// One running turn and the registry generation it reserved.
@@ -89,21 +110,29 @@ fn status_for(state: &HostState) -> SessionStatus {
 pub(super) struct SessionHost {
     pub(super) id: SessionId,
     pub(super) cwd: PathBuf,
+    pub(super) live_key: LiveKey,
     pub(super) model: ModelRef,
     pub(super) registry: AgentRegistry,
     pub(super) mailbox: Arc<Mailbox>,
     pub(super) agent: AgentHandle,
     pub(super) events: Arc<HostEvents>,
     pub(super) ask: AskBroker,
-    pub(super) live_hosts: LiveHosts,
+    pub(super) live_hosts: Weak<Mutex<HashMap<LiveKey, Arc<SessionHost>>>>,
     pub(super) persistence: Persistence,
     pub(super) idle_nudge_timeout_secs: Option<u64>,
+    pub(super) profile: Option<String>,
+    pub(super) naming: SessionNaming,
+    pub(super) unix_style_paths: bool,
+    pub(super) session_state: Mutex<SessionState>,
     pub(super) state: Mutex<HostState>,
     /// One per-agent lock serialising submit, cancel and turn settlement, so a
     /// racing command cannot reserve a turn mid-cancel or overwrite the turn
     /// that is finishing.
     turn_locks: Mutex<HashMap<AgentRef, Arc<tokio::sync::Mutex<()>>>>,
     close_result: tokio::sync::Mutex<Option<Result<Vec<String>, SessionError>>>,
+    /// Serialises the turn-end save against the final close save, so a turn-end
+    /// `persist(false)` can never land after `close()`'s `persist(true)`.
+    persist_lock: tokio::sync::Mutex<()>,
     session_open_lock: Mutex<Option<crate::SessionLock>>,
     session_id_reservation: Mutex<Option<crate::Reservation>>,
 }
@@ -111,43 +140,50 @@ pub(super) struct SessionHost {
 impl SessionHost {
     /// Assemble a started host.
     pub(super) fn new(parts: HostParts) -> Self {
+        let live_key = live_key(&parts.cwd, &parts.id);
         Self {
             id: parts.id,
             cwd: parts.cwd,
+            live_key,
             model: parts.model,
             registry: parts.registry,
             mailbox: parts.mailbox,
             agent: parts.agent,
             events: parts.events,
             ask: parts.ask,
-            live_hosts: parts.live_hosts,
+            live_hosts: Arc::downgrade(&parts.live_hosts),
             persistence: parts.persistence,
             idle_nudge_timeout_secs: parts.idle_nudge_timeout_secs,
+            profile: parts.profile,
+            naming: parts.naming,
+            unix_style_paths: parts.unix_style_paths,
+            session_state: Mutex::new(parts.session_state),
             state: Mutex::new(HostState::new()),
             turn_locks: Mutex::new(HashMap::new()),
             close_result: tokio::sync::Mutex::new(None),
+            persist_lock: tokio::sync::Mutex::new(()),
             session_open_lock: Mutex::new(parts.session_open_lock),
             session_id_reservation: Mutex::new(parts.session_id_reservation),
         }
     }
 
     /// Apply one client command to this session.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Closed`] when the host has closed, checked both before
+    /// and after taking the agent's turn lock.
     pub(super) async fn command(
         self: &Arc<Self>,
         command: SessionCommand,
     ) -> Result<CommandAck, SessionError> {
-        let closed = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .closed;
-        if closed {
-            return Err(SessionError::Refused("the session is closed".to_string()));
+        if self.is_closed() {
+            return Err(SessionError::Closed);
         }
         match command {
-            SessionCommand::Submit { to, steer } => Ok(self.submit(to, steer).await),
+            SessionCommand::Submit { to, steer } => self.submit(to, steer).await,
             SessionCommand::Cancel { to, restore_queued } => {
-                Ok(self.cancel_agent(to, restore_queued).await)
+                self.cancel_command(to, restore_queued).await
             }
         }
     }
@@ -168,14 +204,18 @@ impl SessionHost {
     }
 
     /// Submit a steer to `to`, reserving and launching a turn when it is idle.
-    async fn submit(self: &Arc<Self>, to: AgentRef, steer: Steer) -> CommandAck {
+    async fn submit(
+        self: &Arc<Self>,
+        to: AgentRef,
+        steer: Steer,
+    ) -> Result<CommandAck, SessionError> {
         if matches!(to, AgentRef::Sub(_)) {
-            return CommandAck::Refused(SessionError::Refused(
+            return Ok(CommandAck::Refused(SessionError::Refused(
                 "sub-agent submit is not supported yet".to_string(),
-            ));
+            )));
         }
         let Some(key) = stream::key_for_agent_ref(&self.registry, &to) else {
-            return CommandAck::Refused(SessionError::Unknown);
+            return Ok(CommandAck::Refused(SessionError::Unknown));
         };
         let lock = self.turn_lock(&to);
         let _turn_guard = lock.lock().await;
@@ -183,16 +223,14 @@ impl SessionHost {
         let (turn_id, generation) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if state.closed {
-                return CommandAck::Refused(SessionError::Refused(
-                    "the session is closed".to_string(),
-                ));
+                return Err(SessionError::Closed);
             }
             match self.registry.submit_and_reserve(key, envelope) {
                 Ok(SubmitReservation::Queued) => {
                     state.updated_at_ms = now_ms();
-                    return CommandAck::Accepted {
+                    return Ok(CommandAck::Accepted {
                         submit: SubmitOutcome::Queued,
-                    };
+                    });
                 }
                 Ok(SubmitReservation::Reserved { generation }) => {
                     let turn_id = state.next_turn_id;
@@ -209,15 +247,15 @@ impl SessionHost {
                     state.updated_at_ms = now_ms();
                     (turn_id, generation)
                 }
-                Err(refused) => return CommandAck::Refused(map_input_refused(refused)),
+                Err(refused) => return Ok(CommandAck::Refused(map_input_refused(refused))),
             }
         };
         if let Err(error) = self.arm_turn(to, key, generation, turn_id) {
-            return CommandAck::Refused(error);
+            return Ok(CommandAck::Refused(error));
         }
-        CommandAck::Accepted {
+        Ok(CommandAck::Accepted {
             submit: SubmitOutcome::Started,
-        }
+        })
     }
 
     /// Spawn the task for a registered turn and attach its handle outside the
@@ -286,14 +324,18 @@ impl SessionHost {
     }
 
     /// Cancel `to`'s running turn and drain its queued input.
-    async fn cancel_agent(&self, to: AgentRef, restore_queued: bool) -> CommandAck {
+    async fn cancel_command(
+        &self,
+        to: AgentRef,
+        restore_queued: bool,
+    ) -> Result<CommandAck, SessionError> {
         if matches!(to, AgentRef::Sub(_)) {
-            return CommandAck::Refused(SessionError::Refused(
+            return Ok(CommandAck::Refused(SessionError::Refused(
                 "sub-agent cancel is not supported yet".to_string(),
-            ));
+            )));
         }
         let Some(key) = stream::key_for_agent_ref(&self.registry, &to) else {
-            return CommandAck::Refused(SessionError::Unknown);
+            return Ok(CommandAck::Refused(SessionError::Unknown));
         };
         // Hold the agent's turn lock until the cancel has aborted the turn,
         // drained the queue and recorded its outcome: a concurrent submit waits
@@ -301,6 +343,36 @@ impl SessionHost {
         // then strands.
         let lock = self.turn_lock(&to);
         let _turn_guard = lock.lock().await;
+        if self.is_closed() {
+            return Err(SessionError::Closed);
+        }
+        Ok(self.cancel_agent_locked(to, key, restore_queued).await)
+    }
+
+    /// Cancel `to`'s running turn during [`Self::close`], where the host is
+    /// already marked closed.
+    async fn cancel_agent(&self, to: AgentRef, restore_queued: bool) -> CommandAck {
+        if matches!(to, AgentRef::Sub(_)) {
+            return CommandAck::Cancelled {
+                restored: Vec::new(),
+            };
+        }
+        let Some(key) = stream::key_for_agent_ref(&self.registry, &to) else {
+            return CommandAck::Cancelled {
+                restored: Vec::new(),
+            };
+        };
+        let lock = self.turn_lock(&to);
+        let _turn_guard = lock.lock().await;
+        self.cancel_agent_locked(to, key, restore_queued).await
+    }
+
+    async fn cancel_agent_locked(
+        &self,
+        to: AgentRef,
+        key: u64,
+        restore_queued: bool,
+    ) -> CommandAck {
         let running = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let running = state.turns.remove(&to);
@@ -335,8 +407,25 @@ impl SessionHost {
         };
         if had_turn {
             self.record_turn_end(&to, TurnOutcome::Cancelled);
+            if matches!(to, AgentRef::Main) {
+                self.persist_turn_end().await;
+            }
         }
         CommandAck::Cancelled { restored }
+    }
+
+    /// Persist a turn-end/cancel state unless the host has already closed: the
+    /// final close save owns `clean_shutdown: true` and must never be overwritten
+    /// by a racing turn-end `persist(false)`.
+    async fn persist_turn_end(&self) {
+        if !matches!(self.persistence, Persistence::Save) {
+            return;
+        }
+        let _guard = self.persist_lock.lock().await;
+        if self.is_closed() {
+            return;
+        }
+        self.persist_and_report(false).await;
     }
 
     /// Record a finished turn's outcome when it is still the one owning `agent`,
@@ -411,6 +500,9 @@ impl SessionHost {
                 outcome,
             });
         }
+        if matches!(agent, AgentRef::Main) {
+            self.persist_turn_end().await;
+        }
         if let Some((next_id, generation)) = follow {
             let _ = self.arm_turn(agent.clone(), key, generation, next_id);
         } else if waiting {
@@ -463,7 +555,15 @@ impl SessionHost {
         from: EventCursor,
         timeout: Duration,
     ) -> Result<WaitOutcome, SessionError> {
+        // A closed host still serves events up to and including `Closed`; once
+        // the caller has reached the head, there is nothing left to wait for.
+        if self.is_closed() && from >= self.events.head() {
+            return Err(SessionError::Closed);
+        }
         let page = self.events.wait(from, timeout).await;
+        if page.events.is_empty() && self.is_closed() && from >= self.events.head() {
+            return Err(SessionError::Closed);
+        }
         Ok(WaitOutcome {
             events: page.events,
             next: page.next,
@@ -474,11 +574,25 @@ impl SessionHost {
         })
     }
 
-    /// Close the host: cancel every running turn until none is left, retire the
-    /// session's agent (stops background work, MCP/LSP/ACP servers and hooks,
-    /// and releases the registry's handle on it), run `SessionEnd` once, shut
-    /// the ask broker down and remove this session from the service's live
-    /// table.
+    /// Whether this host's session has been closed.
+    pub(super) fn is_closed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
+    }
+
+    /// Whether any agent turn is currently running on this host.
+    pub(super) fn has_running_turns(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        !state.turns.is_empty()
+    }
+
+    /// Close the host: cancel every running turn until none is left, persist the
+    /// final session state, retire the session's agent (stops background work,
+    /// MCP/LSP/ACP servers and hooks, and releases the registry's handle on it),
+    /// run `SessionEnd` once, emit [`SessionEventBody::Closed`], remove this
+    /// session from the service's live table and release its open lock.
     pub(super) async fn close(&self) -> Result<Vec<String>, SessionError> {
         let mut slot = self.close_result.lock().await;
         if let Some(done) = slot.clone() {
@@ -519,17 +633,28 @@ impl SessionHost {
             self.registry
                 .record(MAIN_KEY, crate::AgentEvent::Notice(note.clone()));
         }
+        // SessionEnd notices are recorded before the final save so the saved
+        // transcript carries them; the persist lock keeps a racing turn-end
+        // `persist(false)` from landing after this `persist(true)`.
+        let persist_result = {
+            let _guard = self.persist_lock.lock().await;
+            self.persist(true).await
+        };
+        self.events.push(SessionEventBody::Closed);
+        self.events.wake();
         // After SessionEnd: stop hooks, background work, servers and release
         // the registry's handle on the agent so its Arc cycle cannot leak.
         self.agent.retire();
         self.registry.set_event_tap(None);
         self.ask.shutdown();
-        {
-            let mut hosts = self
-                .live_hosts
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            hosts.remove(&self.id);
+        if let Some(hosts) = self.live_hosts.upgrade() {
+            let mut hosts = hosts.lock().unwrap_or_else(PoisonError::into_inner);
+            if hosts
+                .get(&self.live_key)
+                .is_some_and(|current| std::ptr::eq(Arc::as_ptr(current), self))
+            {
+                hosts.remove(&self.live_key);
+            }
         }
         // Release the persisted session's open lock and id reservation now the
         // host is closed.
@@ -543,7 +668,10 @@ impl SessionHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let done: Result<Vec<String>, SessionError> = Ok(notes);
+        let done: Result<Vec<String>, SessionError> = match persist_result {
+            Ok(()) => Ok(notes),
+            Err(error) => Err(error),
+        };
         *slot = Some(done.clone());
         done
     }
@@ -568,11 +696,23 @@ impl SessionHost {
 }
 
 impl Drop for SessionHost {
-    /// A host dropped without `close()` still stops its broker and retires its
-    /// agent, so background work, servers and hooks do not outlive it.
+    /// A host dropped without `close()` still stops its broker, retires its
+    /// agent and removes itself from the live table; its open-lock and
+    /// reservation fields drop and unlock on disk.
     fn drop(&mut self) {
         self.ask.shutdown();
         self.agent.retire();
+        // Break the registry -> event-tap closure cycle even when close() never ran.
+        self.registry.set_event_tap(None);
+        if let Some(hosts) = self.live_hosts.upgrade() {
+            let mut hosts = hosts.lock().unwrap_or_else(PoisonError::into_inner);
+            if hosts
+                .get(&self.live_key)
+                .is_some_and(|current| std::ptr::eq(Arc::as_ptr(current), &*self))
+            {
+                hosts.remove(&self.live_key);
+            }
+        }
     }
 }
 
@@ -591,7 +731,7 @@ impl SessionHandle {
     ///
     /// # Errors
     ///
-    /// [`SessionError::Refused`] when the session is already closed, or any
+    /// [`SessionError::Closed`] when the session is already closed, or any
     /// error the host reports for the command.
     pub async fn command(&self, command: SessionCommand) -> Result<CommandAck, SessionError> {
         Arc::clone(&self.inner).command(command).await
@@ -600,6 +740,18 @@ impl SessionHandle {
     /// The session's current snapshot.
     pub fn snapshot(&self) -> SessionSnapshot {
         self.inner.snapshot()
+    }
+
+    /// The session's canonical transcript records for `agent`, in order: the
+    /// durable JSONL records for a saved session (surviving a resume, with a
+    /// torn or malformed line skipped) or, for an ephemeral session, the
+    /// records the host has streamed so far.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SessionError`] if the history cannot be read.
+    pub fn history(&self, agent: &AgentRef) -> Result<Vec<hrdr_transcript::Record>, SessionError> {
+        self.inner.history(agent)
     }
 
     /// Wait for events after `from`, returning a bounded page.
@@ -615,10 +767,12 @@ impl SessionHandle {
         self.inner.wait(from, timeout).await
     }
 
-    /// Close the session: cancel running turns, run `SessionEnd` once, record
-    /// its notes, retire the agent (stopping background work, servers and
-    /// hooks), stop the ask broker and remove the host from the service table.
-    /// Calling it again returns the same notes without repeating any of that.
+    /// Close the session: cancel running turns, persist the final state, run
+    /// `SessionEnd` once, record its notes, emit [`SessionEventBody::Closed`],
+    /// retire the agent (stopping background work, servers and hooks), stop the
+    /// ask broker, remove the host from the service table and release its open
+    /// lock. Calling it again returns the same notes without repeating any of
+    /// that.
     ///
     /// # Errors
     ///

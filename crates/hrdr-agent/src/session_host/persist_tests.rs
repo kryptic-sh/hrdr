@@ -1,0 +1,963 @@
+//! Tests for session persistence, locking, listing, resume, fork, close and
+//! durable history.
+
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::*;
+use crate::mock_server::{MockResp, MockServer, test_cfg};
+use crate::{AgentConfig, MAIN_KEY, Steer, SubagentProfile};
+
+fn config_for(base_url: String, cwd: &std::path::Path) -> AgentConfig {
+    let mut cfg = test_cfg(base_url, cwd);
+    cfg.context_window = Some(8192);
+    cfg
+}
+
+fn service(cfg: AgentConfig) -> SessionService {
+    SessionService::new(SessionServiceConfig {
+        config: cfg,
+        trust: TrustMode::Trusted,
+        ask_policy: AskPolicy::FailClosed,
+    })
+}
+
+fn saved_spec(cwd: &std::path::Path, name: Option<&str>, profile: Option<&str>) -> SessionSpec {
+    SessionSpec {
+        cwd: cwd.to_path_buf(),
+        model: None,
+        name: name.map(str::to_string),
+        profile: profile.map(str::to_string),
+        persistence: Persistence::Save,
+    }
+}
+
+fn block_on<F: std::future::Future<Output = ()>>(future: F) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime builds");
+    runtime.block_on(future);
+}
+
+async fn empty_server() -> MockServer {
+    MockServer::start_with_body_hook(Vec::<MockResp>::new(), |_, _| {}).await
+}
+
+fn text_sse(id: &str, text: &str) -> MockResp {
+    MockResp::Sse(vec![
+        json!({
+            "id": id,
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": text},
+                         "finish_reason": null}]
+        })
+        .to_string(),
+        json!({
+            "id": id,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]
+        })
+        .to_string(),
+        "[DONE]".to_string(),
+    ])
+}
+
+async fn submit(handle: &SessionHandle, text: &str) {
+    let ack = handle
+        .command(SessionCommand::Submit {
+            to: AgentRef::Main,
+            steer: Steer::plain(text),
+        })
+        .await
+        .expect("submit succeeds");
+    assert!(
+        matches!(ack, CommandAck::Accepted { .. }),
+        "unexpected ack: {ack:?}"
+    );
+}
+
+async fn wait_idle(handle: &SessionHandle) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let snapshot = handle.snapshot();
+        if snapshot.status == SessionStatus::Idle && snapshot.last_turn.is_some() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for idle: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn wait_running(handle: &SessionHandle) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if matches!(handle.snapshot().status, SessionStatus::Running { .. }) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for a running turn"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn history_has_text(history: &[hrdr_transcript::Record], needle: &str) -> bool {
+    history.iter().any(|record| {
+        matches!(
+            record,
+            hrdr_transcript::Record::Text { chunk } if chunk.contains(needle)
+        )
+    })
+}
+
+#[test]
+fn turn_end_persists_and_a_second_service_resumes_the_conversation() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = MockServer::start_with_body_hook(
+                vec![
+                    text_sse("c1", "first reply"),
+                    text_sse("c2", "second reply"),
+                ],
+                |_, _| {},
+            )
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = service(cfg.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), Some("named session"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "hello").await;
+            wait_idle(&handle).await;
+            assert!(
+                history_has_text(
+                    &handle.history(&AgentRef::Main).expect("history reads"),
+                    "first reply",
+                ),
+                "the turn's reply is in the durable history"
+            );
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            assert!(file.exists(), "turn end persisted {}", file.display());
+            handle.close().await.expect("close succeeds");
+
+            let second = service(cfg);
+            let resumed = second
+                .resume(&id, dir.path())
+                .await
+                .expect("a second service resumes");
+            assert_eq!(resumed.snapshot().id, id);
+            assert_eq!(resumed.snapshot().status, SessionStatus::Idle);
+            {
+                let guard = resumed.inner.agent.lock().await;
+                assert!(
+                    guard
+                        .messages_owned()
+                        .iter()
+                        .any(|message| { format!("{message:?}").contains("hello") }),
+                    "the conversation history was restored"
+                );
+            }
+            assert!(history_has_text(
+                &resumed.history(&AgentRef::Main).expect("history reads"),
+                "first reply",
+            ));
+            submit(&resumed, "again").await;
+            wait_idle(&resumed).await;
+            assert!(
+                history_has_text(
+                    &resumed.history(&AgentRef::Main).expect("history reads"),
+                    "second reply",
+                ),
+                "the resumed session continues its transcript"
+            );
+            assert!(
+                resumed
+                    .history(&AgentRef::Sub(SubagentId::new("000-nope")))
+                    .expect("history reads")
+                    .is_empty(),
+                "a missing sub-agent transcript has empty history"
+            );
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn a_live_session_lock_refuses_a_second_resume_and_close_releases_it() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = service(cfg.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), None, None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            let second = service(cfg);
+            let error = second
+                .resume(&id, dir.path())
+                .await
+                .err()
+                .expect("the live lock refuses a second host");
+            assert!(matches!(error, SessionError::Busy { .. }), "{error:?}");
+            handle.close().await.expect("close succeeds");
+            let resumed = second
+                .resume(&id, dir.path())
+                .await
+                .expect("close released the open lock");
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn stale_open_lock_is_reaped_on_resume() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = service(cfg.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), None, None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            let lock = file
+                .parent()
+                .expect("session file has a directory")
+                .join(format!(".{}.open.lock", id.as_str()));
+            std::fs::write(&lock, "999999999 1").expect("stale lock written");
+            let second = service(cfg);
+            let resumed = second
+                .resume(&id, dir.path())
+                .await
+                .expect("stale lock is reaped");
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn a_torn_transcript_line_is_tolerated_on_resume_and_history() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server =
+                MockServer::start_with_body_hook(vec![text_sse("c1", "first reply")], |_, _| {})
+                    .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = service(cfg.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), None, None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "hello").await;
+            wait_idle(&handle).await;
+            handle.close().await.expect("close succeeds");
+            let transcript =
+                crate::session_transcript_path(&dir.path().display().to_string(), id.as_str());
+            let mut bytes = std::fs::read(&transcript).expect("transcript exists");
+            bytes.extend_from_slice(b"{\"t\":\"text\",\"chunk\":\"torn");
+            std::fs::write(&transcript, bytes).expect("torn line appended");
+
+            let second = service(cfg);
+            let resumed = second
+                .resume(&id, dir.path())
+                .await
+                .expect("torn line is tolerated");
+            assert!(
+                history_has_text(
+                    &resumed.history(&AgentRef::Main).expect("history reads"),
+                    "first reply",
+                ),
+                "intact records before the torn line survive"
+            );
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn list_reports_live_and_on_disk_sessions() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let service = service(cfg);
+            let handle = service
+                .start(saved_spec(dir.path(), Some("Listed"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            let live = service.list(Some(dir.path())).expect("list succeeds");
+            assert_eq!(live.len(), 1, "{live:?}");
+            assert_eq!(live[0].id, id);
+            assert!(live[0].live);
+            assert_eq!(live[0].status, Some(SessionStatus::Idle));
+            assert_eq!(live[0].name.as_deref(), Some("Listed"));
+            assert_eq!(live[0].model, Some("local://test-model".parse().unwrap()));
+            handle.close().await.expect("close succeeds");
+
+            let on_disk = service.list(Some(dir.path())).expect("list succeeds");
+            assert_eq!(on_disk.len(), 1, "{on_disk:?}");
+            assert_eq!(on_disk[0].id, id);
+            assert!(!on_disk[0].live);
+            assert_eq!(on_disk[0].status, None);
+            assert_eq!(on_disk[0].name.as_deref(), Some("Listed"));
+            assert_eq!(
+                on_disk[0].model,
+                Some("local://test-model".parse().unwrap())
+            );
+            assert!(on_disk[0].updated_at_ms > 0);
+
+            let sessions =
+                crate::sessions_dir().join(crate::cwd_slug(&dir.path().display().to_string()));
+            std::fs::create_dir_all(&sessions).expect("session dir");
+            std::fs::write(
+                sessions.join("broken-model.json"),
+                format!(
+                    "{{\"version\":2,\"created\":1,\"updated\":2,\"model\":42,\"cwd\":\"{}\"}}",
+                    dir.path().display()
+                ),
+            )
+            .expect("broken session written");
+            let all = service.list(None).expect("list succeeds");
+            let broken = all
+                .iter()
+                .find(|summary| summary.id.as_str() == "broken-model")
+                .expect("an unparseable session is still listed");
+            assert!(!broken.live);
+            assert_eq!(broken.status, None);
+            assert_eq!(broken.model, None);
+        });
+    });
+}
+
+#[test]
+fn attach_tracks_live_sessions_and_shutdown_closes_them() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let service = service(cfg);
+            let first = service
+                .start(saved_spec(dir.path(), Some("one"), None))
+                .await
+                .expect("first starts");
+            let second = service
+                .start(saved_spec(dir.path(), Some("two"), None))
+                .await
+                .expect("second starts");
+            let first_id = first.snapshot().id.clone();
+            let second_id = second.snapshot().id.clone();
+            let attached = service.attach(&first_id).expect("attach returns a handle");
+            assert_eq!(attached.snapshot().id, first_id);
+            assert!(matches!(
+                service.attach(&SessionId::new("missing")),
+                Err(SessionError::Unknown)
+            ));
+            let cursor = attached.snapshot().event_head;
+            let _ = service.shutdown().await;
+            let page = attached
+                .wait(cursor, Duration::from_millis(100))
+                .await
+                .expect("wait succeeds");
+            assert!(
+                page.events
+                    .iter()
+                    .any(|event| matches!(event.body, SessionEventBody::Closed)),
+                "shutdown emits Closed: {:?}",
+                page.events
+            );
+            assert!(matches!(
+                attached
+                    .command(SessionCommand::Cancel {
+                        to: AgentRef::Main,
+                        restore_queued: false,
+                    })
+                    .await,
+                Err(SessionError::Closed)
+            ));
+            assert!(matches!(
+                service.attach(&second_id),
+                Err(SessionError::Unknown)
+            ));
+            assert_eq!(second.snapshot().id, second_id);
+        });
+    });
+}
+
+#[test]
+fn fork_creates_an_independent_session_with_history_and_its_own_lock() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = MockServer::start_with_body_hook(
+                vec![
+                    text_sse("c1", "first reply"),
+                    text_sse("c2", "fork reply"),
+                    text_sse("c3", "source reply"),
+                ],
+                |_, _| {},
+            )
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let service = service(cfg.clone());
+            let source = service
+                .start(saved_spec(dir.path(), Some("source"), None))
+                .await
+                .expect("source starts");
+            let source_id = source.snapshot().id.clone();
+            submit(&source, "hello").await;
+            wait_idle(&source).await;
+
+            let fork = service
+                .fork(&source_id, dir.path(), Some("forked name".to_string()))
+                .await
+                .expect("fork succeeds");
+            let fork_id = fork.snapshot().id.clone();
+            assert_ne!(fork_id, source_id);
+            assert!(history_has_text(
+                &fork.history(&AgentRef::Main).expect("history reads"),
+                "first reply",
+            ));
+            let summaries = service.list(Some(dir.path())).expect("list succeeds");
+            let summary = summaries
+                .iter()
+                .find(|summary| summary.id == fork_id)
+                .expect("the fork is listed");
+            assert_eq!(summary.name.as_deref(), Some("forked name"));
+            assert!(summary.live);
+
+            let other = service;
+            let busy = other
+                .resume(&fork_id, dir.path())
+                .await
+                .err()
+                .expect("the fork holds its own lock");
+            assert!(matches!(busy, SessionError::Busy { .. }), "{busy:?}");
+
+            submit(&fork, "fork turn").await;
+            wait_idle(&fork).await;
+            assert!(
+                history_has_text(
+                    &fork.history(&AgentRef::Main).expect("history reads"),
+                    "fork reply",
+                ),
+                "the forked session runs its own turn on its own transcript"
+            );
+            assert_eq!(
+                fork.snapshot().last_turn,
+                Some(TurnOutcome::Ended(crate::TurnEndReason::Completed)),
+                "the fork is a usable live session"
+            );
+
+            submit(&source, "source again").await;
+            wait_idle(&source).await;
+            assert!(history_has_text(
+                &source.history(&AgentRef::Main).expect("history reads"),
+                "source reply",
+            ));
+            assert!(
+                !history_has_text(
+                    &fork.history(&AgentRef::Main).expect("history reads"),
+                    "source reply",
+                ),
+                "the source's new activity did not reach the fork"
+            );
+            fork.close().await.expect("fork closes");
+            source.close().await.expect("source closes");
+        });
+    });
+}
+
+#[test]
+fn resume_rechecks_trust_both_ways() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let trusted = service(cfg.clone());
+            let handle = trusted
+                .start(saved_spec(dir.path(), Some("trusted"), None))
+                .await
+                .expect("session starts");
+            let trusted_id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+
+            let untrusted = SessionService::new(SessionServiceConfig {
+                config: cfg.clone(),
+                trust: TrustMode::Untrusted,
+                ask_policy: AskPolicy::FailClosed,
+            });
+            let resumed = untrusted
+                .resume(&trusted_id, dir.path())
+                .await
+                .expect("resume succeeds");
+            assert_eq!(
+                resumed.inner.agent.sandbox_policy().mode,
+                hrdr_tools::SandboxMode::Jail,
+                "untrusted service jails a resumed session"
+            );
+            resumed.close().await.expect("close succeeds");
+
+            let jailed = untrusted
+                .start(saved_spec(dir.path(), Some("jailed"), None))
+                .await
+                .expect("jailed session starts");
+            let jailed_id = jailed.snapshot().id.clone();
+            assert_eq!(
+                jailed.inner.agent.sandbox_policy().mode,
+                hrdr_tools::SandboxMode::Jail
+            );
+            jailed.close().await.expect("close succeeds");
+
+            let trusted_again = service(cfg);
+            let resumed = trusted_again
+                .resume(&jailed_id, dir.path())
+                .await
+                .expect("resume succeeds");
+            assert_eq!(
+                resumed.inner.agent.sandbox_policy().mode,
+                hrdr_tools::SandboxMode::Jail,
+                "a jailed session stays jailed under a trusted service"
+            );
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn persisted_profile_is_reapplied_only_when_it_narrows() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config_for(server.base_url(), dir.path());
+            cfg.subagent_profiles.push(SubagentProfile {
+                name: "capped".to_string(),
+                max_steps: Some(5),
+                ..Default::default()
+            });
+            let write_service = service(cfg.clone());
+            let handle = write_service
+                .start(saved_spec(dir.path(), Some("profiled"), Some("explorer")))
+                .await
+                .expect("session starts");
+            assert!(
+                handle.inner.agent.lock().await.read_only(),
+                "the explorer profile is applied at start"
+            );
+            let id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+            let resumed = write_service
+                .resume(&id, dir.path())
+                .await
+                .expect("resume succeeds");
+            assert!(
+                resumed.inner.agent.lock().await.read_only(),
+                "the persisted explorer profile is re-applied"
+            );
+            resumed.close().await.expect("close succeeds");
+
+            let mut narrow_cfg = cfg.clone();
+            narrow_cfg.read_only = true;
+            let narrow_service = service(narrow_cfg);
+            let handle = narrow_service
+                .start(saved_spec(dir.path(), Some("narrow"), Some("coder")))
+                .await
+                .expect("session starts");
+            assert!(
+                handle.inner.agent.lock().await.read_only(),
+                "the write-capable profile did not widen the read-only service"
+            );
+            let narrow_id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+            let resumed = write_service
+                .resume(&narrow_id, dir.path())
+                .await
+                .expect("resume succeeds");
+            assert!(
+                resumed.inner.agent.lock().await.read_only(),
+                "a resume never widens a read-only session"
+            );
+            resumed.close().await.expect("close succeeds");
+
+            let handle = write_service
+                .start(saved_spec(dir.path(), Some("capped"), Some("capped")))
+                .await
+                .expect("capped session starts");
+            assert_eq!(
+                handle.inner.agent.lock().await.max_steps,
+                5,
+                "the capped profile is applied at start"
+            );
+            let capped_id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+            let resumed = write_service
+                .resume(&capped_id, dir.path())
+                .await
+                .expect("resume succeeds");
+            assert_eq!(
+                resumed.inner.agent.lock().await.max_steps,
+                5,
+                "a profile-only max_steps narrowing is re-applied and cannot be widened on resume"
+            );
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn old_session_state_without_profile_still_loads() {
+    let session: crate::Session = serde_json::from_str(
+        r#"{"version":2,"created":1,"updated":1,"model":"local://test-model","cwd":"/tmp/x"}"#,
+    )
+    .expect("old session file loads");
+    assert_eq!(session.state.profile, None);
+    let state: crate::SessionState =
+        serde_json::from_str(r#"{"model":"local://test-model","cwd":"/tmp/x"}"#)
+            .expect("old state loads");
+    assert_eq!(state.profile, None);
+}
+
+#[test]
+fn cancel_persists_and_close_releases_the_lock() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let marker_dir = tempfile::tempdir().unwrap();
+            let marker = marker_dir.path().join("started");
+            let hook_marker = marker.clone();
+            let server = MockServer::start_with_body_hook(vec![MockResp::Hang], move |idx, _| {
+                if idx == 0 {
+                    // The first request arriving proves the turn started and
+                    // pushed its user message before the cancel below.
+                    let _ = std::fs::write(&hook_marker, b"started");
+                }
+            })
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let first = service(cfg.clone());
+            let handle = first
+                .start(saved_spec(dir.path(), Some("cancel me"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            submit(&handle, "wait").await;
+            wait_running(&handle).await;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            while !marker.exists() {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for the turn's request"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let cancel = handle
+                .command(SessionCommand::Cancel {
+                    to: AgentRef::Main,
+                    restore_queued: false,
+                })
+                .await
+                .expect("cancel succeeds");
+            assert!(matches!(cancel, CommandAck::Cancelled { .. }), "{cancel:?}");
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            assert!(file.exists(), "cancel persisted the session");
+            let saved = crate::Session::load_path(&file, true).expect("saved file loads");
+            assert!(saved.state.messages.iter().any(|message| {
+                message.role == crate::MessageRole::User && format!("{message:?}").contains("wait")
+            }));
+            handle.close().await.expect("close succeeds");
+            let second = service(cfg);
+            let resumed = second
+                .resume(&id, dir.path())
+                .await
+                .expect("close released the open lock");
+            resumed.close().await.expect("close succeeds");
+        });
+    });
+}
+
+fn save_minimal_session(
+    cfg: &AgentConfig,
+    cwd: &std::path::Path,
+    id: &str,
+    name: &str,
+    usage: crate::SessionUsage,
+) {
+    let cwd = cwd.display().to_string();
+    let path = crate::session_file_path(&cwd, id);
+    std::fs::create_dir_all(path.parent().expect("session file has a parent"))
+        .expect("session dir creates");
+    let state = crate::SessionState {
+        name: name.to_string(),
+        named_by_user: true,
+        model: cfg.model.clone(),
+        base_url: cfg.base_url.clone(),
+        cwd,
+        messages: vec![crate::Message::user("hi")],
+        usage,
+        ..Default::default()
+    };
+    crate::Session::new(state)
+        .save(id, true)
+        .expect("session file saves");
+}
+
+#[test]
+fn usage_survives_resume_and_close_without_a_new_turn() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let usage = crate::SessionUsage {
+                tokens_in: 10,
+                tokens_out: 5,
+                cost_usd: 0.25,
+                cost_partial: false,
+                last_prompt_tokens: Some(10),
+                last_completion_tokens: Some(5),
+                context_window: Some(8192),
+                ..Default::default()
+            };
+            save_minimal_session(&cfg, dir.path(), "usage-session", "usage", usage.clone());
+            let service = service(cfg);
+            let handle = service
+                .resume(&SessionId::new("usage-session"), dir.path())
+                .await
+                .expect("resume succeeds");
+            assert_eq!(
+                handle.inner.registry.usage(MAIN_KEY),
+                Some(usage.clone()),
+                "resume seeds the main registry entry's usage"
+            );
+            handle.close().await.expect("close succeeds");
+            let file = crate::session_file_path(&dir.path().display().to_string(), "usage-session");
+            let saved = crate::Session::load_path(&file, true).expect("saved file loads");
+            assert_eq!(saved.state.usage.tokens_in, 10);
+            assert_eq!(saved.state.usage.tokens_out, 5);
+            assert_eq!(saved.state.usage.cost_usd, 0.25);
+        });
+    });
+}
+
+#[test]
+fn close_is_idempotent_and_closed_handle_refuses_after_serving_closed() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let service = service(cfg);
+            let handle = service
+                .start(saved_spec(dir.path(), Some("closing"), None))
+                .await
+                .expect("session starts");
+            let cursor = handle.snapshot().event_head;
+            let first = handle.close().await.expect("close succeeds");
+            let second = handle.close().await.expect("second close succeeds");
+            assert_eq!(first, second, "close is idempotent");
+            assert!(matches!(
+                handle
+                    .command(SessionCommand::Cancel {
+                        to: AgentRef::Main,
+                        restore_queued: false,
+                    })
+                    .await,
+                Err(SessionError::Closed)
+            ));
+            assert!(matches!(
+                handle.history(&AgentRef::Main),
+                Err(SessionError::Closed)
+            ));
+            let page = handle
+                .wait(cursor, Duration::from_millis(100))
+                .await
+                .expect("Closed is served before refusing");
+            assert!(
+                page.events
+                    .iter()
+                    .any(|event| matches!(event.body, SessionEventBody::Closed)),
+                "the drained page includes Closed: {:?}",
+                page.events
+            );
+            assert_eq!(page.next, page.events.last().unwrap().cursor);
+            assert!(matches!(
+                handle.wait(page.next, Duration::from_millis(50)).await,
+                Err(SessionError::Closed)
+            ));
+        });
+    });
+}
+
+#[test]
+fn history_reads_real_durable_subagent_records() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            save_minimal_session(
+                &cfg,
+                dir.path(),
+                "sub-history",
+                "sub history",
+                crate::SessionUsage::default(),
+            );
+            let subagent = SubagentId::new("003-work");
+            let sub_dir =
+                crate::child_transcript_dir(&dir.path().display().to_string(), "sub-history");
+            std::fs::create_dir_all(&sub_dir).expect("subagent dir creates");
+            std::fs::write(
+                sub_dir.join(format!("{}.jsonl", subagent.as_str())),
+                "{\"t\":\"text\",\"chunk\":\"sub durable\"}\n",
+            )
+            .expect("subagent transcript writes");
+            let service = service(cfg);
+            let handle = service
+                .resume(&SessionId::new("sub-history"), dir.path())
+                .await
+                .expect("resume succeeds");
+            let history = handle
+                .history(&AgentRef::Sub(subagent.clone()))
+                .expect("sub history reads");
+            assert!(
+                history_has_text(&history, "sub durable"),
+                "durable sub-agent records are returned: {history:?}"
+            );
+            assert!(
+                handle
+                    .history(&AgentRef::Sub(SubagentId::new("004-missing")))
+                    .expect("missing sub transcript reads empty")
+                    .is_empty()
+            );
+            handle.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn list_sorts_newest_first_and_filters_by_normalized_cwd() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir_a = tempfile::tempdir().unwrap();
+            let dir_b = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir_a.path());
+            let write = |dir: &std::path::Path, id: &str, updated: u64| {
+                let cwd = dir.display().to_string();
+                let path = crate::session_file_path(&cwd, id);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                let body = json!({
+                    "version": 2,
+                    "created": 1,
+                    "updated": updated,
+                    "name": id,
+                    "model": "local://test-model",
+                    "cwd": cwd,
+                });
+                std::fs::write(&path, serde_json::to_string(&body).unwrap()).unwrap();
+            };
+            write(dir_a.path(), "older", 100);
+            write(dir_b.path(), "newer", 200);
+            let service = service(cfg);
+            let all = service.list(None).expect("list succeeds");
+            let ids: Vec<&str> = all.iter().map(|summary| summary.id.as_str()).collect();
+            assert_eq!(ids, vec!["newer", "older"], "newest first: {all:?}");
+            let only_a = service.list(Some(dir_a.path())).expect("list succeeds");
+            assert_eq!(only_a.len(), 1, "{only_a:?}");
+            assert_eq!(only_a[0].id.as_str(), "older");
+            let only_b = service.list(Some(dir_b.path())).expect("list succeeds");
+            assert_eq!(only_b.len(), 1, "{only_b:?}");
+            assert_eq!(only_b[0].id.as_str(), "newer");
+        });
+    });
+}
+
+#[test]
+fn dropping_a_closed_handle_does_not_evict_a_resumed_host() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let service = service(cfg);
+            let first = service
+                .start(saved_spec(dir.path(), Some("aba"), None))
+                .await
+                .expect("first starts");
+            let id = first.snapshot().id.clone();
+            first.close().await.expect("first closes");
+            let resumed = service
+                .resume(&id, dir.path())
+                .await
+                .expect("resume starts a second host under the same key");
+            drop(first);
+            let attached = service
+                .attach(&id)
+                .expect("dropping the old closed handle leaves the resumed host live");
+            assert_eq!(attached.snapshot().id, id);
+            let listed = service.list(Some(dir.path())).expect("list succeeds");
+            assert_eq!(listed.len(), 1, "{listed:?}");
+            assert!(listed[0].live, "the resumed host is still live: {listed:?}");
+            resumed.close().await.expect("resumed closes");
+        });
+    });
+}
+
+#[test]
+fn cross_cwd_same_slug_sessions_do_not_collide_in_live_hosts() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir_a = tempfile::tempdir().unwrap();
+            let dir_b = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir_a.path());
+            let service = service(cfg);
+            let a = service
+                .start(saved_spec(dir_a.path(), Some("same"), None))
+                .await
+                .expect("session a starts");
+            let b = service
+                .start(saved_spec(dir_b.path(), Some("same"), None))
+                .await
+                .expect("session b starts");
+            let id_a = a.snapshot().id;
+            let id_b = b.snapshot().id;
+            assert_eq!(id_a, id_b, "same slug in two cwds yields the same id");
+            let listed_a = service.list(Some(dir_a.path())).expect("list succeeds");
+            let listed_b = service.list(Some(dir_b.path())).expect("list succeeds");
+            assert_eq!(listed_a.len(), 1, "{listed_a:?}");
+            assert_eq!(listed_b.len(), 1, "{listed_b:?}");
+            a.close().await.expect("a closes");
+            let listed_b = service.list(Some(dir_b.path())).expect("list succeeds");
+            assert_eq!(listed_b.len(), 1, "closing a keeps b: {listed_b:?}");
+            assert!(listed_b[0].live);
+            let resumed = service
+                .resume(&id_a, dir_a.path())
+                .await
+                .expect("a resumes while b lives in another cwd");
+            assert_eq!(resumed.snapshot().id, id_a);
+            resumed.close().await.expect("resumed closes");
+            b.close().await.expect("b closes");
+        });
+    });
+}

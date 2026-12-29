@@ -83,6 +83,26 @@ impl HostEvents {
         self.notify.notify_waiters();
     }
 
+    /// The canonical events the host streamed for `agent`, projected to
+    /// [`Record`]s in occurrence order. Used by an ephemeral session's history,
+    /// which has no transcript file. Unlike a durable JSONL log it carries no
+    /// framing records and no coalesced lines; the canonical stamps stay on the
+    /// streamed [`hrdr_transcript::Event`].
+    pub(super) fn recorded(&self, agent: &super::AgentRef) -> Vec<hrdr_transcript::Record> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .events
+            .iter()
+            .filter_map(|event| match &event.body {
+                SessionEventBody::Record {
+                    agent: recorded_agent,
+                    record,
+                } if recorded_agent == agent => Some(record_from_event(record)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn page(&self, from: EventCursor, timed_out: bool) -> EventPage {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let head = state.head;
@@ -120,4 +140,11 @@ impl HostEvents {
             has_more,
         }
     }
+}
+
+/// One stamped canonical event as the durable record its transcript line
+/// stores, so an ephemeral session's in-memory history matches a saved
+/// session's on-disk history.
+fn record_from_event(event: &hrdr_transcript::Event) -> hrdr_transcript::Record {
+    crate::transcript_log::record_from_body(&event.body)
 }

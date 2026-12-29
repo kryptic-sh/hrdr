@@ -119,6 +119,8 @@ pub(crate) async fn run_headless(
         .start(SessionSpec {
             cwd: cwd.clone(),
             model: None,
+            name: None,
+            profile: None,
             persistence: Persistence::Ephemeral,
         })
         .await
