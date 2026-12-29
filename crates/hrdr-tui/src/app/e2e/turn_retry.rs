@@ -230,6 +230,62 @@ async fn a_retry_that_got_an_answer_before_it_failed_starts_the_pauses_again() {
     assert_eq!(failed_turn(&h).unwrap().attempts, 3, "three failed turns");
 }
 
+/// Every try gets an answer and runs its tool, and then fails, as with credits that
+/// cover one request at a time.
+#[tokio::test]
+async fn a_turn_that_never_finishes_is_given_up_after_twelve_tries() {
+    let _data_home = isolated_data_home();
+    let mut replies = vec![refused(402)];
+    for _ in 0..12 {
+        replies.push(MockReply::ToolCall {
+            name: "todo_list".to_string(),
+            args: "{}".to_string(),
+        });
+        replies.push(refused(402));
+    }
+    // For the report and the message at the end.
+    replies.extend([refused(402), refused(402)]);
+    let mut h = after_first_turn(replies).await;
+    for _ in 0..12 {
+        let due = due_after(&h, 5 * MINUTE);
+        assert!(!says(&h, "no longer starts it"));
+        h.app.maybe_retry_turn_at(due);
+        settle(&mut h).await;
+    }
+    let bodies = h._mock.bodies();
+    assert_eq!(bodies.len(), 25);
+    assert!(!bodies[24].contains("unknown tool"), "{}", bodies[24]);
+    assert_eq!(h.app.turn_retry_deadline(), None, "given up");
+    let failed = failed_turn(&h).unwrap();
+    assert_eq!((failed.attempts, failed.next_try_at_ms), (13, None));
+    assert!(says(&h, "tried again 12 times"));
+    let screen = h.render();
+    assert!(
+        screen.contains("Turn failed · not tried again by itself"),
+        "{screen}"
+    );
+
+    // An event starts it still, and its failure says nothing new.
+    land_report(&mut h, 41, "the build is green");
+    h.app.maybe_deliver_background();
+    assert!(h.app.running());
+    settle(&mut h).await;
+    assert_eq!(h.app.turn_retry_deadline(), None);
+    let told = |h: &Harness| {
+        let lines = h.app.transcript().iter();
+        lines
+            .filter(|e| matches!(&e.kind, EntryKind::System(line) if line.contains("tried again 12 times")))
+            .count()
+    };
+    assert_eq!(told(&h), 1);
+
+    // Somebody is there again.
+    h.type_str("go on");
+    h.press(KeyCode::Enter);
+    settle(&mut h).await;
+    due_after(&h, 5 * MINUTE);
+}
+
 #[tokio::test]
 async fn a_refused_request_and_a_refused_key_are_recorded_but_not_on_the_timer() {
     let _data_home = isolated_data_home();

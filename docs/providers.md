@@ -161,19 +161,23 @@ said twice and no tool of the failed turn runs again.
   error that the Anthropic or Codex stream reports inside a 200 has no status,
   so a refused key there is only recorded, and so is an empty balance unless the
   stream calls it a rate limit or a server error.
-- **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
-  first failure of an outage: an unbroken run of the provider's failures. A turn
-  that failed for another reason ends it, and so does any request the model
-  answers, also in a turn that fails later or in a `/compact`. The next failure
-  then starts at 5 minutes, with 24 hours of its own, while `attempts` in the
-  session file goes on counting failed turns. The pauses start when the turn has
-  ended, after the client's own retries. A provider that answers 503 costs ten
-  requests with the whole history per try, hence the end. A turn that gets an
-  answer on every try and fails after it has no such end: only a stop, a success
-  or `max_cost` ends its retries.
-- **An event still starts its turn at once.** If that fails too, the count goes
-  on. A message from the user, a stop, a switch of the main agent or a success
-  starts it anew. A switch tries once at once; a refused one changes nothing.
+- **Pauses of 5, 10 and 20 minutes, then every 30, for 12 tries** in a row in
+  which the turn never finishes. In an unbroken outage the pauses add up to
+  about five hours. A turn that failed for another reason ends the outage, and
+  so does any request the model answers, also in a turn that fails later or in a
+  `/compact`. The next pause then is 5 minutes again, but the tries count on:
+  with credits for one request at a time, every try gets an answer and the turn
+  still never ends. So only a turn that finishes resets them, or the user with a
+  message, a stop or a switch. They are the timer's own tries. A turn that an
+  event started does not count, or a busy watch would use them up within
+  minutes. `attempts` in the session file counts every failed turn. The pauses
+  start when the turn has ended, after the client's own retries. A provider that
+  answers 503 costs ten requests with the whole history per try. `max_cost` also
+  ends the retries.
+- **An event still starts its turn at once.** If that fails too, the pauses go
+  on growing. A message from the user, a stop, a switch of the main agent or a
+  success starts them anew. A switch tries once at once; a refused one changes
+  nothing.
 - **A stop is for this turn.** `Esc` twice, `Ctrl+C` on an empty input and the
   hub's cancel request let go of the failed turn, also when it only waits for a
   key, so a later switch does not start it. An event still starts a turn, and if
@@ -186,7 +190,7 @@ said twice and no tool of the failed turn runs again.
   turn. What a command that has ended printed goes with the next try.
 - **Meanwhile hrdr asks the model nothing on its own**: no idle nudge, which
   would add a note to the history every time, and no compaction before the
-  prompt cache expires. That holds after a 401 and after the 24 hours as well.
+  prompt cache expires. That holds after a 401 and after the last try as well.
 - **A retry gets a fresh `max_steps`**, like any turn. `max_cost` is checked
   before each request and ends the retries.
 - **Not for `hrdr run`**, which ends with exit code 5 at the first failed turn,

@@ -20,9 +20,10 @@ const FIRST_PAUSES: [Duration; 3] = [
 
 const LONGEST_PAUSE: Duration = Duration::from_secs(30 * 60);
 
-/// How long an outage may last for the timer still to start turns. Each one costs a
-/// request with the whole history, or ten where the client retries.
-const RETRY_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often in a row the timer starts a turn that never finishes. Each try costs a
+/// request with the whole history, or ten where the client retries, or several where
+/// the model answers some of them.
+const MAX_TRIES: u32 = 12;
 
 /// The failed turns since the last success, a message from the user, a stop or a
 /// switch, and when the next try is due.
@@ -42,16 +43,19 @@ struct Failures {
     last: TurnFailure,
     /// How many turns failed, for whatever reason. Only told to the user.
     attempts: u32,
+    /// How many of those the timer has started. An answered request does not reset it:
+    /// a turn that gets one on every try and then fails would never end.
+    tries: u32,
+    /// Whether the user has been told that the timer has given up.
+    end_told: bool,
     /// `None` when the last turn failed for another reason, or the model has
     /// answered a request since.
     outage: Option<Outage>,
     due: Option<Instant>,
 }
 
-/// An unbroken run of the provider's failures, which the pauses and the end of the
-/// timer go by.
+/// An unbroken run of the provider's failures, which the pauses go by.
 struct Outage {
-    since: Instant,
     failures: usize,
 }
 
@@ -73,6 +77,8 @@ impl TurnRetry {
         let failures = self.failures.get_or_insert(Failures {
             last: failure,
             attempts: 0,
+            tries: 0,
+            end_told: false,
             outage: None,
             due: None,
         });
@@ -83,14 +89,9 @@ impl TurnRetry {
             failures.due = None;
             return None;
         }
-        let outage = failures.outage.get_or_insert(Outage {
-            since: now,
-            failures: 0,
-        });
+        let outage = failures.outage.get_or_insert(Outage { failures: 0 });
         outage.failures += 1;
-        let pause = outage.pause();
-        let in_time = now + pause <= outage.since + RETRY_FOR;
-        let pause = in_time.then_some(pause);
+        let pause = (failures.tries < MAX_TRIES).then(|| outage.pause());
         failures.due = pause.map(|pause| now + pause);
         pause
     }
@@ -110,6 +111,13 @@ impl TurnRetry {
         }
     }
 
+    /// The timer starts the turn.
+    fn tried(&mut self) {
+        if let Some(failures) = &mut self.failures {
+            failures.tries += 1;
+        }
+    }
+
     /// The model answered a request, so the provider is back, however the turn ends.
     fn answered(&mut self) {
         if let Some(failures) = &mut self.failures {
@@ -126,6 +134,8 @@ impl TurnRetry {
             .filter(|failures| failures.last != TurnFailure::Other)
             .map(|failures| Failures {
                 attempts: 0,
+                tries: 0,
+                end_told: false,
                 outage: None,
                 due: Some(now),
                 ..failures
@@ -147,6 +157,14 @@ impl TurnRetry {
 
     fn due(&self) -> Option<Instant> {
         self.failures.as_ref()?.due
+    }
+
+    /// Whether to say that the timer has given up. Once: a turn that an event starts
+    /// later can fail as well.
+    fn tell_end(&mut self) -> bool {
+        self.failures
+            .as_mut()
+            .is_some_and(|failures| !std::mem::replace(&mut failures.end_told, true))
     }
 
     fn attempts(&self) -> u32 {
@@ -188,10 +206,12 @@ impl App {
             return;
         }
         match failure {
-            TurnFailure::Provider if pause.is_none() => self.push_entry(Entry::system(
-                "This turn has failed for 24 hours, so the timer no longer starts it. A message, \
-                 an event or a model switch does.",
-            )),
+            TurnFailure::Provider if pause.is_none() && self.turn_retry.tell_end() => {
+                self.push_entry(Entry::system(format!(
+                    "This turn was tried again {MAX_TRIES} times and never finished, so the timer \
+                     no longer starts it. A message, an event or a model switch does."
+                )));
+            }
             TurnFailure::Credentials => self.push_entry(Entry::system(
                 "The key or login was refused. `/login` or a switch of the model starts this turn \
                  again.",
@@ -340,6 +360,7 @@ impl App {
     /// Start the failed turn again once it is due.
     pub(crate) fn maybe_retry_turn_at(&mut self, now: Instant) {
         if self.turn_retry_deadline().is_some_and(|due| due <= now) {
+            self.turn_retry.tried();
             self.launch_turn();
         }
     }
@@ -396,35 +417,75 @@ mod tests {
 
     const MINUTE: Duration = Duration::from_secs(60);
 
+    /// Fail at `now` and let the timer start the next try. Returns the pause before it,
+    /// `None` when there is none.
+    fn fail_and_try(retry: &mut TurnRetry, now: &mut Instant) -> Option<u64> {
+        let pause = retry.failed(*now, TurnFailure::Provider)?;
+        assert_eq!(retry.due(), Some(*now + pause));
+        *now += pause;
+        retry.tried();
+        retry.started(false);
+        Some(pause.as_secs() / 60)
+    }
+
     #[test]
-    fn the_pauses_grow_and_the_timer_ends_a_day_after_the_first_failure() {
+    fn the_pauses_grow_and_the_timer_ends_after_twelve_tries() {
         let mut retry = TurnRetry::default();
-        let first = Instant::now();
-        let mut now = first;
-        let mut pauses = Vec::new();
-        while let Some(pause) = retry.failed(now, TurnFailure::Provider) {
-            assert_eq!(retry.due(), Some(now + pause));
-            pauses.push(pause.as_secs() / 60);
-            now += pause;
-            assert!(pauses.len() < 100, "it ends");
-        }
-        assert_eq!(pauses[..5], [5, 10, 20, 30, 30]);
-        assert!(pauses[5..].iter().all(|pause| *pause == 30));
-        assert!(now <= first + RETRY_FOR, "no try after a day");
-        assert!(
-            now + LONGEST_PAUSE > first + RETRY_FOR,
-            "and none given up early"
-        );
+        let mut now = Instant::now();
+        let pauses: Vec<u64> = std::iter::from_fn(|| fail_and_try(&mut retry, &mut now))
+            .take(100)
+            .collect();
+        assert_eq!(pauses, [5, 10, 20, 30, 30, 30, 30, 30, 30, 30, 30, 30]);
 
         // An event may still start a turn. Its failure arms nothing either.
-        assert_eq!(retry.failed(now + MINUTE, TurnFailure::Provider), None);
+        assert_eq!(retry.failed(now, TurnFailure::Provider), None);
         assert_eq!(retry.waits_for(), Some(TurnFailure::Provider));
+        // A turn that finishes, a message from the user and a stop all clear it.
         retry.clear();
         assert_eq!(
             retry.failed(now, TurnFailure::Provider),
             Some(5 * MINUTE),
             "it counts anew after that"
         );
+    }
+
+    #[test]
+    fn an_answered_request_does_not_reset_the_tries() {
+        let mut retry = TurnRetry::default();
+        let mut now = Instant::now();
+        let mut pauses = Vec::new();
+        while let Some(pause) = fail_and_try(&mut retry, &mut now) {
+            retry.answered();
+            pauses.push(pause);
+            assert!(pauses.len() < 100, "it ends");
+        }
+        assert_eq!(pauses, [5; MAX_TRIES as usize]);
+    }
+
+    #[test]
+    fn only_the_timers_own_tries_count() {
+        let mut retry = TurnRetry::default();
+        let now = Instant::now();
+        for _ in 0..100 {
+            // An event started it.
+            retry.started(false);
+            assert!(retry.failed(now, TurnFailure::Provider).is_some());
+        }
+        assert_eq!(retry.attempts(), 100);
+    }
+
+    #[test]
+    fn a_failure_of_another_kind_does_not_reset_the_tries_but_a_switch_does() {
+        let mut retry = TurnRetry::default();
+        let mut now = Instant::now();
+        while fail_and_try(&mut retry, &mut now).is_some() {
+            retry.failed(now, TurnFailure::Other);
+            retry.started(false);
+        }
+        assert_eq!(retry.failures.as_ref().unwrap().tries, MAX_TRIES);
+        retry.switched(now);
+        assert_eq!(retry.due(), Some(now));
+        assert!(retry.failed(now, TurnFailure::Provider).is_some());
     }
 
     #[test]
@@ -446,9 +507,9 @@ mod tests {
         retry.started(false);
         retry.answered();
         assert_eq!(
-            retry.failed(first + RETRY_FOR, TurnFailure::Provider),
+            retry.failed(first + 60 * MINUTE, TurnFailure::Provider),
             Some(5 * MINUTE),
-            "a day of good requests is no outage"
+            "good requests are no outage"
         );
         assert_eq!(retry.attempts(), 2, "no turn has succeeded yet");
     }
@@ -461,7 +522,7 @@ mod tests {
             retry.failed(first, TurnFailure::Provider);
             retry.failed(first, failure);
             assert_eq!(
-                retry.failed(first + RETRY_FOR + 60 * MINUTE, TurnFailure::Provider),
+                retry.failed(first + 60 * MINUTE, TurnFailure::Provider),
                 Some(5 * MINUTE),
                 "{failure:?}"
             );

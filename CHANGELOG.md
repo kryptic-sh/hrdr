@@ -11,7 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A turn that failed because of the provider is started again by itself.**
   When the provider is down, unreachable or over its limit, or the balance or a
   spend limit is used up, the TUI tries the turn again after 5, 10 and 20
-  minutes and then every 30, until it has failed for 24 hours without an answer,
+  minutes and then every 30, up to 12 times in a row in which it never finishes,
   and without repeating the message. Before, a report or a peer message that
   arrived during an outage stayed unanswered until the next one. A line above
   the input says when the next try is, and `Esc` twice, `Ctrl+C` on an empty
