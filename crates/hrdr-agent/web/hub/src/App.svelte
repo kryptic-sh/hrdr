@@ -1854,7 +1854,8 @@
                 " · " +
                 selectedSession.run_state
               : "No session selected"}</div>
-          <div id="failed-turn" class="failed-turn" hidden={!waitingTurn}>{waitingTurn}</div>
+          <!-- Stays in the page: a live region added with its text may not be read. -->
+          <div id="failed-turn" class="failed-turn" role="status">{waitingTurn}</div>
         </div>
       </div>
       <div class="topbar-right">
@@ -1867,6 +1868,9 @@
           type="button"
           hidden={!cancelVisible}
           disabled={canceling}
+          title={waitingTurn
+            ? "Neither the timer nor a later switch of the model starts the failed turn. Also stops a running !command."
+            : undefined}
           onclick={cancelTurn}
         >{waitingTurn ? "Don't retry" : "Cancel"}</button>
       </div>
