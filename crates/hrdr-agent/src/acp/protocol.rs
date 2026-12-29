@@ -16,6 +16,10 @@ use serde_json::Value;
 /// ACP protocol version negotiated during `initialize`.
 pub const ACP_PROTOCOL_VERSION: u32 = 1;
 
+/// JSON-RPC error code an ACP server returns when the client must authenticate
+/// before the request can be served (`authRequired`, per the ACP specification).
+pub const ACP_AUTH_REQUIRED_CODE: i64 = -32000;
+
 /// Maximum byte length of a single newline-delimited JSON-RPC frame accepted
 /// from an ACP server (4 MiB).
 pub const ACP_LINE_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -215,9 +219,54 @@ pub enum AcpError {
     },
     /// Server sent a malformed or unexpected protocol frame.
     Protocol(String),
+    /// Server refused the request until the client authenticates: the typed
+    /// form of an `authRequired` (`-32000`) reply, naming the provider and the
+    /// auth methods it advertised in `initialize`.
+    AuthRequired {
+        provider: String,
+        message: String,
+        methods: Vec<AcpAuthMethod>,
+    },
     /// A jailed agent tried to use an ACP provider: the ACP server runs its own
     /// agent binary and tools outside hrdr's in-process jail.
     JailRefused(String),
+}
+
+/// Whether `c` is an invisible/bidi formatting mark that must never reach an
+/// error message: the same set [`hrdr_tools::sanitize_display_label`] strips.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{feff}'
+    )
+}
+
+/// Flatten a server-supplied error message onto one line: drop control and
+/// invisible/bidi formatting characters and collapse every run of whitespace
+/// to a single space. Nothing is truncated, unlike
+/// [`hrdr_tools::sanitize_display_label`], so a message carrying a sign-in URL
+/// or a CLI instruction stays intact.
+fn sanitize_auth_message(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter_map(|word| {
+            let cleaned: String = word
+                .chars()
+                .filter(|c| !c.is_control() && !is_invisible_format(*c))
+                .collect();
+            (!cleaned.is_empty()).then_some(cleaned)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl fmt::Display for AcpError {
@@ -235,6 +284,40 @@ impl fmt::Display for AcpError {
                 duration,
             } => write!(f, "ACP {operation} timed out after {duration:?}"),
             Self::Protocol(msg) => write!(f, "ACP protocol error: {msg}"),
+            Self::AuthRequired {
+                provider,
+                message,
+                methods,
+            } => {
+                write!(
+                    f,
+                    "ACP provider '{}' requires authentication",
+                    hrdr_tools::sanitize_display_label(provider)
+                )?;
+                let message = sanitize_auth_message(message);
+                if !message.is_empty() {
+                    write!(f, ": {message}")?;
+                }
+                let labels = methods
+                    .iter()
+                    .filter_map(|method| {
+                        let id = hrdr_tools::sanitize_display_label(&method.id);
+                        if id.is_empty() {
+                            return None;
+                        }
+                        let name = hrdr_tools::sanitize_display_label(&method.name);
+                        Some(if name.is_empty() || name == id {
+                            id
+                        } else {
+                            format!("{name} ({id})")
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !labels.is_empty() {
+                    write!(f, " — available auth methods: {}", labels.join(", "))?;
+                }
+                Ok(())
+            }
             Self::JailRefused(provider) => write!(
                 f,
                 "ACP provider '{provider}' runs its own agent outside hrdr's jail — pick another model."
@@ -253,6 +336,7 @@ impl std::error::Error for AcpError {
             | Self::TransportClosed(_)
             | Self::Timeout { .. }
             | Self::Protocol(_)
+            | Self::AuthRequired { .. }
             | Self::JailRefused(_) => None,
         }
     }
@@ -299,6 +383,34 @@ pub struct AgentInfo {
     pub title: Option<String>,
 }
 
+/// One authentication method an ACP server advertises in `initialize`
+/// (`authMethods`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAuthMethod {
+    /// Server-defined method identifier, sent as the `methodId` of an
+    /// `authenticate` request.
+    pub id: String,
+    /// Human-readable label the server advertised; a blank one falls back to
+    /// [`Self::id`].
+    #[serde(default)]
+    pub name: String,
+    /// Optional longer description the server advertised for the method.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Optional vendor `_meta` extension object, kept unparsed.
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
+}
+
+/// Parameters for the client -> agent `authenticate` request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticateParams {
+    /// The `id` of the auth method the server advertised in `initialize`.
+    pub method_id: String,
+}
+
 /// Result of the `initialize` handshake.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -316,6 +428,43 @@ pub struct InitializeResult {
 }
 
 impl InitializeResult {
+    /// The advertised `authMethods` as typed descriptors. An entry without a
+    /// string `id` (or with a blank one) is skipped; each id is trimmed and a
+    /// blank `name` falls back to the id. [`Self::auth_methods`] stays the raw
+    /// values for callers reading vendor extensions.
+    pub fn parsed_auth_methods(&self) -> Vec<AcpAuthMethod> {
+        self.auth_methods
+            .iter()
+            .filter_map(|raw| {
+                let obj = raw.as_object()?;
+                let id = obj.get("id").and_then(Value::as_str)?.trim();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(id)
+                    .to_string();
+                let description = obj
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|description| !description.is_empty())
+                    .map(str::to_string);
+                let meta = obj.get("_meta").filter(|meta| !meta.is_null()).cloned();
+                Some(AcpAuthMethod {
+                    id: id.to_string(),
+                    name,
+                    description,
+                    meta,
+                })
+            })
+            .collect()
+    }
+
     /// Whether the server advertised `agentCapabilities.loadSession: true`.
     pub fn supports_load_session(&self) -> bool {
         self.agent_capabilities
@@ -1111,5 +1260,199 @@ mod tests {
             "an agent that omits the flag keeps receiving images"
         );
         assert!(!caps(json!({ "promptCapabilities": { "image": false } })).supports_image_prompt());
+    }
+
+    #[test]
+    fn parsed_auth_methods_keeps_valid_entries_and_defaults_blank_names() {
+        let init = InitializeResult {
+            auth_methods: vec![
+                json!({
+                    "id": " oauth ",
+                    "name": " Google login ",
+                    "description": " Sign in with your Google account ",
+                    "_meta": { "vendor": { "tier": "free" } }
+                }),
+                json!({ "id": "api-key", "name": "   " }),
+                json!({ "id": "no-name" }),
+                json!({ "id": "   ", "name": "Blank id" }),
+                json!({ "name": "Missing id" }),
+                json!("not-an-object"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            init.parsed_auth_methods(),
+            vec![
+                AcpAuthMethod {
+                    id: "oauth".to_string(),
+                    name: "Google login".to_string(),
+                    description: Some("Sign in with your Google account".to_string()),
+                    meta: Some(json!({ "vendor": { "tier": "free" } })),
+                },
+                AcpAuthMethod {
+                    id: "api-key".to_string(),
+                    name: "api-key".to_string(),
+                    description: None,
+                    meta: None,
+                },
+                AcpAuthMethod {
+                    id: "no-name".to_string(),
+                    name: "no-name".to_string(),
+                    description: None,
+                    meta: None,
+                },
+            ]
+        );
+        assert_eq!(
+            init.auth_methods.len(),
+            6,
+            "the raw auth_methods stay available for vendor extensions"
+        );
+    }
+
+    #[test]
+    fn authenticate_params_serialize_the_method_id_as_camel_case() {
+        let params = serde_json::to_value(AuthenticateParams {
+            method_id: "oauth".to_string(),
+        })
+        .expect("serialize AuthenticateParams");
+        assert_eq!(params, json!({ "methodId": "oauth" }));
+    }
+
+    #[test]
+    fn auth_required_error_names_the_provider_message_and_methods() {
+        let with_methods = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: "Authentication required".to_string(),
+            methods: vec![
+                AcpAuthMethod {
+                    id: "oauth".to_string(),
+                    name: "Google login".to_string(),
+                    ..Default::default()
+                },
+                AcpAuthMethod {
+                    id: "api-key".to_string(),
+                    name: "api-key".to_string(),
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            with_methods.to_string(),
+            "ACP provider 'agy' requires authentication: Authentication required — available auth methods: Google login (oauth), api-key"
+        );
+
+        let without_methods = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: "Authentication required".to_string(),
+            methods: Vec::new(),
+        };
+        assert_eq!(
+            without_methods.to_string(),
+            "ACP provider 'agy' requires authentication: Authentication required"
+        );
+
+        let blank_message = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: "   ".to_string(),
+            methods: Vec::new(),
+        };
+        assert_eq!(
+            blank_message.to_string(),
+            "ACP provider 'agy' requires authentication"
+        );
+    }
+
+    #[test]
+    fn auth_required_error_sanitizes_provider_message_and_method_labels() {
+        let err = AcpError::AuthRequired {
+            provider: "agy\u{200b}".to_string(),
+            message: "login \u{200b}now\nsecond line".to_string(),
+            methods: vec![AcpAuthMethod {
+                id: "oauth\u{200b}".to_string(),
+                name: "\u{202e}Google".to_string(),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            err.to_string(),
+            "ACP provider 'agy' requires authentication: login now second line — available auth methods: Google (oauth)"
+        );
+    }
+
+    #[test]
+    fn auth_required_error_labels_a_method_without_a_name_by_its_id() {
+        let err = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: "Authentication required".to_string(),
+            methods: vec![AcpAuthMethod {
+                id: "oauth".to_string(),
+                name: String::new(),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            err.to_string(),
+            "ACP provider 'agy' requires authentication: Authentication required — available auth methods: oauth"
+        );
+    }
+
+    #[test]
+    fn auth_required_error_skips_methods_whose_sanitized_id_is_empty() {
+        let err = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: "Authentication required".to_string(),
+            methods: vec![
+                AcpAuthMethod {
+                    id: "\u{200b} ".to_string(),
+                    name: "Invisible".to_string(),
+                    ..Default::default()
+                },
+                AcpAuthMethod {
+                    id: "oauth".to_string(),
+                    name: "Google login".to_string(),
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(
+            err.to_string(),
+            "ACP provider 'agy' requires authentication: Authentication required — available auth methods: Google login (oauth)"
+        );
+
+        let only_invisible = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: String::new(),
+            methods: vec![AcpAuthMethod {
+                id: "\u{200b}".to_string(),
+                name: "Invisible".to_string(),
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            only_invisible.to_string(),
+            "ACP provider 'agy' requires authentication"
+        );
+    }
+
+    #[test]
+    fn auth_required_error_keeps_a_long_multi_line_message_intact() {
+        let url = "https://accounts.example.com/oauth/authorize?client_id=hrdr-agent-bridge\
+                   &redirect_uri=http%3A%2F%2F127.0.0.1%3A43123%2Fcallback&scope=session%20offline_access";
+        assert!(
+            url.chars().count() > hrdr_tools::DISPLAY_LABEL_MAX_CHARS,
+            "the message must exceed the display label cap to prove it is not truncated"
+        );
+        let err = AcpError::AuthRequired {
+            provider: "agy".to_string(),
+            message: format!("Sign in at\n{url}\nor run `agy login`\r\n\u{200b}then retry"),
+            methods: Vec::new(),
+        };
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "ACP provider 'agy' requires authentication: Sign in at {url} or run `agy login` then retry"
+            )
+        );
     }
 }

@@ -14,6 +14,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `refusal`, `cancelled` and unknown values) surface as notices, and an agent
   advertising `promptCapabilities.image: false` gets image blocks stripped from
   its prompts with a notice instead of receiving them (`crates/hrdr-agent`).
+- **ACP client bridge:** `initialize` `authMethods` parse into typed
+  `AcpAuthMethod` descriptors, `AcpClient::authenticate` sends the ACP
+  `authenticate` request, and an `authRequired` (`-32000`) reply from
+  `session/new`, `session/load`, `session/resume`, `session/set_model` or
+  `session/prompt` surfaces as `AcpError::AuthRequired` naming the provider and
+  its advertised auth methods (keeping a pending resume binding instead of
+  starting a fresh session, and keeping the live session binding alive so the
+  caller can authenticate and retry) (`crates/hrdr-agent`).
 
 ## [0.39.0] - 2026-12-30
 

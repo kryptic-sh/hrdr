@@ -68,15 +68,22 @@ impl Agent {
             if requested_model != DEFAULT_MODEL
                 && session.model_id.as_deref() != Some(requested_model.as_str())
             {
-                if let Err(err) = session
+                let mapped = session
                     .client
                     .session_set_model(&session.session_id, &requested_model)
                     .await
-                {
-                    self.set_acp_session(None);
-                    return Err(err.into());
+                    .map_err(|err| acp_auth_required_error(spec, &session.auth_methods, err));
+                match mapped {
+                    Ok(()) => session.model_id = Some(requested_model),
+                    // An authRequired reply leaves the live session alive so
+                    // the caller can authenticate and retry; any other error
+                    // drops the broken session.
+                    Err(err @ acp::AcpError::AuthRequired { .. }) => return Err(err.into()),
+                    Err(err) => {
+                        self.set_acp_session(None);
+                        return Err(err.into());
+                    }
                 }
-                session.model_id = Some(requested_model);
             }
             return Ok((
                 Arc::clone(&session.client),
@@ -98,6 +105,7 @@ impl Agent {
         };
         self.servers.hold_acp(&client);
         let init = client.initialize().await?;
+        let auth_methods = init.parsed_auth_methods();
         // The reply lands in the connection's quota snapshot; the session does
         // not wait for it. Sent only when the agent advertised `quota`.
         client.request_quota_status().await?;
@@ -184,6 +192,19 @@ impl Agent {
                                 saved.reported_cost,
                             ))
                         }
+                        Err(acp::AcpError::Rpc(rpc)) if rpc.code == acp::ACP_AUTH_REQUIRED_CODE => {
+                            // The session was not missing: the user is not
+                            // authenticated, so keep the binding and surface
+                            // the auth error instead of starting a fresh
+                            // session.
+                            self.pending_acp_resume = Some(saved);
+                            return Err(acp::AcpError::AuthRequired {
+                                provider: spec.name.clone(),
+                                message: rpc.message,
+                                methods: auth_methods,
+                            }
+                            .into());
+                        }
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
                                 "ACP session/resume failed for `{}` ({err}); starting a fresh session",
@@ -216,6 +237,17 @@ impl Agent {
                                 saved.reported_cost,
                             ))
                         }
+                        Err(acp::AcpError::Rpc(rpc)) if rpc.code == acp::ACP_AUTH_REQUIRED_CODE => {
+                            // As for session/resume: a missing login is not a
+                            // missing session, so keep the binding.
+                            self.pending_acp_resume = Some(saved);
+                            return Err(acp::AcpError::AuthRequired {
+                                provider: spec.name.clone(),
+                                message: rpc.message,
+                                methods: auth_methods,
+                            }
+                            .into());
+                        }
                         Err(acp::AcpError::Rpc(err)) => {
                             on_event(AgentEvent::Notice(format!(
                                 "ACP session/load failed for `{}` ({err}); starting a fresh session",
@@ -243,7 +275,8 @@ impl Agent {
             None => {
                 let created = client
                     .session_new_with_options(&self.ctx.cwd, mcp_servers, session_meta)
-                    .await?;
+                    .await
+                    .map_err(|err| acp_auth_required_error(spec, &auth_methods, err))?;
                 let tier = created.acp_tier();
                 (
                     created.session_id,
@@ -260,10 +293,25 @@ impl Agent {
             .and_then(|models| models.current_model_id.clone());
         if requested_model != DEFAULT_MODEL && model_id.as_deref() != Some(requested_model.as_str())
         {
-            client
+            let set_model = client
                 .session_set_model(&session_id, &requested_model)
-                .await?;
-            model_id = Some(requested_model);
+                .await
+                .map_err(|err| acp_auth_required_error(spec, &auth_methods, err));
+            match set_model {
+                Ok(()) => model_id = Some(requested_model),
+                // The resume binding is already taken from the pending slot and
+                // the session is not live yet, so an authRequired reply gives
+                // the binding back before the turn fails.
+                Err(err @ acp::AcpError::AuthRequired { .. }) => {
+                    self.pending_acp_resume = Some(PersistedAcpSession {
+                        provider: spec.name.clone(),
+                        session_id,
+                        reported_cost,
+                    });
+                    return Err(err.into());
+                }
+                Err(err) => return Err(err.into()),
+            }
         }
         self.set_acp_session(Some(acp::session::AcpSession {
             spec: spec.clone(),
@@ -274,6 +322,7 @@ impl Agent {
             modes,
             tier,
             available_commands: Vec::new(),
+            auth_methods,
             cost: Arc::new(std::sync::Mutex::new(acp::cost::AcpCostTracker::seeded(
                 reported_cost,
             ))),
@@ -686,9 +735,22 @@ impl Agent {
             Ok(result) => Ok(result),
             Err(err) if mid_turn_cap_hit.is_some() || quota_exceeded.is_some() => Err(err),
             Err(err) => {
-                // Drop a broken ACP transport/subprocess so the next turn
+                let err = acp_auth_required_error(
+                    spec,
+                    self.acp_session
+                        .as_ref()
+                        .map(|session| session.auth_methods.as_slice())
+                        .unwrap_or_default(),
+                    err,
+                );
+                // An authRequired reply is the agent's answer, not a broken
+                // transport: keep the live session so the persisted binding
+                // survives and the caller can authenticate and retry. Any
+                // other error drops the transport/subprocess so the next turn
                 // starts fresh instead of reusing a dead handle.
-                self.set_acp_session(None);
+                if !matches!(err, acp::AcpError::AuthRequired { .. }) {
+                    self.set_acp_session(None);
+                }
                 self.record_failed_acp_turn_cost(cost_usd, on_event);
                 return Err(err.into());
             }
@@ -847,6 +909,26 @@ impl Agent {
             rate_limits: None,
             quota: None,
         });
+    }
+}
+
+/// Map an ACP `authRequired` (`-32000`) JSON-RPC error onto the typed
+/// [`acp::AcpError::AuthRequired`] naming the provider and the advertised auth
+/// methods; any other error passes through unchanged.
+fn acp_auth_required_error(
+    spec: &acp::AcpServerSpec,
+    auth_methods: &[acp::AcpAuthMethod],
+    err: acp::AcpError,
+) -> acp::AcpError {
+    match err {
+        acp::AcpError::Rpc(rpc) if rpc.code == acp::ACP_AUTH_REQUIRED_CODE => {
+            acp::AcpError::AuthRequired {
+                provider: spec.name.clone(),
+                message: rpc.message,
+                methods: auth_methods.to_vec(),
+            }
+        }
+        other => other,
     }
 }
 

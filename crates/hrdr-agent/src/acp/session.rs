@@ -30,6 +30,9 @@ pub(crate) struct AcpSession {
     pub(crate) modes: Option<SessionModeState>,
     pub(crate) tier: Option<String>,
     pub(crate) available_commands: Vec<AcpCommandInfo>,
+    /// The auth methods the server advertised in `initialize`, kept so an
+    /// `authRequired` (`-32000`) turn error can name them.
+    pub(crate) auth_methods: Vec<super::AcpAuthMethod>,
     /// The session's reported cost so far, per currency, shared with the
     /// running turn's [`super::cost::AcpTurnCost`].
     pub(crate) cost: Arc<std::sync::Mutex<super::cost::AcpCostTracker>>,

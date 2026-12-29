@@ -673,6 +673,7 @@ mod tests {
             modes: None,
             tier: Some("Max".to_string()),
             available_commands: Vec::new(),
+            auth_methods: Vec::new(),
             cost: Arc::new(Mutex::new(crate::acp::cost::AcpCostTracker::default())),
             reported_no_cost: false,
             supports_image_prompt: true,

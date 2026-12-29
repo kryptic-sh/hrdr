@@ -37,15 +37,15 @@ use hrdr_tools::mcp::protocol::{
 };
 
 pub use protocol::{
-    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpBilling, AcpBillingSource, AcpCommandInfo,
-    AcpCost, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage,
-    AgentInfo, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT,
-    InitializeParams, InitializeResult, JsonRpcError, PROVISIONAL_ACP_BILLING, PermissionOption,
-    PermissionOptionKind, PermissionOutcome, PermissionRequestParams, PermissionResponse,
-    SessionCancelParams, SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState,
-    SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
-    SessionResumeParams, SessionSetModeParams, SessionSetModelParams, SessionUpdate,
-    SessionUpdateNotification,
+    ACP_AUTH_REQUIRED_CODE, ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpAuthMethod, AcpBilling,
+    AcpBillingSource, AcpCommandInfo, AcpCost, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult,
+    AcpServerSpec, AcpUsage, AgentInfo, AuthenticateParams, ClientInfo, ContentBlock,
+    DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult,
+    JsonRpcError, PROVISIONAL_ACP_BILLING, PermissionOption, PermissionOptionKind,
+    PermissionOutcome, PermissionRequestParams, PermissionResponse, SessionCancelParams,
+    SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState, SessionNewParams,
+    SessionNewResult, SessionPromptParams, SessionPromptResult, SessionResumeParams,
+    SessionSetModeParams, SessionSetModelParams, SessionUpdate, SessionUpdateNotification,
 };
 pub use quota::{
     ACP_QUOTA_EXCEEDED_CODE, ACP_QUOTA_STATUS_TIMEOUT, AcpQuota, AcpQuotaMeter, AcpQuotaPool,
@@ -288,6 +288,23 @@ impl AcpClient {
         self.auth_status_advertised
             .store(init.supports_auth_status(), Ordering::Relaxed);
         Ok(init)
+    }
+
+    /// Authenticate the connection with the auth method `method_id` the server
+    /// advertised in `initialize` (`authMethods`), via the ACP `authenticate`
+    /// request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AcpError::Rpc`] when the server refuses the method or the
+    /// authentication, and the underlying request's transport errors (I/O,
+    /// JSON encoding, a closed connection or an unexpected protocol frame).
+    pub async fn authenticate(&self, method_id: &str) -> Result<(), AcpError> {
+        let params = AuthenticateParams {
+            method_id: method_id.to_string(),
+        };
+        let _: Option<Value> = self.call("authenticate", &params).await?;
+        Ok(())
     }
 
     /// Whether the agent advertised the `quota` capability in `initialize`.
@@ -1844,6 +1861,60 @@ mod tests {
             other => panic!("expected AcpError::Rpc, got: {other}"),
         }
 
+        client.shutdown().await;
+        server.await.expect("server task");
+    }
+
+    #[tokio::test]
+    async fn authenticate_sends_method_id_and_accepts_null_or_empty_results() {
+        for result in [json!(null), json!({})] {
+            let (client, mut server_in, mut server_out) = make_duplex_pair();
+            let server = tokio::spawn(async move {
+                let req = read_json_line(&mut server_in).await.expect("authenticate");
+                assert_eq!(req["method"], "authenticate");
+                assert_eq!(req["params"], json!({ "methodId": "oauth" }));
+                send_json_line(
+                    &mut server_out,
+                    &json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }),
+                )
+                .await;
+            });
+            client
+                .authenticate("oauth")
+                .await
+                .expect("authenticate succeeds");
+            client.shutdown().await;
+            server.await.expect("server task");
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticate_surfaces_an_rpc_error() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            let req = read_json_line(&mut server_in).await.expect("authenticate");
+            assert_eq!(req["method"], "authenticate");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "error": { "code": -32602, "message": "unknown auth method" }
+                }),
+            )
+            .await;
+        });
+        let err = client
+            .authenticate("bogus")
+            .await
+            .expect_err("an rpc error fails authenticate");
+        match err {
+            AcpError::Rpc(rpc) => {
+                assert_eq!(rpc.code, -32602);
+                assert_eq!(rpc.message, "unknown auth method");
+            }
+            other => panic!("expected AcpError::Rpc, got: {other}"),
+        }
         client.shutdown().await;
         server.await.expect("server task");
     }

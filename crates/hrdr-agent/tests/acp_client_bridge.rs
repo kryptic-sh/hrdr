@@ -9,7 +9,7 @@ mod common;
 use common::{
     acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
 };
-use hrdr_agent::acp::AcpBilling;
+use hrdr_agent::acp::{ACP_AUTH_REQUIRED_CODE, AcpAuthMethod, AcpBilling, AcpError};
 use hrdr_agent::{Agent, AgentEvent, Envelope, Mailbox, PersistedAcpSession, Steer};
 use hrdr_llm::{Attachment, MediaType};
 use hrdr_tools::SandboxMode;
@@ -33,6 +33,34 @@ where
                 "protocolVersion": 1,
                 "agentCapabilities": caps,
                 "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+            }
+        }),
+    )
+    .await;
+}
+
+/// Answer the agent's `initialize` advertising `caps` and `authMethods`.
+async fn answer_initialize_with_auth_methods<R, W>(
+    server_in: &mut R,
+    server_out: &mut W,
+    caps: Value,
+    auth_methods: Value,
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let init = read_json_line(server_in).await.expect("initialize");
+    assert_eq!(init["method"], "initialize");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": init["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": caps,
+                "agentInfo": { "name": "fake-acp", "version": "1.0.0" },
+                "authMethods": auth_methods
             }
         }),
     )
@@ -473,4 +501,447 @@ async fn images_are_sent_when_the_agent_omits_or_allows_image_prompts() {
         let events = run_image_turn(caps, vec![png(1, "shot.png")], true).await;
         assert!(notices(&events).is_empty(), "{events:?}");
     }
+}
+
+/// The auth methods the fake server advertises for the auth-required tests.
+fn advertised_auth_methods() -> Value {
+    json!([
+        { "id": "oauth", "name": "Google login", "description": "Sign in with Google" },
+        { "id": "api-key", "name": "api-key" }
+    ])
+}
+
+/// Downcast a turn's error to the typed ACP auth-required error.
+fn expect_auth_required(err: &anyhow::Error) -> (&str, &str, &[AcpAuthMethod]) {
+    match err.downcast_ref::<AcpError>() {
+        Some(AcpError::AuthRequired {
+            provider,
+            message,
+            methods,
+        }) => (provider.as_str(), message.as_str(), methods.as_slice()),
+        _ => panic!("expected AcpError::AuthRequired, got: {err:#}"),
+    }
+}
+
+#[tokio::test]
+async fn session_new_auth_required_surfaces_the_provider_and_advertised_methods() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({}),
+            advertised_auth_methods(),
+        )
+        .await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Authentication required" }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    let err = run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect_err("authRequired fails the turn");
+    let rendered = err.to_string();
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "agy");
+    assert_eq!(message, "Authentication required");
+    assert_eq!(
+        methods,
+        &[
+            AcpAuthMethod {
+                id: "oauth".to_string(),
+                name: "Google login".to_string(),
+                description: Some("Sign in with Google".to_string()),
+                meta: None,
+            },
+            AcpAuthMethod {
+                id: "api-key".to_string(),
+                name: "api-key".to_string(),
+                description: None,
+                meta: None,
+            },
+        ]
+    );
+    assert!(rendered.contains("'agy'"), "{rendered}");
+    assert!(rendered.contains("Google login (oauth)"), "{rendered}");
+    assert!(rendered.contains("api-key"), "{rendered}");
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn session_resume_auth_required_keeps_the_binding_instead_of_starting_a_session() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    let persisted = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-saved".to_string(),
+        reported_cost: Default::default(),
+    };
+    agent.set_acp_session_binding(Some(persisted.clone()));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({ "sessionCapabilities": { "resume": {} } }),
+            advertised_auth_methods(),
+        )
+        .await;
+        let resume = read_json_line(&mut server_in)
+            .await
+            .expect("session/resume");
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "sess-saved");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Login first" }
+            }),
+        )
+        .await;
+        // No fallback `session/new` follows the authRequired reply.
+        assert!(
+            read_json_line(&mut server_in).await.is_none(),
+            "an unauthenticated resume must not start a fresh session"
+        );
+    });
+
+    let mut events = Vec::new();
+    let err = run_one_turn(&mut agent, Steer::plain("continue"), &mut events)
+        .await
+        .expect_err("authRequired fails the resumed turn");
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "agy");
+    assert_eq!(message, "Login first");
+    assert_eq!(methods.len(), 2);
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(persisted),
+        "the pending binding survives an unauthenticated resume"
+    );
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|notice| notice.contains("starting a fresh session")),
+        "{events:?}"
+    );
+    drop(agent);
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn session_prompt_auth_required_uses_the_sessions_advertised_methods() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("claude-acp://model-a", SandboxMode::Write))
+        .expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({}),
+            advertised_auth_methods(),
+        )
+        .await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-auth-prompt",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
+                    }
+                }
+            }),
+        )
+        .await;
+        let prompt = read_json_line(&mut server_in)
+            .await
+            .expect("session/prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Token expired" }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    let err = run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect_err("authRequired fails the prompt turn");
+    let rendered = err.to_string();
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "claude-acp");
+    assert_eq!(message, "Token expired");
+    assert_eq!(methods.len(), 2);
+    assert_eq!(methods[0].id, "oauth");
+    assert_eq!(methods[1].id, "api-key");
+    assert!(rendered.contains("Google login (oauth)"), "{rendered}");
+    assert!(rendered.contains("api-key"), "{rendered}");
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(PersistedAcpSession {
+            provider: "claude-acp".to_string(),
+            session_id: "sess-auth-prompt".to_string(),
+            reported_cost: Default::default(),
+        }),
+        "the live session and its binding survive an unauthenticated prompt"
+    );
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn session_load_auth_required_keeps_the_binding_instead_of_starting_a_session() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    let persisted = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-saved".to_string(),
+        reported_cost: Default::default(),
+    };
+    agent.set_acp_session_binding(Some(persisted.clone()));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({ "loadSession": true }),
+            advertised_auth_methods(),
+        )
+        .await;
+        let load = read_json_line(&mut server_in).await.expect("session/load");
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["sessionId"], "sess-saved");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": load["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Login first" }
+            }),
+        )
+        .await;
+        // No fallback `session/new` follows the authRequired reply.
+        assert!(
+            read_json_line(&mut server_in).await.is_none(),
+            "an unauthenticated load must not start a fresh session"
+        );
+    });
+
+    let mut events = Vec::new();
+    let err = run_one_turn(&mut agent, Steer::plain("continue"), &mut events)
+        .await
+        .expect_err("authRequired fails the loaded turn");
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "agy");
+    assert_eq!(message, "Login first");
+    assert_eq!(methods.len(), 2);
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(persisted),
+        "the pending binding survives an unauthenticated load"
+    );
+    assert!(
+        !notices(&events)
+            .iter()
+            .any(|notice| notice.contains("starting a fresh session")),
+        "{events:?}"
+    );
+    drop(agent);
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn session_set_model_after_resume_auth_required_keeps_the_binding() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    let persisted = PersistedAcpSession {
+        provider: "agy".to_string(),
+        session_id: "sess-saved".to_string(),
+        reported_cost: [("agy".to_string(), 1.25)].into_iter().collect(),
+    };
+    agent.set_acp_session_binding(Some(persisted.clone()));
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({ "sessionCapabilities": { "resume": {} } }),
+            advertised_auth_methods(),
+        )
+        .await;
+        let resume = read_json_line(&mut server_in)
+            .await
+            .expect("session/resume");
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "sess-saved");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": resume["id"],
+                "result": {
+                    "models": {
+                        "currentModelId": "model-b",
+                        "availableModels": [
+                            { "modelId": "model-a", "name": "Model A" },
+                            { "modelId": "model-b", "name": "Model B" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+        let set_model = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_model");
+        assert_eq!(set_model["method"], "session/set_model");
+        assert_eq!(set_model["params"]["modelId"], "model-a");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_model["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Login first" }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    let err = run_one_turn(&mut agent, Steer::plain("continue"), &mut events)
+        .await
+        .expect_err("authRequired fails the post-resume model switch");
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "agy");
+    assert_eq!(message, "Login first");
+    assert_eq!(methods.len(), 2);
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(persisted),
+        "the resumed binding survives an unauthenticated post-resume model switch"
+    );
+    drop(agent);
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn session_set_model_auth_required_keeps_the_live_session_binding() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("claude-acp://model-a", SandboxMode::Write))
+        .expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize_with_auth_methods(
+            &mut server_in,
+            &mut server_out,
+            json!({}),
+            advertised_auth_methods(),
+        )
+        .await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-auth-model",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
+                    }
+                }
+            }),
+        )
+        .await;
+        let prompt = read_json_line(&mut server_in)
+            .await
+            .expect("session/prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+        let set_model = read_json_line(&mut server_in)
+            .await
+            .expect("session/set_model");
+        assert_eq!(set_model["method"], "session/set_model");
+        assert_eq!(set_model["params"]["modelId"], "model-b");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": set_model["id"],
+                "error": { "code": ACP_AUTH_REQUIRED_CODE, "message": "Token expired" }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("first turn succeeds");
+    agent
+        .set_model_ref("claude-acp://model-b".parse().expect("model ref"))
+        .expect("switch model");
+    let err = run_one_turn(&mut agent, Steer::plain("go again"), &mut events)
+        .await
+        .expect_err("authRequired fails the model switch");
+    let (provider, message, methods) = expect_auth_required(&err);
+    assert_eq!(provider, "claude-acp");
+    assert_eq!(message, "Token expired");
+    assert_eq!(methods.len(), 2);
+    assert_eq!(
+        agent.acp_session_binding(),
+        Some(PersistedAcpSession {
+            provider: "claude-acp".to_string(),
+            session_id: "sess-auth-model".to_string(),
+            reported_cost: Default::default(),
+        }),
+        "the live session binding survives an unauthenticated model switch"
+    );
+    drop(agent);
+    server.await.expect("server task");
 }
