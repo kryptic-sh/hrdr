@@ -9,6 +9,7 @@
 //! exactly these entries, so a resume restores what was on screen without a
 //! lossy rebuild from the chat messages.
 
+use crate::display::DisplayEntry;
 use crate::event::StoredStamp;
 use crate::{
     AgentRef,
@@ -418,14 +419,18 @@ impl Entry {
 /// 1-based message numbers whose user/assistant text contains `query`
 /// (case-insensitive substring). Message numbers count only user/assistant
 /// entries, matching the numbering the frontends display.
+///
+/// The search runs over the display-cleaned text ([`Entry::display`]), so
+/// wrapper framing — nonces, boundary tags and note lines — never produces a
+/// hit; real body text still matches.
 pub fn find_hits(entries: &[Entry], query: &str) -> Vec<usize> {
     let needle = query.to_ascii_lowercase();
     let mut num = 0;
     let mut hits = Vec::new();
     for e in entries {
-        if let Some(s) = e.message_text() {
+        if let DisplayEntry::User(text) | DisplayEntry::Assistant(text) = e.display() {
             num += 1;
-            if s.to_ascii_lowercase().contains(&needle) {
+            if text.to_ascii_lowercase().contains(&needle) {
                 hits.push(num);
             }
         }
@@ -434,18 +439,19 @@ pub fn find_hits(entries: &[Entry], query: &str) -> Vec<usize> {
 }
 
 /// The transcript as Markdown-ish text (user/assistant/system/diff/tool lines;
-/// reasoning and stats are omitted). Used by `/export`.
+/// reasoning and stats are omitted). Used by `/export`. Text is taken from
+/// [`Entry::display`], so no wrapper framing appears in the output.
 pub fn transcript_to_text(entries: &[Entry]) -> String {
     let mut out = String::new();
     for e in entries {
-        match &e.kind {
-            EntryKind::User(s) => out.push_str(&format!("## User\n{s}\n\n")),
-            EntryKind::Assistant(s) => out.push_str(&format!("## Assistant\n{s}\n\n")),
-            EntryKind::System(s) => out.push_str(&format!("[{s}]\n\n")),
-            EntryKind::Diff(s) => out.push_str(&format!("{s}\n\n")),
-            EntryKind::Tool { name, .. } => out.push_str(&format!("[tool: {name}]\n\n")),
-            EntryKind::Notice(s) => out.push_str(&format!("[{s}]\n\n")),
-            EntryKind::Reasoning { .. } | EntryKind::Stats(_) | EntryKind::Header => {}
+        match e.display() {
+            DisplayEntry::User(s) => out.push_str(&format!("## User\n{s}\n\n")),
+            DisplayEntry::Assistant(s) => out.push_str(&format!("## Assistant\n{s}\n\n")),
+            DisplayEntry::System(s) => out.push_str(&format!("[{s}]\n\n")),
+            DisplayEntry::Diff(s) => out.push_str(&format!("{s}\n\n")),
+            DisplayEntry::Tool { name, .. } => out.push_str(&format!("[tool: {name}]\n\n")),
+            DisplayEntry::Notice(s) => out.push_str(&format!("[{s}]\n\n")),
+            DisplayEntry::Reasoning { .. } | DisplayEntry::Stats(_) | DisplayEntry::Header => {}
         }
     }
     out.trim_end().to_string()
@@ -755,6 +761,71 @@ mod tests {
         assert!(txt.contains("[welcome]"));
         assert!(!txt.contains("thinking")); // reasoning dropped
         assert!(!txt.ends_with('\n')); // trailing whitespace trimmed
+    }
+
+    #[test]
+    fn find_hits_ignores_wrapper_framing_and_matches_the_body() {
+        let nonce = "0011223344556677";
+        let wrapped = crate::wrapper::untrusted_block(nonce, "tool", "real body text");
+        let peer = crate::wrapper::verified_peer_block(nonce, "peer", "peer body text");
+        let e = vec![
+            Entry::system("welcome"),
+            Entry::user(wrapped),
+            Entry::assistant(peer),
+        ];
+        assert_eq!(find_hits(&e, "untrusted-content"), Vec::<usize>::new());
+        assert_eq!(find_hits(&e, nonce), Vec::<usize>::new());
+        assert_eq!(find_hits(&e, "external source"), Vec::<usize>::new());
+        assert_eq!(
+            find_hits(&e, "semi-trusted coordination"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(find_hits(&e, "REAL BODY"), vec![1]);
+        assert_eq!(find_hits(&e, "peer body"), vec![2]);
+    }
+
+    #[test]
+    fn transcript_to_text_omits_wrapper_framing_and_keeps_the_body() {
+        let nonce = "0011223344556677";
+        let wrapped = crate::wrapper::untrusted_block(nonce, "tool", "body line");
+        let e = vec![
+            Entry::user(wrapped.clone()),
+            Entry::assistant(wrapped.clone()),
+            Entry::system(wrapped.clone()),
+            Entry::notice(crate::wrapper::session_lists_block("goal line")),
+            Entry::diff(wrapped.clone()),
+            Entry::now(EntryKind::Tool {
+                id: "c1".into(),
+                name: "shell".into(),
+                args: "{}".into(),
+                result: wrapped,
+                ok: true,
+                done: true,
+            }),
+        ];
+        let txt = transcript_to_text(&e);
+        for framing in [
+            "<untrusted-content",
+            "</untrusted-content",
+            nonce,
+            "[The block above",
+            "<session_lists>",
+            "</session_lists>",
+        ] {
+            assert!(!txt.contains(framing), "{framing} surfaced in {txt:?}");
+        }
+        assert!(txt.contains("## User\nsource: tool\nbody line"), "{txt}");
+        assert!(
+            txt.contains("## Assistant\nsource: tool\nbody line"),
+            "{txt}"
+        );
+        assert!(txt.contains("goal line"), "{txt}");
+        assert!(txt.contains("[tool: shell]"), "{txt}");
+        assert_eq!(
+            txt.matches("body line").count(),
+            4,
+            "user, assistant, system and diff keep their body: {txt}"
+        );
     }
 
     /// A stamped entry's `seq` and `first_at_ms` round-trip, and an unstamped

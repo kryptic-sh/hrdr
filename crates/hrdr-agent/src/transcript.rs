@@ -9,6 +9,7 @@ use crate::{
 pub use hrdr_transcript::Event;
 pub(crate) use hrdr_transcript::finish_open_reasoning_at;
 pub use hrdr_transcript::{
+    DisplayEntry,
     ERROR_NOTICE_MARKER,
     Entry,
     EntryId,

@@ -9,6 +9,7 @@
 
 pub use hrdr_agent::{
     AgentRef,
+    DisplayEntry,
     Entry,
     EntryKey,
     EntryKind,

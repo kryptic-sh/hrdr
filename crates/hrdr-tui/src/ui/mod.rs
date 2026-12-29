@@ -38,6 +38,7 @@ use unicode_width::{
 
 use crate::app::{
     App,
+    DisplayEntry,
     Entry,
     EntryKind,
     HitRect,

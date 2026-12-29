@@ -394,18 +394,18 @@ fn materialize_dynamic_body(
             if entry.id() != *entry_id {
                 return Vec::new();
             }
-            let EntryKind::Reasoning { text, took_ms } = &entry.kind else {
+            let DisplayEntry::Reasoning { text, took_ms } = entry.display() else {
                 return Vec::new();
             };
             if *open {
                 markdown_lines(
-                    text,
+                    &text,
                     &app.theme.reasoning_md,
                     BlockKind::Reasoning.bg(&app.theme),
                     inner,
                 )
             } else {
-                thinking_summary_lines(entry, *took_ms, now, frame, &app.theme, inner)
+                thinking_summary_lines(entry, took_ms, now, frame, &app.theme, inner)
             }
         }
         DynamicBody::ToolGroup {
@@ -651,7 +651,7 @@ fn assemble_transcript(
                 // `/find` jumps to them), landing on the summary block.
                 let mut absorbed = 0usize;
                 for e in &transcript[i..end] {
-                    if let EntryKind::Assistant(text) = &e.kind
+                    if let DisplayEntry::Assistant(text) = e.display()
                         && text.trim().is_empty()
                     {
                         absorbed += 1;
@@ -739,11 +739,11 @@ fn assemble_transcript(
         // its own chrome.
         // Numbered messages starting at the block this entry produces.
         let mut msg_here = 0usize;
-        let (kind, body) = match &entry.kind {
+        let (kind, body) = match entry.display() {
             // Rebuilt every frame it is *seen*: the logo animation advances with
             // the wall clock, and the details mirror the live model/provider. A
             // frame that has scrolled past it doesn't build it at all.
-            EntryKind::Header => (
+            DisplayEntry::Header => (
                 BlockKind::Header,
                 BodySource::Dynamic(DynamicBody::Header {
                     entry_idx: i,
@@ -752,7 +752,9 @@ fn assemble_transcript(
             ),
             // An assistant turn that only called tools has no text, so it gets no
             // block of its own; it still counts as a message for `/find` jumps.
-            EntryKind::Assistant(text) if text.trim().is_empty() => {
+            // Emptiness is judged on the display-cleaned text, so a turn holding
+            // only wrapper framing (an empty `<session_lists>` block) is empty.
+            DisplayEntry::Assistant(text) if text.trim().is_empty() => {
                 if let Some(block) = pending.as_mut() {
                     block.msgs += 1;
                 } else {
@@ -763,27 +765,27 @@ fn assemble_transcript(
                 continue;
             }
             // A thinking block with no thought in it renders nothing at all.
-            EntryKind::Reasoning { text, .. } if text.trim().is_empty() => continue,
+            DisplayEntry::Reasoning { text, .. } if text.trim().is_empty() => continue,
             // A prompt is the user's own text, so it is drawn literally:
             // every character, blank line and leading space stays — markdown
             // markers, angle brackets and asterisks included. Only tabs and
             // control characters are rewritten, as on every other plain-text
             // surface (`text_lines` → `expand_tabs`); `render_block` wraps
             // the lines to the width. The model's own reply stays markdown.
-            EntryKind::User(text) => {
+            DisplayEntry::User(text) => {
                 msg_here += 1;
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    text_lines(text, Style::default().fg(md_theme.text))
+                    text_lines(&text, Style::default().fg(md_theme.text))
                 });
                 (BlockKind::User, BodySource::Cached(body))
             }
             // Assistant text is rendered as markdown (headings, lists, emphasis,
             // inline/code spans) via hjkl-markdown; fenced code blocks are pulled
             // out and syntax-highlighted with syntect.
-            EntryKind::Assistant(text) => {
+            DisplayEntry::Assistant(text) => {
                 msg_here += 1;
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    markdown_lines(text, &md_theme, BlockKind::Assistant.bg(theme), inner)
+                    markdown_lines(&text, &md_theme, BlockKind::Assistant.bg(theme), inner)
                 });
                 (BlockKind::Assistant, BodySource::Cached(body))
             }
@@ -795,7 +797,7 @@ fn assemble_transcript(
             // Animated because the mark and the clock tick every frame, but
             // its height is stable at any width, so `lazy_height` still places
             // the viewport without building the block it can't see.
-            EntryKind::Reasoning { .. } if !app.thinking => (
+            DisplayEntry::Reasoning { .. } if !app.thinking => (
                 BlockKind::Reasoning,
                 BodySource::Dynamic(DynamicBody::Reasoning {
                     entry_idx: i,
@@ -807,12 +809,12 @@ fn assemble_transcript(
             // says it's the model thinking, and the loader above the input shows
             // that a turn is running. (`took_ms` is still recorded — it's the
             // only trace of how long the model thought.)
-            EntryKind::Reasoning { text, .. } => {
+            DisplayEntry::Reasoning { text, .. } => {
                 // Same markdown pipeline as assistant, in the same colors —
                 // only dimmer, so thoughts read as a quieter version of output.
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     markdown_lines(
-                        text,
+                        &text,
                         &theme.reasoning_md,
                         BlockKind::Reasoning.bg(theme),
                         inner,
@@ -820,7 +822,7 @@ fn assemble_transcript(
                 });
                 (BlockKind::Reasoning, BodySource::Cached(body))
             }
-            EntryKind::Tool {
+            DisplayEntry::Tool {
                 name,
                 args,
                 result,
@@ -833,11 +835,11 @@ fn assemble_transcript(
                         theme,
                         app.unix_style_paths(),
                         name,
-                        args,
-                        result,
+                        &args,
+                        &result,
                         ToolState {
-                            ok: *ok,
-                            done: *done,
+                            ok,
+                            done,
                             frame: SPINNER[0],
                             // `/verbose` shows everything, a described shell
                             // call's raw command included; otherwise its own
@@ -847,7 +849,7 @@ fn assemble_transcript(
                         inner as usize,
                     )
                 });
-                let body = if *done {
+                let body = if done {
                     BodySource::Cached(body)
                 } else {
                     BodySource::CachedAnimated { rows: body }
@@ -860,7 +862,7 @@ fn assemble_transcript(
             // error colour and the bar, and the provider's JSON body is drawn
             // as the message it carries (`error_display_text`); `/verbose`
             // draws the whole stored text instead.
-            EntryKind::System(text) | EntryKind::Notice(text) => {
+            DisplayEntry::System(text) | DisplayEntry::Notice(text) => {
                 let error = text.starts_with(ERROR_NOTICE_MARKER);
                 let kind = if error {
                     BlockKind::Error
@@ -869,7 +871,7 @@ fn assemble_transcript(
                 };
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     let Some(rest) = text.strip_prefix(ERROR_NOTICE_MARKER) else {
-                        return markdown_lines(text, &md_theme, kind.bg(theme), inner);
+                        return markdown_lines(&text, &md_theme, kind.bg(theme), inner);
                     };
                     let shown = if app.verbose {
                         Cow::Borrowed(rest)
@@ -882,9 +884,9 @@ fn assemble_transcript(
             }
             // The per-turn stats line belongs to the turn that just ended, so it
             // closes that turn's block rather than opening one of its own.
-            EntryKind::Stats(text) => {
+            DisplayEntry::Stats(text) => {
                 let body = cached_body(app.render_cache_id, i, ck, || {
-                    text_lines(text, Style::default().fg(theme.muted))
+                    text_lines(&text, Style::default().fg(theme.muted))
                 });
                 match pending.as_mut() {
                     Some(block) => {
@@ -898,7 +900,7 @@ fn assemble_transcript(
             }
             // `/diff` is slash-command output too, but with diff coloring
             // instead of markdown.
-            EntryKind::Diff(text) => {
+            DisplayEntry::Diff(text) => {
                 let body = cached_body(app.render_cache_id, i, ck, || {
                     text.lines()
                         .map(|line| {
@@ -995,13 +997,13 @@ fn suffix_restart(
     }
 
     let mut boundary = dirty;
-    if group_absorbs(&transcript[dirty].kind) {
+    if group_absorbs(&transcript[dirty]) {
         let mut group_start = dirty;
-        while group_start > 0 && group_absorbs(&transcript[group_start - 1].kind) {
+        while group_start > 0 && group_absorbs(&transcript[group_start - 1]) {
             group_start -= 1;
         }
         let mut group_end = dirty + 1;
-        while group_end < transcript.len() && group_absorbs(&transcript[group_end].kind) {
+        while group_end < transcript.len() && group_absorbs(&transcript[group_end]) {
             group_end += 1;
         }
         if let Some(head) =

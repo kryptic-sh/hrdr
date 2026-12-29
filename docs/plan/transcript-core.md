@@ -9,11 +9,12 @@ transcript queries into it with a wasm32 check in CI; 2a-2 (2026-12-29) moved
 clock-free reducer; 2c (per-agent `StampSource` and producers), 2d (durable
 record fields, log coalescing and continuation seeding) and 2e
 (`hrdr run --json` stamps) are done (2026-12-29). Remaining slices and their
-order are below; Display Slice A (one wrapper definition with one cleaner) is
-being written now and is not a prerequisite for [agent-seam](agent-seam.md)
-slice 1. [agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c
-and 2e; its slice 2 depends on 2d; its hub slices need the storage seam (Slice 2
-below).
+order are below; Display Slice A (one wrapper definition with one cleaner) and
+Display Slice B (`Entry::display()` and the TUI, search and export consumers)
+are done (2026-12-30), and neither is a prerequisite for
+[agent-seam](agent-seam.md) slice 1. [agent-seam](agent-seam.md)'s slice 1
+depends on 2a-2, slices 2b, 2c and 2e; its slice 2 depends on 2d; its hub slices
+need the storage seam (Slice 2 below).
 
 ## Slice order
 
@@ -110,8 +111,8 @@ below).
   independently.
 - **Done:** writer→cleaner round-trips for hostile bodies, all split points of
   `DisplayFilter` equal whole-string stripping, no production wrapper literals
-  elsewhere, existing writer output byte-identical. This slice is being written
-  now; it changes no user-visible output.
+  elsewhere, existing writer output byte-identical. It changes no user-visible
+  output.
 - **Needed by:** display Slice B/C and ACP; not [agent-seam](agent-seam.md)
   slice 1.
 

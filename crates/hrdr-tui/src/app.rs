@@ -144,6 +144,7 @@ pub(crate) use hrdr_app::StatusBarRenderer;
 // (search/count/export) live in the shared `hrdr-app` core.
 use hrdr_agent::EntryId;
 pub(crate) use hrdr_app::{
+    DisplayEntry,
     Entry,
     EntryKind,
 };

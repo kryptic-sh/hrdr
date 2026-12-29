@@ -13,6 +13,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod display;
 mod event;
 mod harness;
 mod peer;
@@ -20,6 +21,7 @@ mod record;
 mod transcript;
 pub mod wrapper;
 
+pub use display::DisplayEntry;
 pub use event::{
     AgentRef,
     EntryKey,

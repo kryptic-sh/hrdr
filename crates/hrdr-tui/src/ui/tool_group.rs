@@ -34,16 +34,17 @@ pub(crate) fn tool_call_id(kind: &EntryKind) -> Option<&str> {
     }
 }
 
-/// Whether a tool run can absorb `kind`: another collapsible tool call, or an
+/// Whether a tool run can absorb `entry`: another collapsible tool call, or an
 /// entry that renders nothing of its own — an empty assistant turn (the marker
-/// a tool-only turn leaves behind) or an empty thinking block. Anything visible
-/// — a user prompt, rendered text or reasoning, stats, a notice, an
+/// a tool-only turn leaves behind) or an empty thinking block, judged on the
+/// display-cleaned text so a wrapper-only entry counts as empty. Anything
+/// visible — a user prompt, rendered text or reasoning, stats, a notice, an
 /// `edit`/`replace` call — ends the run.
-pub(super) fn group_absorbs(kind: &EntryKind) -> bool {
-    match kind {
-        EntryKind::Tool { name, .. } => !is_always_full_tool(name),
-        EntryKind::Assistant(text) => text.trim().is_empty(),
-        EntryKind::Reasoning { text, .. } => text.trim().is_empty(),
+pub(super) fn group_absorbs(entry: &Entry) -> bool {
+    match entry.display() {
+        DisplayEntry::Tool { name, .. } => !is_always_full_tool(name),
+        DisplayEntry::Assistant(text) => text.trim().is_empty(),
+        DisplayEntry::Reasoning { text, .. } => text.trim().is_empty(),
         _ => false,
     }
 }
@@ -55,7 +56,7 @@ pub(super) fn group_absorbs(kind: &EntryKind) -> bool {
 /// user prompt, rendered text or reasoning, stats, a notice) ends the run.
 pub(super) fn tool_group_end(transcript: &[Entry], start: usize) -> usize {
     let mut end = start + 1;
-    while end < transcript.len() && group_absorbs(&transcript[end].kind) {
+    while end < transcript.len() && group_absorbs(&transcript[end]) {
         end += 1;
     }
     end
@@ -76,7 +77,7 @@ pub(crate) fn tool_group_head(transcript: &[Entry], idx: usize) -> Option<usize>
     // (turn markers included) and take the last tool found.
     (0..=idx)
         .rev()
-        .take_while(|&i| group_absorbs(&transcript[i].kind))
+        .take_while(|&i| group_absorbs(&transcript[i]))
         .filter(|&i| is_groupable_tool(&transcript[i].kind))
         .last()
 }
@@ -204,14 +205,14 @@ pub(super) fn tool_group_summary_block(
 /// instead (its group summary still folds the group).
 pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -> PendingBlock {
     let theme = &app.theme;
-    let EntryKind::Tool {
+    let DisplayEntry::Tool {
         name,
         args,
         result,
         ok,
         done,
         ..
-    } = &member.kind
+    } = member.display()
     else {
         unreachable!("only tool members render as tool blocks");
     };
@@ -225,11 +226,11 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
             theme,
             app.unix_style_paths(),
             name,
-            args,
-            result,
+            &args,
+            &result,
             ToolState {
-                ok: *ok,
-                done: *done,
+                ok,
+                done,
                 frame: SPINNER[0],
                 detail_open: open,
             },
@@ -239,7 +240,7 @@ pub(super) fn tool_call_block(app: &App, member: &Entry, idx: usize, w: usize) -
     PendingBlock {
         idx,
         kind: BlockKind::Tool,
-        body: if *done {
+        body: if done {
             BodySource::Cached(body)
         } else {
             BodySource::CachedAnimated { rows: body }

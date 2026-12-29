@@ -1025,6 +1025,158 @@ mod cache_tests {
             "a painted block is laid out afresh each frame"
         );
     }
+
+    /// Every cached body renders the entry's display-cleaned text — no wrapper
+    /// framing reaches the screen — while the stored entries stay raw. The tool
+    /// call is rendered through the expanded-group `tool_call_block` path.
+    #[test]
+    fn cached_bodies_render_cleaned_text_while_entries_stay_raw() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.thinking = true;
+        let wrapped_args = hrdr_tools::wrap_untrusted(
+            "",
+            &serde_json::json!({ "command": "echo ARGS_BODY" }).to_string(),
+        );
+        let entries = vec![
+            Entry::user(hrdr_tools::wrap_untrusted("tool", "USER_BODY")),
+            Entry::assistant(hrdr_tools::wrap_verified_peer("peer", "ASSISTANT_BODY")),
+            Entry::now(EntryKind::Reasoning {
+                text: hrdr_tools::wrap_untrusted("tool", "REASONING_BODY"),
+                took_ms: Some(10),
+            }),
+            Entry::now(EntryKind::Tool {
+                id: "call-1".into(),
+                name: "shell".into(),
+                args: wrapped_args,
+                result: hrdr_tools::wrap_verified_peer("peer", "RESULT_BODY"),
+                ok: true,
+                done: true,
+            }),
+            Entry::system(hrdr_tools::wrap_untrusted("tool", "SYSTEM_BODY")),
+            Entry::notice(hrdr_tools::wrap_verified_peer("peer", "NOTICE_BODY")),
+            Entry::diff(hrdr_tools::wrap_untrusted("tool", "DIFF_BODY")),
+            Entry::stats(hrdr_tools::wrap_untrusted("tool", "STATS_BODY")),
+        ];
+        let raw: Vec<String> = entries
+            .iter()
+            .map(|e| serde_json::to_string(e).expect("serialize entry"))
+            .collect();
+        for entry in &entries {
+            app.transcript_mut().push(entry.clone());
+        }
+        let group = app.active_tool_entry("call-1");
+        app.active_tool_groups_mut().insert(group);
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let screen = format!("{:?}", chunk_snapshot(chunks));
+        for body in [
+            "USER_BODY",
+            "ASSISTANT_BODY",
+            "REASONING_BODY",
+            "echo ARGS_BODY",
+            "RESULT_BODY",
+            "SYSTEM_BODY",
+            "NOTICE_BODY",
+            "DIFF_BODY",
+            "STATS_BODY",
+        ] {
+            assert!(screen.contains(body), "{body} missing from {screen}");
+        }
+        for framing in [
+            "untrusted-content",
+            "verified-agent-message",
+            "[The block above",
+            "source=\"",
+        ] {
+            assert!(!screen.contains(framing), "{framing} surfaced in {screen}");
+        }
+
+        let stored: Vec<String> = app
+            .transcript()
+            .iter()
+            .map(|e| serde_json::to_string(e).expect("serialize entry"))
+            .collect();
+        assert_eq!(stored, raw, "display must not rewrite stored entries");
+        assert!(stored.iter().any(|j| j.contains("untrusted-content-")));
+        assert!(stored.iter().any(|j| j.contains("verified-agent-message-")));
+    }
+
+    /// An assistant or reasoning entry whose raw text is only an empty
+    /// `<session_lists>` wrapper renders no block and does not split an
+    /// adjacent tool group; the assistant turn still counts as a message.
+    #[test]
+    fn wrapper_only_text_entries_do_not_split_a_tool_group() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.thinking = true;
+        // The carried-lists wrapper around an empty body leaves no text once
+        // cleaned.
+        let empty_wrapper = "<session_lists>\n</session_lists>".to_string();
+        let tool = |id: &str| {
+            Entry::now(EntryKind::Tool {
+                id: id.into(),
+                name: "shell".into(),
+                args: serde_json::json!({ "command": "echo hi" }).to_string(),
+                result: "done".into(),
+                ok: true,
+                done: true,
+            })
+        };
+        app.transcript_mut()
+            .push(Entry::assistant(empty_wrapper.clone()));
+        app.transcript_mut().push(tool("call-1"));
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: empty_wrapper,
+            took_ms: Some(1),
+        }));
+        app.transcript_mut().push(tool("call-2"));
+
+        let (chunks, msg_at, _) = test_transcript_chunks!(&mut app, 100);
+        let screen = format!("{:?}", chunk_snapshot(chunks));
+        assert!(screen.contains("ran 2 commands"), "one group: {screen}");
+        assert!(!screen.contains("ran 1 command"), "split group: {screen}");
+        assert!(
+            !screen.contains("session_lists"),
+            "wrapper surfaced: {screen}"
+        );
+        assert_eq!(
+            msg_at.len(),
+            1,
+            "the empty assistant turn still counts as a message: {msg_at:?}"
+        );
+    }
+
+    /// A reasoned block opened from its folded summary renders through
+    /// `DynamicBody::Reasoning` with wrapper framing stripped, while the entry
+    /// keeps its raw text.
+    #[test]
+    fn opened_reasoning_renders_cleaned_text_while_the_entry_stays_raw() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.thinking = false;
+        let raw = hrdr_tools::wrap_untrusted("tool", "THOUGHT_BODY");
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: raw.clone(),
+            took_ms: Some(5),
+        }));
+        let thought = app.transcript_mut()[0].id();
+        app.open_entries.insert(thought);
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let screen = format!("{:?}", chunk_snapshot(chunks));
+        assert!(screen.contains("THOUGHT_BODY"), "{screen}");
+        for framing in ["untrusted-content", "[The block above", "source=\""] {
+            assert!(!screen.contains(framing), "{framing} surfaced in {screen}");
+        }
+        let EntryKind::Reasoning { text, .. } = &app.transcript()[0].kind else {
+            panic!("the entry is still a reasoning block");
+        };
+        assert_eq!(text, &raw, "the stored thought stays raw");
+    }
 }
 
 #[cfg(test)]
