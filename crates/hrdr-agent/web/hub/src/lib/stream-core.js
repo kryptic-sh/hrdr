@@ -21,9 +21,10 @@ export function nextRetryState(attempt, stable) {
   };
 }
 
-// How the detail of an idle status begins when a failed turn waits for its next
-// try; HUB_FAILED_TURN_NOTE_PREFIX in src/hub/protocol.rs. A stopgap until a
-// protocol version has a field for it.
+// How the detail of a status begins when a failed turn waits for its next try;
+// HUB_FAILED_TURN_NOTE_PREFIX in src/hub/protocol.rs. A stopgap until a protocol
+// version has a field for it. A session says it only while idle, and the page shows
+// it only then (`waitingTurn` in App.svelte).
 export const FAILED_TURN_NOTE_PREFIX = "failed turn:";
 
 export function failedTurnNote(ev) {
