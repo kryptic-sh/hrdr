@@ -97,12 +97,12 @@ pub(super) struct Cli {
     #[arg(long, global = true)]
     pub(super) compaction_reserved: Option<u32>,
 
-    /// Most read-only sub-agents that may run at once (default 2).
+    /// Most read-only sub-agents that may run at once (unset = no total cap).
     #[arg(long, global = true, value_name = "N")]
     pub(super) max_readonly_subagents: Option<usize>,
 
-    /// Most write-capable sub-agents that may run at once (default 1) — they
-    /// share the working tree, so interleaved edits race.
+    /// Most write-capable sub-agents that may run at once (unset = no total
+    /// cap; a working tree takes one writer at a time regardless).
     #[arg(long, global = true, value_name = "N")]
     pub(super) max_write_subagents: Option<usize>,
 

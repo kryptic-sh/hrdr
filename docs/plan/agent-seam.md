@@ -31,8 +31,8 @@ no resume widens what a previous session narrowed (used by
 [hrdr-acp](hrdr-acp.md) slice 4). `read_only` is persisted beside it from
 hrdr-mcp slice 2: a resume keeps it, and may add it but never lift it.
 
-Two related owner decisions of 2026-12-26 stand elsewhere:
-[sub-agent limits](../backlog/subagent-count-limits.md) and
+Two related owner decisions of 2026-12-26 stand elsewhere: the
+[sub-agent limits](../agents.md#what-bounds-a-run) and
 [how a sandbox flag meets a profile's mode](../sandbox.md#precedence).
 
 `ask` goes to every attached interactive client; the first valid answer wins and

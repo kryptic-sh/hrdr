@@ -455,7 +455,7 @@ impl Agent {
             read_only,
             write_capable,
             slots,
-            Some(cap),
+            cap,
             tree,
             Arc::clone(&self.ctx.background_tasks),
             Arc::clone(&self.ctx.background_tasks),

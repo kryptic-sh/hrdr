@@ -419,8 +419,8 @@ impl Agent {
         //
         // The lock that used to sit here refused the *file tools* a write that
         // `shell` walked straight around, so it stopped the honest path only.
-        // Coordination between concurrent writers is a prompt rule (and the default
-        // cap of one write sub-agent), not a mount.
+        // Coordination between concurrent writers is a prompt rule and the
+        // one-writer-per-tree guard, not a mount.
         //
         // The network denial that used to sit here was never a boundary either: a
         // delegated agent reports to an agent that *does* have a network, so

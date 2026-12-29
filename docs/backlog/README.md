@@ -21,7 +21,6 @@
 - [Delete the back-compat paths that break “no migration before 1.0”](back-compat-paths-removal.md)
 - [`AgentEntry.model` still splits the model identity](agent-entry-model-ref.md)
 - [ACP tool calls carry backend shapes into the transcript](acp-tool-call-canonical-kind.md)
-- [No default limit on sub-agent counts](subagent-count-limits.md)
 
 ## CI and dependencies
 

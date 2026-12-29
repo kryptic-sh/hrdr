@@ -496,6 +496,51 @@ fn a_zero_cap_refuses_even_a_free_tree() {
     assert_eq!(refusal, SlotRefusal::Cap { live: 0, cap: 0 });
 }
 
+/// With no cap (`None`) both pools are unlimited: multiple readers and one
+/// writer per tree run concurrently, and only the second writer in a held tree
+/// is refused.
+#[test]
+fn an_unset_cap_admits_many_readers_and_one_writer_per_tree() {
+    let slots = Arc::new(SubagentSlots::default());
+    let tree_a = PathBuf::from("/tree-a");
+    let tree_b = PathBuf::from("/tree-b");
+    let key_a = slot_tree(&tree_a);
+    let key_b = slot_tree(&tree_b);
+
+    let r1 = slots.acquire(false, None, &key_a).expect("first reader");
+    let r2 = slots
+        .acquire(false, None, &key_a)
+        .expect("a second reader in the same tree");
+    let r3 = slots
+        .acquire(false, None, &key_b)
+        .expect("a reader in another tree");
+    assert_eq!(slots.live(false), 3, "readers have no total cap");
+
+    let w1 = slots.acquire(true, None, &key_a).expect("tree a's writer");
+    let w2 = slots.acquire(true, None, &key_b).expect("tree b's writer");
+    assert_eq!(slots.live(true), 2, "writers in distinct trees both run");
+
+    let refusal = slots
+        .acquire(true, None, &key_a)
+        .expect_err("a second writer in the same tree");
+    assert_eq!(
+        refusal,
+        SlotRefusal::TreeBusy {
+            tree: tree_a.clone()
+        }
+    );
+
+    drop(w1);
+    let w3 = slots.acquire(true, None, &key_a).expect("tree a came free");
+    drop(w2);
+    drop(w3);
+    drop(r1);
+    drop(r2);
+    drop(r3);
+    assert_eq!(slots.live(true), 0, "dropping frees every count");
+    assert_eq!(slots.live(false), 0, "dropping frees every count");
+}
+
 /// A slot survives a panicking sub-agent: the guard is dropped as its stack
 /// unwinds, so the per-tree count and the cap don't leak a slot per crash.
 #[test]

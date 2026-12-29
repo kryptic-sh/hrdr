@@ -179,13 +179,14 @@ shell). Every sub-agent, read-only or write-capable, works in the working
 directory it was given — the main agent's unless it is given a `cwd`: a write
 sub-agent's edits land there as it makes them, reviewable with `git diff` like
 any other change. A working tree takes one writer at a time and a second one is
-refused, whatever `max_write_subagents` says; the cap counts writers over the
-whole session and defaults to one. Parallel writers need `max_write_subagents`
-above its default AND a working tree each (the main one counts as one), and
-files that do not overlap. A busy-tree refusal names what helps: wait for the
-holder's report — a notification comes when it ends — or create a working tree
-of its own inside the working directory (`git worktree add`, in a git
-repository) and pass its path as `cwd`. The sandbox confines its file tools
+refused, whatever `max_write_subagents` says. Neither read-only nor
+write-capable sub-agents have a total cap by default; setting
+`max_readonly_subagents` or `max_write_subagents` bounds that kind over the
+whole session. Parallel writers need a working tree each (the main one counts as
+one), and files that do not overlap. A busy-tree refusal names what helps: wait
+for the holder's report — a notification comes when it ends — or create a
+working tree of its own inside the working directory (`git worktree add`, in a
+git repository) and pass its path as `cwd`. The sandbox confines its file tools
 **and** its shell children the same way as the main agent's — see
 [Sandbox](sandbox-guide.md#sandbox).
 

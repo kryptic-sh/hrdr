@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **API:** `hrdr_agent::DEFAULT_MAX_READONLY_SUBAGENTS` and
+  `hrdr_agent::DEFAULT_MAX_WRITE_SUBAGENTS` are removed, and
+  `AgentConfig::max_readonly_subagents` and `AgentConfig::max_write_subagents`
+  are now `Option<usize>` (`None` by default means no total cap). Callers that
+  read or set either field move to `Option`; the one-writer-per-working-tree
+  guard is unchanged (`crates/hrdr-agent`).
+
 ### Added
 
 - **A turn that failed because of the provider is started again by itself.**
@@ -28,6 +37,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **No default cap on sub-agent counts.** `max_readonly_subagents` and
+  `max_write_subagents` are unset by default (unlimited) and remain settable in
+  `config.toml`, `HRDR_MAX_READONLY_SUBAGENTS` / `HRDR_MAX_WRITE_SUBAGENTS` and
+  `--max-readonly-subagents` / `--max-write-subagents`; the
+  one-writer-per-working-tree guard still refuses a second writer in the same
+  tree, and the prompt states whichever caps are configured
+  (`crates/hrdr-agent`, `apps/hrdr`).
+- **The prompt names `gatr` only where it is installed.** When `gatr` is on
+  `PATH`, the Environment block names `gatr job --what "<what>" -- <command>`,
+  one step per job; without it the Environment block adds no `gatr` mention of
+  its own, and `shell.md` keeps the general rule to run heavy builds, tests and
+  linters one after another (`crates/hrdr-agent`).
 - **Durable transcript event lines carry canonical `seq` and `at_ms`.** Event
   records serialize their agent's per-agent sequence and unix-millisecond time
   (a coalesced line keeps its first delta's); `Start`/`Error`/`End`/`Cost`
@@ -144,12 +165,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `writing` or `running tools`), the time since the turn began and, on the main
   pane, `Esc Esc to stop`. With `/verbose` the statistics rows show while the
   model works, and the short row while tools run (`crates/hrdr-tui`).
-- **A working tree takes one writing sub-agent at a time,** whatever
-  `max_write_subagents` says, and the cap counts writers over the whole session.
-  Parallel writers need a higher cap, files that do not overlap and a working
-  tree each inside the working directory, such as a `git worktree` (the main
-  tree counts as one). A refused writer is told what to do (`crates/hrdr-agent`,
-  `crates/hrdr-tools`).
+- **A working tree takes one writing sub-agent at a time,** whatever the
+  optional `max_write_subagents` cap says; that cap counts writers over the
+  whole session. Parallel writers need a working tree each inside the working
+  directory (such as a `git worktree`; the main tree counts as one) and
+  non-overlapping files. A refused writer is told what to do
+  (`crates/hrdr-agent`, `crates/hrdr-tools`).
 - **Secondary text in the TUI is readable.** Tool output, diff context, todos,
   hints and labels, reasoning, the quit banner and a failed tool's output are
   raised to a contrast of 4.5:1 against the theme's own backgrounds (not your

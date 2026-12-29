@@ -31,6 +31,22 @@ Decisions and observations about the system prompt hrdr assembles for the model.
     allow-list drops `command` gets no listing: naming a tool an agent lacks is
     the defect the pi comparison found, not a pattern to repeat.
 
+## Environment block
+
+- **`gatr` is named only where it is installed.** `prompt::environment_section`
+  looks `gatr` up through `hrdr_tools::find_program` (`PATH` entries, with
+  `PATHEXT` on Windows), not a shell probe, and adds one bullet naming the
+  `gatr job --what "<what>" -- <command>` shape, one step per job, only when the
+  lookup finds it and the agent has a shell. With `gatr` absent the Environment
+  block adds no `gatr` mention of its own; the general rule in `shell.md` to run
+  heavy builds, tests and linters one after another still applies.
+- **`agent` concurrency names only configured caps.** The `agent` bullet reads
+  the session's `max_readonly_subagents` / `max_write_subagents`; either `None`
+  renders as no total cap for that kind, and both `None` renders "read-only and
+  write-capable sub-agents have no total cap". The one-writer-per-working-tree
+  refusal is always named, and "a call past a cap is refused" appears only when
+  at least one cap is set.
+
 ## Backlog and plan layout
 
 - **The project's own layout comes first; with none, one file per item.** The

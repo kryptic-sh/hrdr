@@ -2,6 +2,8 @@ Verifying:
 
 - Build, test, format, and lint. Read the failures, fix the cause, repeat until
   green. Close the loop before you call it done.
+- Run heavy builds, tests and linters one after another, not together: they
+  compete for the same machine and build directory.
 - Learn the project's own commands before you run anything — its `package.json`
   scripts, a `Makefile`/`justfile`/`Taskfile`, `CONTRIBUTING.md`, the CI
   workflow (`.github/workflows`) — and use those, not a guess.

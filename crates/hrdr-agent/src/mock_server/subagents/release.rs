@@ -490,7 +490,7 @@ async fn a_run_released_mid_turn_still_closes_its_transcript() {
 /// simply there. Each tree takes one writer and the cap counts writers
 /// over all trees; the refusal names which of the two rules fired. The
 /// tool's cap is two here so both can fire: the tree refusal needs room
-/// under the cap, which the shipped cap of one never leaves.
+/// under the cap.
 #[tokio::test]
 async fn a_write_subagent_shares_the_dir_and_writers_serialize() {
     use super::SubagentTool;
@@ -504,7 +504,7 @@ async fn a_write_subagent_shares_the_dir_and_writers_serialize() {
     let cwd = tempfile::tempdir().unwrap(); // deliberately NOT a git repo
     // Write-capable (test_cfg leaves read_only = false).
     let mut cfg = test_cfg(server.base_url(), cwd.path());
-    cfg.max_write_subagents = 2;
+    cfg.max_write_subagents = Some(2);
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
     let bg_handles = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let tool = SubagentTool::new(
@@ -945,7 +945,7 @@ async fn a_steered_write_sub_agent_waits_for_the_cap_before_its_turn() {
     let window = std::time::Duration::from_secs(5);
     live.set_retention_window(window);
     // `test_cfg` leaves `read_only = false`: this is a write agent, so the slot
-    // below is the write cap.
+    // below is the tree's write slot.
     let cfg = test_cfg(server.base_url(), cwd.path());
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
     let tool = SubagentTool::new(
@@ -975,7 +975,7 @@ async fn a_steered_write_sub_agent_waits_for_the_cap_before_its_turn() {
     );
     let id = live.with(|v| v[0].bg_id.expect("a delegated run is named"));
 
-    // Take the single write slot the settle just released. Polled: the run drops
+    // Take the write slot the settle just released. Polled: the run drops
     // its own slot a moment after the report is published.
     let mut held = None;
     for _ in 0..300 {
@@ -1092,7 +1092,7 @@ async fn a_continuation_waiting_for_the_cap_keeps_its_row_past_the_window() {
     let window = std::time::Duration::from_secs(2);
     live.set_retention_window(window);
     // `test_cfg` leaves `read_only = false`: this is a write agent, so the slot
-    // below is the (single-slot) write cap.
+    // below is the tree's write slot.
     let cfg = test_cfg(server.base_url(), cwd.path());
     let runtime = super::new_delegation_runtime(&cfg, &super::ResolvedModel::from_config(&cfg));
     let tool = SubagentTool::new(

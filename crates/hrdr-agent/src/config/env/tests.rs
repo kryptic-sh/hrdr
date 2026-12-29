@@ -137,7 +137,7 @@ fn invalid_env_values_are_reported_and_keep_current_value() {
     assert_eq!(cfg.max_tokens, None);
     // Zero where zero is nonsense → reported, default kept.
     assert!(find_setter("HRDR_MAX_READONLY_SUBAGENTS")(&mut cfg, "0").is_err());
-    assert_eq!(cfg.max_readonly_subagents, DEFAULT_MAX_READONLY_SUBAGENTS);
+    assert_eq!(cfg.max_readonly_subagents, None);
     // Unrecognized boolean → reported.
     assert!(find_setter("HRDR_LSP")(&mut cfg, "maybe").is_err());
     // The documented disable sentinel for the timeout is accepted.

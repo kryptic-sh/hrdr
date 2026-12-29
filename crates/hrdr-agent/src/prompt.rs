@@ -13,6 +13,7 @@
 //! wire-format chat template is applied server-side (e.g. by infr) — we emit
 //! structured messages, the server renders the model prompt.
 
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
 
@@ -509,18 +510,35 @@ pub fn project_agent_docs_section(docs: Option<&str>) -> String {
 /// Only the tool *names* are inlined — the full name/description/schema defs go
 /// out natively with every request, so repeating descriptions here would pay
 /// their tokens twice.
-/// The session's concurrency caps on `task`, for the Environment block.
+/// The session's concurrency caps on `agent`, for the Environment block.
 ///
 /// A tool schema cannot state these — they come from config
 /// (`max_readonly_subagents` / `max_write_subagents`, their `HRDR_*` vars, the
-/// CLI flags), so they differ per session and the `task` description has to stay
-/// generic. Without them in the prompt the only way to learn a cap is to exceed
-/// it: a run that fans out four write tasks gets two, then two refusals, and has
-/// to re-plan a batch it could have sized correctly.
+/// CLI flags), so they differ per session and the `agent` description has to stay
+/// generic. Without them in the prompt a model can only learn a configured cap
+/// by exceeding it, then re-planning a batch it could have sized correctly.
+/// Either value is `None` when the user set no cap for that kind; writers are
+/// still one per working tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubagentLimits {
-    pub read_only: usize,
-    pub write: usize,
+    pub read_only: Option<usize>,
+    pub write: Option<usize>,
+}
+
+/// Whether `gatr` is on `PATH`, resolved through the project's program lookup
+/// (which honours `PATHEXT` on Windows) rather than a shell probe.
+fn gatr_installed() -> bool {
+    hrdr_tools::find_program("gatr", None).is_some()
+}
+
+/// `gatr` looked up in an explicit environment's `PATH` alone, so tests can
+/// exercise both directions without mutating the process-global environment.
+fn gatr_installed_in(env: &[(OsString, OsString)]) -> bool {
+    env.iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .is_some_and(|(_, value)| {
+            hrdr_tools::find_program_in_path("gatr", value.as_os_str()).is_some()
+        })
 }
 
 pub fn environment_section(
@@ -528,6 +546,18 @@ pub fn environment_section(
     cwd: &Path,
     tools: &ToolRegistry,
     limits: SubagentLimits,
+) -> String {
+    environment_section_with_env(unix_style_paths, cwd, tools, limits, None)
+}
+
+/// `env` overrides the process environment for the `gatr` lookup when given,
+/// so tests can run both directions without mutating the process-global `PATH`.
+fn environment_section_with_env(
+    unix_style_paths: bool,
+    cwd: &Path,
+    tools: &ToolRegistry,
+    limits: SubagentLimits,
+    env: Option<&[(OsString, OsString)]>,
 ) -> String {
     // One `- ` bullet per entry, joined at the end. Built as a list rather than
     // one format string because several entries are CONDITIONAL, and the old
@@ -564,20 +594,52 @@ pub fn environment_section(
                 .join(", ")
         )),
     }
-    // A limit a tool's own schema cannot carry: the `task` caps come from config
+    // A limit a tool's own schema cannot carry: the `agent` caps come from config
     // (max_readonly_subagents / max_write_subagents), so they differ per session
     // while the description has to stay generic. It is here because a real run
-    // paid for its absence — four write `task` calls for two slots, two refusals,
+    // paid for its absence — four write `agent` calls for two slots, two refusals,
     // and a re-planned batch. Stated as a capability rather than a warning: how
     // many are allowed, so a batch is sized up front instead of probed for.
     if has("agent") {
+        let limits_text = match (limits.read_only, limits.write) {
+            (Some(read_only), Some(write)) => {
+                format!(
+                    "at most {read_only} read-only and {write} write-capable sub-agents run at once"
+                )
+            }
+            (Some(read_only), None) => format!(
+                "at most {read_only} read-only sub-agents run at once; write-capable \
+                 sub-agents have no total cap"
+            ),
+            (None, Some(write)) => format!(
+                "at most {write} write-capable sub-agents run at once; read-only \
+                 sub-agents have no total cap"
+            ),
+            (None, None) => "read-only and write-capable sub-agents have no total cap".to_string(),
+        };
+        let past_cap = if limits.read_only.is_some() || limits.write.is_some() {
+            " A call past a cap is refused, so size each batch to fit."
+        } else {
+            ""
+        };
         lines.push(format!(
-            "- `agent` concurrency: at most {} read-only and {} write-capable \
-             sub-agents run at once. A second writer in the same working tree is \
-             refused as well. A call past the cap is refused, so size each \
-             batch to fit.",
-            limits.read_only, limits.write,
+            "- `agent` concurrency: {limits_text}. A second writer in the same working \
+             tree is refused as well.{past_cap}"
         ));
+    }
+    // Name `gatr` only where it is installed and the agent has a shell: this
+    // machine's own PATH, not a project rule. Absence keeps the prompt free of a
+    // command nobody can run.
+    let has_gatr = match env {
+        Some(env) => gatr_installed_in(env),
+        None => gatr_installed(),
+    };
+    if !tools.shells().is_empty() && has_gatr {
+        lines.push(
+            "- Heavy builds, tests and linters run as `gatr job --what \"<what>\" -- \
+             <command>`, one step per job."
+                .to_string(),
+        );
     }
     // Last, always: the cwd is the volatile tail this whole section exists to
     // keep at the bottom (see the doc comment).

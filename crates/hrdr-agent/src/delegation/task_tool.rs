@@ -138,8 +138,9 @@ pub(crate) struct SubagentTool {
     /// Registry of background-task `JoinHandle`s, shared with the owning
     /// [`Agent`] so it can abort live tasks on `clear()` / session reset.
     pub(crate) bg_handles: BgHandles,
-    /// Concurrency caps: `(read-only, write-capable)`.
-    caps: (usize, usize),
+    /// Concurrency caps: `(read-only, write-capable)`. A `None` cap leaves that
+    /// kind unbounded by the total count; writers are still one per working tree.
+    caps: (Option<usize>, Option<usize>),
     /// Slots held by the sub-agents running right now.
     pub(crate) slots: Arc<SubagentSlots>,
     /// The owning agent's session cost counter — every sub-agent spawned here
@@ -590,14 +591,14 @@ impl hrdr_tools::Tool for SubagentTool {
         // hand-off to work at all, a fresh checkout of HEAD that hid the parent's
         // uncommitted groundwork, and a duplicated build tree per agent. Collision
         // avoidance is now one writer per working tree (the slot guard), plus the
-        // disjoint-write-set rule in `delegate.md`; the default cap of one counts
-        // writers over all trees.
+        // disjoint-write-set rule in `delegate.md`; `max_write_subagents`, when
+        // set, counts writers over all trees.
         let write_capable = !cfg.read_only;
 
-        // Bound how many run at once. Read-only agents get the higher cap — they
-        // change nothing, so there is nothing to race. Writers are one per
-        // working tree regardless of the cap; the total cap, where set, bounds
-        // every tree together and defaults to 1.
+        // Bound how many run at once where the user set a cap. Read-only agents
+        // change nothing, so they cannot race each other; writers are one per
+        // working tree regardless of the cap, and the total cap, where set,
+        // bounds every tree together.
         let (max_readonly, max_write) = self.caps;
         let cap = if write_capable {
             max_write
@@ -609,7 +610,7 @@ impl hrdr_tools::Tool for SubagentTool {
         } else {
             "read-only"
         };
-        let slot = match self.slots.acquire(write_capable, Some(cap), &tree) {
+        let slot = match self.slots.acquire(write_capable, cap, &tree) {
             Ok(slot) => slot,
             Err(SlotRefusal::TreeBusy { tree: busy_tree }) => {
                 let shown = hrdr_tools::display_path(

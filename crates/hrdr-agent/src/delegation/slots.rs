@@ -120,9 +120,9 @@ impl SubagentSlots {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // The cap first: with the default cap of one writer, a tree refusal
-        // would advise a worktree that the cap would refuse next. The tree is
-        // checked only where another writer would be admitted.
+        // The cap first: when the cap is reached it names the cap rather than a
+        // tree the user might be able to relieve by adding a worktree. The tree
+        // is checked when the cap admits the run.
         if let Some(cap) = cap {
             let live = if write {
                 state.write_trees.len()

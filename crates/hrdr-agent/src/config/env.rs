@@ -176,7 +176,7 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
                 "must be at least 1 (0 would refuse every read-only sub-agent)".to_string(),
             );
         }
-        c.max_readonly_subagents = n;
+        c.max_readonly_subagents = Some(n);
         Ok(())
     }),
     ("HRDR_MAX_WRITE_SUBAGENTS", |c, v| {
@@ -186,7 +186,7 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
                 "must be at least 1 (0 would refuse every write-capable sub-agent)".to_string(),
             );
         }
-        c.max_write_subagents = n;
+        c.max_write_subagents = Some(n);
         Ok(())
     }),
     ("HRDR_MAX_ATTACHMENT_BYTES", |c, v| {

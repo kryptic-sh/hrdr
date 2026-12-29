@@ -478,10 +478,10 @@ async fn run_main() -> u8 {
         launch_overrides.agent.compaction_reserved = Some(n);
     }
     if let Some(n) = cli.max_readonly_subagents {
-        config.max_readonly_subagents = n;
+        config.max_readonly_subagents = Some(n);
     }
     if let Some(n) = cli.max_write_subagents {
-        config.max_write_subagents = n;
+        config.max_write_subagents = Some(n);
     }
     // Appended, never assigned: config's own list stays, and both sit on top of
     // the built-in package-manager caches (`package_cache_roots`). A flag that

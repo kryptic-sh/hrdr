@@ -2271,7 +2271,7 @@ async fn a_restored_run_cannot_widen_past_a_read_only_or_jailed_parent() {
     jailed_tampered.allowed_tools = None;
     jailed_tampered.sandbox = hrdr_tools::SandboxMode::Jail;
     let mut restore_parent_cfg = parent.clone();
-    restore_parent_cfg.max_readonly_subagents = 1;
+    restore_parent_cfg.max_readonly_subagents = Some(1);
     let parent_agent = Agent::new(restore_parent_cfg.clone()).unwrap();
     let (live_key, bg_id) = parent_agent
         .restore_subagent_run(
@@ -2393,7 +2393,7 @@ async fn a_restored_writer_waits_for_its_tree_while_the_cap_has_room() {
         sandbox: hrdr_tools::SandboxMode::Write,
         // Room for a second writer: what blocks the continuation below is
         // its tree, not the cap.
-        max_write_subagents: 2,
+        max_write_subagents: Some(2),
         ..Default::default()
     };
     let parent_agent = Agent::new(parent_cfg.clone()).unwrap();

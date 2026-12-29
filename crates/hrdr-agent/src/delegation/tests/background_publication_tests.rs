@@ -261,7 +261,7 @@ async fn a_refused_brief_is_reported_and_settles_the_run() {
         None,
         slot,
         Arc::clone(&slots),
-        1,
+        Some(1),
         &tasks,
         &handles,
         Arc::new(std::sync::Mutex::new(0.0)),

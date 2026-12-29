@@ -4,6 +4,18 @@ Sub-agent behaviour that looks like a bug and is deliberate, such as a steer and
 a cancel in one tool batch, and what a parent is told about a sub-agent it
 cannot see.
 
+## What bounds a run
+
+There is no default limit on how many sub-agents run at once, read-only or
+write-capable. A run is bounded by `max_steps`, by `max_cost` when set (shared
+across the whole session's agents), by sub-agents being unable to delegate
+further, and by the one-writer-per-working-tree guard: a second write-capable
+sub-agent in the same tree is refused whatever the caps say. A user can still
+cap concurrency with `max_readonly_subagents` and `max_write_subagents` (both
+unset by default, meaning unlimited), in `config.toml`, through
+`HRDR_MAX_READONLY_SUBAGENTS` / `HRDR_MAX_WRITE_SUBAGENTS`, or on the command
+line.
+
 ## What the parent sees of a running sub-agent
 
 The user watches each sub-agent in its own pane; the parent agent has no pane

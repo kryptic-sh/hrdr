@@ -1928,10 +1928,10 @@ fn default_tool_round_limit_leaves_room_for_long_work() {
 /// default. (The flag is applied by the binary, after this.)
 #[test]
 fn subagent_caps_read_from_config_and_env() {
-    // Defaults.
+    // Defaults: both caps unset (writers still one per working tree).
     let cfg = AgentConfig::default();
-    assert_eq!(cfg.max_readonly_subagents, DEFAULT_MAX_READONLY_SUBAGENTS);
-    assert_eq!(cfg.max_write_subagents, DEFAULT_MAX_WRITE_SUBAGENTS);
+    assert_eq!(cfg.max_readonly_subagents, None);
+    assert_eq!(cfg.max_write_subagents, None);
 
     // Config file.
     let mut cfg = AgentConfig::default();
@@ -1940,8 +1940,8 @@ fn subagent_caps_read_from_config_and_env() {
         max_write_subagents: Some(3),
         ..Default::default()
     });
-    assert_eq!(cfg.max_readonly_subagents, 9);
-    assert_eq!(cfg.max_write_subagents, 3);
+    assert_eq!(cfg.max_readonly_subagents, Some(9));
+    assert_eq!(cfg.max_write_subagents, Some(3));
 
     // Env overrides the file: both vars are in ENV_SETTERS.
     let setter = |name: &str| {
@@ -1953,13 +1953,20 @@ fn subagent_caps_read_from_config_and_env() {
     };
     setter("HRDR_MAX_READONLY_SUBAGENTS")(&mut cfg, "7").unwrap();
     setter("HRDR_MAX_WRITE_SUBAGENTS")(&mut cfg, "1").unwrap();
-    assert_eq!(cfg.max_readonly_subagents, 7);
-    assert_eq!(cfg.max_write_subagents, 1);
+    assert_eq!(cfg.max_readonly_subagents, Some(7));
+    assert_eq!(cfg.max_write_subagents, Some(1));
 
     // Junk is reported rather than zeroing the cap.
+    assert!(setter("HRDR_MAX_READONLY_SUBAGENTS")(&mut cfg, "lots").is_err());
+    assert_eq!(
+        cfg.max_readonly_subagents,
+        Some(7),
+        "unparseable value left it alone"
+    );
     assert!(setter("HRDR_MAX_WRITE_SUBAGENTS")(&mut cfg, "lots").is_err());
     assert_eq!(
-        cfg.max_write_subagents, 1,
+        cfg.max_write_subagents,
+        Some(1),
         "unparseable value left it alone"
     );
 }

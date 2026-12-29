@@ -341,10 +341,10 @@ impl AgentConfig {
             self.auto_compact_size = Some(v);
         }
         if let Some(v) = fc.max_readonly_subagents {
-            self.max_readonly_subagents = v;
+            self.max_readonly_subagents = Some(v);
         }
         if let Some(v) = fc.max_write_subagents {
-            self.max_write_subagents = v;
+            self.max_write_subagents = Some(v);
         }
         if let Some(v) = fc.max_attachment_bytes {
             self.max_attachment_bytes = Some(v);

@@ -18,8 +18,8 @@ mod verification;
 /// Fixed `task` caps, so a rendered Environment block is deterministic.
 fn test_limits() -> SubagentLimits {
     SubagentLimits {
-        read_only: 5,
-        write: 2,
+        read_only: Some(5),
+        write: Some(2),
     }
 }
 

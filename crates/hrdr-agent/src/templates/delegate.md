@@ -62,8 +62,8 @@ Delegating with `agent`:
   read every hunk that comes back, and a careful review of a few hundred changed
   lines catches what a 5k-line skim never will. A task you can't brief in a few
   sentences is two tasks.
-- THE SESSION CAPS ARE AN OUTER CEILING, NOT THE TARGET: your environment
-  section gives the configured numbers — a bound on concurrency, not a quota to
+- ANY SESSION CAPS ARE AN OUTER CEILING, NOT THE TARGET: your environment
+  section gives any configured caps — a bound on concurrency, not a quota to
   fill. A brief saying "touch only these paths" is a convention, not a lock.
   Readers are limited by review burden: each report costs tokens and has to be
   verified.

@@ -71,28 +71,6 @@ use hrdr_tools::{
 /// Expose the `ask` tool to the interactive main agent by default.
 pub const DEFAULT_ASK_USER: bool = true;
 
-/// Default cap on concurrently running read-only sub-agents.
-///
-/// **Two.** They change nothing, so they cannot race each other — but they are
-/// not free: every one holds a model context, spends tokens, and lands a report
-/// the parent has to read and verify. Five at once was a fan-out the parent
-/// could not review carefully, which is the failure that makes a wide read
-/// fan-out worse than a narrow one. Raise it deliberately.
-pub const DEFAULT_MAX_READONLY_SUBAGENTS: usize = 2;
-/// Default cap on concurrently running write-capable sub-agents.
-///
-/// **One.** Two writers in one tree are two processes editing the same files
-/// with nothing between them — one's formatter run or `git checkout` can undo
-/// the other's work mid-flight. A tree takes one writer whatever the cap, and
-/// the cap counts writers over all trees; the disjoint-write-set rule in
-/// `delegate.md` is a brief-writing convention, and a convention is not a lock.
-///
-/// Raise it (`max_write_subagents`, `HRDR_MAX_WRITE_SUBAGENTS`, or the CLI flag)
-/// when the work runs in separate trees — parallel writers each need a
-/// worktree — and you want the parallelism: that is the user's call to make,
-/// not the model's.
-pub const DEFAULT_MAX_WRITE_SUBAGENTS: usize = 1;
-
 /// Turns a completed TODO stays in the agent's list before it ages out.
 pub const DEFAULT_TODO_TTL_TURNS: u64 = 5;
 
@@ -511,15 +489,16 @@ pub struct AgentConfig {
     /// ignored with a notice (compaction then keeps the context-full trigger).
     pub auto_compact_size: Option<AutoCompactSize>,
     /// Most read-only sub-agents that may run at once (`max_readonly_subagents`,
-    /// `HRDR_MAX_READONLY_SUBAGENTS`, `--max-readonly-subagents`). A `task` beyond
-    /// the cap is refused with a message telling the model to wait.
-    pub max_readonly_subagents: usize,
+    /// `HRDR_MAX_READONLY_SUBAGENTS`, `--max-readonly-subagents`). `None` — the
+    /// default — leaves them uncapped; a `task` beyond a configured cap is
+    /// refused with a message telling the model to wait.
+    pub max_readonly_subagents: Option<usize>,
     /// Most write-capable sub-agents that may run at once, counted over all
     /// working trees (`max_write_subagents`, `HRDR_MAX_WRITE_SUBAGENTS`,
-    /// `--max-write-subagents`). Lower than the read-only cap for the defaults
-    /// alone — either cap is the user's to set; a tree takes one writer
-    /// whatever the caps are set to.
-    pub max_write_subagents: usize,
+    /// `--max-write-subagents`). `None` — the default — leaves the total
+    /// uncapped; a working tree still takes one writer at a time whatever the
+    /// cap is set to.
+    pub max_write_subagents: Option<usize>,
     /// Ceiling on ONE attachment (image or PDF), in **base64-encoded** bytes —
     /// the unit every provider states its own limits in, and roughly 4/3 the
     /// size of the file on disk (`max_attachment_bytes`,
@@ -801,8 +780,8 @@ impl Default for AgentConfig {
             auto_compact: DEFAULT_AUTO_COMPACT,
             compaction_reserved: DEFAULT_COMPACTION_RESERVED,
             auto_compact_size: None,
-            max_readonly_subagents: DEFAULT_MAX_READONLY_SUBAGENTS,
-            max_write_subagents: DEFAULT_MAX_WRITE_SUBAGENTS,
+            max_readonly_subagents: None,
+            max_write_subagents: None,
             max_attachment_bytes: None,
             providers: HashMap::new(),
             guardrails: Vec::new(),

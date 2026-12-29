@@ -364,8 +364,9 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   `timeout_secs` instead.
 - **Not chosen** (decided 2026-12-26): a longer default timeout for commands
   that start with `gatr`, and starting the timeout when the lock is taken. hrdr
-  cannot see when another program takes its lock. When the prompt names `gatr`
-  is part of the [sub-agent limits item](backlog/subagent-count-limits.md).
+  cannot see when another program takes its lock. The Environment block names
+  `gatr` only where it is installed and the agent has a shell; see
+  [prompt.md](prompt.md#environment-block).
 
 ## Commands end with hrdr
 

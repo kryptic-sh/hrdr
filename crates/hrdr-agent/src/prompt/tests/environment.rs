@@ -4,11 +4,11 @@ use super::*;
 
 /// A stand-in for the delegation tool, which the default registry does not
 /// carry (it needs a runtime). Only its NAME matters here — the Environment
-/// block gates the concurrency bullet on `task` being registered.
-struct StubTask;
+/// block gates the concurrency bullet on `agent` being registered.
+struct StubAgent;
 
 #[async_trait::async_trait]
-impl hrdr_tools::Tool for StubTask {
+impl hrdr_tools::Tool for StubAgent {
     fn name(&self) -> &'static str {
         "agent"
     }
@@ -124,30 +124,94 @@ fn the_environment_block_is_one_bullet_per_line() {
     // absent optional entry leaves no trace at all.
     assert!(!says(body, "`agent` concurrency"), "{body}");
 
-    // With `task` registered, the caps come from the passed-in limits rather
+    // With `agent` registered, the caps come from the passed-in limits rather
     // than a constant, so a configured cap reaches the model.
     let mut delegating = ToolRegistry::with_defaults();
-    delegating.register(std::sync::Arc::new(StubTask));
-    let with_task = environment_section(true, Path::new("/tmp/x"), &delegating, test_limits());
+    delegating.register(std::sync::Arc::new(StubAgent));
+    let with_agent = environment_section(true, Path::new("/tmp/x"), &delegating, test_limits());
     assert!(
-        says(&with_task, "at most 5 read-only and 2 write-capable"),
-        "{with_task}"
+        says(&with_agent, "at most 5 read-only and 2 write-capable"),
+        "{with_agent}"
     );
     assert!(
-        environment_section(
-            false,
-            Path::new("/tmp/x"),
-            &delegating,
-            SubagentLimits {
-                read_only: 9,
-                write: 4,
-            },
-        )
-        .contains("at most 9 read-only and 4 write-capable"),
-        "the numbers track the config, not a default"
+        says(&with_agent, "A call past a cap is refused"),
+        "{with_agent}"
+    );
+    let scaled = environment_section(
+        false,
+        Path::new("/tmp/x"),
+        &delegating,
+        SubagentLimits {
+            read_only: Some(9),
+            write: Some(4),
+        },
+    );
+    assert!(
+        says(&scaled, "at most 9 read-only and 4 write-capable"),
+        "the numbers track the config, not a default: {scaled}"
+    );
+    let read_only_capped = environment_section(
+        false,
+        Path::new("/tmp/x"),
+        &delegating,
+        SubagentLimits {
+            read_only: Some(5),
+            write: None,
+        },
+    );
+    assert!(
+        says(&read_only_capped, "at most 5 read-only"),
+        "{read_only_capped}"
+    );
+    assert!(
+        says(
+            &read_only_capped,
+            "write-capable sub-agents have no total cap"
+        ),
+        "an unset write cap is stated as unlimited, with the per-tree guard still named: {read_only_capped}"
+    );
+    assert!(
+        says(&read_only_capped, "A call past a cap is refused"),
+        "a configured cap still warns that a call past it is refused: {read_only_capped}"
+    );
+    let write_capped = environment_section(
+        false,
+        Path::new("/tmp/x"),
+        &delegating,
+        SubagentLimits {
+            read_only: None,
+            write: Some(4),
+        },
+    );
+    assert!(
+        says(
+            &write_capped,
+            "at most 4 write-capable sub-agents run at once; read-only sub-agents have no total cap"
+        ),
+        "an unset read-only cap is stated as unlimited: {write_capped}"
+    );
+    let uncapped = environment_section(
+        false,
+        Path::new("/tmp/x"),
+        &delegating,
+        SubagentLimits {
+            read_only: None,
+            write: None,
+        },
+    );
+    assert!(
+        says(
+            &uncapped,
+            "read-only and write-capable sub-agents have no total cap. A second writer in the same working tree is refused as well."
+        ),
+        "neither cap set states both as unlimited and still names the per-tree guard: {uncapped}"
+    );
+    assert!(
+        !says(&uncapped, "A call past a cap is refused"),
+        "with no cap set there is no refusal to warn about: {uncapped}"
     );
 
-    // A read-only agent has no `task` and no shell, so those bullets vanish
+    // A read-only agent has no `agent` and no shell, so those bullets vanish
     // rather than rendering empty.
     let mut ro = ToolRegistry::with_defaults();
     let ro_names = ro.read_only_names();
@@ -359,8 +423,8 @@ jobs:
         false,
         &hrdr_tools::SandboxPolicy::unconfined(),
         SubagentLimits {
-            read_only: 2,
-            write: 1,
+            read_only: Some(2),
+            write: None,
         },
         &gate,
         true,
@@ -575,6 +639,89 @@ fn sandbox_section_names_mode_and_every_writable_root() {
     // read confinement moved in-process.
     assert!(says(&s, "not a broken install"), "{s}");
     assert!(!says(&s, "ABSENT"), "{s}");
+}
+
+/// `gatr` is named in the Environment block only when it is on `PATH` and the
+/// agent has a shell.
+///
+/// The lookup runs against an explicit `PATH` so neither direction touches the
+/// process-global environment: an install with no `gatr` gets no mention at all,
+/// a shell-less agent gets no mention either, and the general "one after
+/// another" rule in `shell.md` still applies.
+#[test]
+fn environment_mentions_gatr_only_when_it_is_installed() {
+    let tools = ToolRegistry::with_defaults();
+
+    let without = tempfile::tempdir().unwrap();
+    let without_env = [(
+        OsString::from("PATH"),
+        without.path().as_os_str().to_os_string(),
+    )];
+    let block = environment_section_with_env(
+        true,
+        Path::new("/tmp/x"),
+        &tools,
+        test_limits(),
+        Some(&without_env),
+    );
+    assert!(
+        !says(&block, "gatr"),
+        "no gatr mention on a PATH without it: {block}"
+    );
+
+    let with = tempfile::tempdir().unwrap();
+    write_fake_gatr(with.path());
+    let with_env = [(
+        OsString::from("PATH"),
+        with.path().as_os_str().to_os_string(),
+    )];
+    let block = environment_section_with_env(
+        true,
+        Path::new("/tmp/x"),
+        &tools,
+        test_limits(),
+        Some(&with_env),
+    );
+    assert!(
+        says(&block, "gatr job --what \"<what>\" -- <command>"),
+        "the exact job shape is named: {block}"
+    );
+    assert!(says(&block, "one step per job"), "{block}");
+
+    // A shell-less agent cannot run the command, so the bullet vanishes even
+    // when `gatr` is on `PATH`.
+    let mut ro = ToolRegistry::with_defaults();
+    let ro_names = ro.read_only_names();
+    ro.retain_only(&ro_names);
+    assert!(ro.shells().is_empty());
+    let ro_block = environment_section_with_env(
+        true,
+        Path::new("/tmp/x"),
+        &ro,
+        test_limits(),
+        Some(&with_env),
+    );
+    assert!(
+        !says(&ro_block, "gatr"),
+        "no shell, no gatr bullet: {ro_block}"
+    );
+}
+
+/// A `gatr` the program lookup finds on `dir` — executable on Unix, a `.exe`
+/// on Windows so lookup does not depend on ambient `PATHEXT` — since the prompt
+/// never runs it.
+fn write_fake_gatr(dir: &Path) {
+    #[cfg(windows)]
+    let name = "gatr.exe";
+    #[cfg(not(windows))]
+    let name = "gatr";
+    let path = dir.join(name);
+    std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 /// An unconfined agent gets no section at all (empty body → dropped by

@@ -303,8 +303,6 @@ pub(super) fn build_system_prompt(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// The assembly order IS the cache strategy: least-volatile first, so a new
     /// session in an unchanged project reuses every byte up to the environment
     /// block. Pinned positionally because a well-meaning reorder is exactly how
@@ -386,8 +384,8 @@ mod tests {
                 false,
                 sandbox,
                 super::prompt::SubagentLimits {
-                    read_only: DEFAULT_MAX_READONLY_SUBAGENTS,
-                    write: DEFAULT_MAX_WRITE_SUBAGENTS,
+                    read_only: None,
+                    write: None,
                 },
                 &gate,
                 true,
@@ -478,8 +476,8 @@ mod tests {
             false,
             &hrdr_tools::SandboxPolicy::unconfined(),
             super::prompt::SubagentLimits {
-                read_only: DEFAULT_MAX_READONLY_SUBAGENTS,
-                write: DEFAULT_MAX_WRITE_SUBAGENTS,
+                read_only: None,
+                write: None,
             },
             &hrdr_tools::Gate::default(),
             true,
@@ -514,8 +512,8 @@ mod tests {
             false,
             &hrdr_tools::SandboxPolicy::unconfined(),
             super::prompt::SubagentLimits {
-                read_only: DEFAULT_MAX_READONLY_SUBAGENTS,
-                write: DEFAULT_MAX_WRITE_SUBAGENTS,
+                read_only: None,
+                write: None,
             },
             &hrdr_tools::Gate::default(),
             true,
