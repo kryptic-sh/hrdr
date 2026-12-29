@@ -1541,14 +1541,12 @@ describe("a failed turn that waits", () => {
     let controller;
     let seq = 0;
     let session = {};
-    let fetches = 0;
     const push = (kind, fields) =>
       controller.enqueue(encoder.encode(sseFrame(++seq, kind, fields)));
     const control = (payload) => controller.enqueue(encoder.encode(controlFrame(payload)));
     installFetch((path, init) => {
       if (path === "/api/auth") return authResponse("bearer");
       if (path === "/api/sessions") {
-        fetches += 1;
         return jsonResponse([
           makeSession(session),
           makeSession({ hub_session_id: "hs_b", session_id: "sess-b", session_name: "session b" }),
@@ -1576,7 +1574,6 @@ describe("a failed turn that waits", () => {
       control,
       poll: () => pollTimer.pollFn(),
       push,
-      fetches: () => fetches,
       // What the list says of session a from now on.
       setSession: (overrides) => {
         session = overrides;
@@ -1602,10 +1599,12 @@ describe("a failed turn that waits", () => {
     expect(screen.queryByText(/Status \(idle\)/)).toBeNull();
 
     // The list is fetched anew every few seconds and knows nothing of it.
-    const before = page.fetches();
+    page.setSession({ cwd: "/from/the/poll" });
     page.poll();
-    await waitFor(() => expect(page.fetches()).toBeGreaterThan(before));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitFor(() =>
+      expect(document.querySelector("#active-sub")).toHaveTextContent("/from/the/poll"),
+    );
+    expect(note()).toHaveTextContent(NOTE);
     expect(cancelButton()).not.toHaveAttribute("hidden");
 
     await fireEvent.click(cancelButton());
