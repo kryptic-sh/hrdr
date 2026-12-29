@@ -838,7 +838,13 @@ async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
     assert!(h.app.pending_fork.is_none(), "declined");
     assert!(h.app.turn_retry_armed(), "a Ctrl+C is for the offer only");
     h.press(KeyCode::Esc);
-    assert!(h.app.turn_retry_armed(), "the first of two");
+    assert!(h.app.cancel_armed, "the first of two");
+    // The offer comes between the two, and its answer is not the second.
+    h.app.pending_fork = Some(("busy".to_string(), h._tmp.path().join("busy.json")));
+    h.press(KeyCode::Esc);
+    assert!(!h.app.cancel_armed);
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "the first of two again");
     h.press(KeyCode::Left);
 
     // What is picked in these is refused while a turn runs, or too late for it. Esc

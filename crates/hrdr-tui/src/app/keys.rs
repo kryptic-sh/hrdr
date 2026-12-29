@@ -44,6 +44,8 @@ impl App {
             }
             self.pending_fork = None;
             if key.code == KeyCode::Esc || is_ctrl_c {
+                self.cancel_armed = false;
+                self.quit_armed = false;
                 return Action::None;
             }
         }
