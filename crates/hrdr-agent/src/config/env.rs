@@ -169,6 +169,31 @@ pub(crate) const ENV_SETTERS: &[(&str, EnvSetter)] = &[
         c.auto_compact_size = Some(size);
         Ok(())
     }),
+    ("HRDR_MCP_MAX_COST_TOTAL", |c, v| {
+        let cap: f64 = env_parse(v, "a finite, non-negative USD amount")?;
+        if !crate::valid_max_cost(cap) {
+            return Err("must be a finite, non-negative number".to_string());
+        }
+        c.mcp_max_cost_total = Some(cap);
+        Ok(())
+    }),
+    ("HRDR_MCP_MAX_SESSIONS", |c, v| {
+        let n: usize = env_parse(v, "a whole number ≥ 1")?;
+        if n == 0 {
+            return Err("must be at least 1 (0 would refuse every session)".to_string());
+        }
+        c.mcp_max_sessions = Some(n);
+        Ok(())
+    }),
+    ("HRDR_MCP_LINGER_SECS", |c, v| {
+        let expected = format!("a whole number of seconds (at most {MAX_MCP_LINGER_SECS})");
+        let secs: u64 = env_parse(v, &expected)?;
+        if secs > MAX_MCP_LINGER_SECS {
+            return Err(format!("must be at most {MAX_MCP_LINGER_SECS} seconds"));
+        }
+        c.mcp_linger_secs = secs;
+        Ok(())
+    }),
     ("HRDR_MAX_READONLY_SUBAGENTS", |c, v| {
         let n: usize = env_parse(v, "a whole number ≥ 1")?;
         if n == 0 {

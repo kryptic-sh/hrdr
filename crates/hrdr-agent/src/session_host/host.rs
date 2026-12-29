@@ -64,6 +64,7 @@ pub(super) struct HostParts {
     pub(super) policy: SessionPolicy,
     pub(super) trusted: bool,
     pub(super) max_cost_usd: Option<f64>,
+    pub(super) redaction_secrets: Vec<String>,
     pub(super) session_state: SessionState,
 }
 
@@ -129,6 +130,8 @@ pub(super) struct SessionHost {
     pub(super) policy: SessionPolicy,
     pub(super) trusted: bool,
     pub(super) max_cost_usd: Option<f64>,
+    /// Configured credentials redacted from provider errors and event messages.
+    pub(super) redaction_secrets: Vec<String>,
     pub(super) session_state: Mutex<SessionState>,
     pub(super) state: Mutex<HostState>,
     /// One per-agent lock serialising submit, cancel and turn settlement, so a
@@ -166,6 +169,7 @@ impl SessionHost {
             policy: parts.policy,
             trusted: parts.trusted,
             max_cost_usd: parts.max_cost_usd,
+            redaction_secrets: parts.redaction_secrets,
             session_state: Mutex::new(parts.session_state),
             state: Mutex::new(HostState::new()),
             turn_locks: Mutex::new(HashMap::new()),

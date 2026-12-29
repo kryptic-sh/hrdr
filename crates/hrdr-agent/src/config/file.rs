@@ -93,6 +93,9 @@ pub(crate) struct FileConfig {
     pub(crate) preserve_recent_tokens: Option<u32>,
     #[serde(default)]
     pub(crate) mcp: Vec<McpServerConfig>,
+    pub(crate) mcp_max_cost_total: Option<f64>,
+    pub(crate) mcp_max_sessions: Option<usize>,
+    pub(crate) mcp_linger_secs: Option<u64>,
     #[serde(default)]
     pub(crate) peers: Vec<PeerConfig>,
     pub(crate) hub: Option<HubConfig>,
@@ -220,6 +223,25 @@ impl FileConfig {
             "max_tokens",
             "the model could emit no output",
         );
+        require_min1(
+            self.mcp_max_sessions.map(|v| v as u64),
+            "mcp_max_sessions",
+            "it would refuse every session",
+        );
+        if let Some(cap) = self.mcp_max_cost_total
+            && !crate::valid_max_cost(cap)
+        {
+            errors.push(format!(
+                "mcp_max_cost_total = {cap} is invalid; it must be a finite, non-negative number"
+            ));
+        }
+        if let Some(secs) = self.mcp_linger_secs
+            && secs > MAX_MCP_LINGER_SECS
+        {
+            errors.push(format!(
+                "mcp_linger_secs = {secs} is invalid; it must be at most {MAX_MCP_LINGER_SECS} seconds"
+            ));
+        }
         if let Some(cap) = self.max_cost
             && !crate::valid_max_cost(cap)
         {

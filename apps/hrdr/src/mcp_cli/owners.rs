@@ -34,6 +34,7 @@ pub(crate) async fn spawn_owner(
     request: OwnerRequest,
     cwd: &Path,
     expected_id: Option<&SessionId>,
+    linger_secs: u64,
 ) -> Result<DetachedOutcome, SessionError> {
     let program = std::env::current_exe()
         .map_err(|error| SessionError::Io(format!("resolve hrdr executable: {error}")))?;
@@ -42,6 +43,8 @@ pub(crate) async fn spawn_owner(
     args.push(OsString::from("serve"));
     args.push(OsString::from("--cwd"));
     args.push(cwd.as_os_str().to_os_string());
+    args.push(OsString::from("--linger-secs"));
+    args.push(OsString::from(linger_secs.to_string()));
     if let Some(id) = expected_id {
         args.push(OsString::from("--id"));
         args.push(OsString::from(id.as_str()));

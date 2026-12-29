@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use common::{
-    Chat, MockServer, hrdr_command, seed_trusted, stop_chunk, text_chunk, tool_args_chunk,
-    tool_calls_stop_chunk, tool_start_chunk, write_config,
+    Chat, MockServer, hrdr_command, seed_trusted, spawn_hrdr_raw, stop_chunk, text_chunk,
+    tool_args_chunk, tool_calls_stop_chunk, tool_start_chunk, write_config,
 };
 use hrdr_tools::local_ipc::{Connection, EndpointId, UserDirectory};
 use hrdr_tools::mcp::protocol::MAX_MCP_MESSAGE_BYTES;
@@ -2076,4 +2076,508 @@ fn concurrent_session_resume_calls_attach_to_one_owner() {
     );
     mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
     mcp.close();
+}
+
+/// A config.toml with the mock provider pointed at `base_url`, extra lines in
+/// the `[providers.mock]` table (e.g. an inline `api_key` or `key_env`, each
+/// with its trailing newline) and extra top-level TOML (`[[mcp]]` entries etc.).
+fn write_mcp_config(home: &Path, base_url: &str, provider_extra: &str, extra_top: &str) {
+    let dir = home.join("hrdr");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    std::fs::write(
+        dir.join("config.toml"),
+        format!(
+            "model = \"mock://mock-model\"\n{extra_top}\n[providers.mock]\nbase_url = \"{base_url}\"\n{provider_extra}context_window = 200000\n"
+        ),
+    )
+    .expect("write config.toml");
+}
+
+fn trust_dirs(home: &Path, dirs: &[&Path]) {
+    let text = dirs
+        .iter()
+        .map(|dir| {
+            std::fs::canonicalize(dir)
+                .unwrap_or_else(|_| dir.to_path_buf())
+                .display()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(home.join("hrdr").join("trusted-dirs"), format!("{text}\n"))
+        .expect("seed trusted-dirs");
+}
+
+fn usage_chunk(id: &str, prompt_tokens: u32) -> String {
+    json!({
+        "id": id,
+        "choices": [],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 10}
+    })
+    .to_string()
+}
+
+#[test]
+fn second_writer_in_same_cwd_is_refused_read_only_is_allowed_and_same_id_resume_works() {
+    let server = MockServer::start(vec![]);
+    let env = trusted_env(&server);
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+
+    // A live read-only owner in the directory must not block a writer.
+    let reader = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "reader", "read_only": true }),
+    );
+    let reader_id = reader["session_id"].as_str().unwrap().to_string();
+    let writer = session_start(&mut mcp, env.project.path(), json!({ "name": "writer" }));
+    let writer_id = writer["session_id"].as_str().unwrap().to_string();
+    assert_eq!(writer["policy"]["read_only"], false, "{writer}");
+
+    // A second writer in the same directory is refused with the live holder
+    // and a session_resume hint.
+    let refused = mcp.call_tool_err(
+        "session_start",
+        json!({ "cwd": env.project.path(), "name": "second-writer" }),
+    );
+    assert!(refused.contains(&writer_id), "{refused}");
+    assert!(refused.contains("session_resume"), "{refused}");
+    assert!(refused.contains("pid"), "{refused}");
+
+    // A read-only session is still allowed alongside the live writer.
+    let reviewer = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "reviewer", "read_only": true }),
+    );
+    let reviewer_id = reviewer["session_id"].as_str().unwrap().to_string();
+    assert_eq!(reviewer["policy"]["read_only"], true, "{reviewer}");
+
+    // Same-id session_resume reattaches to the live writer instead of refusing
+    // itself.
+    let resumed = mcp.call_tool_json(
+        "session_resume",
+        json!({
+            "session_id": writer_id,
+            "cwd": env.project.path().canonicalize().unwrap().display().to_string(),
+        }),
+    );
+    assert_eq!(resumed["session_id"], writer_id, "{resumed}");
+
+    for id in [reader_id, writer_id, reviewer_id] {
+        mcp.call_tool_json("session_close", json!({ "session_id": id }));
+    }
+    mcp.close();
+}
+
+#[test]
+fn hrdr_mcp_refuses_to_start_when_hrdr_mcp_session_is_set() {
+    let home = tempfile::tempdir().expect("temp home");
+    let project = tempfile::tempdir().expect("temp project");
+    let out = spawn_hrdr_raw(
+        home.path(),
+        project.path(),
+        &["mcp"],
+        &[("HRDR_MCP_SESSION", "1")],
+    );
+    assert!(
+        !out.status.success(),
+        "nested hrdr mcp must exit non-zero: {out:?}"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("HRDR_MCP_SESSION"), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "stdout must stay protocol-only: {out:?}"
+    );
+}
+
+#[test]
+fn shell_command_in_an_mcp_session_inherits_the_session_marker() {
+    if hrdr_test_support::skip_for_want_of("a shell", hrdr_tools::Shell::detect().is_some()) {
+        return;
+    }
+    let command = if hrdr_tools::Shell::detect().is_some_and(|shell| shell.is_powershell()) {
+        "Set-Content -Path nested-env.txt -Value $env:HRDR_MCP_SESSION -NoNewline"
+    } else {
+        "printf '%s' \"$HRDR_MCP_SESSION\" > nested-env.txt"
+    };
+    let shell_args = json!({
+        "command": command,
+        "description": "record the inherited MCP marker",
+    })
+    .to_string();
+    let server = MockServer::start(vec![
+        Chat::Sse(vec![
+            tool_start_chunk("m1", "call_1", "shell"),
+            tool_args_chunk("m1", &shell_args),
+            tool_calls_stop_chunk("m1"),
+            "[DONE]".to_string(),
+        ]),
+        Chat::Sse(vec![
+            text_chunk("m2", "marker written"),
+            stop_chunk("m2"),
+            "[DONE]".to_string(),
+        ]),
+    ]);
+    let env = trusted_env(&server);
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "nested-env" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "write the marker" }),
+    );
+    wait_for_turn_end(&mut mcp, &session_id, None);
+    let marker = std::fs::read_to_string(env.project.path().join("nested-env.txt"))
+        .expect("shell wrote the marker");
+    assert_eq!(marker, "1");
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+#[test]
+fn recursive_hrdr_mcp_config_entries_are_filtered_out_for_mcp_sessions() {
+    let server = MockServer::start(vec![text_turn("m1", "filtered ok")]);
+    let env = trusted_env(&server);
+    write_mcp_config(
+        env.home.path(),
+        &server.base_url(),
+        "",
+        "[[mcp]]\nname = \"rec1\"\ncommand = \"hrdr\"\nargs = [\"mcp\"]\n\n\
+         [[mcp]]\nname = \"rec2\"\ncommand = \"hrdr\"\nargs = [\"--trust\", \"__session\", \"serve\"]\n",
+    );
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "no-recursion" }),
+    );
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "hello" }),
+    );
+    wait_for_turn_end(&mut mcp, &session_id, None);
+
+    let bodies = server.chat_bodies();
+    assert!(!bodies.is_empty(), "the turn reached the model");
+    let tools = bodies[0]["tools"].to_string();
+    assert!(!tools.contains("rec1"), "{tools}");
+    assert!(!tools.contains("rec2"), "{tools}");
+
+    let early = mcp.call_tool_json(
+        "session_wait",
+        json!({ "session_id": session_id, "after_cursor": 0, "timeout_ms": 100 }),
+    );
+    let text = early.to_string();
+    assert!(text.contains("skipped"), "{text}");
+    assert!(text.contains("rec1") && text.contains("rec2"), "{text}");
+
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+#[test]
+fn mcp_max_cost_total_stops_a_new_turn_and_a_new_session() {
+    let catalog_dir = tempfile::tempdir().expect("catalog dir");
+    let catalog_path = catalog_dir.path().join("models.json");
+    std::fs::write(
+        &catalog_path,
+        json!({
+            "mock": {
+                "models": {
+                    "mock-model": {
+                        "cost": {"input": 10.0, "output": 10.0}
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("write model prices");
+    let server = MockServer::start(vec![
+        Chat::Sse(vec![
+            text_chunk("m1", "spent a lot"),
+            stop_chunk("m1"),
+            usage_chunk("u1", 1_000_000),
+            "[DONE]".to_string(),
+        ]),
+        Chat::Sse(vec![
+            text_chunk("m2", "never reached"),
+            stop_chunk("m2"),
+            "[DONE]".to_string(),
+        ]),
+    ]);
+    let env = trusted_env(&server);
+    let other = tempfile::tempdir().expect("second trusted project");
+    trust_dirs(env.home.path(), &[env.project.path(), other.path()]);
+    let catalog = catalog_path.display().to_string();
+    let mut mcp = Mcp::spawn_with_env(
+        env.home.path(),
+        env.home.ipc(),
+        env.project.path(),
+        &["--mcp-max-cost-total", "0.5"],
+        &[
+            ("HRDR_SESSION_LINGER_SECS", "1"),
+            ("HRDR_MODELS_PATH", catalog.as_str()),
+        ],
+    );
+    mcp.initialize("2025-06-18");
+    let started = session_start(&mut mcp, env.project.path(), json!({ "name": "spender" }));
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "spend" }),
+    );
+    wait_for_turn_end(&mut mcp, &session_id, None);
+    let snapshot = mcp.call_tool_json("session_status", json!({ "session_id": session_id }));
+    assert!(
+        snapshot["cost_usd"]
+            .as_f64()
+            .is_some_and(|cost| cost >= 0.5),
+        "the session must cross the total cap: {snapshot}"
+    );
+    assert_eq!(server.chat_bodies().len(), 1);
+
+    let refused_turn = mcp.call_tool_err(
+        "session_send",
+        json!({ "session_id": session_id, "text": "one more turn" }),
+    );
+    assert!(
+        refused_turn.contains("mcp_max_cost_total"),
+        "{refused_turn}"
+    );
+    assert_eq!(
+        server.chat_bodies().len(),
+        1,
+        "the refused turn must not reach the model"
+    );
+
+    let refused_start = mcp.call_tool_err(
+        "session_start",
+        json!({ "cwd": other.path(), "name": "another" }),
+    );
+    assert!(
+        refused_start.contains("mcp_max_cost_total"),
+        "{refused_start}"
+    );
+
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+#[test]
+fn mcp_max_sessions_refuses_a_start_past_the_cap_and_allows_one_after_close() {
+    let server = MockServer::start(vec![]);
+    let env = trusted_env(&server);
+    let other = tempfile::tempdir().expect("second trusted project");
+    trust_dirs(env.home.path(), &[env.project.path(), other.path()]);
+    let mut mcp = env.spawn(&["--mcp-max-sessions", "1"]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(&mut mcp, env.project.path(), json!({ "name": "first" }));
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+
+    let refused = mcp.call_tool_err(
+        "session_start",
+        json!({ "cwd": other.path(), "name": "second" }),
+    );
+    assert!(refused.contains("mcp_max_sessions"), "{refused}");
+    assert!(refused.contains("session_close"), "{refused}");
+
+    // Reattaching to an already-live owner is allowed at the cap.
+    let resumed = mcp.call_tool_json(
+        "session_resume",
+        json!({
+            "session_id": session_id,
+            "cwd": env.project.path().canonicalize().unwrap().display().to_string(),
+        }),
+    );
+    assert_eq!(resumed["session_id"], session_id, "{resumed}");
+
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    let after_close = session_start(&mut mcp, other.path(), json!({ "name": "second" }));
+    assert_eq!(after_close["policy"]["read_only"], false, "{after_close}");
+    let second_id = after_close["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json("session_close", json!({ "session_id": second_id }));
+    mcp.close();
+}
+
+#[test]
+fn provider_error_redacts_configured_api_key_in_wait_and_report() {
+    const SECRET: &str = "sk-test-secret-0123456789abcdef";
+    let body = format!(r#"{{"error":{{"message":"invalid api key {SECRET}"}}}}"#);
+    let server = MockServer::start(
+        (0..12)
+            .map(|_| Chat::StatusBody(400, body.clone()))
+            .collect(),
+    );
+    let env = trusted_env(&server);
+    write_mcp_config(
+        env.home.path(),
+        &server.base_url(),
+        &format!("api_key = \"{SECRET}\"\n"),
+        "",
+    );
+    let mut mcp = env.spawn(&[]);
+    mcp.initialize("2025-06-18");
+    let started = session_start(&mut mcp, env.project.path(), json!({ "name": "redacted" }));
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "trigger a provider error" }),
+    );
+    let page = wait_for_turn_end(&mut mcp, &session_id, None);
+    let page_text = page.to_string();
+    assert!(page_text.contains("[redacted]"), "{page_text}");
+    assert!(!page_text.contains(SECRET), "{page_text}");
+    let report = mcp.call_tool_json("session_report", json!({ "session_id": session_id }));
+    let report_text = report.to_string();
+    assert!(report_text.contains("[redacted]"), "{report_text}");
+    assert!(!report_text.contains(SECRET), "{report_text}");
+    let snapshot = mcp.call_tool_json("session_status", json!({ "session_id": session_id }));
+    assert!(!snapshot.to_string().contains(SECRET), "{snapshot}");
+    assert!(!mcp.stderr_text().contains(SECRET), "{}", mcp.stderr_text());
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+#[test]
+fn key_env_provider_secret_is_redacted_from_wait_report_stdout_and_stderr() {
+    const SECRET: &str = "sk-key-env-secret-0123456789abcdef";
+    const KEY_ENV: &str = "HRDR_TEST_MCP_PROVIDER_KEY";
+    let body = format!(r#"{{"error":{{"message":"invalid api key {SECRET}"}}}}"#);
+    let server = MockServer::start(
+        (0..12)
+            .map(|_| Chat::StatusBody(400, body.clone()))
+            .collect(),
+    );
+    let env = trusted_env(&server);
+    write_mcp_config(
+        env.home.path(),
+        &server.base_url(),
+        &format!("key_env = \"{KEY_ENV}\"\n"),
+        "",
+    );
+    let mut mcp = Mcp::spawn_with_env(
+        env.home.path(),
+        env.home.ipc(),
+        env.project.path(),
+        &[],
+        &[("HRDR_SESSION_LINGER_SECS", "1"), (KEY_ENV, SECRET)],
+    );
+    mcp.initialize("2025-06-18");
+    let started = session_start(
+        &mut mcp,
+        env.project.path(),
+        json!({ "name": "redacted-key-env" }),
+    );
+    let started_text = started.to_string();
+    let session_id = started["session_id"].as_str().unwrap().to_string();
+    mcp.call_tool_json(
+        "session_send",
+        json!({ "session_id": session_id, "text": "trigger a provider error" }),
+    );
+    let page = wait_for_turn_end(&mut mcp, &session_id, None);
+    let page_text = page.to_string();
+    assert!(page_text.contains("[redacted]"), "{page_text}");
+    assert!(!page_text.contains(SECRET), "{page_text}");
+    let report = mcp.call_tool_json("session_report", json!({ "session_id": session_id }));
+    let report_text = report.to_string();
+    assert!(report_text.contains("[redacted]"), "{report_text}");
+    assert!(!report_text.contains(SECRET), "{report_text}");
+    let snapshot = mcp.call_tool_json("session_status", json!({ "session_id": session_id }));
+    let stdout_responses = format!("{started_text}{page_text}{report_text}{snapshot}");
+    assert!(
+        !stdout_responses.contains(SECRET),
+        "stdout responses leaked the key: {stdout_responses}"
+    );
+    let stderr = mcp.stderr_text();
+    assert!(!stderr.contains(SECRET), "stderr leaked the key: {stderr}");
+    mcp.call_tool_json("session_close", json!({ "session_id": session_id }));
+    mcp.close();
+}
+
+fn tool_call_outcome(response: &Value) -> Result<Value, String> {
+    let result = response
+        .get("result")
+        .unwrap_or_else(|| panic!("tools/call without result: {response}"));
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("tool result without text: {result}"))
+        .to_string();
+    if result["isError"].as_bool().unwrap_or(false) {
+        Err(text)
+    } else {
+        Ok(serde_json::from_str(&text).expect("tool result JSON"))
+    }
+}
+
+#[test]
+fn concurrent_writer_starts_in_two_mcp_processes_refuse_one_as_live_writer() {
+    let server = MockServer::start(vec![]);
+    let env = trusted_env(&server);
+    let mut first = env.spawn(&["--mcp-linger-secs", "30"]);
+    let mut second = env.spawn(&["--mcp-linger-secs", "30"]);
+    first.initialize("2025-06-18");
+    second.initialize("2025-06-18");
+    let cwd = env
+        .project
+        .path()
+        .canonicalize()
+        .expect("canonicalize project cwd")
+        .display()
+        .to_string();
+    let first_req = first.start_tool_call(
+        "session_start",
+        json!({ "cwd": cwd, "name": "first-writer" }),
+        None,
+    );
+    let second_req = second.start_tool_call(
+        "session_start",
+        json!({ "cwd": cwd, "name": "second-writer" }),
+        None,
+    );
+    let first_response = first.wait_response(first_req, Duration::from_secs(30));
+    let second_response = second.wait_response(second_req, Duration::from_secs(30));
+    let first_outcome = tool_call_outcome(&first_response);
+    let second_outcome = tool_call_outcome(&second_response);
+
+    let check_refusal = |refusal: &str| {
+        assert!(
+            refusal.contains("write-capable session is live"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("session_resume"), "{refusal}");
+    };
+    match (first_outcome, second_outcome) {
+        (Ok(started), Err(refused)) => {
+            check_refusal(&refused);
+            let session_id = started["session_id"]
+                .as_str()
+                .expect("session id")
+                .to_string();
+            first.call_tool_json("session_close", json!({ "session_id": session_id }));
+            second.close();
+            first.close();
+        }
+        (Err(refused), Ok(started)) => {
+            check_refusal(&refused);
+            let session_id = started["session_id"]
+                .as_str()
+                .expect("session id")
+                .to_string();
+            second.call_tool_json("session_close", json!({ "session_id": session_id }));
+            first.close();
+            second.close();
+        }
+        other => panic!("exactly one writer must start; got {other:?}"),
+    }
 }

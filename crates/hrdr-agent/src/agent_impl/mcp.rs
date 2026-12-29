@@ -62,13 +62,12 @@ impl Agent {
                             .await
                     }
                     (None, Some(cmd)) => {
-                        hrdr_tools::McpClient::connect_stdio(
-                            &cfg.name,
-                            cmd,
-                            &cfg.args,
-                            &pairs(&cfg.env),
-                        )
-                        .await
+                        let mut env = pairs(&cfg.env);
+                        if mcp_session_active() {
+                            env.retain(|(key, _)| key != crate::MCP_SESSION_ENV);
+                            env.push((crate::MCP_SESSION_ENV.to_string(), "1".to_string()));
+                        }
+                        hrdr_tools::McpClient::connect_stdio(&cfg.name, cmd, &cfg.args, &env).await
                     }
                     (None, None) => return None,
                 })
@@ -129,4 +128,14 @@ impl Agent {
         }
         notices
     }
+}
+
+/// Whether this process belongs to an MCP-started session and must pass the
+/// recursion marker on to every child server.
+fn mcp_session_active() -> bool {
+    std::env::var_os(crate::MCP_SESSION_ENV).is_some_and(|value| {
+        let value = value.to_string_lossy();
+        let value = value.trim();
+        !value.is_empty() && value != "0"
+    })
 }

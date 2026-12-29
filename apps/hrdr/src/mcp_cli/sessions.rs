@@ -1,5 +1,6 @@
 //! Dispatch and handlers for the nine MCP session tools.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -69,6 +70,9 @@ async fn session_start(state: &Arc<ServerState>, arguments: Value) -> Result<Val
         persistence: Persistence::Save,
         narrowing,
     };
+    let _control = state.control.lock().await;
+    check_session_cap(state).await?;
+    check_cost_cap(state, "starting a new session").await?;
     let (target, snapshot) = start_target(state, spec, trust).await?;
     let session_id = snapshot.id.as_str().to_string();
     insert_session(state, &snapshot, target);
@@ -94,7 +98,7 @@ async fn start_target(
         trust,
         max_cost: state.max_cost,
     };
-    match spawn_owner(&state.global_args, request, &cwd, None).await {
+    match spawn_owner(&state.global_args, request, &cwd, None, state.linger_secs).await {
         Ok(DetachedOutcome::Attached(client)) => {
             let snapshot = client
                 .refresh_snapshot()
@@ -121,6 +125,10 @@ async fn session_send(state: &Arc<ServerState>, arguments: Value) -> Result<Valu
         return Err("session_send needs a non-empty `text`".to_string());
     }
     let target = session_for(state, &args.session_id)?;
+    {
+        let _control = state.control.lock().await;
+        check_cost_cap(state, "sending a new turn").await?;
+    }
     let ack = target
         .command(SessionCommand::Submit {
             to: AgentRef::Main,
@@ -149,6 +157,76 @@ async fn session_send(state: &Arc<ServerState>, arguments: Value) -> Result<Valu
             Err("session_send was cancelled before it could be accepted".to_string())
         }
     }
+}
+
+/// Count live detached owners and this process's in-process sessions, and sum
+/// their reported spend. Detached owners are counted once per `(cwd, id)`.
+async fn live_session_stats(state: &Arc<ServerState>) -> (usize, f64) {
+    let mut seen: HashSet<(PathBuf, String)> = HashSet::new();
+    let mut count = 0;
+    let mut total_cost = 0.0;
+    for descriptor in list_live_owners(None) {
+        let key = session_key(descriptor.cwd(), descriptor.session_id().as_str());
+        if !seen.insert(key) {
+            continue;
+        }
+        count += 1;
+        if let Ok(snapshot) = fetch_snapshot(&descriptor).await
+            && snapshot.cost_usd.is_finite()
+            && snapshot.cost_usd >= 0.0
+        {
+            total_cost += snapshot.cost_usd;
+        }
+    }
+    let locals: Vec<((PathBuf, String), SessionTarget)> = state
+        .sessions
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|(_, target)| matches!(target, SessionTarget::Local(_)))
+        .map(|(key, target)| (key.clone(), target.clone()))
+        .collect();
+    for (key, target) in locals {
+        if !seen.insert(key) {
+            continue;
+        }
+        if let Ok(snapshot) = target.snapshot().await
+            && snapshot.cost_usd.is_finite()
+            && snapshot.cost_usd >= 0.0
+        {
+            count += 1;
+            total_cost += snapshot.cost_usd;
+        }
+    }
+    (count, total_cost)
+}
+
+async fn check_session_cap(state: &Arc<ServerState>) -> Result<(), String> {
+    let Some(cap) = state.mcp_max_sessions else {
+        return Ok(());
+    };
+    let (count, _) = live_session_stats(state).await;
+    if count >= cap {
+        return Err(format!(
+            "mcp_max_sessions is {cap} and {count} live sessions are running; close one with \
+             session_close before starting another"
+        ));
+    }
+    Ok(())
+}
+
+async fn check_cost_cap(state: &Arc<ServerState>, action: &str) -> Result<(), String> {
+    let Some(cap) = state.mcp_max_cost_total else {
+        return Ok(());
+    };
+    let (_, total_cost) = live_session_stats(state).await;
+    if total_cost >= cap {
+        return Err(format!(
+            "mcp_max_cost_total is ${cap} but live sessions have spent ${total_cost} in total; \
+             {action} is refused — close a session with session_close or raise mcp_max_cost_total"
+        ));
+    }
+    Ok(())
 }
 
 async fn session_status(state: &Arc<ServerState>, arguments: Value) -> Result<Value, String> {
@@ -315,7 +393,18 @@ async fn session_resume(state: &Arc<ServerState>, arguments: Value) -> Result<Va
         options: options.clone(),
         max_cost: state.max_cost,
     };
-    match spawn_owner(&state.global_args, request, &cwd, Some(&id)).await {
+    let _control = state.control.lock().await;
+    check_session_cap(state).await?;
+    check_cost_cap(state, "resuming into a new live session").await?;
+    match spawn_owner(
+        &state.global_args,
+        request,
+        &cwd,
+        Some(&id),
+        state.linger_secs,
+    )
+    .await
+    {
         Ok(DetachedOutcome::Attached(client)) => {
             let snapshot = client
                 .refresh_snapshot()

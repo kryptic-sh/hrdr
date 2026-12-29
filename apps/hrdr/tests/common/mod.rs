@@ -404,7 +404,15 @@ pub fn hrdr_command(home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]
     }
     // The developer's own model/key must not reach the child; the config.toml is
     // the only identity source.
-    for key in ["HRDR_MODEL", "HRDR_API_KEY", "RUST_LOG"] {
+    for key in [
+        "HRDR_MODEL",
+        "HRDR_API_KEY",
+        "RUST_LOG",
+        "HRDR_MCP_SESSION",
+        "HRDR_MCP_MAX_COST_TOTAL",
+        "HRDR_MCP_MAX_SESSIONS",
+        "HRDR_MCP_LINGER_SECS",
+    ] {
         cmd.env_remove(key);
     }
     for (key, value) in env {

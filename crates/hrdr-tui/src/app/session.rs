@@ -96,15 +96,18 @@ impl super::App {
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
+        let read_only = self.cfg.is_read_only();
         let state = self.state_mut();
         let changed = !state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
             || state.last_id != last_id
-            || (jailed && !state.jailed);
+            || (jailed && !state.jailed)
+            || state.read_only != read_only;
         state.turn_in_progress = true;
         state.clean_shutdown = false;
         state.jailed |= jailed;
+        state.read_only = read_only;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         state.last_id = last_id;
@@ -121,15 +124,18 @@ impl super::App {
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
+        let read_only = self.cfg.is_read_only();
         let state = self.state_mut();
         let changed = state.turn_in_progress
             || state.active_background_tasks != active_background_tasks
             || state.subagent_runs != subagent_runs
             || state.last_id != last_id
-            || (jailed && !state.jailed);
+            || (jailed && !state.jailed)
+            || state.read_only != read_only;
         state.turn_in_progress = false;
         state.clean_shutdown = false;
         state.jailed |= jailed;
+        state.read_only = read_only;
         state.active_background_tasks = active_background_tasks;
         state.subagent_runs = subagent_runs;
         state.last_id = last_id;
@@ -566,6 +572,7 @@ impl super::App {
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
+        let read_only = self.cfg.is_read_only();
         // `state.cwd` is only synced by the turn-end autosave; on the very
         // first turn it is still empty, which would file the session under the
         // wrong cwd slug.
@@ -576,6 +583,7 @@ impl super::App {
             || state.subagent_runs != subagent_runs
             || state.last_id != last_id
             || (jailed && !state.jailed);
+        let read_only_changed = state.read_only != read_only;
         // A round only appends to the history: copy just what it added. A
         // history it rewrote (a compaction) is copied whole.
         let held = state.messages.len();
@@ -591,6 +599,7 @@ impl super::App {
         state.goal = goal;
         state.cwd = cwd;
         state.jailed |= jailed;
+        state.read_only = read_only;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -601,9 +610,10 @@ impl super::App {
             // start by `reserve_session_id`, or by the first sync save below.
             // Only the write goes off-thread, and it is a round-journal append
             // when the history only grew and the in-flight metadata is unchanged
-            // (a change to `turn_in_progress` or `active_background_tasks` forces
-            // a full `.json` write so a crash/restart sees the updated state).
-            self.enqueue_save_as(in_flight_changed);
+            // (a change to `turn_in_progress`, `active_background_tasks` or
+            // `read_only` forces a full `.json` write so a crash/restart sees
+            // the updated state).
+            self.enqueue_save_as(in_flight_changed || read_only_changed);
             return;
         }
         // No id yet (near-unreachable — `reserve_session_id` runs at turn
@@ -678,9 +688,11 @@ impl super::App {
         let subagent_runs = self.subagent_runs_snapshot();
         let last_id = self.registry.ids().last();
         let jailed = self.session_jailed();
+        let read_only = self.cfg.is_read_only();
         let state = self.state_mut();
         state.cwd = cwd;
         state.jailed |= jailed;
+        state.read_only = read_only;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -828,9 +840,11 @@ impl super::App {
         let last_id = self.registry.ids().last();
         let naming = self.cfg.session_naming;
         let jailed = self.session_jailed();
+        let read_only = self.cfg.is_read_only();
         let state = self.state_mut();
         state.sync_from(messages, todos, goal, cwd, naming, acp_session);
         state.jailed |= jailed;
+        state.read_only = read_only;
         state.turn_in_progress = turn_in_progress;
         state.clean_shutdown = false;
         state.active_background_tasks = active_background_tasks;
@@ -868,6 +882,13 @@ impl super::App {
     /// keep the strongest request: one full save among them makes the next
     /// write full.
     fn enqueue_save_as(&mut self, full: bool) {
+        // `read_only` is derived from the active config/sandbox: keep the
+        // persisted flag current, and force a full `.json` rewrite when it
+        // changed so a round-journal append cannot leave the old flag on disk.
+        let read_only = self.cfg.is_read_only();
+        let read_only_changed = self.state().read_only != read_only;
+        self.state_mut().read_only = read_only;
+        let full = full || read_only_changed;
         if self.save_in_flight {
             self.pending_save = Some(self.state().clone());
             self.pending_full |= full;
@@ -1302,6 +1323,7 @@ impl super::App {
         let losses = state.attachment_losses.clone();
         let saved_model = state.model.clone();
         let saved_provider_unset = state.provider_unset;
+        let saved_read_only = state.read_only;
         let saved_window = state.usage.context_window;
         let probed_window = self.state().usage.context_window;
         let registry_window = self.registry.with(|v| {
@@ -1340,6 +1362,7 @@ impl super::App {
         // write-capable, and a write-capable profile is not narrowed by a stale
         // flag.
         let resumed_read_only = self.cfg.is_read_only();
+        let read_only_changed = saved_read_only != resumed_read_only;
         *self.state_mut() = state;
         self.state_mut().read_only = resumed_read_only;
         self.state_mut().jailed |= jailed_now;
@@ -1563,6 +1586,20 @@ impl super::App {
             cell.named_by_user = named;
             cell.pending = None;
             cell.generation = cell.generation.wrapping_add(1);
+        }
+        // A saved `read_only` that disagrees with this process's effective
+        // policy must be corrected on disk before adoption returns: the open
+        // lock is already held, so another writer's check would trust the stale
+        // flag until the next save. Write it synchronously through the same
+        // full-save path as a first save.
+        if read_only_changed && self.state().id.is_some() {
+            let saved = hrdr_app::save_session(self.state(), self.unix_style_paths());
+            if let Some(outcome) = self.record_session_save(saved) {
+                if let Some(lock) = outcome.open_lock {
+                    self.active_lock = Some(lock);
+                }
+                self.note_full_save();
+            }
         }
     }
 

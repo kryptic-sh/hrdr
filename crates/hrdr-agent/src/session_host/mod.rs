@@ -17,6 +17,7 @@ mod stream;
 mod turns;
 mod types;
 mod wait;
+mod writers;
 
 #[cfg(test)]
 mod owner_tests;

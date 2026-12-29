@@ -390,6 +390,15 @@ impl AgentConfig {
         if !fc.mcp.is_empty() {
             self.mcp = fc.mcp;
         }
+        if let Some(v) = fc.mcp_max_cost_total {
+            self.mcp_max_cost_total = Some(v);
+        }
+        if let Some(v) = fc.mcp_max_sessions {
+            self.mcp_max_sessions = Some(v);
+        }
+        if let Some(v) = fc.mcp_linger_secs {
+            self.mcp_linger_secs = v;
+        }
         if !fc.peers.is_empty() {
             self.peers = fc.peers;
         }

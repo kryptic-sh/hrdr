@@ -199,7 +199,9 @@ pub use providers::{
     is_openai_oauth_capable, provider_alias_collision_error, provider_auth_state, public_api_key,
     resolve_api_key, resolve_api_key_or_public, resolve_cache_mode, resolve_provider_in,
 };
-pub(crate) use providers::{BuiltinUsageFacts, builtin_usage_facts, provider_auth_state_with};
+pub(crate) use providers::{
+    BuiltinUsageFacts, ZEN_PUBLIC_API_KEY, builtin_usage_facts, provider_auth_state_with,
+};
 pub(crate) use sandbox_notice::sandbox_notice;
 pub(crate) use tables::ToolOutputConfig;
 use tables::is_valid_sha256_fingerprint;
@@ -208,6 +210,18 @@ pub use tables::{
     GuardrailConfig, HookConfig, HubConfig, LspFileConfig, LspMode, LspServerEntry,
     McpServerConfig, SubagentProfile,
 };
+
+/// Environment variable marking a process descended from an MCP-started
+/// session; `hrdr mcp` refuses to start while it is set to a non-zero value.
+pub const MCP_SESSION_ENV: &str = "HRDR_MCP_SESSION";
+
+/// Default seconds a detached MCP session owner lingers after its turn ends
+/// with no attached client (`mcp_linger_secs`).
+pub const DEFAULT_MCP_LINGER_SECS: u64 = 60;
+
+/// Longest accepted `mcp_linger_secs` value: a detached owner lingering longer
+/// than a day is almost certainly a typo.
+pub const MAX_MCP_LINGER_SECS: u64 = 86_400;
 
 /// Default recent turns kept verbatim through compaction (`tail_turns`).
 /// Matches opencode's `DEFAULT_TAIL_TURNS`.
@@ -568,6 +582,19 @@ pub struct AgentConfig {
     pub preserve_recent_tokens: u32,
     /// MCP servers from `[[mcp]]` config; connected by [`crate::Agent::connect_mcp`].
     pub mcp: Vec<McpServerConfig>,
+    /// Cap on total USD spent across all live MCP-managed sessions
+    /// (`mcp_max_cost_total`, `$HRDR_MCP_MAX_COST_TOTAL`,
+    /// `--mcp-max-cost-total`). `None` leaves the total uncapped; a session is
+    /// refused to start or continue once the live total reaches it.
+    pub mcp_max_cost_total: Option<f64>,
+    /// Most live MCP-managed sessions allowed at once (`mcp_max_sessions`,
+    /// `$HRDR_MCP_MAX_SESSIONS`, `--mcp-max-sessions`). `None` leaves the count
+    /// uncapped.
+    pub mcp_max_sessions: Option<usize>,
+    /// Seconds a detached MCP session owner lingers after its turn ends with no
+    /// attached client (`mcp_linger_secs`, `$HRDR_MCP_LINGER_SECS`,
+    /// `--mcp-linger-secs`). Default [`DEFAULT_MCP_LINGER_SECS`].
+    pub mcp_linger_secs: u64,
     /// Prompt-caching mode: `off`, `on` (alias `ephemeral`), or `auto` (default).
     /// `auto` emits `cache_control` breakpoints for remote endpoints and skips
     /// them for a local server (which may reject the content-parts form). `None`
@@ -798,6 +825,9 @@ impl Default for AgentConfig {
             compaction_tail_turns: DEFAULT_TAIL_TURNS,
             preserve_recent_tokens: DEFAULT_PRESERVE_RECENT_TOKENS,
             mcp: Vec::new(),
+            mcp_max_cost_total: None,
+            mcp_max_sessions: None,
+            mcp_linger_secs: DEFAULT_MCP_LINGER_SECS,
             prompt_cache: None,
             headers: Vec::new(),
             api_version: None,

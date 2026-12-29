@@ -201,13 +201,18 @@ build them as decided, not as recommendations.
    tokenless/wrong-token IPC refused; stale lock reaped. Windows/macOS detach
    paths compile only in CI — local verification was Linux (the gap is recorded
    here and in `docs/mcp-server.md`).
-4. **Safety rules.** `session_host/writers.rs`, config tables
-   (`mcp_max_cost_total`, `mcp_max_sessions`, `mcp_linger_secs`), `mcp_cli.rs`,
-   `cli.rs`, `session_host/owner.rs`, docs. **Done:** second writer in the same
-   cwd refused, read-only allowed, same-id resume allowed; `HRDR_MCP_SESSION`
-   refuses launch; an `[[mcp]]` entry invoking `hrdr mcp` is filtered out; total
-   cap stops a new turn; `mcp_max_sessions` refuses a start past the cap; config
-   validation and credential-redaction tests pass.
+4. **Safety rules.** — **done** (2026-12-29). `session_host/writers.rs`, config
+   tables (`mcp_max_cost_total`, `mcp_max_sessions`, `mcp_linger_secs`),
+   `mcp_cli.rs`, `cli.rs`, `session_host/owner.rs`, `session_host/startup.rs`,
+   `session/lock.rs`, `redact.rs`, `apps/hrdr/tests/mcp_server.rs`, docs.
+   **Done:** second writer in the same cwd refused with live holder and
+   `session_resume` hint, read-only allowed, same-id resume allowed, live
+   read-only owners do not block writers; `HRDR_MCP_SESSION` refuses launch and
+   is inherited by shells; `[[mcp]]` entries invoking `hrdr mcp` /
+   `hrdr __session serve` are filtered out; total cap stops a new turn/session;
+   `mcp_max_sessions` refuses a start past the cap; config validation, matcher
+   and credential-redaction tests pass. Local verification was Linux; Windows
+   compile checked with cross-target clippy.
 5. **First-use proof across restart.** The first use (owner, 2026-12-26): a
    coder and a reviewer driven from Claude Code, resumed across a restart of
    `hrdr mcp`. `apps/hrdr/tests/mcp_workflow.rs`, `docs/mcp-server.md` "Driving

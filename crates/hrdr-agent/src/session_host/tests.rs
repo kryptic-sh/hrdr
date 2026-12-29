@@ -1581,3 +1581,76 @@ async fn report_keeps_final_text_across_a_notice() {
     );
     handle.close().await.expect("close succeeds");
 }
+
+#[tokio::test]
+async fn event_log_redacts_secrets_in_notices_and_failed_tool_results() {
+    const SECRET: &str = "sk-event-log-secret-0123456789";
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config_for(server.base_url(), dir.path());
+    cfg.api_key = Some(SECRET.to_string());
+    let service = service(cfg);
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let record = |seq: u64, body: EventBody| SessionEventBody::Record {
+        agent: AgentRef::Main,
+        record: hrdr_transcript::Event {
+            seq,
+            at_ms: seq as i64,
+            body,
+        },
+    };
+    handle.inner.events.push(record(
+        1,
+        EventBody::Notice(format!("provider failed with {SECRET}")),
+    ));
+    handle.inner.events.push(record(
+        2,
+        EventBody::ToolEnd {
+            id: "c1".to_string(),
+            name: "shell".to_string(),
+            result: format!("denied: {SECRET}"),
+            ok: false,
+        },
+    ));
+
+    let page = handle
+        .wait(EventCursor::new(0), Duration::from_millis(50))
+        .await
+        .expect("wait succeeds");
+    let mut saw_notice = false;
+    let mut saw_tool_error = false;
+    for event in &page.events {
+        if let SessionEventBody::Record { record, .. } = &event.body {
+            match &record.body {
+                EventBody::Notice(text) => {
+                    assert!(text.contains("[redacted]"), "{text}");
+                    assert!(!text.contains(SECRET), "{text}");
+                    saw_notice = true;
+                }
+                EventBody::ToolEnd {
+                    ok: false, result, ..
+                } => {
+                    assert!(result.contains("[redacted]"), "{result}");
+                    assert!(!result.contains(SECRET), "{result}");
+                    saw_tool_error = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(saw_notice, "the notice was recorded: {:?}", page.events);
+    assert!(
+        saw_tool_error,
+        "the failed tool result was recorded: {:?}",
+        page.events
+    );
+
+    let report = handle.report(None);
+    let error = report.error.expect("the failed tool is reported");
+    assert!(error.contains("[redacted]"), "{error}");
+    assert!(!error.contains(SECRET), "{error}");
+    handle.close().await.expect("close succeeds");
+}

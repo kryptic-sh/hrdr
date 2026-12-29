@@ -194,6 +194,7 @@ impl App {
         let state = hrdr_app::SessionState {
             model: identity,
             base_url,
+            read_only: cfg.is_read_only(),
             transcript,
             usage: hrdr_app::SessionUsage {
                 context_window,

@@ -29,19 +29,22 @@ pub(super) struct EventPage {
 pub(super) struct HostEvents {
     state: Mutex<EventLogState>,
     notify: tokio::sync::Notify,
+    secrets: Vec<String>,
 }
 
 impl HostEvents {
-    /// A fresh, empty log.
-    pub(super) fn new() -> Self {
+    /// A fresh, empty log whose recorded records redact `secrets`.
+    pub(super) fn new(secrets: Vec<String>) -> Self {
         Self {
             state: Mutex::new(EventLogState::default()),
             notify: tokio::sync::Notify::new(),
+            secrets,
         }
     }
 
     /// Append one event, returning the cursor it was given.
-    pub(super) fn push(&self, body: SessionEventBody) -> EventCursor {
+    pub(super) fn push(&self, mut body: SessionEventBody) -> EventCursor {
+        redact_record_body(&mut body, &self.secrets);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.head = state.head.saturating_add(1);
         let cursor = EventCursor::new(state.head);
@@ -159,6 +162,27 @@ impl HostEvents {
             timed_out: false,
             has_more,
         }
+    }
+}
+
+/// Redact credentials out of the recorded transcript bodies that can carry
+/// provider or tool error text: notices (which include error notices from
+/// failed turns, compaction failures and sub-agent errors) and failed tool
+/// results.
+fn redact_record_body(body: &mut SessionEventBody, secrets: &[String]) {
+    let SessionEventBody::Record { record, .. } = body else {
+        return;
+    };
+    match &mut record.body {
+        hrdr_transcript::EventBody::Notice(text) => {
+            *text = crate::redact_secrets(text, secrets);
+        }
+        hrdr_transcript::EventBody::ToolEnd {
+            ok: false, result, ..
+        } => {
+            *result = crate::redact_secrets(result, secrets);
+        }
+        _ => {}
     }
 }
 

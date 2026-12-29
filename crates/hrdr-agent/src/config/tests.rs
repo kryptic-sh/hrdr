@@ -2571,3 +2571,131 @@ fn a_subagent_profile_deserializes_one_model_key() {
     assert_eq!(fc.subagent[1].model, Some(spec("kimi-k2")));
     assert_eq!(fc.subagent[2].model, None, "omitted = inherit");
 }
+
+#[test]
+fn mcp_safety_config_keys_validate_and_apply() {
+    for text in [
+        "mcp_max_cost_total = -1.0",
+        "mcp_max_cost_total = nan",
+        "mcp_max_cost_total = inf",
+        "mcp_max_sessions = 0",
+        "mcp_linger_secs = 86401",
+    ] {
+        let fc: FileConfig = toml::from_str(text).expect("parses as a known key");
+        let errors = fc.validate(true);
+        assert!(!errors.is_empty(), "{text} must be refused");
+        let key = text.split_whitespace().next().unwrap();
+        assert!(
+            errors.iter().any(|error| error.contains(key)),
+            "{text}: {errors:?}"
+        );
+    }
+    for text in [
+        "mcp_max_cost_total = 0.0",
+        "mcp_max_cost_total = 12.5",
+        "mcp_max_sessions = 1",
+        "mcp_linger_secs = 0",
+        "mcp_linger_secs = 86400",
+    ] {
+        let fc: FileConfig = toml::from_str(text).expect("parses");
+        assert!(
+            fc.validate(true).is_empty(),
+            "{text}: {:?}",
+            fc.validate(true)
+        );
+    }
+
+    let fc: FileConfig =
+        toml::from_str("mcp_max_cost_total = 2.5\nmcp_max_sessions = 3\nmcp_linger_secs = 15\n")
+            .unwrap();
+    let mut cfg = AgentConfig::default();
+    cfg.apply_file(fc);
+    assert_eq!(cfg.mcp_max_cost_total, Some(2.5));
+    assert_eq!(cfg.mcp_max_sessions, Some(3));
+    assert_eq!(cfg.mcp_linger_secs, 15);
+    assert_eq!(AgentConfig::default().mcp_linger_secs, 60);
+}
+
+#[test]
+fn mcp_safety_env_setters_apply_and_refuse_bad_values() {
+    let find = |name: &str| {
+        ENV_SETTERS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, set)| *set)
+            .unwrap_or_else(|| panic!("{name} missing from ENV_SETTERS"))
+    };
+    let cost = find("HRDR_MCP_MAX_COST_TOTAL");
+    let sessions = find("HRDR_MCP_MAX_SESSIONS");
+    let linger = find("HRDR_MCP_LINGER_SECS");
+
+    let mut cfg = AgentConfig::default();
+    cost(&mut cfg, "3.5").unwrap();
+    assert_eq!(cfg.mcp_max_cost_total, Some(3.5));
+    assert!(cost(&mut cfg, "-1").is_err());
+    assert!(cost(&mut cfg, "nan").is_err());
+    assert!(cost(&mut cfg, "inf").is_err());
+    assert_eq!(cfg.mcp_max_cost_total, Some(3.5));
+
+    sessions(&mut cfg, "4").unwrap();
+    assert_eq!(cfg.mcp_max_sessions, Some(4));
+    assert!(sessions(&mut cfg, "0").is_err());
+    assert!(sessions(&mut cfg, "many").is_err());
+    assert_eq!(cfg.mcp_max_sessions, Some(4));
+
+    linger(&mut cfg, "15").unwrap();
+    assert_eq!(cfg.mcp_linger_secs, 15);
+    linger(&mut cfg, "0").unwrap();
+    assert_eq!(cfg.mcp_linger_secs, 0);
+    assert!(linger(&mut cfg, "86401").is_err());
+    assert!(linger(&mut cfg, "later").is_err());
+    assert_eq!(cfg.mcp_linger_secs, 0);
+}
+
+#[test]
+fn mcp_entries_recursing_into_hrdr_are_detected() {
+    let parse = |command: &str, args: &[&str]| -> McpServerConfig {
+        let args = format!("{:?}", args);
+        let mut fc: FileConfig = toml::from_str(&format!(
+            "[[mcp]]\nname = \"test\"\ncommand = {command:?}\nargs = {args}\n"
+        ))
+        .expect("mcp table parses");
+        fc.mcp.remove(0)
+    };
+    for (command, args) in [
+        ("hrdr", vec!["mcp"]),
+        ("/usr/local/bin/hrdr", vec!["mcp"]),
+        ("hrdr.exe", vec!["--trust", "mcp"]),
+        (
+            "C:\\Tools\\hrdr.exe",
+            vec!["--model", "x", "__session", "serve"],
+        ),
+        ("hrdr.cmd", vec!["mcp"]),
+        ("C:\\Tools\\HRDR.BAT", vec!["--trust", "mcp"]),
+        ("HRDR.EXE", vec!["mcp"]),
+        ("hrdr", vec!["--sandbox-writable-root", "/tmp", "mcp"]),
+        (
+            "hrdr",
+            vec!["--retention-keep-recent", "5", "__session", "serve"],
+        ),
+    ] {
+        assert!(
+            parse(command, &args).invokes_hrdr_mcp(),
+            "{command} {args:?} must be filtered"
+        );
+    }
+    for (command, args) in [
+        ("hrdr", vec!["run", "hello"]),
+        ("hrdr", vec!["__session"]),
+        ("npx", vec!["mcp"]),
+        ("hrdr-other", vec!["mcp"]),
+        ("hrdr", vec!["--trust"]),
+        ("hrdr", vec!["--", "mcp"]),
+        ("hrdr", vec!["--trust", "--", "mcp"]),
+    ] {
+        assert!(
+            !parse(command, &args).invokes_hrdr_mcp(),
+            "{command} {args:?} must not be filtered"
+        );
+    }
+}

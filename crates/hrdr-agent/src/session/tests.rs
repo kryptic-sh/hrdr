@@ -1755,3 +1755,40 @@ fn load_path_tail_first_skips_older_turns_on_main_jsonl() {
         assert_eq!(stamps(&combined), stamps(&full));
     });
 }
+
+#[test]
+fn saved_session_is_read_only_reads_plain_and_compressed_files_and_rejects_missing_or_unreadable() {
+    with_test_env(|tmp| {
+        let cwd = tmp.path().join("cwd").display().to_string();
+        let dir = session_dir(&cwd);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!saved_session_is_read_only(&cwd, "missing"));
+
+        std::fs::write(
+            dir.join("plain.json"),
+            r#"{"version":2,"created":0,"updated":0,"read_only":true}"#,
+        )
+        .unwrap();
+        assert!(saved_session_is_read_only(&cwd, "plain"));
+
+        std::fs::write(
+            dir.join("writable.json"),
+            r#"{"version":2,"created":0,"updated":0,"read_only":false}"#,
+        )
+        .unwrap();
+        assert!(!saved_session_is_read_only(&cwd, "writable"));
+
+        let compressed = zstd::encode_all(
+            br#"{"version":2,"created":0,"updated":0,"read_only":true}"#.as_slice(),
+            3,
+        )
+        .unwrap();
+        std::fs::write(dir.join("packed.json.zst"), compressed).unwrap();
+        assert!(saved_session_is_read_only(&cwd, "packed"));
+
+        std::fs::write(dir.join("invalid-utf8.json"), [0xff, 0xfe]).unwrap();
+        assert!(!saved_session_is_read_only(&cwd, "invalid-utf8"));
+        std::fs::write(dir.join("bad-zstd.json.zst"), b"not a zstd stream").unwrap();
+        assert!(!saved_session_is_read_only(&cwd, "bad-zstd"));
+    });
+}

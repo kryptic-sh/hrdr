@@ -88,6 +88,7 @@ impl DetachedOwner {
 pub fn spawn_detached(spec: DetachSpec<'_>) -> Result<DetachedOwner, DetachError> {
     let mut command = Command::new(spec.program);
     command.args(spec.args);
+    command.env(crate::MCP_SESSION_ENV, "1");
     command.stdin(Stdio::piped());
     command.stdout(Stdio::null());
     command.stderr(Stdio::null());

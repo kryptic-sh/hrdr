@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use hrdr_agent::session_host::{OwnerClient, SessionClient};
 use hrdr_agent::{
-    AgentConfig, AskPolicy, CommandAck, EventCursor, Narrowing, SessionCommand, SessionError,
-    SessionHandle, SessionReport, SessionService, SessionServiceConfig, SessionSnapshot, TrustMode,
-    WaitOutcome,
+    AgentConfig, AskPolicy, CommandAck, DEFAULT_MCP_LINGER_SECS, EventCursor, MAX_MCP_LINGER_SECS,
+    MCP_SESSION_ENV, Narrowing, SessionCommand, SessionError, SessionHandle, SessionReport,
+    SessionService, SessionServiceConfig, SessionSnapshot, TrustMode, WaitOutcome,
 };
 use hrdr_tools::mcp::protocol::{
     CallToolParams, CallToolResult, Content, InitializeParams, InitializeResult,
@@ -36,6 +36,34 @@ use hrdr_tools::mcp::protocol::{
 };
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
+
+/// Refuse to start `hrdr mcp` when this process already belongs to an MCP
+/// session; the inherited marker prevents unbounded recursive MCP servers.
+pub(crate) fn nested_mcp_refusal(value: Option<OsString>) -> Option<anyhow::Error> {
+    let value = value?;
+    let text = value.to_string_lossy();
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return None;
+    }
+    Some(anyhow::anyhow!(
+        "refusing to start `hrdr mcp` inside an MCP session ({MCP_SESSION_ENV}={trimmed}); \
+         nested MCP servers are disabled"
+    ))
+}
+
+/// Resolve the owner linger window, keeping `HRDR_SESSION_LINGER_SECS` as the
+/// fallback for an MCP launch that left `mcp_linger_secs` at its default.
+fn effective_linger_secs(configured: u64) -> u64 {
+    if configured != DEFAULT_MCP_LINGER_SECS {
+        return configured;
+    }
+    std::env::var("HRDR_SESSION_LINGER_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|secs| secs.min(MAX_MCP_LINGER_SECS))
+        .unwrap_or(configured)
+}
 
 /// Options the CLI hands to [`run`].
 pub(crate) struct McpOptions {
@@ -110,8 +138,13 @@ pub(crate) struct ServerState {
     pub(crate) base_model: hrdr_agent::ModelRef,
     pub(crate) explicit_jail: bool,
     pub(crate) max_cost: Option<f64>,
+    pub(crate) mcp_max_cost_total: Option<f64>,
+    pub(crate) mcp_max_sessions: Option<usize>,
+    pub(crate) linger_secs: u64,
+    pub(crate) secrets: Vec<String>,
     pub(crate) global_args: Vec<OsString>,
     pub(crate) resume_locks: SessionResumeLocks,
+    pub(crate) control: tokio::sync::Mutex<()>,
     in_flight: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
 }
 
@@ -208,6 +241,14 @@ pub(crate) async fn run(options: McpOptions) -> anyhow::Result<()> {
         no_messaging: true,
         ..Default::default()
     });
+    let linger_secs = effective_linger_secs(config.mcp_linger_secs);
+    let mcp_max_cost_total = config.mcp_max_cost_total;
+    let mcp_max_sessions = config.mcp_max_sessions;
+    let secrets = hrdr_agent::secrets_from_config(&config);
+    // SAFETY: this runs before any session owner or task is spawned and no
+    // other thread reads the process environment concurrently. Descendants
+    // (owners, shells, sub-agents, spawned MCP servers) inherit this marker.
+    unsafe { std::env::set_var(MCP_SESSION_ENV, "1") };
     let service = Arc::new(SessionService::new(SessionServiceConfig {
         config,
         trust: TrustMode::Trusted,
@@ -220,8 +261,13 @@ pub(crate) async fn run(options: McpOptions) -> anyhow::Result<()> {
         base_model,
         explicit_jail,
         max_cost: effective_max_cost,
+        mcp_max_cost_total,
+        mcp_max_sessions,
+        linger_secs,
+        secrets,
         global_args,
         resume_locks: SessionResumeLocks::default(),
+        control: tokio::sync::Mutex::new(()),
         in_flight: Mutex::new(HashMap::new()),
     });
 
@@ -520,6 +566,9 @@ async fn handle_tool_call(state: &Arc<ServerState>, id: Value, params: Value) {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(key);
         }
+        let outcome = outcome
+            .map(|text| hrdr_agent::redact_secrets(&text, &state_for_task.secrets))
+            .map_err(|text| hrdr_agent::redact_secrets(&text, &state_for_task.secrets));
         let result = match outcome {
             Ok(text) => CallToolResult {
                 content: vec![Content::Text { text }],
@@ -544,4 +593,70 @@ async fn handle_tool_call(state: &Arc<ServerState>, id: Value, params: Value) {
 
 fn value_key(value: &Value) -> String {
     value.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use super::*;
+
+    struct LingerEnv(Option<OsString>);
+
+    impl LingerEnv {
+        fn set(value: &str) -> Self {
+            let previous = std::env::var_os("HRDR_SESSION_LINGER_SECS");
+            // SAFETY: callers hold the hrdr-test-support ENV_LOCK through
+            // `with_test_env`, and the guard restores the value before release.
+            unsafe { std::env::set_var("HRDR_SESSION_LINGER_SECS", value) };
+            Self(previous)
+        }
+    }
+
+    impl Drop for LingerEnv {
+        fn drop(&mut self) {
+            // SAFETY: see `LingerEnv::set`.
+            unsafe {
+                match &self.0 {
+                    Some(value) => std::env::set_var("HRDR_SESSION_LINGER_SECS", value),
+                    None => std::env::remove_var("HRDR_SESSION_LINGER_SECS"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nested_mcp_refusal_allows_empty_and_zero_and_refuses_other_values() {
+        assert!(nested_mcp_refusal(None).is_none());
+        for allowed in ["", "   ", "0", " 0 "] {
+            assert!(
+                nested_mcp_refusal(Some(OsString::from(allowed))).is_none(),
+                "{allowed:?} must allow launch"
+            );
+        }
+        for refused in ["1", " 1 ", "true", "yes"] {
+            let error = nested_mcp_refusal(Some(OsString::from(refused)))
+                .unwrap_or_else(|| panic!("{refused:?} must refuse launch"))
+                .to_string();
+            assert!(error.contains("HRDR_MCP_SESSION"), "{error}");
+        }
+    }
+
+    #[test]
+    fn effective_linger_secs_clamps_the_env_fallback() {
+        hrdr_test_support::with_test_env(|_| {
+            let guard = LingerEnv::set(&(MAX_MCP_LINGER_SECS + 100).to_string());
+            let clamped = effective_linger_secs(DEFAULT_MCP_LINGER_SECS);
+            drop(guard);
+            assert_eq!(clamped, MAX_MCP_LINGER_SECS);
+
+            let guard = LingerEnv::set("999999");
+            let explicit = effective_linger_secs(30);
+            drop(guard);
+            assert_eq!(
+                explicit, 30,
+                "an explicit configured linger is not overridden"
+            );
+        });
+    }
 }

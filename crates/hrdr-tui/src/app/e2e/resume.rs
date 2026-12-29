@@ -1026,6 +1026,11 @@ async fn a_resumed_session_read_only_comes_from_the_launch_config_not_the_file()
         read_only.app.agent.lock().await.read_only(),
         "the resumed read-only agent holds no write tools"
     );
+    let persisted = hrdr_app::Session::load_path(&path, true).unwrap();
+    assert!(
+        persisted.state.read_only,
+        "resume immediately persists the corrected read_only: true over the file's false"
+    );
     read_only.app.active_lock = None;
 
     saved.state.read_only = true;
@@ -1037,6 +1042,38 @@ async fn a_resumed_session_read_only_comes_from_the_launch_config_not_the_file()
         !writable.app.state().read_only,
         "a write-capable config derives read_only: false from the config"
     );
+    let persisted = hrdr_app::Session::load_path(&path, true).unwrap();
+    assert!(
+        !persisted.state.read_only,
+        "writable resume immediately clears the stale read_only: true on disk"
+    );
+    writable.app.active_lock = None;
+}
+
+/// A fresh read-only TUI session initializes and persists `read_only: true`, so
+/// another writer's check sees the live read-only lock correctly.
+#[tokio::test]
+async fn a_fresh_read_only_session_persists_read_only_true() {
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build(
+        vec![MockReply::Text("ok".to_string())],
+        50,
+        hrdr_tools::SandboxMode::None,
+        true,
+    )
+    .await;
+    assert!(h.app.state().read_only, "fresh read-only state");
+    h.submit("hello").await;
+    h.save_drain().await;
+    let id = h.app.state().id.clone().expect("session saved");
+    let cwd = h.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    let saved = hrdr_app::Session::load_path(&path, true).expect("load saved session");
+    assert!(
+        saved.state.read_only,
+        "fresh read-only session persisted read_only: true"
+    );
+    h.app.active_lock = None;
 }
 
 /// Switching away from a session that has a live rebuilt restored sub-agent

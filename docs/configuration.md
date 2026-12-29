@@ -180,3 +180,34 @@ sub-agents do not get the tool.
 ask_user = true        # default; set false or $HRDR_ASK_USER=0 to omit the ask tool
 max_ask_options = 5    # default ($HRDR_MAX_ASK_OPTIONS); clamped to 2..=9
 ```
+
+## MCP server caps
+
+`hrdr mcp` reads three flat keys alongside the rest of `config.toml`:
+
+```toml
+mcp_max_cost_total = 20.0  # total USD across live MCP sessions; unset = unlimited
+mcp_max_sessions = 4       # most live MCP sessions; unset = unlimited; 0 is refused
+mcp_linger_secs = 60       # detached owner linger after turn end (0..86400; default 60)
+```
+
+Each also has an environment variable (`$HRDR_MCP_MAX_COST_TOTAL`,
+`$HRDR_MCP_MAX_SESSIONS`, `$HRDR_MCP_LINGER_SECS`) and a flag on `hrdr mcp`
+(`--mcp-max-cost-total`, `--mcp-max-sessions`, `--mcp-linger-secs`). Config-file
+values are validated at startup: `mcp_max_cost_total` must be finite and
+non-negative, `mcp_max_sessions` must be at least 1, and `mcp_linger_secs` may
+be 0 (immediate exit) up to 86400. `mcp_max_cost_total` is checked against the
+sum of live sessions' reported spend before `session_start`, `session_send` and
+a new live `session_resume`; `mcp_max_sessions` is checked before
+`session_start` and a new live `session_resume` (reattaching to an already-live
+owner is allowed). Because the caps are checked before a new session, turn or
+send starts — not before each model call — an already-running turn keeps making
+its remaining model calls and any already-queued follow-up can start, so the
+total can overshoot by the remainder of an in-flight turn, bounded by that
+session's remaining `max_steps` (and `max_cost` when set); queued follow-ups
+carry their own step budgets.
+
+`HRDR_MCP_SESSION` is the inherited recursion marker: `hrdr mcp` refuses to
+start when it is set to any non-empty, non-`"0"` value after trimming
+surrounding whitespace (empty, whitespace-only or `0` allows launch). See
+[mcp-server.md](mcp-server.md#safety).

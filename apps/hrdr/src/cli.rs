@@ -478,6 +478,17 @@ pub(super) enum Command {
         /// spend (USD) reaches this cap.
         #[arg(long, value_name = "USD")]
         max_cost: Option<f64>,
+        /// Cap on total USD spent across all live MCP sessions; a new session
+        /// or turn is refused once the live total reaches it.
+        #[arg(long, value_name = "USD")]
+        mcp_max_cost_total: Option<f64>,
+        /// Most live MCP sessions allowed at once (unset = uncapped).
+        #[arg(long, value_name = "N")]
+        mcp_max_sessions: Option<usize>,
+        /// Seconds a detached session owner lingers after its turn ends with
+        /// no attached client (default 60).
+        #[arg(long, value_name = "SECS")]
+        mcp_linger_secs: Option<u64>,
     },
     /// Run the central remote-control hub server (`Noise IK` node listener +
     /// HTTP/SSE client API).

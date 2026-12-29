@@ -196,15 +196,100 @@ fn open_lock_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!(".{}.open.lock", sanitize_name(id)))
 }
 
-/// Parse the `PID TIMESTAMP` owner out of a held open-lock. Unparseable content
-/// (e.g. one written by an older build) still counts as busy, just with a zero
-/// owner — better to respect a lock we can't read than to steal it.
-fn read_open_lock_owner(path: &Path) -> SessionBusy {
-    let content = std::fs::read_to_string(path).unwrap_or_default();
+/// One live [`SessionLock`] holder found in a working directory's session
+/// folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSessionLock {
+    /// The session id whose open lock is held.
+    pub session_id: String,
+    /// The holding process id, when the lock file recorded one.
+    pub pid: u32,
+    /// Unix timestamp recorded when the lock was acquired.
+    pub started: u64,
+}
+
+/// List the live open-lock holders for sessions under `cwd`, reaping locks
+/// stale by the existing lease/PID rule and skipping holders whose process is
+/// gone even when the lock is younger than `STALE_LOCK_AGE_SECS`.
+pub fn list_live_session_locks(cwd: &str) -> Vec<LiveSessionLock> {
+    let dir = super::session_dir(cwd);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut holders = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let Some(session_id) = name
+            .strip_prefix('.')
+            .and_then(|rest| rest.strip_suffix(".open.lock"))
+        else {
+            continue;
+        };
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            // The lock vanished between `read_dir` and this read: not a holder.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            // Any other read error keeps treating the lock conservatively.
+            Err(_) => String::new(),
+        };
+        let busy = parse_open_lock_owner(&content);
+        if crate::store_lock::is_stale_lock(&path, STALE_LOCK_AGE_SECS, SESSION_LOCK_LEASE_FIELD) {
+            // Only an owner-pid-checked removal is safe; an unparseable stale
+            // lock has no identity to check, so leave it and ignore it here.
+            if busy.pid != 0 {
+                crate::store_lock::remove_lock_file_if_owned(&path, busy.pid);
+            }
+            continue;
+        }
+        if busy.pid != 0 {
+            let live = match read_lock_lease(&path) {
+                Some(lease) => {
+                    matches!(
+                        hrdr_tools::process_lease_liveness(lease),
+                        hrdr_tools::ProcessLiveness::Live | hrdr_tools::ProcessLiveness::Unknown
+                    ) && hrdr_tools::process_alive(busy.pid)
+                }
+                None => hrdr_tools::process_alive(busy.pid),
+            };
+            if !live {
+                continue;
+            }
+        }
+        holders.push(LiveSessionLock {
+            session_id: session_id.to_string(),
+            pid: busy.pid,
+            started: busy.started,
+        });
+    }
+    holders.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    holders
+}
+
+fn read_lock_lease(path: &Path) -> Option<hrdr_tools::ProcessLease> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let mut parts = content.split_whitespace();
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let _started = parts.next()?;
+    let created = parts.next()?.parse::<u64>().ok()?;
+    Some(hrdr_tools::ProcessLease { pid, created })
+}
+
+/// Parse the `PID TIMESTAMP` owner out of held open-lock content. Unparseable
+/// content (e.g. one written by an older build) still counts as busy, just
+/// with a zero owner — better to respect a lock we can't read than to steal it.
+fn parse_open_lock_owner(content: &str) -> SessionBusy {
     let mut parts = content.split_whitespace();
     let pid = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     let started = parts.next().and_then(|t| t.parse().ok()).unwrap_or(0);
     SessionBusy { pid, started }
+}
+
+fn read_open_lock_owner(path: &Path) -> SessionBusy {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    parse_open_lock_owner(&content)
 }
 
 /// Acquire the per-session open-lock for `id` in `dir`.

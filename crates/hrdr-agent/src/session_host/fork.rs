@@ -30,6 +30,7 @@ impl SessionService {
         name: Option<String>,
     ) -> Result<SessionHandle, SessionError> {
         let cwd_str = cwd.display().to_string();
+        let writer_start = super::writers::lock_writer_start(cwd)?;
         let json = crate::session_file_path(&cwd_str, id.as_str());
         let source = if json.exists() {
             json
@@ -57,6 +58,7 @@ impl SessionService {
             session.state,
             new_session_id.clone(),
             lock,
+            writer_start,
             Arc::clone(&self.hosts),
             &ResumeOptions::default(),
         )

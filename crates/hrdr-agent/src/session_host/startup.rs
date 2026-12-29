@@ -110,9 +110,21 @@ pub(super) async fn start_session(
     spec: &SessionSpec,
     trust: TrustMode,
     minted: MintedSession,
+    writer_start: Option<super::writers::WriterStartLock>,
     live_hosts: LiveHosts,
 ) -> Result<Arc<SessionHost>, SessionError> {
     let config = prepare_config(service, spec, trust)?;
+    if config.narrowing.no_messaging {
+        super::writers::check_writer_conflict(
+            &spec.cwd,
+            &minted.id,
+            config.is_read_only(),
+            &live_hosts,
+        )?;
+    }
+    // The open lock (or reservation) is on disk and the conflict check has run;
+    // release the writer-start serialisation before the expensive host build.
+    drop(writer_start);
     let id = minted.id.clone();
     let stored_state = SessionState {
         name: spec.name.clone().unwrap_or_default(),
@@ -150,6 +162,7 @@ pub(super) async fn start_restored(
     state: SessionState,
     id: SessionId,
     open_lock: SessionLock,
+    writer_start: super::writers::WriterStartLock,
     live_hosts: LiveHosts,
     options: &super::types::ResumeOptions,
 ) -> Result<Arc<SessionHost>, SessionError> {
@@ -165,6 +178,12 @@ pub(super) async fn start_restored(
     };
     let trust = options.trust.unwrap_or(service.trust);
     let (config, notices) = prepare_restored_config(service, &cwd, &state, options)?;
+    if config.narrowing.no_messaging {
+        super::writers::check_writer_conflict(&cwd, &id, config.is_read_only(), &live_hosts)?;
+    }
+    // The open lock is held and the conflict check has run; release the
+    // writer-start serialisation before the expensive host build.
+    drop(writer_start);
     let effective_read_only = config.is_read_only();
     let requested_profile = options
         .profile
@@ -220,6 +239,22 @@ struct RestoredSession {
 
 async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, SessionError> {
     apply_persistence(&mut params.config, params.persistence, &params.id);
+    if params.config.narrowing.no_messaging {
+        let mut kept = Vec::with_capacity(params.config.mcp.len());
+        for cfg in params.config.mcp.drain(..) {
+            if cfg.invokes_hrdr_mcp() {
+                params.startup_notices.push(format!(
+                    "MCP '{}' skipped: an MCP session cannot launch `hrdr mcp` or \
+                     `hrdr __session serve`",
+                    cfg.name
+                ));
+            } else {
+                kept.push(cfg);
+            }
+        }
+        params.config.mcp = kept;
+    }
+    let mut redaction_secrets = crate::secrets_from_config(&params.config);
     let idle_nudge_timeout_secs = params.config.idle_nudge_timeout_secs;
     let naming: SessionNaming = params.config.session_naming;
     let unix_style_paths = params.config.unix_style_paths;
@@ -234,6 +269,12 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
     let max_cost_usd = params.config.max_cost;
     let mut agent =
         Agent::new(params.config).map_err(|error| SessionError::Config(format!("{error:#}")))?;
+    if let Some(key) = agent.resolved().api_key() {
+        crate::redact::push_secret(&mut redaction_secrets, key);
+    }
+    for (_, value) in agent.resolved().headers() {
+        crate::redact::push_secret(&mut redaction_secrets, value);
+    }
     let policy = SessionPolicy {
         sandbox: agent.sandbox_policy().mode,
         read_only: agent.read_only(),
@@ -295,7 +336,7 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         let transcript = crate::session_transcript_path(&cwd.display().to_string(), id.as_str());
         registry.attach_transcript(MAIN_KEY, &transcript);
     }
-    let events = Arc::new(HostEvents::new());
+    let events = Arc::new(HostEvents::new(redaction_secrets.clone()));
     stream::install_event_tap(&registry, Arc::clone(&events));
     params.startup_notices.extend(mcp_notices);
     params.startup_notices.extend(hook_notes);
@@ -322,6 +363,7 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         policy,
         trusted: params.trusted,
         max_cost_usd,
+        redaction_secrets,
         session_state: params.stored_state,
     })))
 }

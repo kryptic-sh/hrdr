@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::host::{LiveHosts, SessionHandle, SessionHost};
 use super::startup;
-use super::types::{SessionError, SessionId, SessionServiceConfig, SessionSpec};
+use super::types::{Persistence, SessionError, SessionId, SessionServiceConfig, SessionSpec};
 
 /// Owns the live hosts this process started through it.
 pub struct SessionService {
@@ -46,10 +46,22 @@ impl SessionService {
         spec: SessionSpec,
         trust: super::types::TrustMode,
     ) -> Result<SessionHandle, SessionError> {
+        // Ephemeral sessions write no session files and hold no open lock or
+        // reservation, so they take no writer-start lock either.
+        let writer_start = match spec.persistence {
+            Persistence::Save => Some(super::writers::lock_writer_start(&spec.cwd)?),
+            Persistence::Ephemeral => None,
+        };
         let minted = startup::mint_session_id(spec.persistence, &spec.cwd, spec.name.as_deref())?;
-        let host =
-            startup::start_session(&self.config, &spec, trust, minted, Arc::clone(&self.hosts))
-                .await?;
+        let host = startup::start_session(
+            &self.config,
+            &spec,
+            trust,
+            minted,
+            writer_start,
+            Arc::clone(&self.hosts),
+        )
+        .await?;
         {
             let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
             hosts.insert(host.live_key.clone(), Arc::clone(&host));

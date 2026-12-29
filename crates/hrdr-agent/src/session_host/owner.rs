@@ -105,6 +105,10 @@ pub struct OwnerDescriptor {
     pid: u32,
     created: Option<u64>,
     started_ms: i64,
+    /// Whether the session runs read-only (read-only narrowing or a jailed
+    /// policy), so it never conflicts with a write-capable session.
+    #[serde(default)]
+    read_only: bool,
 }
 
 impl fmt::Debug for OwnerDescriptor {
@@ -143,6 +147,12 @@ impl OwnerDescriptor {
     /// Unix milliseconds when the owner started.
     pub fn started_ms(&self) -> i64 {
         self.started_ms
+    }
+
+    /// Whether the owner's session is read-only (a read-only session may share
+    /// a working directory with a write-capable session).
+    pub fn read_only(&self) -> bool {
+        self.read_only
     }
 
     /// Whether the owner process recorded by this descriptor is still live.
@@ -633,6 +643,7 @@ pub async fn run_owner(
         pid: std::process::id(),
         created: current_process_lease().map(|lease| lease.created),
         started_ms: now_ms(),
+        read_only: snapshot.policy.read_only,
     };
     if let Err(error) = publish_descriptor(&descriptor) {
         let _ = listener.close();

@@ -299,7 +299,7 @@ pub fn resolve_api_key(
 /// API key". opencode's own client does the same thing (`if (!hasKey)
 /// provider.request.body.apiKey = "public"`, then it disables the priced rows),
 /// and this is hrdr's half of that arrangement.
-const ZEN_PUBLIC_API_KEY: &str = "public";
+pub(crate) const ZEN_PUBLIC_API_KEY: &str = "public";
 
 /// The anonymous key `provider` accepts in place of a credential, if it accepts
 /// one. `Some` only for the BUILT-IN `zen` preset: a user-defined

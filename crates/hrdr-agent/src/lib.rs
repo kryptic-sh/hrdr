@@ -136,6 +136,8 @@ pub use session_tools::{
 };
 mod peer;
 pub use peer::{PeerAttachment, PeerIdentity, PeerMessage};
+mod redact;
+pub use redact::{redact_secrets, secrets_from_config};
 mod compaction;
 mod turn_state;
 pub use compaction::{
@@ -181,6 +183,7 @@ pub use config::{
     DEFAULT_GOAL_NUDGE_TIMEOUT_SECS,
     DEFAULT_IDLE_NUDGE_TIMEOUT_SECS,
     DEFAULT_LSP_IDLE_SECS,
+    DEFAULT_MCP_LINGER_SECS,
     DEFAULT_MODEL,
     DEFAULT_MODEL_REF,
     DEFAULT_PRESERVE_RECENT_TOKENS,
@@ -206,6 +209,8 @@ pub use config::{
     LspFileConfig,
     LspMode,
     LspServerEntry,
+    MAX_MCP_LINGER_SECS,
+    MCP_SESSION_ENV,
     McpServerConfig,
     PeerConfig,
     PeerTransport,

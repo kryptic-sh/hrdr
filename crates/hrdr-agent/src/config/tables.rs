@@ -410,3 +410,92 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub disabled: bool,
 }
+
+impl McpServerConfig {
+    /// Whether this stdio entry would launch hrdr's own MCP server (or the
+    /// detached session owner it spawns), which an MCP-started session must
+    /// never do recursively.
+    pub fn invokes_hrdr_mcp(&self) -> bool {
+        if self.url.is_some() {
+            return false;
+        }
+        let Some(command) = self.command.as_deref() else {
+            return false;
+        };
+        let file = command
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(command)
+            .to_ascii_lowercase();
+        if !matches!(file.as_str(), "hrdr" | "hrdr.exe" | "hrdr.cmd" | "hrdr.bat") {
+            return false;
+        }
+        let positionals = positional_args(&self.args);
+        match positionals.as_slice() {
+            [first, ..] if *first == "mcp" => true,
+            [first, second, ..] if *first == "__session" && *second == "serve" => true,
+            _ => false,
+        }
+    }
+}
+
+/// The non-flag arguments after the `hrdr` executable, skipping known
+/// global value-taking flags so `hrdr --model x mcp` is still recognised.
+/// Arguments after `--` are a startup command for the TUI, never a subcommand.
+fn positional_args(args: &[String]) -> Vec<&str> {
+    const VALUE_FLAGS: &[&str] = &[
+        "--model",
+        "--theme",
+        "--effort",
+        "--subagent-model",
+        "--agent",
+        "--memory-dir",
+        "--auto-compact",
+        "--auto-compact-size",
+        "--compaction-reserved",
+        "--max-readonly-subagents",
+        "--max-write-subagents",
+        "--sandbox",
+        "--sandbox-writable-root",
+        "--prompt-cache",
+        "--peer-listen-addr",
+        "--icons",
+        "--glyph-mode",
+        "--color",
+        "--statusbar",
+        "--statusbar-renderer",
+        "--statusline-command",
+        "--statusline-interval-secs",
+        "--todo-ttl",
+        "--todo-panel-max-items",
+        "--retention-session-compress-after",
+        "--retention-session-purge-after",
+        "--retention-subagent-compress-after",
+        "--retention-subagent-purge-after",
+        "--retention-command-purge-after",
+        "--retention-sweep-start-after",
+        "--retention-sweep-idle-after",
+        "--retention-sweep-interval",
+        "--retention-purge-named-sessions",
+        "--retention-keep-recent",
+    ];
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--" {
+            break;
+        }
+        if arg.starts_with('-') {
+            if !arg.contains('=') && VALUE_FLAGS.contains(&arg) {
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        out.push(arg);
+        index += 1;
+    }
+    out
+}

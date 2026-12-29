@@ -72,6 +72,13 @@ async fn main() -> std::process::ExitCode {
 
 async fn run_main() -> u8 {
     let cli = Cli::parse();
+    if matches!(cli.command, Some(Command::Mcp { .. }))
+        && let Some(error) =
+            mcp_cli::nested_mcp_refusal(std::env::var_os(hrdr_agent::MCP_SESSION_ENV))
+    {
+        print_error(&error);
+        return run_exit::USAGE;
+    }
     let forwarded_config_args = cli.forwarded_config_args();
     // Clap checks `conflicts_with` per subcommand level and then propagates the
     // global flags, so both trust flags across levels — and either flag on the
@@ -643,13 +650,52 @@ async fn run_main() -> u8 {
                 run_exit::OTHER
             }
         },
-        Some(Command::Mcp { max_cost }) => {
+        Some(Command::Mcp {
+            max_cost,
+            mcp_max_cost_total,
+            mcp_max_sessions,
+            mcp_linger_secs,
+        }) => {
             if let Some(cost) = max_cost
                 && !hrdr_agent::valid_max_cost(cost)
             {
                 let error = anyhow::anyhow!("--max-cost must be a finite, non-negative number");
                 print_error(&error);
                 return run_exit::CONFIG;
+            }
+            if let Some(cap) = mcp_max_cost_total
+                && !hrdr_agent::valid_max_cost(cap)
+            {
+                let error =
+                    anyhow::anyhow!("--mcp-max-cost-total must be a finite, non-negative number");
+                print_error(&error);
+                return run_exit::CONFIG;
+            }
+            if mcp_max_sessions == Some(0) {
+                let error = anyhow::anyhow!(
+                    "--mcp-max-sessions must be at least 1 (0 would refuse every session)"
+                );
+                print_error(&error);
+                return run_exit::CONFIG;
+            }
+            if let Some(secs) = mcp_linger_secs
+                && secs > hrdr_agent::MAX_MCP_LINGER_SECS
+            {
+                let error = anyhow::anyhow!(
+                    "--mcp-linger-secs must be at most {} seconds",
+                    hrdr_agent::MAX_MCP_LINGER_SECS
+                );
+                print_error(&error);
+                return run_exit::CONFIG;
+            }
+            if let Some(cap) = mcp_max_cost_total {
+                config.mcp_max_cost_total = Some(cap);
+            }
+            if let Some(cap) = mcp_max_sessions {
+                config.mcp_max_sessions = Some(cap);
+            }
+            if let Some(secs) = mcp_linger_secs {
+                config.mcp_linger_secs = secs;
             }
             match mcp_cli::run(mcp_cli::McpOptions {
                 config,

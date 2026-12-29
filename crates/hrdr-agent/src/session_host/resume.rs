@@ -41,6 +41,7 @@ impl SessionService {
             });
         }
         let cwd_str = cwd.display().to_string();
+        let writer_start = super::writers::lock_writer_start(cwd)?;
         let unix_style_paths = self.config.config.unix_style_paths;
         let json = crate::session_file_path(&cwd_str, id.as_str());
         let path = if json.exists() {
@@ -97,6 +98,7 @@ impl SessionService {
             session.state,
             id.clone(),
             lock,
+            writer_start,
             Arc::clone(&self.hosts),
             &options,
         )

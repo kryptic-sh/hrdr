@@ -24,8 +24,8 @@ mod state;
 
 use lock::acquire_existing_open_lock;
 pub use lock::{
-    Reservation, SessionBusy, SessionLock, acquire_open_lock, acquire_session_lock,
-    unique_session_id,
+    LiveSessionLock, Reservation, SessionBusy, SessionLock, acquire_open_lock,
+    acquire_session_lock, list_live_session_locks, unique_session_id,
 };
 pub use naming::{
     SESSION_NAME_MAX_CHARS, SessionNaming, default_session_name, sanitize_display_label,
@@ -231,6 +231,43 @@ pub fn sessions_dir() -> PathBuf {
 /// The per-cwd directory a session lives in.
 fn session_dir(cwd: &str) -> PathBuf {
     sessions_dir().join(cwd_slug(cwd))
+}
+
+/// The per-working-directory advisory lock file that serialises writer-startup
+/// conflict checks across processes so two starts cannot both pass before the
+/// other's open lock is on disk.
+pub(crate) fn writer_start_lock_path(cwd: &str) -> PathBuf {
+    session_dir(cwd).join(".writer-start.lock")
+}
+
+/// Whether the saved session `id` under `cwd` records `read_only: true`.
+///
+/// Missing or unreadable files answer `false` so a writer-start check keeps
+/// treating an unknown holder as a writer.
+pub(crate) fn saved_session_is_read_only(cwd: &str, id: &str) -> bool {
+    let dir = session_dir(cwd);
+    let stem = sanitize_name(id);
+    let plain = dir.join(format!("{stem}.json"));
+    let path = if plain.exists() {
+        plain
+    } else {
+        let compressed = dir.join(format!("{stem}.json.zst"));
+        if !compressed.exists() {
+            return false;
+        }
+        compressed
+    };
+    let Ok(text) = read_session_file_text(&path, false) else {
+        return false;
+    };
+    #[derive(Deserialize, Default)]
+    struct ReadOnlyFlag {
+        #[serde(default)]
+        read_only: bool,
+    }
+    serde_json::from_str::<ReadOnlyFlag>(&text)
+        .map(|flag| flag.read_only)
+        .unwrap_or(false)
 }
 
 /// Whether the session file at `path`, which records `cwd`, sits in the folder

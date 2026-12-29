@@ -11,7 +11,7 @@ For connecting hrdr **to** MCP servers as a client, see [mcp.md](mcp.md).
 ## Running
 
 ```bash
-hrdr mcp [--max-cost USD]
+hrdr mcp [--max-cost USD] [--mcp-max-cost-total USD] [--mcp-max-sessions N] [--mcp-linger-secs SECS]
 ```
 
 `hrdr mcp` speaks newline-delimited JSON-RPC 2.0 on stdin/stdout. Stdout is
@@ -22,6 +22,15 @@ usual global flags apply (`--model`, `--sandbox`, `--agent`, `--trust`,
 - `--max-cost USD` sets the per-session cost cap applied to every session the
   server starts (checked before each model call). The cap is also visible as
   `max_cost_usd` in `session_start` and `session_status`.
+- `--mcp-max-cost-total USD` caps the total spend across all live sessions
+  (`mcp_max_cost_total`, `$HRDR_MCP_MAX_COST_TOTAL`). A new session or turn is
+  refused once the live total reaches it.
+- `--mcp-max-sessions N` caps live sessions across detached owners and
+  in-process hosts (`mcp_max_sessions`, `$HRDR_MCP_MAX_SESSIONS`). `0` is
+  refused.
+- `--mcp-linger-secs SECS` sets how long a detached owner stays alive after its
+  turn ends with no attached client (`mcp_linger_secs`, `$HRDR_MCP_LINGER_SECS`;
+  default 60, `0` allowed, maximum 86400).
 - `--sandbox jail` opens untrusted working directories confined instead of
   refusing them (see Trust below). `--sandbox` overrides config/profile modes as
   for other commands.
@@ -89,11 +98,13 @@ existing `Busy` error. `session_list` includes live detached owners marked
 
 The owner stays alive while a turn runs or the session has background work, even
 with no attached client. When no client is attached and the session is idle, the
-linger window starts (default 60 seconds); it is overridden by `--linger-secs`
-on `hrdr __session serve` or `HRDR_SESSION_LINGER_SECS` (tests use a short
-value). A new attachment cancels it. When it expires the owner saves, releases
-`SessionLock`, removes its owner metadata and closes its IPC endpoint, then
-exits. `session_close` cancels any running turn, saves, releases the lock,
+linger window starts (default 60 seconds); it is configured by `mcp_linger_secs`
+/ `HRDR_MCP_LINGER_SECS` / `--mcp-linger-secs` and passed to the owner as
+`--linger-secs`. On `hrdr __session serve`, `--linger-secs` and
+`HRDR_SESSION_LINGER_SECS` still work as the low-level fallback (tests use a
+short value). A new attachment cancels it. When it expires the owner saves,
+releases `SessionLock`, removes its owner metadata and closes its IPC endpoint,
+then exits. `session_close` cancels any running turn, saves, releases the lock,
 cleans up and exits immediately.
 
 ## Protocol
@@ -506,6 +517,23 @@ with `session_resume`.
   configured limit. An `agent` profile requires a trusted directory. `Sandbox`,
   credentials, provider endpoints and cost caps come from hrdr config and launch
   flags only.
+- **Two writers in one directory.** Only hrdr processes holding a `SessionLock`
+  and live detached owners are visible. A second write-capable session in the
+  same canonical `cwd` is refused with the live holder's session id (and PID
+  where known) and a `session_resume` hint; a live read-only session whose saved
+  snapshot records `read_only: true` does not block a writer (a missing or
+  unreadable snapshot is treated as writable), read-only sessions may share a
+  directory with a writer, and a same-id `session_resume` never refuses itself.
+  Stale locks with a known dead owner PID are reaped by the existing PID/lease
+  rule and dead PIDs are ignored; an unparseable stale lock cannot be
+  ownership-checked, so it is left alone and not counted as a live holder.
+- **Recursion.** `HRDR_MCP_SESSION=1` is set for every MCP session and inherited
+  by detached owners, agent descendants, shells and spawned MCP servers.
+  `hrdr mcp` refuses to start (non-zero exit, stderr message) when the variable
+  is set to any non-empty, non-`"0"` value after trimming whitespace (empty,
+  whitespace-only or `0` allows launch), and `[[mcp]]` entries whose
+  command/args invoke `hrdr mcp` or `hrdr __session serve` are filtered out for
+  MCP-started sessions with a startup notice.
 - **No messaging side door.** MCP sessions run with `no_messaging`: the
   `session_list`/`session_message` model tools, `agent_peer_access`, sub-agent
   peer messaging and any cross-session messaging view are absent, and
@@ -519,13 +547,22 @@ with `session_resume`.
 - **Fail closed asks and guardrails.** `AskPolicy::FailClosed`; a blocked
   guardrail stays a block, and an `Ask` guardrail fails closed. `session_report`
   carries the failed call's message.
-- **Cost caps.** `--max-cost` and configured caps are checked before each model
-  call; a capped session stops with a `max_cost` failure and `session_report`
-  reports it.
+- **Cost and session caps.** Per-session `--max-cost` / `max_cost` is checked
+  before each model call; a capped session stops with a `max_cost` failure and
+  `session_report` reports it. `mcp_max_cost_total` sums live detached owners
+  and in-process sessions on `session_start`, `session_resume` (new live owner)
+  and `session_send`, refusing once the total reaches the cap.
+  `mcp_max_sessions` counts the same live set and refuses `session_start`/new
+  live resume past the cap with a `session_close` hint; reattaching to an
+  already-live owner is allowed. Both caps name the cap and current value in the
+  error.
 - **Credentials and logs.** Results carry session id, `provider://model`, usage,
   cost, cwd, status, report/events and policy only — never config dumps,
   environment variables, headers, keys or provider resolution details. Provider
-  errors are redacted by the agent, and all logs stay on stderr.
+  errors are redacted with the session's configured credentials before they
+  enter the event log, `session_wait`, `session_report` or turn outcomes, and
+  the MCP layer redacts configured credentials from every tool result and error
+  as a second pass. All logs stay on stderr.
 - **Persistence and locks.** Sessions are saved like any other hrdr session
   under the existing retention rules; task text and tool output live on disk.
   `session_close` releases the open lock, and a second live process holding the
@@ -542,14 +579,16 @@ with `session_resume`.
 
 ## Limits
 
-| Limit                    | Value                                                                                           |
-| ------------------------ | ----------------------------------------------------------------------------------------------- |
-| JSON-RPC line size       | `MAX_MCP_MESSAGE_BYTES` (10 MiB)                                                                |
-| `session_wait` timeout   | 20,000 ms default, capped at 30,000 ms                                                          |
-| `session_wait` page text | about 16 KiB of JSON                                                                            |
-| Progress heartbeats      | on wait start, then about every 10 s                                                            |
-| `session_list` scope     | live detached owners and in-process sessions, plus saved sessions                               |
-| Owner linger window      | 60 s default; `--linger-secs` on `hrdr __session serve` or `HRDR_SESSION_LINGER_SECS` overrides |
+| Limit                    | Value                                                                                                                                        |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| JSON-RPC line size       | `MAX_MCP_MESSAGE_BYTES` (10 MiB)                                                                                                             |
+| `session_wait` timeout   | 20,000 ms default, capped at 30,000 ms                                                                                                       |
+| `session_wait` page text | about 16 KiB of JSON                                                                                                                         |
+| Progress heartbeats      | on wait start, then about every 10 s                                                                                                         |
+| `session_list` scope     | live detached owners and in-process sessions, plus saved sessions                                                                            |
+| Owner linger window      | 60 s default (`mcp_linger_secs` / `HRDR_MCP_LINGER_SECS` / `--mcp-linger-secs`); owner fallback `--linger-secs` / `HRDR_SESSION_LINGER_SECS` |
+| Live session cap         | unset by default; `mcp_max_sessions` / `HRDR_MCP_MAX_SESSIONS` / `--mcp-max-sessions` (≥ 1)                                                  |
+| Live total cost cap      | unset by default; `mcp_max_cost_total` / `HRDR_MCP_MAX_COST_TOTAL` / `--mcp-max-cost-total` (finite ≥ 0)                                     |
 
 Session ids are unique per working directory, not globally. `session_status`,
 `session_send`, `session_wait`, `session_report`, `session_cancel` and

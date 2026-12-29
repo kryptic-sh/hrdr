@@ -68,7 +68,7 @@ async fn run_turn(host: &Arc<SessionHost>, key: u64, generation: u64) -> (TurnOu
             Ok(()) => TurnOutcome::Ended(end_reason),
             Err(error) => {
                 let kind = classify_failure(&error);
-                let message = format!("{error:#}");
+                let message = crate::redact_secrets(&format!("{error:#}"), &host.redaction_secrets);
                 for event in live.open_tool_ends(key, &message) {
                     live.record(key, event);
                 }
@@ -86,9 +86,12 @@ async fn run_turn(host: &Arc<SessionHost>, key: u64, generation: u64) -> (TurnOu
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(payload) => {
-            let message = format!(
-                "turn crashed: {}",
-                crate::registry::panic_message(&*payload)
+            let message = crate::redact_secrets(
+                &format!(
+                    "turn crashed: {}",
+                    crate::registry::panic_message(&*payload)
+                ),
+                &host.redaction_secrets,
             );
             for event in registry.open_tool_ends(key, &message) {
                 registry.record(key, event);

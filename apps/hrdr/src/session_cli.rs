@@ -47,6 +47,10 @@ pub(crate) async fn run(config: AgentConfig, args: SessionArgs) -> Result<()> {
 }
 
 async fn serve(config: AgentConfig, args: ServeArgs) -> Result<()> {
+    // SAFETY: this owner process is a fresh `hrdr __session serve` started for
+    // one MCP session; the marker is set before any agent, shell or MCP child
+    // is spawned so every descendant inherits it.
+    unsafe { std::env::set_var(hrdr_agent::MCP_SESSION_ENV, "1") };
     let linger = resolve_linger(args.linger_secs);
     let request = read_owner_request()
         .await

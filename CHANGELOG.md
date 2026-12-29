@@ -59,6 +59,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Windows detach paths are CI-verified). See
   [docs/mcp-server.md](docs/mcp-server.md) (`apps/hrdr`, `crates/hrdr-agent`,
   `crates/hrdr-tools`).
+- **`hrdr mcp` safety rules.** New `mcp_max_cost_total`, `mcp_max_sessions` and
+  `mcp_linger_secs` keys (`config.toml`, `$HRDR_MCP_*`, `--mcp-*` on `hrdr mcp`)
+  cap live MCP session count and total live spend and configure the detached
+  owner linger window. A second write-capable session in one working directory
+  is refused with the live `SessionLock` holder and a `session_resume` hint,
+  while read-only sessions and same-id resumes are allowed; a live read-only
+  owner never blocks a writer. `HRDR_MCP_SESSION=1` is inherited by owners,
+  shells, sub-agents and spawned MCP servers, `hrdr mcp` refuses to start when
+  it is set, and `[[mcp]]` entries invoking `hrdr mcp` or `hrdr __session serve`
+  are filtered out for MCP sessions. Provider errors have configured credentials
+  redacted before reaching `session_wait`, `session_report` and MCP tool
+  results. See [docs/mcp-server.md](docs/mcp-server.md) and
+  [docs/configuration.md](docs/configuration.md) (`apps/hrdr`,
+  `crates/hrdr-agent`).
 - **Session policy narrowing and reports.** `Narrowing` and `SessionPolicy`
   enforce read-only, no-background, no-watches and no-messaging in agent
   construction, the `ToolRegistry::execute` gate (which refuses `agent` under
