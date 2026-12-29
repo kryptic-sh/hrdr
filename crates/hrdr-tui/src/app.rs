@@ -136,6 +136,11 @@ pub(crate) struct App {
     /// The queued snapshots of sessions left by `/new` while an earlier save was
     /// being written, which go to disk before `pending_save`.
     left_saves: Vec<session::LeftSave>,
+    /// The session that the save being written belongs to.
+    saving_id: Option<String>,
+    /// The open-lock of a session that `/new` left while its last save was being
+    /// written, held until that is done.
+    left_lock: Option<hrdr_app::SessionLock>,
     /// What the session's files on disk hold, for deciding whether a mid-turn
     /// save can append the round to the journal instead of rewriting the
     /// `.json`. `None` → the next save is a full one.

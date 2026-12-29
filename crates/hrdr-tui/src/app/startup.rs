@@ -231,6 +231,8 @@ impl App {
             session_save_error: None,
             pending_save: None,
             left_saves: Vec::new(),
+            saving_id: None,
+            left_lock: None,
             pending_full: false,
             round_cursor: None,
             save_in_flight: false,

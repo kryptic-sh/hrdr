@@ -537,7 +537,7 @@ impl super::App {
         // The registry is what the main pane is rebuilt from, so the reset has to
         // land there too (`Agent::clear` zeroes the agent's own cost counter).
         self.publish_main_agent();
-        self.keep_queued_save();
+        self.keep_saves_of_left_session();
         // Detach: the next message starts a new session, on the hub as well —
         // the next conversation registers under a fresh hub id of its own.
         self.state_mut().id = None;
@@ -551,8 +551,9 @@ impl super::App {
         // The rows those pointers restored are the same session's history: a new
         // session must not show them beside its own runs.
         self.registry.clear_restored();
-        // Release the current session's open-lock: we no longer own it. The next
-        // message mints a fresh session and takes a new open-lock with it.
+        // Release the current session's open-lock, unless a save of it took it along:
+        // we no longer own it. The next message mints a fresh session and takes a
+        // new open-lock with it.
         self.active_lock = None;
         // Drop a first-save reservation that no queued save took along: the
         // `.id.lock` would linger until it ages out as stale.

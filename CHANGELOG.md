@@ -59,8 +59,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A message or a `/compact` sent while a model switch compacts runs when the
   switch ends.** It stayed queued until something else ran (`crates/hrdr-tui`).
 - **`/new` no longer loses the last save of the session it leaves** when an
-  earlier save is still being written. A `/resume` of that session until then
-  says that it is still being saved (`crates/hrdr-tui`).
+  earlier save is still being written. The old session also stays locked until
+  its last save is written, so a `/resume` of it cannot open an older state:
+  until then it says that the session is still being saved (`crates/hrdr-tui`).
 
 ## [0.38.0] - 2026-12-28
 
