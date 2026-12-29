@@ -24,6 +24,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   available while a question is open, and re-typing the same prompt while a send
   is in flight no longer loses it (`crates/hrdr-agent`).
 
+### Fixed
+
+- **An ACP agent gets the messages nobody has answered yet** when a turn without
+  a message of its own, such as `/init`, is the first one after a switch to it.
+  It was sent only the last message, or only the notes since then
+  (`crates/hrdr-agent`).
+
 ## [0.38.0] - 2026-12-28
 
 ### Breaking

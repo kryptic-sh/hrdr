@@ -297,7 +297,9 @@ A running `!command` is nothing the model waits on: it arms no idle nudge, holds
 back no turn-end nudge or peer message, and a todo cannot wait on it. An ACP
 backend keeps its own history, so the next ACP prompt carries the note
 (`MessageOrigin::Note`) ahead of the message. A request that carries a note
-marks it `User`, and a failed ACP prompt takes the mark back.
+marks it `User`, and a failed ACP prompt takes the mark back. A turn that brings
+no message sends a new ACP session every user message since the last reply, and
+one that goes on or is resumed only the last of them.
 
 ## Status line
 
