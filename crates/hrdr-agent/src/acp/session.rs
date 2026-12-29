@@ -79,6 +79,27 @@ impl AcpSession {
         self.config_options = config_options;
     }
 
+    /// Record `mode_id` as the current mode while keeping the mode state and a
+    /// `category: "mode"` config option's `current_value` in agreement.
+    pub(crate) fn set_current_mode(&mut self, mode_id: &str) {
+        match &mut self.modes {
+            Some(modes) => modes.current_mode_id = Some(mode_id.to_string()),
+            None => {
+                self.modes = Some(SessionModeState {
+                    current_mode_id: Some(mode_id.to_string()),
+                    available_modes: Vec::new(),
+                });
+            }
+        }
+        if let Some(option) = self
+            .config_options
+            .iter_mut()
+            .find(|option| option.category.as_deref() == Some("mode"))
+        {
+            option.current_value = Some(mode_id.to_string());
+        }
+    }
+
     /// The session's last reported cumulative cost per currency.
     pub(crate) fn reported_cost(&self) -> std::collections::BTreeMap<String, f64> {
         self.cost
@@ -374,6 +395,115 @@ mod tests {
         assert_eq!(
             format_acp_locations(&locations),
             "src/main.rs:12, README.md"
+        );
+    }
+
+    fn test_session() -> AcpSession {
+        let (c2s_client, _c2s_server) = tokio::io::duplex(1024);
+        let (_, s2c_client) = tokio::io::duplex(1024);
+        let client = Arc::new(AcpClient::from_io(
+            tokio::io::BufReader::new(s2c_client),
+            c2s_client,
+        ));
+        AcpSession {
+            spec: crate::acp::AcpServerSpec {
+                name: "fake".to_string(),
+                command: "true".to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                billing: crate::acp::AcpBilling::Subscription,
+                billing_configured: false,
+                reports_cost: true,
+            },
+            cwd: PathBuf::from("/"),
+            client,
+            session_id: "sess-mode".to_string(),
+            model_id: None,
+            modes: None,
+            config_options: Vec::new(),
+            models_advertised: false,
+            tier: None,
+            available_commands: Vec::new(),
+            auth_methods: Vec::new(),
+            cost: Arc::new(std::sync::Mutex::new(
+                crate::acp::cost::AcpCostTracker::seeded(Default::default()),
+            )),
+            reported_no_cost: false,
+            supports_image_prompt: false,
+            _mcp_bridge: None,
+        }
+    }
+
+    fn mode_option() -> AcpConfigOption {
+        serde_json::from_value(json!({
+            "id": "mode",
+            "name": "Mode",
+            "category": "mode",
+            "currentValue": "default",
+            "options": [
+                { "value": "default", "name": "Default" },
+                { "value": "plan", "name": "Plan" }
+            ]
+        }))
+        .expect("mode config option")
+    }
+
+    #[tokio::test]
+    async fn set_current_mode_keeps_a_mode_config_option_in_sync() {
+        let mut session = test_session();
+        session.apply_config_options(vec![mode_option()]);
+
+        session.set_current_mode("plan");
+
+        assert_eq!(
+            session
+                .modes
+                .as_ref()
+                .and_then(|modes| modes.current_mode_id.as_deref()),
+            Some("plan")
+        );
+        assert_eq!(
+            session.config_options[0].current_value.as_deref(),
+            Some("plan"),
+            "the mode config option's current value follows the mode update"
+        );
+        assert_eq!(
+            session
+                .modes
+                .as_ref()
+                .map(|modes| modes.available_modes.len()),
+            Some(2),
+            "the choices advertised by the config option survive"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_current_mode_creates_modes_state_without_a_mode_config_option() {
+        let mut session = test_session();
+        assert!(session.modes.is_none());
+        assert!(session.config_options.is_empty());
+
+        session.set_current_mode("plan");
+
+        let modes = session.modes.expect("set_current_mode creates modes state");
+        assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+        assert!(modes.available_modes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn set_current_mode_syncs_a_mode_config_option_without_modes_state() {
+        let mut session = test_session();
+        session.config_options = vec![mode_option()];
+        assert!(session.modes.is_none());
+
+        session.set_current_mode("plan");
+
+        let modes = session.modes.expect("set_current_mode creates modes state");
+        assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+        assert_eq!(
+            session.config_options[0].current_value.as_deref(),
+            Some("plan"),
+            "the mode config option's current value is synced"
         );
     }
 }

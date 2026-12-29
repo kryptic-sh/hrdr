@@ -546,6 +546,10 @@ impl Agent {
         let mut latest_mode_id: Option<String> = None;
         let mut latest_available_commands: Option<Vec<acp::AcpCommandInfo>> = None;
         let mut latest_config_options: Option<Vec<acp::AcpConfigOption>> = None;
+        // Whether the latest mode or config option update arrived last on the
+        // wire, so a later `config_option_update` with a mode option wins over
+        // an earlier `current_mode_update` (and vice versa).
+        let mut mode_update_after_config = false;
         let max_cost = self.max_cost;
         let cost_total = Arc::clone(&self.cost_total);
         let cancel_client = Arc::clone(&client);
@@ -749,10 +753,12 @@ impl Agent {
                     acp::SessionUpdate::CurrentModeUpdate { current_mode_id } => {
                         if !current_mode_id.trim().is_empty() {
                             latest_mode_id = Some(current_mode_id);
+                            mode_update_after_config = true;
                         }
                     }
                     acp::SessionUpdate::ConfigOptionUpdate { config_options } => {
                         latest_config_options = Some(config_options);
+                        mode_update_after_config = false;
                     }
                     acp::SessionUpdate::AvailableCommandsUpdate { available_commands } => {
                         latest_available_commands = Some(available_commands);
@@ -830,19 +836,17 @@ impl Agent {
         }
 
         if let Some(session) = self.acp_session.as_mut() {
+            let config_mode_wins = !mode_update_after_config
+                && latest_config_options
+                    .as_ref()
+                    .is_some_and(|options| acp::config_options_mode_state(options).is_some());
             if let Some(config_options) = latest_config_options {
                 session.apply_config_options(config_options);
             }
-            if let Some(mode_id) = latest_mode_id {
-                match &mut session.modes {
-                    Some(modes) => modes.current_mode_id = Some(mode_id),
-                    None => {
-                        session.modes = Some(acp::SessionModeState {
-                            current_mode_id: Some(mode_id),
-                            available_modes: Vec::new(),
-                        });
-                    }
-                }
+            if let Some(mode_id) = latest_mode_id
+                && !config_mode_wins
+            {
+                session.set_current_mode(&mode_id);
             }
             if let Some(commands) = latest_available_commands {
                 session.available_commands = commands;

@@ -156,15 +156,7 @@ impl Agent {
             }
         }
         if !mode_from_reply {
-            match &mut session.modes {
-                Some(modes) => modes.current_mode_id = Some(mode_id.to_string()),
-                None => {
-                    session.modes = Some(acp::SessionModeState {
-                        current_mode_id: Some(mode_id.to_string()),
-                        available_modes: Vec::new(),
-                    });
-                }
-            }
+            session.set_current_mode(mode_id);
         }
         Ok(())
     }

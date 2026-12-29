@@ -345,11 +345,19 @@ impl super::App {
                     vec!["ACP commands (forward with /acp <cmd> or /<cmd>):".to_string()];
                 for cmd in &available {
                     let name = cmd.name.trim_start_matches('/');
-                    if cmd.description.trim().is_empty() {
-                        lines.push(format!("  /{name}"));
-                    } else {
-                        lines.push(format!("  /{name} — {}", cmd.description.trim()));
+                    let mut line = format!("  /{name}");
+                    if let Some(hint) = cmd
+                        .input
+                        .as_ref()
+                        .and_then(|input| sanitized_acp_hint(&input.hint))
+                    {
+                        line.push(' ');
+                        line.push_str(&hint);
                     }
+                    if !cmd.description.trim().is_empty() {
+                        line.push_str(&format!(" — {}", cmd.description.trim()));
+                    }
+                    lines.push(line);
                 }
                 self.system(lines.join("\n"));
             }
@@ -684,4 +692,16 @@ impl super::App {
         }
     }
     // These read *the conversation on screen*, like every other command.
+}
+
+/// One line of an ACP command's `input.hint`: control characters become spaces
+/// and whitespace runs collapse, so a multi-line or escaped hint cannot break
+/// the command list.
+fn sanitized_acp_hint(hint: &str) -> Option<String> {
+    let cleaned: String = hint
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then_some(collapsed)
 }

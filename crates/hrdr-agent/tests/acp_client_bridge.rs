@@ -1928,3 +1928,217 @@ async fn set_acp_mode_maps_auth_required_on_set_mode_and_on_the_config_option_fa
     assert_eq!(methods.len(), 2);
     server.await.expect("server task");
 }
+
+#[tokio::test]
+async fn available_commands_update_preserves_input_hint_across_turns() {
+    use hrdr_agent::acp::{AcpCommandInfo, AcpCommandInput};
+
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        handle_init_and_session_new(&mut server_in, &mut server_out, "sess-cmds", "model-a").await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("first prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-cmds",
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {
+                                "name": "review",
+                                "description": "Review a file",
+                                "input": { "hint": "src/lib.rs" }
+                            },
+                            { "name": "compact", "description": "Compact context" }
+                        ]
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("first"), &mut events)
+        .await
+        .expect("first turn succeeds");
+    let expected = vec![
+        AcpCommandInfo {
+            name: "review".to_string(),
+            description: "Review a file".to_string(),
+            input: Some(AcpCommandInput {
+                hint: "src/lib.rs".to_string(),
+            }),
+        },
+        AcpCommandInfo {
+            name: "compact".to_string(),
+            description: "Compact context".to_string(),
+            input: None,
+        },
+    ];
+    assert_eq!(agent.acp_available_commands(), expected);
+
+    run_one_turn(&mut agent, Steer::plain("second"), &mut events)
+        .await
+        .expect("second turn succeeds");
+    assert_eq!(
+        agent.acp_available_commands(),
+        expected,
+        "commands and their input hints survive a turn with no update"
+    );
+    server.await.expect("server task");
+}
+
+/// Run one turn against an ACP server whose session advertises modes through
+/// `configOptions` and emits both a `config_option_update` (mode
+/// `currentValue: "default"`) and a `current_mode_update` (`"plan"`), in the
+/// requested wire order, returning the resulting `acp_modes()` state.
+async fn modes_after_mid_turn_updates(mode_update_last: bool) -> hrdr_agent::acp::SessionModeState {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent =
+        Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write)).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-mode-update",
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "name": "Model",
+                            "category": "model",
+                            "currentValue": "model-a",
+                            "options": [{ "value": "model-a", "name": "Model A" }]
+                        },
+                        {
+                            "id": "mode",
+                            "name": "Mode",
+                            "category": "mode",
+                            "currentValue": "default",
+                            "options": [
+                                { "value": "default", "name": "Default" },
+                                { "value": "plan", "name": "Plan" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        )
+        .await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        let config_update = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-mode-update",
+                "update": {
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": [{
+                        "id": "mode",
+                        "name": "Mode",
+                        "category": "mode",
+                        "currentValue": "default",
+                        "options": [
+                            { "value": "default", "name": "Default" },
+                            { "value": "plan", "name": "Plan" }
+                        ]
+                    }]
+                }
+            }
+        });
+        let mode_update = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-mode-update",
+                "update": {
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": "plan"
+                }
+            }
+        });
+        if mode_update_last {
+            send_json_line(&mut server_out, &config_update).await;
+            send_json_line(&mut server_out, &mode_update).await;
+        } else {
+            send_json_line(&mut server_out, &mode_update).await;
+            send_json_line(&mut server_out, &config_update).await;
+        }
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("turn succeeds");
+    let modes = agent
+        .acp_modes()
+        .expect("modes derived from config options");
+    server.await.expect("server task");
+    modes
+}
+
+#[tokio::test]
+async fn a_current_mode_update_after_a_config_option_update_wins() {
+    let modes = modes_after_mid_turn_updates(true).await;
+    assert_eq!(modes.current_mode_id.as_deref(), Some("plan"));
+    let mode_ids: Vec<&str> = modes
+        .available_modes
+        .iter()
+        .map(|mode| mode.id.as_str())
+        .collect();
+    assert_eq!(mode_ids, ["default", "plan"]);
+}
+
+#[tokio::test]
+async fn a_config_option_update_after_a_current_mode_update_wins() {
+    let modes = modes_after_mid_turn_updates(false).await;
+    assert_eq!(
+        modes.current_mode_id.as_deref(),
+        Some("default"),
+        "a later config option update's mode value wins over an earlier mode update"
+    );
+    let mode_ids: Vec<&str> = modes
+        .available_modes
+        .iter()
+        .map(|mode| mode.id.as_str())
+        .collect();
+    assert_eq!(mode_ids, ["default", "plan"]);
+}

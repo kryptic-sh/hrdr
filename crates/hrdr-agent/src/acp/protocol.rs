@@ -923,6 +923,15 @@ pub struct SessionSetConfigOptionResult {
     pub config_options: Vec<AcpConfigOption>,
 }
 
+/// Optional input descriptor an ACP server advertises for a slash command.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcpCommandInput {
+    /// Placeholder text describing the command's argument, when the agent
+    /// supplies one.
+    #[serde(default)]
+    pub hint: String,
+}
+
 /// One slash command advertised by an ACP server via `available_commands_update`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -930,6 +939,30 @@ pub struct AcpCommandInfo {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Optional input descriptor carrying the command's argument `hint`; absent
+    /// or `null` for a command that takes no arguments.
+    #[serde(default, deserialize_with = "lenient_command_input")]
+    pub input: Option<AcpCommandInput>,
+}
+
+/// Read a command's `input` leniently: only a JSON object produces an
+/// [`AcpCommandInput`] (a missing `hint` reads as empty), while `null`, a
+/// scalar or a non-string `hint` reads as `None` instead of failing the frame.
+fn lenient_command_input<'de, D>(deserializer: D) -> Result<Option<AcpCommandInput>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| {
+        let object = value.as_object()?;
+        match object.get("hint") {
+            None => Some(AcpCommandInput {
+                hint: String::new(),
+            }),
+            Some(Value::String(hint)) => Some(AcpCommandInput { hint: hint.clone() }),
+            Some(_) => None,
+        }
+    }))
 }
 
 /// Content block used in `session/prompt` requests and streaming update chunks.
@@ -2000,6 +2033,106 @@ mod tests {
         assert_eq!(
             config_options[2].name, "",
             "an option missing name does not fail the frame"
+        );
+    }
+
+    #[test]
+    fn acp_command_info_deserializes_input_hint() {
+        let info: AcpCommandInfo = serde_json::from_value(json!({
+            "name": "review",
+            "description": "Review a file",
+            "input": { "hint": "src/lib.rs" }
+        }))
+        .expect("deserialize command input hint");
+        assert_eq!(
+            info,
+            AcpCommandInfo {
+                name: "review".to_string(),
+                description: "Review a file".to_string(),
+                input: Some(AcpCommandInput {
+                    hint: "src/lib.rs".to_string(),
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn available_commands_update_survives_malformed_command_inputs() {
+        let note: SessionUpdateNotification = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    {
+                        "name": "valid",
+                        "description": "Valid input",
+                        "input": { "hint": "a file" }
+                    },
+                    { "name": "text-input", "input": "text" },
+                    { "name": "null-input", "input": null },
+                    { "name": "null-hint", "input": { "hint": null } },
+                    { "name": "number-hint", "input": { "hint": 42 } }
+                ]
+            }
+        }))
+        .expect("malformed command input does not drop the frame");
+        let SessionUpdate::AvailableCommandsUpdate { available_commands } = note.update else {
+            panic!("an available_commands_update");
+        };
+        assert_eq!(
+            available_commands
+                .iter()
+                .map(|command| command.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "valid",
+                "text-input",
+                "null-input",
+                "null-hint",
+                "number-hint"
+            ]
+        );
+        assert_eq!(
+            available_commands[0].input,
+            Some(AcpCommandInput {
+                hint: "a file".to_string(),
+            })
+        );
+        for command in &available_commands[1..] {
+            assert_eq!(
+                command.input, None,
+                "`{}` keeps a malformed input as none",
+                command.name
+            );
+        }
+    }
+
+    #[test]
+    fn acp_command_info_treats_null_input_as_none() {
+        let info: AcpCommandInfo = serde_json::from_value(json!({
+            "name": "compact",
+            "description": "Compact context",
+            "input": null
+        }))
+        .expect("deserialize null input");
+        assert_eq!(info.input, None);
+        assert_eq!(info.name, "compact");
+        assert_eq!(info.description, "Compact context");
+    }
+
+    #[test]
+    fn acp_command_info_treats_missing_input_as_none() {
+        let info: AcpCommandInfo = serde_json::from_value(json!({
+            "name": "plan"
+        }))
+        .expect("deserialize command without input");
+        assert_eq!(
+            info,
+            AcpCommandInfo {
+                name: "plan".to_string(),
+                description: String::new(),
+                input: None,
+            }
         );
     }
 }

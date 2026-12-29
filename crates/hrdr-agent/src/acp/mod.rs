@@ -41,9 +41,9 @@ use hrdr_tools::mcp::protocol::{
 pub(crate) use protocol::acp_auth_required_error;
 pub use protocol::{
     ACP_AUTH_REQUIRED_CODE, ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpAuthMethod, AcpBilling,
-    AcpBillingSource, AcpCommandInfo, AcpConfigOption, AcpConfigOptionValue, AcpCost, AcpError,
-    AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo,
-    AuthenticateParams, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT,
+    AcpBillingSource, AcpCommandInfo, AcpCommandInput, AcpConfigOption, AcpConfigOptionValue,
+    AcpCost, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage,
+    AgentInfo, AuthenticateParams, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT,
     DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams, InitializeResult, JsonRpcError,
     PROVISIONAL_ACP_BILLING, PermissionOption, PermissionOptionKind, PermissionOutcome,
     PermissionRequestParams, PermissionResponse, SessionCancelParams, SessionLoadParams,
@@ -2535,10 +2535,12 @@ mod tests {
                     AcpCommandInfo {
                         name: "compact".to_string(),
                         description: "Compact context".to_string(),
+                        input: None,
                     },
                     AcpCommandInfo {
                         name: "plan".to_string(),
                         description: String::new(),
+                        input: None,
                     },
                 ],
             }

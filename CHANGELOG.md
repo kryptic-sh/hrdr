@@ -35,6 +35,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   newline-delimited JSON-RPC frames to the loopback bridge over HTTP at an
   env-provided `http://127.0.0.1:<port>/mcp` URL with its bearer token
   (`crates/hrdr-agent`, `apps/hrdr`).
+- **ACP client bridge:** `AcpCommandInfo` parses the advertised `input.hint`
+  through `AcpCommandInput` and `/acp` shows the sanitized hint beside each
+  command, while mid-turn `current_mode_update` now keeps a `category: "mode"`
+  config option's `current_value` in sync with `acp_modes()`
+  (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ## [0.39.0] - 2026-12-30
 

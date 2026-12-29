@@ -943,3 +943,115 @@ async fn slash_paste_puts_a_file_paths_at_mention_in_the_box() {
         "the mention keeps its trailing space for more text: {content:?}"
     );
 }
+
+/// `/acp` surfaces an advertised command's sanitized `input.hint`, and `/mode`
+/// lists the advertised modes with the active one marked after a live mode
+/// update.
+#[tokio::test]
+async fn acp_command_hints_and_mode_list_render_in_the_tui() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let _data_home = isolated_data_home();
+    let mut h = Harness::build_with(vec![], 50, hrdr_tools::SandboxMode::None, false, |cfg| {
+        cfg.model = "claude-acp://opus".parse().expect("a model ref")
+    })
+    .await;
+    let (client_out, server_in) = tokio::io::duplex(64 * 1024);
+    let (mut server_out, client_in) = tokio::io::duplex(64 * 1024);
+    let client = Arc::new(hrdr_agent::acp::AcpClient::from_io(
+        tokio::io::BufReader::new(client_in),
+        client_out,
+    ));
+    h.app.agent.try_lock().expect("idle").set_acp_client(client);
+    tokio::spawn(async move {
+        let mut requests = tokio::io::BufReader::new(server_in).lines();
+        while let Ok(Some(line)) = requests.next_line().await {
+            let request: serde_json::Value = serde_json::from_str(&line).expect("json");
+            let mut out = String::new();
+            let result = match request["method"].as_str() {
+                Some("initialize") => serde_json::json!({ "protocolVersion": 1 }),
+                Some("session/new") => serde_json::json!({
+                    "sessionId": "s1",
+                    "configOptions": [{
+                        "id": "mode",
+                        "name": "Mode",
+                        "category": "mode",
+                        "currentValue": "default",
+                        "options": [
+                            { "value": "default", "name": "Default", "description": "Default mode" },
+                            { "value": "plan", "name": "Plan", "description": "Plan mode" }
+                        ]
+                    }]
+                }),
+                Some("session/prompt") => {
+                    let commands = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "s1",
+                            "update": {
+                                "sessionUpdate": "available_commands_update",
+                                "availableCommands": [
+                                    {
+                                        "name": "review",
+                                        "description": "Review a file",
+                                        "input": { "hint": "<path>\nwith\tesc" }
+                                    },
+                                    { "name": "compact", "description": "Compact context" }
+                                ],
+                            },
+                        },
+                    });
+                    let mode = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "s1",
+                            "update": {
+                                "sessionUpdate": "current_mode_update",
+                                "currentModeId": "plan",
+                            },
+                        },
+                    });
+                    out = format!("{commands}\n{mode}\n");
+                    serde_json::json!({ "stopReason": "end_turn" })
+                }
+                _ => serde_json::json!({}),
+            };
+            if request["id"].is_null() {
+                continue;
+            }
+            let id = &request["id"];
+            let reply = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            out.push_str(&format!("{reply}\n"));
+            if server_out.write_all(out.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    h.submit("hello").await;
+
+    h.submit("/acp").await;
+    let acp_list = h.app.toasts.last_body().expect("acp command list toast");
+    assert!(
+        acp_list.contains("  /review <path> with esc — Review a file"),
+        "hint is sanitized onto one line and shown: {acp_list}"
+    );
+    assert!(
+        acp_list.contains("  /compact — Compact context"),
+        "a command without a hint keeps its description: {acp_list}"
+    );
+
+    h.submit("/mode").await;
+    let mode_list = h.app.toasts.last_body().expect("mode list toast");
+    assert!(
+        mode_list.contains("  default — Default: Default mode"),
+        "inactive mode listed with description: {mode_list}"
+    );
+    assert!(
+        mode_list.contains("* plan — Plan: Plan mode"),
+        "live current_mode_update marks the active mode: {mode_list}"
+    );
+    assert!(!h.app.running(), "/mode starts no turn");
+}
