@@ -461,9 +461,9 @@ pub(crate) struct App {
     bell: bool,
     /// Handle to the in-flight turn task; `abort()` cancels it.
     turn_handle: Option<JoinHandle<()>>,
-    /// Whether `turn_handle` belongs to a compaction pass rather than a model
-    /// turn, so cancelling it does not emit an unmatched `TurnEnd`.
-    turn_handle_is_compaction: bool,
+    /// The pane and turn generation of the compaction that `turn_handle` belongs
+    /// to; `None` for a model turn, so cancelling it does not emit an unmatched `TurnEnd`.
+    compaction_turn: Option<(hrdr_app::PaneId, u64)>,
     /// A turn task aborted on the quit path, kept so the event loop can `await`
     /// its termination — which drops the task's future and releases the agent
     /// lock — *before* the final autosave. Without this, that save races the

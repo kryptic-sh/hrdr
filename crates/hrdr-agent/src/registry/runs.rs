@@ -209,7 +209,7 @@ impl AgentRegistry {
     }
 
     /// Take back a run whose spawn outlived the conversation that asked for it:
-    /// its entry, its turn count and, `identity` being its transcript's dir and
+    /// its entry, its turn number and, `identity` being its transcript's dir and
     /// stem, its durable pointer. Each goes whether or not a stop already took
     /// the others.
     pub(crate) fn discard_spawned_run(

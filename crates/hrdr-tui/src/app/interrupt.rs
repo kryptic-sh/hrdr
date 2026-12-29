@@ -219,8 +219,8 @@ impl App {
     /// once, a flush only after the aborted turn is reaped.
     fn abort_in_flight_turn(&mut self) {
         let had_turn = self.turn_handle.is_some() || self.running();
-        let was_compaction = self.turn_handle_is_compaction;
-        self.turn_handle_is_compaction = false;
+        let was_compaction = self.turn_handle_is_compaction();
+        self.compaction_turn = None;
         if let Some(handle) = self.turn_handle.take() {
             handle.abort();
             // Keep the aborted handle so the quit path can await it (releasing

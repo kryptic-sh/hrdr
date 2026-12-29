@@ -799,9 +799,11 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
     );
 
     // What the compaction task reports back when it lands.
-    app.on_turn_msg(TurnMsg::Compacted(
-        PaneId(key),
-        Ok(hrdr_agent::CompactionReport {
+    app.on_turn_msg(TurnMsg::Compacted {
+        agent_generation: app.agent_generation,
+        pane: PaneId(key),
+        generation: app.registry.turn_generation(PaneId(key).key()),
+        result: Ok(hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,
             before: 10,
             after: 3,
@@ -813,7 +815,7 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
             stage: hrdr_agent::ShrinkStage::Full,
             attempts: 1,
         }),
-    ));
+    });
     assert!(
         !live.is_running(key),
         "the clock stops on the pane it started on"
@@ -831,9 +833,11 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
 
     // A no-op compaction (nothing to summarize) leaves the reading alone:
     // nothing changed, so it is still accurate.
-    app.on_turn_msg(TurnMsg::Compacted(
-        PaneId(key),
-        Ok(hrdr_agent::CompactionReport {
+    app.on_turn_msg(TurnMsg::Compacted {
+        agent_generation: app.agent_generation,
+        pane: PaneId(key),
+        generation: app.registry.turn_generation(PaneId(key).key()),
+        result: Ok(hrdr_agent::CompactionReport {
             reason: hrdr_agent::CompactionReason::UserRequested,
             before: 3,
             after: 3,
@@ -845,7 +849,7 @@ async fn compacting_a_sub_agent_pane_runs_that_panes_clock() {
             stage: hrdr_agent::ShrinkStage::Full,
             attempts: 0,
         }),
-    ));
+    });
     assert_eq!(
         usage_last(&live, key),
         Some((42, 0)),
