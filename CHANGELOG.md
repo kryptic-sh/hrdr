@@ -56,6 +56,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   messages typed after it wait for both. It took that one's place, which then
   could not be stopped. A `/resume` is refused until a queued `/compact` has run
   (`crates/hrdr-tui`).
+- **A message or a `/compact` sent while a model switch compacts runs when the
+  switch ends.** It stayed queued until something else ran (`crates/hrdr-tui`).
 - **`/new` no longer loses the last save of the session it leaves** when an
   earlier save is still being written. A `/resume` of that session until then
   says that it is still being saved (`crates/hrdr-tui`).

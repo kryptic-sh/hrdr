@@ -13,7 +13,7 @@ async fn trusted_harness() -> Harness {
 
 /// Save a `jailed: true` conversation under this harness's working directory
 /// and return its id and file path.
-fn save_jailed_session(h: &Harness, marker: &str) -> (String, std::path::PathBuf) {
+pub(super) fn save_jailed_session(h: &Harness, marker: &str) -> (String, std::path::PathBuf) {
     let saved = hrdr_app::SessionState {
         name: format!("jailed-{marker}"),
         cwd: h.app.current_cwd(),

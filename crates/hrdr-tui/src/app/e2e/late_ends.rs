@@ -342,17 +342,24 @@ async fn a_queued_compact_holds_back_a_resume_and_a_fork() {
     h.type_str("look at the lathe");
     h.press(KeyCode::Enter);
     let id = h.app.state().id.clone();
-    let other = |jailed| {
-        hrdr_app::Session::new(hrdr_app::SessionState {
-            messages: vec![hrdr_agent::Message::user("another question")],
-            jailed,
-            ..Default::default()
-        })
-    };
-    for jailed in [false, true] {
-        h.app.apply_session("other".to_string(), other(jailed));
-        assert_eq!(h.app.state().id, id, "refused, jailed: {jailed}");
-    }
+    let other = hrdr_app::Session::new(hrdr_app::SessionState {
+        messages: vec![hrdr_agent::Message::user("another question")],
+        jailed: true,
+        ..Default::default()
+    });
+    h.app.apply_session("other".to_string(), other.clone());
+    assert_eq!(h.app.state().id, id, "refused");
+    let agent = h.app.agent_generation;
+    let (jailed, path) = jail_resume::save_jailed_session(&h, "a jailed question");
+    let (session, lock) = hrdr_app::Session::open_path(&path, true).expect("free");
+    h.app.pending_jailed_resume = Some(crate::app::types::PendingJailedResume::Locked {
+        id: jailed,
+        session,
+        lock,
+    });
+    h.press(KeyCode::Enter);
+    assert!(h.app.pending_jailed_resume.is_none(), "answered");
+    assert_eq!(h.app.agent_generation, agent, "nor is the agent replaced");
     let path = h._tmp.path().join("other.json");
     h.app.fork_session("other".to_string(), &path);
     let said = h.app.toasts.last_body().unwrap_or_default();
@@ -366,6 +373,46 @@ async fn a_queued_compact_holds_back_a_resume_and_a_fork() {
     .await;
     settle(&mut h).await;
     assert_eq!(user_entries(&h), ["look at the lathe"]);
-    h.app.apply_session("other".to_string(), other(false));
+    h.app.apply_session("other".to_string(), other);
     assert_eq!(h.app.state().id.as_deref(), Some("other"));
+}
+
+/// A switch to a smaller context window compacts first, and no turn or compaction
+/// of ours ends with it.
+#[tokio::test]
+async fn what_was_queued_during_a_switchs_compaction_runs_when_it_ends() {
+    let _data_home = isolated_data_home();
+    let compacting = |h: &Harness, on: bool| {
+        h.app
+            .registry
+            .update(hrdr_agent::MAIN_KEY, |entry| entry.compacting = on);
+    };
+    for (typed, in_flush) in [
+        ("/compact", false),
+        ("a question", false),
+        ("/compact", true),
+    ] {
+        let mut h = Harness::new(vec![MockReply::Text("an answer".to_string())]).await;
+        compacting(&h, true);
+        h.type_str(typed);
+        h.press(KeyCode::Enter);
+        assert!(h.app.turn_handle.is_none(), "{typed} waits");
+        compacting(&h, false);
+        h.app.set_flush_in_flight_for_test(in_flush);
+        h.app.on_turn_msg(TurnMsg::SwitchComplete(
+            hrdr_app::PaneId::MAIN,
+            0,
+            hrdr_app::SwitchCompletion {
+                succeeded: true,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(h.app.turn_handle.is_some(), !in_flush, "{typed}");
+        if in_flush {
+            continue;
+        }
+        settle(&mut h).await;
+        assert!(h.app.pending().is_empty());
+        assert_eq!(h.app.resume_refusal(), None);
+    }
 }

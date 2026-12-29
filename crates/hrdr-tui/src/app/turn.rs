@@ -103,8 +103,9 @@ impl App {
             .mutate_conversation(move |a| a.push_user_note(prompt));
     }
 
-    /// Run whatever the session's input queue says is due now that a turn or a
-    /// compaction has ended ([`hrdr_agent::InputQueue::take_due`]): a turn for
+    /// Run whatever the session's input queue says is due now that a turn, a
+    /// compaction or a model switch has ended
+    /// ([`hrdr_agent::InputQueue::take_due`]): a turn for
     /// the messages still queued — `run` drains the head as its opener and emits
     /// `Steered`, which the frontend folds into the user entry — or a queued
     /// `/compact`, alone, once the messages queued before it have had theirs.
