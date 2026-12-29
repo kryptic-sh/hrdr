@@ -26,7 +26,7 @@ use anyhow::{Result, anyhow, bail};
 use crate::messaging::{
     MAX_MESSAGE_BYTES, Messaging, OutboxDeliveryOutcome, OutgoingAttachment, PeerConfig, SendStatus,
 };
-use crate::registry::{flush_transcript_events, record_event_on_entry};
+use crate::registry::{flush_transcript_events, notify, record_event_on_entry};
 use crate::session_tools::{MessagingView, resolve_target, running};
 use crate::{
     AgentEntry, AgentId, AgentRegistry, CrossSessionPeerContext, Envelope, Origin, PeerIdentity,
@@ -147,6 +147,11 @@ impl Router<'_> {
             _ => None,
         };
         let mut transcript = None;
+        let mut relayed_recorded = None;
+        let mut relayed_released = Vec::new();
+        let mut relayed_released_after = Vec::new();
+        let mut relayed_written = false;
+        let mut event_tap = None;
         let status = self.live.with(|entries| {
             if let Origin::Peer(sender, PeerKind::SiblingToSibling) = &envelope.from {
                 check_sibling_sender(entries, sender, to)?;
@@ -158,17 +163,24 @@ impl Router<'_> {
                 steerable(&entries[target])?
             };
             let main = entries.iter().position(AgentEntry::owns_session);
+            let main_key = main.map(|i| entries[i].key);
+            let tap = self.live.event_tap();
             let mailbox = Arc::clone(&entries[target].mailbox);
             // The notice is recorded after the mailbox admits the envelope but
             // before a receiver can take it, so the recipient's `PeerDelivered`
             // can never land ahead of the `PeerRelayed` it answers.
             let status = mailbox.send_with_before(envelope, || {
-                if let (Some(event), Some(main)) = (&relayed, main) {
-                    transcript = record_event_on_entry(
+                if let (Some(event), Some(main), Some(main_key)) = (&relayed, main, main_key) {
+                    let (recorded, out) = record_event_on_entry(
                         &mut entries[main],
                         crate::StampedEvent::from(event.clone()),
-                    )
-                    .1;
+                    );
+                    transcript = out.flush;
+                    relayed_released = out.released;
+                    relayed_released_after = out.released_after;
+                    relayed_written = out.written;
+                    relayed_recorded = Some((main_key, recorded));
+                    event_tap = tap;
                 }
             });
             // Fired under the entries lock, which the waiting turn also reads
@@ -180,6 +192,17 @@ impl Router<'_> {
             }
             Ok(status)
         })?;
+        if let Some((key, event)) = &relayed_recorded {
+            for released in &relayed_released {
+                notify(event_tap.as_ref(), *key, released);
+            }
+            if relayed_written {
+                notify(event_tap.as_ref(), *key, event);
+            }
+            for released in &relayed_released_after {
+                notify(event_tap.as_ref(), *key, released);
+            }
+        }
         if let Some((ts, to_write)) = transcript {
             flush_transcript_events(&ts, &to_write);
         }

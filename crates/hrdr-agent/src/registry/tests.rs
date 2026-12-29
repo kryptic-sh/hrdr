@@ -3022,6 +3022,8 @@ fn a_discarded_run_leaves_nothing_behind() {
     registry.record_subagent_run(run_pointer("gone", 7));
     registry.record_subagent_run(run_pointer("kept", 7));
     registry.begin_turn(7);
+    registry.turns.lock().unwrap().insert(7, 1);
+    assert!(!registry.turns.lock().unwrap().is_empty());
 
     registry.discard_spawned_run(7, Some(&identity));
 

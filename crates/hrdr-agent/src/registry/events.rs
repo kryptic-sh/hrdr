@@ -119,6 +119,17 @@ pub(crate) fn one_plain_line(text: &str) -> String {
         .collect()
 }
 
+/// What [`Events::push_releasing`] appended.
+pub(crate) struct Appended {
+    /// Every event appended to the log, in order — what the durable transcript
+    /// has to write.
+    pub(crate) written: Vec<crate::StampedEvent>,
+    /// Parked ends appended after an input event, in order: in the log, but
+    /// not themselves input, so the caller notifies them after the event that
+    /// released them.
+    pub(crate) released_after: Vec<crate::StampedEvent>,
+}
+
 impl Events {
     pub fn push(&mut self, ev: impl Into<crate::StampedEvent>) {
         let ev = ev.into();
@@ -148,13 +159,13 @@ impl Events {
     /// Append `events` in order, each `ToolEnd` followed by the parked ends held
     /// for its id ([`Self::held_parked_ends`]): once a call reusing a parked
     /// call's id has ended, the parked block is the open one with that id again,
-    /// so its end can only reach it. Returns everything appended, in order — what
-    /// the durable transcript has to write.
-    pub(crate) fn push_releasing(
-        &mut self,
-        events: Vec<crate::StampedEvent>,
-    ) -> Vec<crate::StampedEvent> {
+    /// so its end can only reach it. [`Appended::written`] is everything
+    /// appended, in order — what the durable transcript has to write — and
+    /// [`Appended::released_after`] the parked ends appended after an input
+    /// event, so callers notify them after the event that released them.
+    pub(crate) fn push_releasing(&mut self, events: Vec<crate::StampedEvent>) -> Appended {
         let mut written = Vec::with_capacity(events.len());
+        let mut released_after = Vec::new();
         for ev in events {
             let released: Vec<crate::StampedEvent> = match ev.event() {
                 crate::AgentEvent::ToolEnd { id, .. } if !self.held_parked_ends.is_empty() => {
@@ -172,10 +183,14 @@ impl Events {
             written.push(ev);
             for r in released {
                 self.push(r.clone());
-                written.push(r);
+                written.push(r.clone());
+                released_after.push(r);
             }
         }
-        written
+        Appended {
+            written,
+            released_after,
+        }
     }
 
     /// Take the newest in-flight call `id` out of [`Self::open_tools`]: an

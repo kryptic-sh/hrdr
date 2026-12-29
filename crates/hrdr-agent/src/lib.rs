@@ -74,9 +74,16 @@ pub use idle_nudge::{
 mod registry;
 pub(crate) use registry::TurnEnd;
 pub use registry::{
-    AgentEntry, AgentRegistry, CrossSessionPeerContext, DeclineReason, EventLog, MAIN_KEY,
-    PromptDelivery, ReleaseOutcome, RemotePeerContext, RestoredRun, Retention, RunGuard,
-    SiblingPeer, TurnOutcome, age_completed_todos, event_log,
+    AgentEntry, AgentRegistry, CrossSessionPeerContext, DeclineReason, EventLog, EventTap,
+    MAIN_KEY, PromptDelivery, ReleaseOutcome, RemotePeerContext, RestoredRun, Retention, RunGuard,
+    SiblingPeer, SubmitReservation, TurnOutcome, age_completed_todos, event_log,
+};
+pub mod session_host;
+pub use session_host::{
+    AgentRef, AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, SessionClient,
+    SessionCommand, SessionError, SessionEvent, SessionEventBody, SessionHandle, SessionId,
+    SessionService, SessionServiceConfig, SessionSnapshot, SessionSpec, SessionStatus, SubagentId,
+    SubmitOutcome, TrustMode, WaitOutcome,
 };
 mod stamp;
 pub use stamp::{EventStamp, StampSource, StampedEvent};

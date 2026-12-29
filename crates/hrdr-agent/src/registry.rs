@@ -34,6 +34,7 @@ mod record;
 mod retention;
 mod runs;
 mod spend;
+mod tap;
 mod turns;
 
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,10 @@ pub use queue::PromptDelivery;
 pub(crate) use queue::pending_display;
 pub(crate) use record::{flush_transcript_events, record_event_on_entry};
 pub use retention::{DeclineReason, ReleaseOutcome, Retention, TurnEnd};
-pub use turns::{RunGuard, TurnOutcome};
+pub use tap::EventTap;
+pub(crate) use tap::notify;
+pub(crate) use turns::panic_message;
+pub use turns::{RunGuard, SubmitReservation, TurnOutcome};
 
 use crate::{AgentHandle, Mailbox};
 
@@ -89,6 +93,9 @@ pub struct AgentRegistry {
     /// agent had finished. The guard carries the generation it was born with and
     /// stands down when it no longer matches.
     turns: Arc<Mutex<std::collections::HashMap<u64, u64>>>,
+    /// The all-agent record tap: called for every stamped event recorded on any
+    /// agent, outside the entries lock ([`Self::set_event_tap`]).
+    event_tap: Arc<Mutex<Option<EventTap>>>,
     /// The durable pointer of every sub-agent run this process spawned
     /// ([`crate::PersistedSubagentRun`]) — what a frontend folds into the
     /// session it saves so a resumed one can find the transcripts again.
@@ -119,6 +126,9 @@ pub struct AgentRegistry {
     /// peer discovery / outbox), attached for the main agent's role-aware
     /// messaging tools. Sub-agents have no cross-session route.
     cross_session_messaging: Arc<Mutex<Option<CrossSessionPeerContext>>>,
+    /// The session host's single question queue, inherited by every agent that
+    /// attaches to this registry so delegated agents reach the same broker.
+    ask_queue: Arc<Mutex<Option<hrdr_tools::AskQueue>>>,
     /// Wakes a frontend waiting on the main agent's mailbox when same-session
     /// ingress (a sub-agent's verified message) is queued there.
     main_wake: Arc<tokio::sync::Notify>,
@@ -163,6 +173,7 @@ impl Default for AgentRegistry {
         Self {
             entries: Default::default(),
             turns: Default::default(),
+            event_tap: Default::default(),
             runs: Default::default(),
             retention_window: Arc::new(Mutex::new(std::time::Duration::from_secs(
                 crate::DEFAULT_RETENTION_SUBAGENT_PURGE_AFTER,
@@ -171,6 +182,7 @@ impl Default for AgentRegistry {
                 crate::DEFAULT_RETENTION_COMMAND_PURGE_AFTER,
             ))),
             cross_session_messaging: Arc::new(Mutex::new(None)),
+            ask_queue: Arc::new(Mutex::new(None)),
             main_wake: Arc::new(tokio::sync::Notify::new()),
             ids: hrdr_tools::SessionIds::new(),
             spawned_runs: Default::default(),
@@ -292,6 +304,20 @@ impl AgentRegistry {
                 .find(|e| e.key == key)
                 .and_then(AgentEntry::agent_ref)
         })
+    }
+
+    /// Install or clear the question queue every agent attaching to this
+    /// registry inherits ([`crate::Agent::attach_live`]).
+    pub fn set_ask_queue(&self, queue: Option<hrdr_tools::AskQueue>) {
+        *self.ask_queue.lock().unwrap_or_else(|p| p.into_inner()) = queue;
+    }
+
+    /// The question queue a newly attached agent inherits, if one is installed.
+    pub fn ask_queue(&self) -> Option<hrdr_tools::AskQueue> {
+        self.ask_queue
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// Register the session's own agent, so it is an entry in the registry like
@@ -517,6 +543,10 @@ pub fn age_completed_todos(
 }
 
 #[cfg(test)]
+mod reserve_tests;
+#[cfg(test)]
 mod stamp_tests;
+#[cfg(test)]
+mod tap_tests;
 #[cfg(test)]
 pub(crate) mod tests;

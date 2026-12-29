@@ -9,6 +9,7 @@ use tokio::task::JoinHandle;
 #[cfg(doc)]
 use super::MAIN_KEY;
 use super::record::close_reasoning_stream;
+use super::tap::notify;
 use super::{AgentEntry, AgentRegistry};
 use hrdr_transcript::ERROR_NOTICE_MARKER;
 
@@ -32,7 +33,7 @@ pub struct TurnOutcome {
 
 /// Best-effort text of a caught panic payload, for turning a crashed turn into a
 /// reported error instead of a hung spinner.
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -52,7 +53,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 pub struct RunGuard {
     live: AgentRegistry,
     key: u64,
-    /// The generation this guard's turn owns. See [`AgentRegistry::turns`].
+    /// The generation this guard's turn owns. See [`AgentRegistry::turn_generation`].
     generation: u64,
 }
 
@@ -79,10 +80,13 @@ impl Drop for RunGuard {
         // A cancelled turn's guard can run long after `abort()`, by which point
         // a replacement turn may already own the agent. Only the turn that still
         // owns it may declare it finished.
-        if self.live.turn_generation(self.key) != self.generation {
-            return;
-        }
-        self.live.update(self.key, |e| {
+        self.live.with(|entries| {
+            let Some(e) = entries.iter_mut().find(|e| e.key == self.key) else {
+                return;
+            };
+            if self.live.turn_generation(self.key) != self.generation {
+                return;
+            }
             e.running = false;
             e.done = true;
             e.peer_access = false;
@@ -90,6 +94,60 @@ impl Drop for RunGuard {
             e.turn.end();
         });
     }
+}
+
+/// Outcome of [`AgentRegistry::submit_and_reserve`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitReservation {
+    /// The agent was idle; the caller now owns the reserved turn
+    /// `generation` and must launch the turn task with it (a [`RunGuard`]
+    /// carrying that generation owns the agent's cleanup on every exit). If
+    /// launch fails, clear the reservation with [`AgentRegistry::end_turn`].
+    Reserved { generation: u64 },
+    /// The agent was already busy (running, compacting, or holding queued
+    /// commands); the message was queued in its mailbox for the running
+    /// turn or next drain.
+    Queued,
+}
+
+/// Mark `e` running and start its clock, clearing every open tool call.
+///
+/// Caller holds the entries lock and has already recorded the turn's
+/// generation in [`AgentRegistry::turns`].
+fn open_turn_state(e: &mut AgentEntry) {
+    e.running = true;
+    e.turn.begin();
+    // Nothing is in flight at the start of a turn. Said here because the
+    // one path that can leave a call open — a turn aborted mid-tool, where
+    // the future is simply dropped and no `ToolEnd` is ever emitted — has
+    // no handler to clear it, so without this the ids accumulate and the
+    // NEXT crash would close a call from a turn that is long over,
+    // stamping it with the wrong turn's reason.
+    e.events
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear_open_tools();
+}
+
+/// End an entry's turn: stop its clock, close its reasoning stream and flush
+/// its transcript. Returns the events released by closing the reason stream so
+/// the caller can notify the event tap outside the entries lock.
+fn end_turn_on_entry(e: &mut AgentEntry) -> Vec<crate::StampedEvent> {
+    e.running = false;
+    e.turn.end();
+    // An interrupted turn can stop mid-thought, with nothing left to
+    // close the stream.
+    let released = close_reasoning_stream(e);
+    // The turn's last delta may still be buffered in the transcript
+    // writer, and the next event on this agent could be minutes away (or
+    // never). An idle agent's on-disk record must be its whole record:
+    // this is what a resume folds back, and what a crash leaves behind.
+    if let Some(ts) = &e.transcript {
+        ts.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .flush();
+    }
+    released
 }
 
 impl AgentRegistry {
@@ -100,52 +158,157 @@ impl AgentRegistry {
         g.get(&key).copied().unwrap_or(0)
     }
 
-    /// A turn is starting on agent `key`: start its clock.
-    /// Returns the generation this turn owns — see `Self::turns`. Callers that
-    /// only want the state change (a frontend faking a turn, a test) can drop it.
-    pub fn begin_turn(&self, key: u64) -> u64 {
-        let generation = {
-            let mut g = self.turns.lock().unwrap_or_else(|p| p.into_inner());
-            // Under the lock, so an agent's numbers only rise.
-            let generation = LAST_TURN.fetch_add(1, Ordering::Relaxed) + 1;
-            g.insert(key, generation);
-            generation
-        };
-        self.update(key, |e| {
-            e.running = true;
-            e.turn.begin();
-            // Nothing is in flight at the start of a turn. Said here because the
-            // one path that can leave a call open — a turn aborted mid-tool, where
-            // the future is simply dropped and no `ToolEnd` is ever emitted — has
-            // no handler to clear it, so without this the ids accumulate and the
-            // NEXT crash would close a call from a turn that is long over,
-            // stamping it with the wrong turn's reason.
-            e.events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear_open_tools();
-        });
+    /// Allocate the next process-wide turn generation and record it for `key`.
+    ///
+    /// Callers hold either the entries lock (when opening a turn there) or
+    /// neither lock. Never held across an entries lock: the registry's only
+    /// nested order is entries -> turns.
+    fn next_turn_generation(&self, key: u64) -> u64 {
+        let mut g = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the lock, so an agent's numbers only rise.
+        let generation = LAST_TURN.fetch_add(1, Ordering::Relaxed) + 1;
+        g.insert(key, generation);
         generation
     }
 
-    /// Agent `key`'s turn is over: stop its clock and mark it idle.
-    pub fn end_turn(&self, key: u64) {
-        self.update(key, |e| {
-            e.running = false;
-            e.turn.end();
-            // An interrupted turn can stop mid-thought, with nothing left to
-            // close the stream.
-            close_reasoning_stream(e);
-            // The turn's last delta may still be buffered in the transcript
-            // writer, and the next event on this agent could be minutes away (or
-            // never). An idle agent's on-disk record must be its whole record:
-            // this is what a resume folds back, and what a crash leaves behind.
-            if let Some(ts) = &e.transcript {
-                ts.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .flush();
+    /// Open a turn on `e` under the entries lock.
+    fn open_turn_locked(&self, e: &mut AgentEntry) -> u64 {
+        let generation = self.next_turn_generation(e.key);
+        open_turn_state(e);
+        generation
+    }
+
+    /// A turn is starting on agent `key`: start its clock.
+    /// Returns the generation this turn owns — see `Self::turn_generation` — or
+    /// `0` when `key` names no agent. Callers that only want the state change (a
+    /// frontend faking a turn, a test) can drop it.
+    pub fn begin_turn(&self, key: u64) -> u64 {
+        self.with(|entries| {
+            let Some(e) = entries.iter_mut().find(|e| e.key == key) else {
+                return 0;
+            };
+            self.open_turn_locked(e)
+        })
+    }
+
+    /// Queue `envelope` for agent `key` and atomically reserve its next turn
+    /// when the agent is idle: one entries lock both enqueues the message and
+    /// opens the turn, so concurrent callers yield exactly one
+    /// [`SubmitReservation::Reserved`].
+    ///
+    /// # Errors
+    ///
+    /// [`crate::InputRefused::TooLarge`] when `envelope` alone exceeds the
+    /// whole queue budget, [`crate::InputRefused::Unavailable`] when `key`
+    /// names no agent or its mailbox is closed, and
+    /// [`crate::InputRefused::QueueFull`] when the mailbox is at one of its
+    /// bounds.
+    pub fn submit_and_reserve(
+        &self,
+        key: u64,
+        envelope: crate::Envelope,
+    ) -> Result<SubmitReservation, crate::InputRefused> {
+        let bytes = envelope.len_bytes();
+        if bytes > crate::seam::MAX_INBOX_BYTES {
+            return Err(crate::InputRefused::TooLarge { bytes });
+        }
+        self.with(|entries| {
+            let entry = entries
+                .iter_mut()
+                .find(|e| e.key == key)
+                .ok_or(crate::InputRefused::Unavailable)?;
+            let waits = entry.running || entry.compacting || entry.mailbox.held_commands() > 0;
+            let status = entry.mailbox.send_in_order(envelope);
+            match status {
+                crate::messaging::SendStatus::Accepted if waits => Ok(SubmitReservation::Queued),
+                crate::messaging::SendStatus::Accepted => Ok(SubmitReservation::Reserved {
+                    generation: self.open_turn_locked(entry),
+                }),
+                crate::messaging::SendStatus::QueueFull => Err(crate::InputRefused::QueueFull),
+                // A mailbox answers nothing else but `Unavailable`, once closed.
+                _ => Err(crate::InputRefused::Unavailable),
             }
+        })
+    }
+
+    /// Atomically reserve the next turn for `key` when it is idle and has a
+    /// deliverable queued message waiting, returning the generation the new
+    /// turn owns.
+    ///
+    /// A message submitted while the last round of a turn is in flight stays in
+    /// the mailbox once that turn ends; the host calls this on the turn's exit
+    /// so the queued input opens a follow-up turn instead of being stranded.
+    /// `None` when `key` names no agent, a turn is already running or compacting,
+    /// a queued command holds the queue, or the mailbox has nothing a turn would
+    /// drain (a peer-control envelope alone is not deliverable input).
+    pub fn reserve_queued_turn(&self, key: u64) -> Option<u64> {
+        self.with(|entries| {
+            let entry = entries.iter_mut().find(|e| e.key == key)?;
+            let busy = entry.running || entry.compacting || entry.mailbox.held_commands() > 0;
+            let deliverable = entry
+                .mailbox
+                .snapshot()
+                .iter()
+                .any(|envelope| !envelope.is_peer_control());
+            if busy || !deliverable {
+                return None;
+            }
+            Some(self.open_turn_locked(entry))
+        })
+    }
+
+    /// Atomically reserve an opener-less turn for `key` when it is idle,
+    /// returning the generation the new turn owns. The host uses it to run a
+    /// turn that folds an owed background report with nothing in the mailbox.
+    /// `None` when `key` names no agent, a turn is already running or
+    /// compacting, or a queued command holds the queue.
+    pub fn reserve_idle_turn(&self, key: u64) -> Option<u64> {
+        self.with(|entries| {
+            let entry = entries.iter_mut().find(|e| e.key == key)?;
+            let busy = entry.running || entry.compacting || entry.mailbox.held_commands() > 0;
+            if busy {
+                return None;
+            }
+            Some(self.open_turn_locked(entry))
+        })
+    }
+
+    /// Agent `key`'s turn is over: stop its clock and mark it idle.
+    ///
+    /// Closing the reasoning stream releases any asides held behind it; those
+    /// are passed to the event tap outside the entries lock, in order, since
+    /// they were recorded while the stream was open and never notified then.
+    pub fn end_turn(&self, key: u64) {
+        let (released, tap) = self.with(|entries| {
+            let Some(e) = entries.iter_mut().find(|e| e.key == key) else {
+                return (Vec::new(), None);
+            };
+            (end_turn_on_entry(e), self.event_tap())
         });
+        for ev in &released {
+            notify(tap.as_ref(), key, ev);
+        }
+    }
+
+    /// End `key`'s turn only when `generation` still owns it, returning whether
+    /// it ended.
+    ///
+    /// A cancelled turn's cleanup runs late, after a replacement may have
+    /// opened the next turn; the older generation must not end its successor.
+    pub fn end_turn_for_generation(&self, key: u64, generation: u64) -> bool {
+        let (ended, released, tap) = self.with(|entries| {
+            let Some(e) = entries.iter_mut().find(|e| e.key == key) else {
+                return (false, Vec::new(), None);
+            };
+            if self.turn_generation(key) != generation {
+                return (false, Vec::new(), None);
+            }
+            (true, end_turn_on_entry(e), self.event_tap())
+        });
+        for ev in &released {
+            notify(tap.as_ref(), key, ev);
+        }
+        ended
     }
 
     /// Whether agent `key` has a turn in flight.

@@ -3,19 +3,34 @@
 
 use std::sync::{Arc, Mutex};
 
+use super::tap::notify;
 use super::{AgentEntry, AgentRegistry};
 use crate::{AgentEvent, StampedEvent};
 
 type TranscriptWriter = Arc<Mutex<crate::transcript_log::TranscriptLog>>;
 type Flush = (TranscriptWriter, Vec<StampedEvent>);
 
+/// What appending one event to an entry's log produced: held asides released
+/// ahead of the event (which were never notified when first recorded), whether
+/// the event itself reached the log now, the parked ends released after the
+/// event by its own `ToolEnd`, and the transcript writer and lines the call
+/// owes it.
+pub(crate) struct EntryRecord {
+    pub(crate) released: Vec<StampedEvent>,
+    pub(crate) released_after: Vec<StampedEvent>,
+    pub(crate) flush: Option<Flush>,
+    /// Whether the event itself was appended, rather than held behind an open
+    /// reasoning stream until its release.
+    pub(crate) written: bool,
+}
+
 /// Record one event on an entry while the registry's entries lock is already
-/// held, returning the event with its stamp and the transcript writer plus
-/// events to flush once the lock is released.
+/// held, returning the event with its stamp and what the write released and
+/// owes the transcript once the lock is released.
 pub(crate) fn record_event_on_entry(
     e: &mut AgentEntry,
     ev: StampedEvent,
-) -> (StampedEvent, Option<Flush>) {
+) -> (StampedEvent, EntryRecord) {
     let ev = e.stamp.ensure_stamped(ev);
     e.usage.record_event(ev.event());
     e.turn.record(ev.event());
@@ -46,51 +61,86 @@ fn take_held_asides(e: &mut AgentEntry) -> Option<Vec<StampedEvent>> {
 /// landing mid-thought must not split the thinking block: it is held and
 /// written when the stream ends, just before whatever closes it, so the record
 /// reads `[reasoning][aside][closing]` and the fold shows one complete thought
-/// with the aside below it. A held aside keeps the stamp it was produced with.
-fn log_event_on_entry(e: &mut AgentEntry, ev: &StampedEvent, aside: bool) -> Option<Flush> {
+/// with the aside below it. A held aside keeps the stamp it was produced with,
+/// and is returned in [`EntryRecord::released`] so the caller can notify the
+/// event tap it was never told about when the aside was first recorded.
+///
+/// A `ToolEnd` can additionally release parked ends held for its id
+/// ([`Events::held_parked_ends`]): held asides released ahead of `ev` are
+/// returned in [`EntryRecord::released`], and parked ends released after `ev`
+/// in [`EntryRecord::released_after`], so the caller notifies in exact log
+/// order.
+fn log_event_on_entry(e: &mut AgentEntry, ev: &StampedEvent, aside: bool) -> EntryRecord {
     let mut to_write: Vec<StampedEvent> = Vec::new();
-    match ev.event() {
-        // A reasoning delta opens — or continues — the model's thinking stream.
-        AgentEvent::Reasoning(_) => {
+    let mut released: Vec<StampedEvent> = Vec::new();
+    let mut released_after: Vec<StampedEvent> = Vec::new();
+    let written;
+    if !matches!(ev.event(), AgentEvent::Reasoning(_)) && aside && e.reasoning_open {
+        e.pending_notices.push(ev.clone());
+        written = false;
+    } else {
+        let held = if matches!(ev.event(), AgentEvent::Reasoning(_)) {
+            // A reasoning delta opens — or continues — the model's thinking
+            // stream.
             e.reasoning_open = true;
-            to_write.push(ev.clone());
-        }
-        _ if aside && e.reasoning_open => {
-            e.pending_notices.push(ev.clone());
-        }
-        _ => {
+            Vec::new()
+        } else {
             // The stream is over: flush any held notices ahead of the event that
             // closed it.
-            if let Some(mut held) = take_held_asides(e) {
-                to_write.append(&mut held);
-            }
-            to_write.push(ev.clone());
+            take_held_asides(e).unwrap_or_default()
+        };
+        let mut log = e
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for h in held {
+            let out = log.push_releasing(vec![h.clone()]);
+            to_write.extend(out.written);
+            released.push(h);
+            released.extend(out.released_after);
         }
+        let out = log.push_releasing(vec![ev.clone()]);
+        to_write.extend(out.written);
+        released_after = out.released_after;
+        written = true;
     }
-    let to_write = e
-        .events
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push_releasing(to_write);
-    e.transcript.clone().map(|t| (t, to_write))
+    EntryRecord {
+        released,
+        released_after,
+        flush: e.transcript.clone().map(|t| (t, to_write)),
+        written,
+    }
 }
 
 /// Close the entry's thinking stream where nothing else will — its turn
 /// ended, or its log is being re-pointed — and write the asides held behind it
 /// (a notice, a parked call's end) to the event log and the durable
 /// transcript, so they are neither lost nor left to hold the next aside too.
-pub(super) fn close_reasoning_stream(e: &mut AgentEntry) {
+/// Returns everything appended to the log (the held events and any parked ends
+/// they released) so the caller can notify the event tap outside the entries
+/// lock.
+pub(super) fn close_reasoning_stream(e: &mut AgentEntry) -> Vec<StampedEvent> {
     let Some(held) = take_held_asides(e) else {
-        return;
+        return Vec::new();
     };
-    let written = e
-        .events
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push_releasing(held);
+    let mut notified = Vec::new();
+    let mut written = Vec::new();
+    {
+        let mut log = e
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for h in held {
+            let out = log.push_releasing(vec![h.clone()]);
+            written.extend(out.written);
+            notified.push(h);
+            notified.extend(out.released_after);
+        }
+    }
     if let Some(ts) = &e.transcript {
         flush_transcript_events(ts, &written);
     }
+    notified
 }
 
 pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[StampedEvent]) {
@@ -126,7 +176,7 @@ impl AgentRegistry {
         let is_steered = matches!(ev.event(), AgentEvent::Steered(_));
         // Record usage/turn/events under the registry lock; the transcript
         // writers are cloned out so the file I/O below runs outside it.
-        let (recorded, out, cost) = self.with(|v| {
+        let (recorded, out, cost, tap, existed) = self.with(|v| {
             let spend = |v: &[AgentEntry]| {
                 v.iter()
                     .find(|e| e.owns_session())
@@ -136,8 +186,10 @@ impl AgentRegistry {
             // the figure itself.
             let before = if is_usage { spend(v) } else { None };
             let mut cost = None;
+            let mut existed = false;
             let (recorded, out) = match v.iter_mut().find(|e| e.key == key) {
                 Some(e) => {
+                    existed = true;
                     let session_steered = is_steered && e.owns_session();
                     let out = record_event_on_entry(e, ev);
                     if session_steered {
@@ -145,7 +197,15 @@ impl AgentRegistry {
                     }
                     out
                 }
-                None => (ev, None),
+                None => (
+                    ev,
+                    EntryRecord {
+                        released: Vec::new(),
+                        released_after: Vec::new(),
+                        flush: None,
+                        written: false,
+                    },
+                ),
             };
             if is_usage && let Some(main) = v.iter_mut().find(|e| e.owns_session()) {
                 self.fold_session_spend(&mut main.usage);
@@ -157,9 +217,26 @@ impl AgentRegistry {
                     cost = main.transcript.clone();
                 }
             }
-            (recorded, out, cost)
+            (recorded, out, cost, self.event_tap(), existed)
         });
-        if let Some((ts, to_write)) = out {
+        let EntryRecord {
+            released,
+            released_after,
+            flush,
+            written,
+        } = out;
+        if existed {
+            for ev in &released {
+                notify(tap.as_ref(), key, ev);
+            }
+            if written {
+                notify(tap.as_ref(), key, &recorded);
+            }
+            for ev in &released_after {
+                notify(tap.as_ref(), key, ev);
+            }
+        }
+        if let Some((ts, to_write)) = flush {
             flush_transcript_events(&ts, &to_write);
         }
         if let Some(ts) = cost {
@@ -180,13 +257,29 @@ impl AgentRegistry {
     /// or the turn clock. Counted as a turn's, a `ToolEnd` would start the
     /// inference clock with no turn to stop it.
     pub fn record_outside_turn(&self, key: u64, ev: &AgentEvent) {
-        let out = self.with(|v| {
-            let e = v.iter_mut().find(|e| e.key == key)?;
+        let (recorded, out, tap) = self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return (None, None, None);
+            };
             let ev = e.stamp.stamp(ev.clone());
-            log_event_on_entry(e, &ev, true)
+            let out = log_event_on_entry(e, &ev, true);
+            (Some(ev), Some(out), self.event_tap())
         });
-        if let Some((ts, to_write)) = out {
-            flush_transcript_events(&ts, &to_write);
+        if let Some(out) = out {
+            for released in &out.released {
+                notify(tap.as_ref(), key, released);
+            }
+            if out.written
+                && let Some(ev) = &recorded
+            {
+                notify(tap.as_ref(), key, ev);
+            }
+            for released in &out.released_after {
+                notify(tap.as_ref(), key, released);
+            }
+            if let Some((ts, to_write)) = out.flush {
+                flush_transcript_events(&ts, &to_write);
+            }
         }
     }
 
@@ -195,8 +288,10 @@ impl AgentRegistry {
     /// its own `Record::Error` (which replays as a notice), so writing this one
     /// too would show the error twice after a resume.
     pub(crate) fn record_live_notice(&self, key: u64, text: &str) {
-        let out = self.with(|v| {
-            let e = v.iter_mut().find(|e| e.key == key)?;
+        let (recorded, released, out, tap) = self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return (None, Vec::new(), None, None);
+            };
             let ev = e.stamp.stamp(AgentEvent::Notice(text.to_string()));
             e.usage.record_event(ev.event());
             e.turn.record(ev.event());
@@ -204,17 +299,31 @@ impl AgentRegistry {
             // to the event log and the transcript as usual, while the notice
             // itself lands only on the event log.
             let held = take_held_asides(e).unwrap_or_default();
-            let to_write = {
+            let (released, to_write) = {
                 let mut log = e
                     .events
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let to_write = log.push_releasing(held);
-                log.push(ev);
-                to_write
+                let mut released = Vec::new();
+                let mut written = Vec::new();
+                for h in held {
+                    let out = log.push_releasing(vec![h.clone()]);
+                    written.extend(out.written);
+                    released.push(h);
+                    released.extend(out.released_after);
+                }
+                log.push(ev.clone());
+                (released, written)
             };
-            e.transcript.clone().map(|t| (t, to_write))
+            let out = e.transcript.clone().map(|t| (t, to_write));
+            (Some(ev), released, out, self.event_tap())
         });
+        for ev in &released {
+            notify(tap.as_ref(), key, ev);
+        }
+        if let Some(ev) = &recorded {
+            notify(tap.as_ref(), key, ev);
+        }
         if let Some((ts, to_write)) = out {
             flush_transcript_events(&ts, &to_write);
         }
@@ -239,8 +348,11 @@ impl AgentRegistry {
     /// an interrupt is ended by [`Self::end_open_tools`]. Held ends live only in
     /// memory — `docs/sessions.md` says what a resume shows for them.
     pub(crate) fn record_parked_tool_end(&self, key: u64, ev: &AgentEvent) {
-        let out = self.with(|v| {
-            let e = v.iter_mut().find(|e| e.key == key)?;
+        let (recorded, out, tap) = self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return (None, None, None);
+            };
+            let tap = self.event_tap();
             let ev = e.stamp.stamp(ev.clone());
             if let AgentEvent::ToolEnd { id, .. } = ev.event() {
                 let mut log = e
@@ -248,13 +360,30 @@ impl AgentRegistry {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if log.open_tools().iter().any(|t| &t.id == id) {
-                    log.held_parked_ends.push(ev);
-                    return None;
+                    log.held_parked_ends.push(ev.clone());
+                    return (Some(ev), None, tap);
                 }
             }
-            log_event_on_entry(e, &ev, true)
+            let out = log_event_on_entry(e, &ev, true);
+            (Some(ev), Some(out), tap)
         });
-        if let Some((ts, to_write)) = out {
+        let Some(out) = out else {
+            // Parked into `held_parked_ends`, not yet in the event log: the tap
+            // sees it when the live call's own `ToolEnd` releases it.
+            return;
+        };
+        for released in &out.released {
+            notify(tap.as_ref(), key, released);
+        }
+        if out.written
+            && let Some(ev) = &recorded
+        {
+            notify(tap.as_ref(), key, ev);
+        }
+        for released in &out.released_after {
+            notify(tap.as_ref(), key, released);
+        }
+        if let Some((ts, to_write)) = out.flush {
             flush_transcript_events(&ts, &to_write);
         }
     }
@@ -274,12 +403,26 @@ impl AgentRegistry {
     pub fn end_open_tools(&self, key: u64, reason: &str) -> Vec<StampedEvent> {
         let ends = self.open_tool_ends(key, reason);
         for ev in &ends {
-            let out = self.with(|v| {
-                v.iter_mut()
-                    .find(|e| e.key == key)
-                    .and_then(|e| log_event_on_entry(e, ev, false))
+            let (out, tap) = self.with(|v| {
+                let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                    return (None, None);
+                };
+                let tap = self.event_tap();
+                (Some(log_event_on_entry(e, ev, false)), tap)
             });
-            if let Some((ts, to_write)) = out {
+            let Some(out) = out else {
+                continue;
+            };
+            for released in &out.released {
+                notify(tap.as_ref(), key, released);
+            }
+            if out.written {
+                notify(tap.as_ref(), key, ev);
+            }
+            for released in &out.released_after {
+                notify(tap.as_ref(), key, released);
+            }
+            if let Some((ts, to_write)) = out.flush {
                 flush_transcript_events(&ts, &to_write);
             }
         }
@@ -399,15 +542,22 @@ impl AgentRegistry {
     /// open thought are written to the old one now, as the end of that thought,
     /// and parked ends waiting on a reused id are dropped.
     pub fn detach_transcript(&self, key: u64) {
-        self.update(key, |e| {
-            close_reasoning_stream(e);
+        let (released, tap) = self.with(|v| {
+            let Some(e) = v.iter_mut().find(|e| e.key == key) else {
+                return (Vec::new(), None);
+            };
+            let released = close_reasoning_stream(e);
             e.transcript = None;
             e.events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .held_parked_ends
                 .clear();
+            (released, self.event_tap())
         });
+        for ev in &released {
+            notify(tap.as_ref(), key, ev);
+        }
     }
 
     /// Agent `key`'s events from `from` onwards, and the new cursor.

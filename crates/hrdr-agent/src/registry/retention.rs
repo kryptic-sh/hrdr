@@ -489,6 +489,21 @@ impl AgentRegistry {
     /// next adopt.
     pub fn prune(&self) {
         let window = self.retention_window();
-        self.with(|v| v.retain(|e| !e.disposable(window)));
+        let pruned = self.with(|v| {
+            let mut pruned = Vec::new();
+            v.retain(|e| {
+                if e.disposable(window) {
+                    pruned.push(e.key);
+                    false
+                } else {
+                    true
+                }
+            });
+            pruned
+        });
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        for key in pruned {
+            turns.remove(&key);
+        }
     }
 }

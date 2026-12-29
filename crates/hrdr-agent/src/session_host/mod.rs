@@ -1,0 +1,79 @@
+//! The session seam: one [`SessionService`] starts [`SessionHandle`]s, and each
+//! host owns an agent's startup, turns, input queue, ask queue and event log.
+
+mod ask;
+mod events;
+mod host;
+mod service;
+mod startup;
+mod stream;
+mod turns;
+mod types;
+mod wait;
+
+#[cfg(test)]
+mod tests;
+
+pub use host::SessionHandle;
+pub use hrdr_transcript::{AgentRef, SubagentId};
+pub use service::SessionService;
+pub use types::{
+    AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, SessionCommand, SessionError,
+    SessionEvent, SessionEventBody, SessionId, SessionServiceConfig, SessionSnapshot, SessionSpec,
+    SessionStatus, SubmitOutcome, TrustMode, TurnOutcome, WaitOutcome,
+};
+
+use std::time::Duration;
+
+/// A client of one session, in-process ([`SessionHandle`]) or over a wire
+/// (a detached owner IPC, the hub node client).
+#[async_trait::async_trait]
+pub trait SessionClient: Send + Sync {
+    /// Apply a command to the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error the host reports for the command.
+    async fn command(&self, command: SessionCommand) -> Result<CommandAck, SessionError>;
+
+    /// The session's current snapshot.
+    fn snapshot(&self) -> SessionSnapshot;
+
+    /// Wait for events after `from`, returning a bounded page.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SessionError`] if the wait cannot be served.
+    async fn wait(&self, from: EventCursor, timeout: Duration)
+    -> Result<WaitOutcome, SessionError>;
+
+    /// Close the session, returning the `SessionEnd` hook notes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SessionError`] if closing fails.
+    async fn close(&self) -> Result<Vec<String>, SessionError>;
+}
+
+#[async_trait::async_trait]
+impl SessionClient for SessionHandle {
+    async fn command(&self, command: SessionCommand) -> Result<CommandAck, SessionError> {
+        SessionHandle::command(self, command).await
+    }
+
+    fn snapshot(&self) -> SessionSnapshot {
+        SessionHandle::snapshot(self)
+    }
+
+    async fn wait(
+        &self,
+        from: EventCursor,
+        timeout: Duration,
+    ) -> Result<WaitOutcome, SessionError> {
+        SessionHandle::wait(self, from, timeout).await
+    }
+
+    async fn close(&self) -> Result<Vec<String>, SessionError> {
+        SessionHandle::close(self).await
+    }
+}

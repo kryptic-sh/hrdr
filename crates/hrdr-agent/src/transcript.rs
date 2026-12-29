@@ -6,8 +6,8 @@ use crate::{AgentEvent, StampedEvent};
 pub use hrdr_transcript::Event;
 pub(crate) use hrdr_transcript::finish_open_reasoning_at;
 pub use hrdr_transcript::{
-    AgentRef, ERROR_NOTICE_MARKER, Entry, EntryId, EntryKey, EntryKind, EventBody, SubagentId,
-    TranscriptMutation, find_hits, settle_interrupted_entries, settle_restored_entries,
+    ERROR_NOTICE_MARKER, Entry, EntryId, EntryKey, EntryKind, EventBody, TranscriptMutation,
+    find_hits, settle_interrupted_entries, settle_restored_entries,
     settle_restored_entries_with_reason, time_from_system, time_from_unix, time_from_unix_ms,
     transcript_to_text,
 };

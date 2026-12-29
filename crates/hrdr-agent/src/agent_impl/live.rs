@@ -18,6 +18,12 @@ impl Agent {
         // call) comes from the session it now belongs to, so a sub-agent's ids
         // never collide with its parent's or a sibling's.
         self.ctx.ids = live.ids();
+        // A session host installs its one ask queue on the registry; every agent
+        // attaching to it inherits that queue so delegated asks reach the same
+        // broker as the main agent's.
+        if let Some(queue) = live.ask_queue() {
+            self.ctx.ask = Some(queue);
+        }
         // The agent's own TODO, goal and background-task lists, so a frontend
         // showing this agent (or aggregating session-wide background commands)
         // reads *its* live state rather than only the main agent's.
