@@ -53,10 +53,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`crates/hrdr-agent`).
 - **A message sent in the moment a turn ends starts a turn that keeps running.**
   The end of the first turn could mark the new one idle, so that `Esc` no longer
-  stopped it. So could the end of a compaction that was cancelled just before
+  stopped it. So could the end of a compaction that was cancelled just before.
+  Until the end of a turn is handled, `/resume` and the other commands that need
+  an idle agent are refused, as during the turn (`crates/hrdr-tui`).
+- **A `/compact` typed while a sub-agent's compaction runs waits for it**, and
+  messages typed after it wait for both. It took that one's place, which then
+  could not be stopped. A `/resume` is refused until a queued `/compact` has run
   (`crates/hrdr-tui`).
 - **`/new` no longer loses the last save of the session it leaves** when an
-  earlier save is still being written (`crates/hrdr-tui`).
+  earlier save is still being written. A `/resume` of that session until then
+  says that it is still being saved (`crates/hrdr-tui`).
 
 ## [0.38.0] - 2026-12-28
 

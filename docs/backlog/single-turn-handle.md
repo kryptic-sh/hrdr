@@ -11,10 +11,10 @@ per-pane, which leaves three defects:
   main's later messages wait for it. When it runs, `spawn_compaction_for` marks
   only the sub-agent running and takes the one `turn_handle`, while main stays
   idle: an idle submit (`InputQueue::submit` answers `StartTurn`, `send_main_ex`
-  calls `launch_turn`) launches a main turn, or a `/compact` of main starts, and
-  either overwrites `turn_handle`, losing the compaction's handle. The overwrite
-  predates [input-queue](../plan/input-queue.md), which adds the held messages
-  released into that window. Not reproduced in a test.
+  calls `launch_turn`) launches a main turn and overwrites `turn_handle`, losing
+  the compaction's handle. The overwrite predates
+  [input-queue](../plan/input-queue.md), which adds the held messages released
+  into that window. Not reproduced in a test.
 - Per-pane compaction (decided 2026-12-23): `Esc` cancels the viewed pane's
   compaction (not main's clock), and the compaction result lines land in the
   pane that was compacted rather than main's transcript. Today `in_flight`,

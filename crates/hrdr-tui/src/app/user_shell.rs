@@ -86,7 +86,8 @@ impl App {
     }
 
     /// Deliver every finished, undelivered `!command` — the one place a user
-    /// command's result lands. Only call it while no turn or compaction runs.
+    /// command's result lands. Only call it while no turn or compaction of the
+    /// session's agent runs.
     ///
     /// Each registry row is marked delivered under the registry lock, which a
     /// cancel takes too, so one result is never both delivered and discarded.

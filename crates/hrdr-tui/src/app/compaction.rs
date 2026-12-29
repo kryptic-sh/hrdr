@@ -5,7 +5,14 @@ use super::*;
 
 impl App {
     /// Run a compaction pass on the background task, reporting via `TurnMsg`.
+    /// Behind a sub-agent's, which leaves the session's agent idle, it is queued:
+    /// there is one slot. A pass that lost it could not be stopped, nor say how it
+    /// ended if the next is on the same pane.
     pub(super) fn spawn_compaction(&mut self, instructions: Option<String>) {
+        if self.turn_handle_is_compaction() {
+            self.queue_compaction(instructions);
+            return;
+        }
         let pane = self.panes.active();
         // Refused with a notice when the pane has no agent; nothing else to do.
         let _ = self.spawn_compaction_for(pane, instructions);
