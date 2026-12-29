@@ -220,10 +220,11 @@ const SPENT_ACCOUNT_OPENINGS: &[&str] = &[
     "you have insufficient credits",
 ];
 
-/// Whether the error object of a 400 says that the account's balance or spend limit is used
-/// up. A 400 mostly refuses what the request holds and can quote it, a tool named
-/// `billing` for one, so [`is_usage_limit_text`] would be too wide: only the code or
-/// the start of the message counts.
+/// Whether the error object of a 400, or of any refusal inside a stream that is not
+/// transient, says that the account's balance or spend limit is used up. Such a
+/// refusal is mostly about what the request holds and can quote it, a tool named
+/// `billing` for one, so [`is_usage_limit_text`] would be too wide: only the code, the
+/// type or the start of the message counts.
 pub(crate) fn is_spent_account_error(error: &serde_json::Value) -> bool {
     let field = |key: &str| error.get(key).and_then(serde_json::Value::as_str);
     let named = ["code", "type"]
@@ -810,6 +811,7 @@ mod tests {
             r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}"#,
             r#"{"error":{"code":"billing_hard_limit_reached","message":"Billing hard limit has been reached","type":"invalid_request_error"}}"#,
             r#"{"error":{"code":"insufficient_quota","message":"no"}}"#,
+            r#"{"error":{"type":"insufficient_quota","message":"no"}}"#,
             r#"{"error":{"message":"You have insufficient credits to make this request while your other requests are still running. Please wait for them to finish or purchase more credits to continue using the service.","type":"invalid_request_error","code":"BAD_REQUEST"}}"#,
             r#"{"message":"Billing hard limit has been reached"}"#,
         ] {

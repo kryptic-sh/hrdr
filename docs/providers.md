@@ -125,9 +125,11 @@ vendor-doc facts.
   other wordings, a gateway's own prefix before the message included, stay a bad
   request.
 - **An error object inside a Chat Completions stream is judged as over HTTP.**
-  Its `code` or `status`, where that is a number from 400 to 599, becomes
-  `ChatError::status`; a vendor's own number does not. The Anthropic and Codex
-  streams name no status.
+  Its `code` or `status`, where that is a number from 400 to 599, also written
+  as a string (`"400"`), becomes `ChatError::status`; any other number is the
+  vendor's own and is ignored. Unlike over HTTP, a 413 counts as `Other`, not
+  `Overflow`, so only its message can name it an overflow. The Anthropic and
+  Codex streams name no status.
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value
   (`1871631`), and guessing a direction is wrong either way — folding to `stop`

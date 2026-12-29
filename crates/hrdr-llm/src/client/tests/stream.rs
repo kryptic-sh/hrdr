@@ -55,7 +55,7 @@ async fn mid_stream_rate_limit_error_is_transient() {
 /// A gateway reports a refusal inside a 200. Its number says what the refusal was
 /// as a response's status would; a vendor's own number does not.
 #[tokio::test]
-async fn a_mid_stream_errors_http_code_is_its_status() {
+async fn a_mid_stream_error_http_code_is_its_status() {
     for (error, status, kind) in [
         (
             r#"{"code":402,"message":"add credits"}"#,

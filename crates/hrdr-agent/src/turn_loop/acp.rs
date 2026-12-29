@@ -250,8 +250,9 @@ impl Agent {
     /// What a turn sends to an ACP agent, which keeps its own history: the turn's
     /// message (`prompt_start` on), with the unsent notes pushed between turns ahead
     /// of it. A turn that brings no message answers the last one, if that is a user
-    /// message. A `new_session` has seen none, so it is sent all that came after the
-    /// last reply; one that goes on, or is resumed, has the earlier ones.
+    /// message. A `new_session` has seen none, so it is sent all since the last
+    /// message that is not the user's; one that goes on, or is resumed, has the
+    /// earlier ones.
     fn acp_prompt(&self, prompt_start: usize, new_session: bool) -> Vec<acp::ContentBlock> {
         let prompt_start = if prompt_start < self.messages.len() {
             prompt_start
