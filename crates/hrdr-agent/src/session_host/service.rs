@@ -32,9 +32,24 @@ impl SessionService {
     /// be built, and [`SessionError::Busy`] when a persisted session's open lock
     /// is already held by another instance.
     pub async fn start(&self, spec: SessionSpec) -> Result<SessionHandle, SessionError> {
+        self.start_with_trust(spec, self.config.trust).await
+    }
+
+    /// Start a new session with a per-session trust decision from the frontend
+    /// instead of the service-wide default.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start`].
+    pub async fn start_with_trust(
+        &self,
+        spec: SessionSpec,
+        trust: super::types::TrustMode,
+    ) -> Result<SessionHandle, SessionError> {
         let minted = startup::mint_session_id(spec.persistence, &spec.cwd, spec.name.as_deref())?;
         let host =
-            startup::start_session(&self.config, &spec, minted, Arc::clone(&self.hosts)).await?;
+            startup::start_session(&self.config, &spec, trust, minted, Arc::clone(&self.hosts))
+                .await?;
         {
             let mut hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
             hosts.insert(host.live_key.clone(), Arc::clone(&host));

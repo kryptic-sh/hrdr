@@ -35,17 +35,15 @@ impl AgentRegistry {
         (Arc::clone(&self.cost_total), Arc::clone(&self.cost_partial))
     }
 
-    /// Bring the session's figure up to the live spend: the counter every agent
-    /// adds to, read now rather than copied off whichever event arrived last.
-    ///
-    /// Read, never summed from the entries: a sub-agent's entry is pruned once
-    /// its run is delivered, a restored run's saved usage was already in the
-    /// resumed session's total, and a retained run reopened for another turn
-    /// keeps adding to the same counter — a sum over entries would lose the
-    /// first and count the other two twice. The same rules as the event fold
-    /// (`AgentUsage::record_event`): no figure until something was priced, and
-    /// the partial mark latches.
-    pub(super) fn fold_session_spend(&self, usage: &mut crate::AgentUsage) {
+    /// Fold the session's shared spend counters into `usage`, including every
+    /// delegated sub-agent's calls. Read, never summed from the entries: a
+    /// sub-agent's entry is pruned once its run is delivered, a restored run's
+    /// saved usage was already in the resumed session's total, and a retained
+    /// run reopened for another turn keeps adding to the same counter — a sum
+    /// over entries would lose the first and count the other two twice. The
+    /// same rules as the event fold (`AgentUsage::record_event`): no figure
+    /// until something was priced, and the partial mark latches.
+    pub(crate) fn fold_session_spend(&self, usage: &mut crate::AgentUsage) {
         let (total, partial) = self.session_spend_now();
         if total > 0.0 {
             usage.cost_usd = total;

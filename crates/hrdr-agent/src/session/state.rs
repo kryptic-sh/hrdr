@@ -310,11 +310,12 @@ pub struct SessionState {
     /// as auto-named.
     #[serde(default)]
     pub named_by_user: bool,
-    /// The run this state records was scoped to the read-only tool set. Kept
-    /// for inspection only: a resume re-derives capability from the active
-    /// profile/config and effective sandbox mode (`AgentConfig::is_read_only`),
-    /// never from this persisted flag, so a tampered `read_only: false` cannot
-    /// widen a resumed session.
+    /// The run this state records was scoped to the read-only tool set. A
+    /// resume re-applies a saved `true` (a session started read-only stays so,
+    /// even when the resume omits the flag or passes `false`), and passing
+    /// `read_only: true` on resume confines a previously writable session and
+    /// persists that; a saved `false` never widens a resume whose config,
+    /// profile or sandbox makes it read-only.
     #[serde(default)]
     pub read_only: bool,
     /// Whether this conversation was held in jail (read-only, no shell, confined

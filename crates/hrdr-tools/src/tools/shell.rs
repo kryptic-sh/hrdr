@@ -409,6 +409,7 @@ impl Tool for ShellTool {
         ctx.clear_shell_failure();
         reject_timeout_ms(&args)?;
         let missing_description = !has_usable_description(&args);
+        crate::check_narrowing("shell", &args, &ctx.narrowing)?;
         let a: ShellArgs = crate::tool_args("shell", args)?;
         let shell = self.select(a.shell.as_deref())?;
         if a.repeat && !(a.background && a.command_type == crate::ShellCommandType::Watch) {

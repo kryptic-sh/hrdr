@@ -8,7 +8,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::AgentRef;
-use crate::{AgentConfig, AgentEvent, ModelRef, Steer, TurnEndReason};
+use crate::{AgentConfig, AgentEvent, AgentUsage, ModelRef, Steer, TurnEndReason};
+
+pub use hrdr_tools::Narrowing;
 
 /// The durable identity of one session.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -135,6 +137,44 @@ pub struct SessionSpec {
     pub profile: Option<String>,
     /// Whether the session saves its state.
     pub persistence: Persistence,
+    /// Frontend capability narrowing for this session; it can only remove
+    /// capability, never add any.
+    pub narrowing: Narrowing,
+}
+
+/// Optional narrow-only changes applied when resuming a saved session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResumeOptions {
+    /// A model to run the resumed session on; `None` keeps the saved model
+    /// (falling back to the service config when it no longer resolves).
+    pub model: Option<ModelRef>,
+    /// A narrow-only agent profile to re-apply on top of the persisted state.
+    pub profile: Option<String>,
+    /// Frontend capability narrowing; adds to persisted narrowing and never
+    /// lifts a saved `read_only`.
+    pub narrowing: Narrowing,
+    /// The frontend's trust decision for this session's working directory;
+    /// `None` uses the service config's trust decision.
+    pub trust: Option<TrustMode>,
+}
+
+/// The policy a live session runs under: its effective sandbox mode, the
+/// read-only posture and the zero-capability flags a frontend narrowed, plus
+/// the profile it runs as when one was selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPolicy {
+    /// The effective filesystem confinement mode.
+    pub sandbox: hrdr_tools::SandboxMode,
+    /// Whether the session runs read-only (its tools cannot write).
+    pub read_only: bool,
+    /// Whether detached background commands are refused.
+    pub no_background: bool,
+    /// Whether repeating background watches are refused.
+    pub no_watches: bool,
+    /// Whether cross-session messaging is disabled.
+    pub no_messaging: bool,
+    /// The agent profile the session runs as, when one was chosen.
+    pub profile: Option<String>,
 }
 
 /// One session as the listing reports it: a live host or a saved session on
@@ -269,7 +309,7 @@ pub enum FailureKind {
 }
 
 /// A point-in-time view of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionSnapshot {
     /// The session's durable identity.
     pub id: SessionId,
@@ -287,6 +327,37 @@ pub struct SessionSnapshot {
     pub event_head: EventCursor,
     /// Unix milliseconds when the session last changed state.
     pub updated_at_ms: i64,
+    /// The main agent's token and cost counters.
+    pub usage: AgentUsage,
+    /// Estimated session spend in USD (including sub-agents).
+    pub cost_usd: f64,
+    /// Whether [`cost_usd`](Self::cost_usd) is only a floor.
+    pub cost_partial: bool,
+    /// The configured per-session cost cap, if any.
+    pub max_cost_usd: Option<f64>,
+    /// The policy the session runs under.
+    pub policy: SessionPolicy,
+    /// Whether the session's working directory was trusted by its frontend.
+    pub trusted: bool,
+}
+
+/// The outcome of a completed session turn as a report reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionReport {
+    /// The main agent's final assistant text after `from_cursor`.
+    pub final_text: String,
+    /// The cursor the report starts from (zero when the caller did not name one).
+    pub from_cursor: EventCursor,
+    /// The last main-agent `turn_ended` event after `from_cursor`, if any.
+    pub turn_end: Option<TurnOutcome>,
+    /// The main agent's token and cost counters.
+    pub usage: AgentUsage,
+    /// Estimated session spend in USD (including sub-agents).
+    pub cost_usd: f64,
+    /// Whether [`cost_usd`](Self::cost_usd) is only a floor.
+    pub cost_partial: bool,
+    /// A failed tool, guardrail or turn error after `from_cursor`, if any.
+    pub error: Option<String>,
 }
 
 /// What a session is doing now.
@@ -320,7 +391,8 @@ pub struct WaitOutcome {
     pub next: EventCursor,
     /// The session's snapshot after the page was read.
     pub snapshot: SessionSnapshot,
-    /// The first `TurnEnded` outcome in the returned page, if one landed there.
+    /// The first main-agent `TurnEnded` outcome in the returned page, if one
+    /// landed there; a sub-agent's turn ending never terminates the page.
     pub turn_ended: Option<TurnOutcome>,
     /// Whether the wait timed out without new events.
     pub timed_out: bool,

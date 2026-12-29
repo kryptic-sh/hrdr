@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError};
 use super::host::SessionHandle;
 use super::service::SessionService;
 use super::startup;
-use super::types::{SessionError, SessionId};
+use super::types::{ResumeOptions, SessionError, SessionId};
 
 impl SessionService {
     /// Fork session `id` (from `cwd`) into a new session with its own id and
@@ -58,6 +58,7 @@ impl SessionService {
             new_session_id.clone(),
             lock,
             Arc::clone(&self.hosts),
+            &ResumeOptions::default(),
         )
         .await?;
         {

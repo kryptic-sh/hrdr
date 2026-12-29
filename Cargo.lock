@@ -1639,6 +1639,7 @@ dependencies = [
  "hrdr-tui",
  "log",
  "portable-pty",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

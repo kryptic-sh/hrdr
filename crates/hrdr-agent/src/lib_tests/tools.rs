@@ -243,6 +243,33 @@ fn planner_agent_is_read_only() {
     assert!(system_prompt(&agent).contains("PLANNER sub-agent"));
 }
 
+/// A narrowed agent drops the messaging tools and enforces the remaining
+/// policy flags through its tool context.
+#[test]
+fn narrowing_no_messaging_removes_messaging_tools_and_policy_reaches_the_context() {
+    let cfg = AgentConfig {
+        model: r("local://m"),
+        narrowing: hrdr_tools::Narrowing {
+            no_messaging: true,
+            no_background: true,
+            no_watches: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let agent = Agent::new(cfg).unwrap();
+    let names: Vec<String> = agent.tools().into_iter().map(|(name, _)| name).collect();
+    for forbidden in ["session_list", "session_message", "agent_peer_access"] {
+        assert!(
+            !names.iter().any(|name| name == forbidden),
+            "{forbidden} must be absent under no_messaging: {names:?}"
+        );
+    }
+    assert!(agent.ctx.narrowing.no_background);
+    assert!(agent.ctx.narrowing.no_watches);
+    assert!(agent.ctx.narrowing.no_messaging);
+}
+
 /// The exact tool set each built-in sub-agent gets — the security boundary,
 /// asserted rather than assumed.
 ///

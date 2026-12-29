@@ -15,8 +15,8 @@ use super::stream;
 use super::turns;
 use super::types::{
     CommandAck, EventCursor, FailureKind, Persistence, PromptContext, SessionCommand, SessionError,
-    SessionEventBody, SessionId, SessionSnapshot, SessionStatus, SubmitOutcome, TurnOutcome,
-    WaitOutcome,
+    SessionEventBody, SessionId, SessionPolicy, SessionReport, SessionSnapshot, SessionStatus,
+    SubmitOutcome, TurnOutcome, WaitOutcome,
 };
 use super::wait;
 use crate::{
@@ -61,6 +61,9 @@ pub(super) struct HostParts {
     pub(super) profile: Option<String>,
     pub(super) naming: SessionNaming,
     pub(super) unix_style_paths: bool,
+    pub(super) policy: SessionPolicy,
+    pub(super) trusted: bool,
+    pub(super) max_cost_usd: Option<f64>,
     pub(super) session_state: SessionState,
 }
 
@@ -123,6 +126,9 @@ pub(super) struct SessionHost {
     pub(super) profile: Option<String>,
     pub(super) naming: SessionNaming,
     pub(super) unix_style_paths: bool,
+    pub(super) policy: SessionPolicy,
+    pub(super) trusted: bool,
+    pub(super) max_cost_usd: Option<f64>,
     pub(super) session_state: Mutex<SessionState>,
     pub(super) state: Mutex<HostState>,
     /// One per-agent lock serialising submit, cancel and turn settlement, so a
@@ -157,6 +163,9 @@ impl SessionHost {
             profile: parts.profile,
             naming: parts.naming,
             unix_style_paths: parts.unix_style_paths,
+            policy: parts.policy,
+            trusted: parts.trusted,
+            max_cost_usd: parts.max_cost_usd,
             session_state: Mutex::new(parts.session_state),
             state: Mutex::new(HostState::new()),
             turn_locks: Mutex::new(HashMap::new()),
@@ -536,6 +545,9 @@ impl SessionHost {
                 state.updated_at_ms,
             )
         };
+        let usage = self.session_usage();
+        let cost_usd = usage.cost_usd;
+        let cost_partial = usage.cost_partial;
         SessionSnapshot {
             id: self.id.clone(),
             cwd: self.cwd.clone(),
@@ -545,6 +557,106 @@ impl SessionHost {
             last_turn,
             event_head: self.events.head(),
             updated_at_ms,
+            usage,
+            cost_usd,
+            cost_partial,
+            max_cost_usd: self.max_cost_usd,
+            policy: self.policy.clone(),
+            trusted: self.trusted,
+        }
+    }
+
+    /// The main agent's usage with the session's shared spend folded in.
+    fn session_usage(&self) -> crate::AgentUsage {
+        let mut usage = self.registry.usage(MAIN_KEY).unwrap_or_default();
+        self.registry.fold_session_spend(&mut usage);
+        usage
+    }
+
+    /// The session's report from `from` (zero for the whole log): final text,
+    /// last turn outcome, usage and any failed tool or turn error.
+    pub(super) fn report(&self, from: EventCursor) -> SessionReport {
+        let events = self.events.since(from);
+        let mut final_text = String::new();
+        let mut turn_end = None;
+        let mut tool_error: Option<String> = None;
+        let mut failed_in_turn = false;
+        for event in &events {
+            match &event.body {
+                SessionEventBody::Record {
+                    agent: AgentRef::Main,
+                    record,
+                } => match &record.body {
+                    hrdr_transcript::EventBody::Text(text) => final_text.push_str(text),
+                    hrdr_transcript::EventBody::Steered(_) => {
+                        final_text.clear();
+                        tool_error = None;
+                        failed_in_turn = false;
+                    }
+                    hrdr_transcript::EventBody::ToolStart { .. }
+                    | hrdr_transcript::EventBody::PeerDelivered { .. } => final_text.clear(),
+                    hrdr_transcript::EventBody::ToolEnd {
+                        name, ok, result, ..
+                    } => {
+                        final_text.clear();
+                        if !ok {
+                            tool_error = Some(format!("tool `{name}` failed: {result}"));
+                            failed_in_turn = true;
+                        }
+                    }
+                    hrdr_transcript::EventBody::Reasoning(_)
+                    | hrdr_transcript::EventBody::ToolOutput { .. }
+                    | hrdr_transcript::EventBody::Notice(_)
+                    | hrdr_transcript::EventBody::PeerRelayed { .. } => {}
+                },
+                SessionEventBody::TurnEnded {
+                    agent: AgentRef::Main,
+                    outcome,
+                } => {
+                    if matches!(outcome, TurnOutcome::Ended(_)) && !failed_in_turn {
+                        tool_error = None;
+                    }
+                    failed_in_turn = false;
+                    turn_end = Some(outcome.clone());
+                }
+                _ => {}
+            }
+        }
+        if from == EventCursor::new(0)
+            && events.is_empty()
+            && let Ok(history) = self.history(&AgentRef::Main)
+        {
+            for record in &history {
+                if let Some(body) = record.as_transcript() {
+                    match body {
+                        hrdr_transcript::EventBody::Text(text) => final_text.push_str(&text),
+                        hrdr_transcript::EventBody::Steered(_)
+                        | hrdr_transcript::EventBody::ToolStart { .. }
+                        | hrdr_transcript::EventBody::ToolEnd { .. }
+                        | hrdr_transcript::EventBody::PeerDelivered { .. } => final_text.clear(),
+                        hrdr_transcript::EventBody::Reasoning(_)
+                        | hrdr_transcript::EventBody::ToolOutput { .. }
+                        | hrdr_transcript::EventBody::Notice(_)
+                        | hrdr_transcript::EventBody::PeerRelayed { .. } => {}
+                    }
+                }
+            }
+        }
+        let error = match turn_end.as_ref() {
+            Some(TurnOutcome::Failed { message, .. }) => Some(message.clone()),
+            _ => tool_error,
+        };
+        let usage = self.session_usage();
+        let cost_usd = usage.cost_usd;
+        let cost_partial = usage.cost_partial;
+        SessionReport {
+            final_text,
+            from_cursor: from,
+            turn_end,
+            usage,
+            cost_usd,
+            cost_partial,
+            error,
         }
     }
 
@@ -686,6 +798,9 @@ impl SessionHost {
         &self,
         view: tokio::sync::watch::Receiver<Option<Arc<crate::messaging::Messaging>>>,
     ) {
+        if self.policy.no_messaging {
+            return;
+        }
         self.registry
             .set_cross_session_messaging(Some(crate::CrossSessionPeerContext {
                 messaging: view,
@@ -740,6 +855,14 @@ impl SessionHandle {
     /// The session's current snapshot.
     pub fn snapshot(&self) -> SessionSnapshot {
         self.inner.snapshot()
+    }
+
+    /// The session's report from `from_cursor` (zero when omitted): final
+    /// assistant text, last turn outcome, usage, cost and any failed tool or
+    /// turn error after that cursor.
+    pub fn report(&self, from_cursor: Option<EventCursor>) -> SessionReport {
+        self.inner
+            .report(from_cursor.unwrap_or_else(|| EventCursor::new(0)))
     }
 
     /// The session's canonical transcript records for `agent`, in order: the

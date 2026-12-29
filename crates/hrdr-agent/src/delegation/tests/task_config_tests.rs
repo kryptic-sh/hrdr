@@ -925,3 +925,42 @@ fn only_the_builtin_prisoner_keeps_its_jail_under_flags() {
         assert_eq!(cfg.sandbox, hrdr_tools::SandboxMode::None);
     }
 }
+
+#[tokio::test]
+async fn subagent_tool_and_registry_refuse_delegation_under_no_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = AgentConfig {
+        model: r("local://m"),
+        cwd: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let runtime = crate::new_delegation_runtime(&base, &crate::ResolvedModel::from_config(&base));
+    let tool = SubagentTool::new(
+        base,
+        runtime,
+        Vec::new(),
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        std::sync::Arc::new(std::sync::Mutex::new(0.0_f64)),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        None,
+        None,
+        AgentRegistry::new(),
+    );
+    let mut ctx = hrdr_tools::ToolContext::new(dir.path().to_path_buf());
+    ctx.narrowing.no_background = true;
+    let args = serde_json::json!({"prompt": "do it", "description": "test"});
+    let err = hrdr_tools::Tool::execute(&tool, args.clone(), &ctx)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("sub-agent delegation is disabled"), "{err}");
+
+    let mut registry = hrdr_tools::ToolRegistry::new();
+    registry.register(std::sync::Arc::new(tool));
+    let err = registry
+        .execute("agent", args, &ctx)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("sub-agent delegation is disabled"), "{err}");
+}

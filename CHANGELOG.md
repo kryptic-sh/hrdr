@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
+- **API:** `SessionSnapshot` gains `usage`, `cost_usd`, `cost_partial`,
+  `max_cost_usd`, `policy` (`SessionPolicy`) and `trusted`; `SessionSpec` gains
+  `narrowing` (`Narrowing`); `AgentConfig` and `ToolContext` gain `narrowing`;
+  `SessionService::resume` takes `ResumeOptions` (optional `model`, `profile`,
+  `narrowing`, per-session `trust`); `SessionService::start_with_trust` and
+  `SessionHandle::report` are added; `hrdr-agent` re-exports `Narrowing`,
+  `SessionPolicy`, `SessionReport` and `ResumeOptions` (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
 - **API:** `hrdr_agent::DEFAULT_MAX_READONLY_SUBAGENTS` and
   `hrdr_agent::DEFAULT_MAX_WRITE_SUBAGENTS` are removed, and
   `AgentConfig::max_readonly_subagents` and `AgentConfig::max_write_subagents`
@@ -17,6 +25,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`hrdr mcp` is a stdio MCP server for hrdr sessions.** Nine session tools
+  (`session_start`, `session_send`, `session_wait`, `session_status`,
+  `session_report`, `session_cancel`, `session_list`, `session_resume`,
+  `session_close`) over newline-delimited JSON-RPC 2.0 with `initialize` version
+  negotiation, bounded 16 KiB wait pages (20 s default, 30 s cap), progress
+  heartbeats, concurrent `session_wait` cancellation that never stops the turn,
+  per-directory trust refusal (or confined launch with `--sandbox jail`),
+  `--max-cost`, and clean shutdown on stdin EOF. MCP sessions run with
+  `no_messaging`. Live sessions are keyed by `(cwd, session_id)` so same-name
+  sessions in different working directories never overwrite each other, and an
+  ambiguous bare `session_id` is refused listing the conflicting directories.
+  `session_resume` rejects a saved cwd that does not match the requested
+  canonical directory and re-checks trust; `session_report` falls back to the
+  durable transcript for a freshly resumed session's final text. See
+  [docs/mcp-server.md](docs/mcp-server.md) (`apps/hrdr`).
+- **Session policy narrowing and reports.** `Narrowing` and `SessionPolicy`
+  enforce read-only, no-background, no-watches and no-messaging in agent
+  construction, the `ToolRegistry::execute` gate (which refuses `agent` under
+  `no_background` and messaging tools under `no_messaging`) and `ToolContext`; a
+  start-time `agent` profile's `max_steps` is capped by the service's limit.
+  `SessionSnapshot` carries `usage`, `cost_usd`, `cost_partial`, `max_cost_usd`,
+  `policy` and `trusted`; `SessionHandle::report` summarizes final text and
+  failed tools/turns, scopes `error` to the latest turn, keeps `final_text`
+  across out-of-band notices and falls back to durable history on resume;
+  `session_wait` pages terminate only on the main agent's `TurnEnded`. A session
+  saved `read_only` stays read-only across resume and `read_only: true` on
+  resume confines a writable session; `SessionService::resume` accepts optional
+  model/profile/narrowing and a per-session trust decision (`crates/hrdr-agent`,
+  `crates/hrdr-tools`).
 - **A turn that failed because of the provider is started again by itself.**
   When the provider is down, unreachable or over its limit, or the balance or a
   spend limit is used up, the TUI tries the turn again after 5, 10 and 20

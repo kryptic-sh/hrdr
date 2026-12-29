@@ -1,13 +1,13 @@
 //! Resuming a saved session into a live host, with a fresh trust decision and
 //! only ever narrowing what the session had saved.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
 use super::host::{SessionHandle, live_key};
 use super::service::SessionService;
 use super::startup;
-use super::types::{SessionError, SessionId};
+use super::types::{SessionError, SessionId, TrustMode};
 
 impl SessionService {
     /// Resume saved session `id` from `cwd` into a live host.
@@ -25,7 +25,12 @@ impl SessionService {
     /// under `cwd`, [`SessionError::Busy`] when its open lock is held,
     /// [`SessionError::Io`] when the file cannot be read, and
     /// [`SessionError::Config`] when the restored configuration cannot build.
-    pub async fn resume(&self, id: &SessionId, cwd: &Path) -> Result<SessionHandle, SessionError> {
+    pub async fn resume(
+        &self,
+        id: &SessionId,
+        cwd: &Path,
+        options: super::types::ResumeOptions,
+    ) -> Result<SessionHandle, SessionError> {
         let live = {
             let hosts = self.hosts.lock().unwrap_or_else(PoisonError::into_inner);
             hosts.contains_key(&live_key(cwd, id))
@@ -55,12 +60,45 @@ impl SessionService {
         };
         let (session, lock) = crate::Session::open_path(&path, unix_style_paths)
             .map_err(open_error_to_session_error)?;
+        let requested_cwd = std::fs::canonicalize(cwd).map_err(|error| {
+            SessionError::Config(format!(
+                "the requested working directory {} cannot be resolved: {error}",
+                cwd.display()
+            ))
+        })?;
+        let saved_cwd_raw = session.state.cwd.trim();
+        if saved_cwd_raw.is_empty() {
+            return Err(SessionError::Config(
+                "the saved session has no working directory".to_string(),
+            ));
+        }
+        let saved_cwd = PathBuf::from(saved_cwd_raw);
+        let saved_canonical = std::fs::canonicalize(&saved_cwd).map_err(|error| {
+            SessionError::Config(format!(
+                "the saved session's working directory {} cannot be resolved: {error}",
+                saved_cwd.display()
+            ))
+        })?;
+        if saved_canonical != requested_cwd {
+            return Err(SessionError::Config(format!(
+                "the saved session belongs to {}, not the requested working directory {}",
+                saved_canonical.display(),
+                requested_cwd.display()
+            )));
+        }
+        let trust = options.trust.unwrap_or(self.config.trust);
+        if matches!(trust, TrustMode::Trusted)
+            && !crate::trust::is_trusted_for_session(&saved_canonical)
+        {
+            return Err(SessionError::Untrusted);
+        }
         let host = startup::start_restored(
             &self.config,
             session.state,
             id.clone(),
             lock,
             Arc::clone(&self.hosts),
+            &options,
         )
         .await?;
         {

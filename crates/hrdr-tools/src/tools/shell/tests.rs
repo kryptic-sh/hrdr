@@ -2583,3 +2583,75 @@ async fn hard_blocked_command_combining_branch_delete_never_prompts_ask_queue() 
         "hard-blocked command must not prompt AskQueue"
     );
 }
+
+/// A session narrowed with `no_background` refuses detached shell calls and
+/// still runs foreground ones.
+#[tokio::test]
+async fn narrowing_no_background_refuses_detached_shell_and_allows_foreground() {
+    let Some(shell) = Shell::detect() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::ToolContext::new(dir.path());
+    ctx.narrowing.no_background = true;
+    let tool = ShellTool::new(shell);
+
+    let err = tool
+        .execute(
+            json!({
+                "command": "echo bg",
+                "description": "background echo",
+                "background": true,
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("background commands are disabled"), "{err}");
+
+    let out = tool
+        .execute(
+            json!({ "command": "echo fg", "description": "foreground echo" }),
+            &ctx,
+        )
+        .await
+        .expect("foreground shell still runs");
+    assert!(out.contains("fg"), "{out}");
+}
+
+/// A session narrowed with `no_watches` refuses watch-typed background calls
+/// and repeats before any command starts.
+#[tokio::test]
+async fn narrowing_no_watches_refuses_watch_and_repeat() {
+    let Some(shell) = Shell::detect() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = crate::ToolContext::new(dir.path());
+    ctx.narrowing.no_watches = true;
+    let tool = ShellTool::new(shell);
+
+    for args in [
+        json!({
+            "command": "echo watch",
+            "description": "watch echo",
+            "background": true,
+            "type": "watch",
+        }),
+        json!({
+            "command": "echo watch",
+            "description": "watch echo",
+            "background": true,
+            "type": "watch",
+            "repeat": true,
+        }),
+    ] {
+        let err = tool
+            .execute(args.clone(), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("background watches are disabled"), "{err}");
+    }
+}

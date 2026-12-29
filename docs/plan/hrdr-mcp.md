@@ -154,21 +154,22 @@ in [agent-seam](agent-seam.md#prerequisites). The two-writer refusal, the total
 cost cap and the detached owner are decided (owner, 2026-12-26); the slices
 build them as decided, not as recommendations.
 
-1. **Shared MCP protocol module.** New `crates/hrdr-tools/src/mcp/protocol.rs`;
-   `mcp/{mod,client,transport}.rs`, `hrdr-tools/src/lib.rs`,
-   `acp/mcp_bridge.rs`, `messaging/adapter.rs` (including `hrdr __peer mcp`).
-   The module exports `MAX_MCP_MESSAGE_BYTES` (moved from `mcp/mod.rs`) and owns
-   the one bounded line reader, replacing `read_stdio_line_capped`
-   (`mcp/client.rs`) and `read_bounded_line` (`messaging/adapter.rs`,
-   `acp/mod.rs`). It takes `max_bytes` and returns a line, end of input or "too
-   long"; on "too long" the client skips the rest of the line, and the adapter
-   and ACP abort. **Done:** `negotiate_protocol_version` echoes a supported
-   client version and otherwise returns `2025-06-18` (the configured fallback
-   version); both existing servers keep their fixed `2024-11-05` version and
-   their wire tests stay green; each existing reader caller keeps its own limit
-   and its behaviour on an oversized line.
-2. **`hrdr mcp` stdio server and the nine tools (in-process owner).**
-   `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`,
+1. **Shared MCP protocol module.** — **done** (2026-12-29). New
+   `crates/hrdr-tools/src/mcp/protocol.rs`; `mcp/{mod,client,transport}.rs`,
+   `hrdr-tools/src/lib.rs`, `acp/mcp_bridge.rs`, `messaging/adapter.rs`
+   (including `hrdr __peer mcp`). The module exports `MAX_MCP_MESSAGE_BYTES`
+   (moved from `mcp/mod.rs`) and owns the one bounded line reader, replacing
+   `read_stdio_line_capped` (`mcp/client.rs`) and `read_bounded_line`
+   (`messaging/adapter.rs`, `acp/mod.rs`). It takes `max_bytes` and returns a
+   line, end of input or "too long"; on "too long" the client skips the rest of
+   the line, and the adapter and ACP abort. **Done:**
+   `negotiate_protocol_version` echoes a supported client version and otherwise
+   returns `2025-06-18` (the configured fallback version); both existing servers
+   keep their fixed `2024-11-05` version and their wire tests stay green; each
+   existing reader caller keeps its own limit and its behaviour on an oversized
+   line.
+2. **`hrdr mcp` stdio server and the nine tools (in-process owner).** — **done**
+   (2026-12-29). `apps/hrdr/src/{cli,main,trust_gate,mcp_cli}.rs`,
    `crates/hrdr-agent/src/session/state.rs`,
    `crates/hrdr-agent/src/session_host/mod.rs`, the tool gate (`ToolContext` in
    `crates/hrdr-tools/src/lib.rs`), new `apps/hrdr/tests/mcp_server.rs`,
@@ -184,7 +185,13 @@ build them as decided, not as recommendations.
    started `read_only` cannot write after `session_resume`, with the parameter
    left out or `false`, and `read_only: true` on resume confines one that was
    not. Real process tests use the mock provider and `with_test_env` (never the
-   real profile).
+   real profile). **Round 1 fixes:** live sessions keyed by `(cwd, session_id)`
+   with ambiguous bare ids refused, main-agent-only `TurnEnded` wait pages,
+   report errors scoped to the latest turn with durable-transcript fallback on
+   resume, `Narrowing` enforced at `ToolRegistry::execute` (including `agent`
+   under `no_background` and messaging tools under `no_messaging`), start-time
+   profile `max_steps` capped, resume saved-cwd and trust validation, oversized
+   JSON-RPC line resync, and process tests for all of these.
 3. **Detached session owner and reattach.** `apps/hrdr/src/session_cli.rs`
    (`__session serve`), `cli.rs`/`main.rs`,
    `session_host/{owner,ipc,detach}.rs`, `mcp_cli.rs`. **Done:** kill `hrdr mcp`

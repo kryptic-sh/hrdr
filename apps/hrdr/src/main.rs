@@ -25,6 +25,7 @@ mod headless;
 mod headless_messaging;
 mod hub_cli;
 mod logging;
+mod mcp_cli;
 mod models;
 mod peer_cli;
 #[cfg(windows)]
@@ -271,6 +272,15 @@ async fn run_main() -> u8 {
     // contributes no project agent files. The full untrusted jail — including
     // the read-only posture — is applied after `--agent` below.
     if trust_jail {
+        config.project_trusted = false;
+    }
+    // `hrdr mcp` checks trust per session working directory at tool-call time;
+    // its own launch directory only contributes `--trust`/`--trust-always` to
+    // the process trust set, so an untrusted launch directory must not supply
+    // project agent files to the base config.
+    if matches!(cli.command, Some(Command::Mcp { .. }))
+        && !hrdr_agent::trust::is_trusted_for_session(&config.cwd)
+    {
         config.project_trusted = false;
     }
 
@@ -631,6 +641,28 @@ async fn run_main() -> u8 {
                 run_exit::OTHER
             }
         },
+        Some(Command::Mcp { max_cost }) => {
+            if let Some(cost) = max_cost
+                && !hrdr_agent::valid_max_cost(cost)
+            {
+                let error = anyhow::anyhow!("--max-cost must be a finite, non-negative number");
+                print_error(&error);
+                return run_exit::CONFIG;
+            }
+            match mcp_cli::run(mcp_cli::McpOptions {
+                config,
+                max_cost,
+                explicit_jail,
+            })
+            .await
+            {
+                Ok(()) => 0,
+                Err(error) => {
+                    print_error(&error);
+                    run_exit::OTHER
+                }
+            }
+        }
         Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
             unreachable!("handled before provider setup")
         }

@@ -396,6 +396,7 @@ impl hrdr_tools::Tool for SubagentTool {
         args: serde_json::Value,
         ctx: &hrdr_tools::ToolContext,
     ) -> anyhow::Result<String> {
+        hrdr_tools::check_narrowing("agent", &args, &ctx.narrowing)?;
         let mut prompt = args
             .get("prompt")
             .and_then(|v| v.as_str())

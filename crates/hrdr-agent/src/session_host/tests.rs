@@ -41,6 +41,7 @@ fn ephemeral_spec(cwd: &Path) -> SessionSpec {
         name: None,
         profile: None,
         persistence: Persistence::Ephemeral,
+        narrowing: Narrowing::default(),
     }
 }
 
@@ -865,6 +866,7 @@ fn ephemeral_session_sets_waited_for_and_saved_session_does_not() {
                     name: None,
                     profile: None,
                     persistence: Persistence::Save,
+                    narrowing: Narrowing::default(),
                 })
                 .await
                 .expect("saved session starts");
@@ -1047,6 +1049,7 @@ async fn an_unknown_spec_model_is_a_config_error() {
         name: None,
         profile: None,
         persistence: Persistence::Ephemeral,
+        narrowing: Narrowing::default(),
     };
     match service.start(spec).await {
         Err(SessionError::Config(message)) => {
@@ -1418,5 +1421,163 @@ async fn idle_nudge_records_a_notice_and_delivers_its_system_envelope() {
             "the system envelope opened the delivery turn: {bodies:?}"
         );
     }
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn wait_page_ignores_a_subagents_turn_ended_while_the_main_turn_runs() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let sub = AgentRef::Sub(SubagentId::new("000-task"));
+    handle.inner.events.push(SessionEventBody::TurnEnded {
+        agent: sub,
+        outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+    });
+    handle.inner.events.push(SessionEventBody::Record {
+        agent: AgentRef::Main,
+        record: hrdr_transcript::Event {
+            seq: 1,
+            at_ms: 1,
+            body: EventBody::Text("still running".to_string()),
+        },
+    });
+
+    let page = handle
+        .wait(EventCursor::new(0), Duration::from_millis(50))
+        .await
+        .expect("wait succeeds");
+    assert_eq!(
+        page.events.len(),
+        2,
+        "a sub-agent TurnEnded must not terminate the page"
+    );
+    assert!(
+        page.turn_ended.is_none(),
+        "a sub-agent ending is not the main turn ending"
+    );
+    assert!(!page.has_more);
+
+    handle.inner.events.push(SessionEventBody::TurnEnded {
+        agent: AgentRef::Main,
+        outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+    });
+    let page = handle
+        .wait(page.next, Duration::from_millis(50))
+        .await
+        .expect("wait succeeds");
+    assert_eq!(
+        page.turn_ended,
+        Some(TurnOutcome::Ended(TurnEndReason::Completed)),
+        "the main turn's TurnEnded still terminates the page"
+    );
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn report_drops_a_failed_tool_error_after_a_later_clean_turn() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let record = |seq: u64, body: EventBody| SessionEventBody::Record {
+        agent: AgentRef::Main,
+        record: hrdr_transcript::Event {
+            seq,
+            at_ms: seq as i64,
+            body,
+        },
+    };
+    handle
+        .inner
+        .events
+        .push(record(1, EventBody::Steered("one".to_string())));
+    handle.inner.events.push(record(
+        2,
+        EventBody::ToolEnd {
+            id: "c1".to_string(),
+            name: "shell".to_string(),
+            result: "denied".to_string(),
+            ok: false,
+        },
+    ));
+    handle
+        .inner
+        .events
+        .push(record(3, EventBody::Text("first answer".to_string())));
+    handle.inner.events.push(SessionEventBody::TurnEnded {
+        agent: AgentRef::Main,
+        outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+    });
+    let first = handle.report(None);
+    assert_eq!(first.final_text, "first answer");
+    assert!(
+        first
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("shell") && error.contains("failed")),
+        "a failed tool in the ended turn is reported: {:?}",
+        first.error
+    );
+
+    handle
+        .inner
+        .events
+        .push(record(4, EventBody::Steered("two".to_string())));
+    handle
+        .inner
+        .events
+        .push(record(5, EventBody::Text("second answer".to_string())));
+    handle.inner.events.push(SessionEventBody::TurnEnded {
+        agent: AgentRef::Main,
+        outcome: TurnOutcome::Ended(TurnEndReason::Completed),
+    });
+    let second = handle.report(None);
+    assert_eq!(second.final_text, "second answer");
+    assert!(
+        second.error.is_none(),
+        "a failed tool from an earlier turn must not leak into a clean turn's report: {:?}",
+        second.error
+    );
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn report_keeps_final_text_across_a_notice() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let record = |seq: u64, body: EventBody| SessionEventBody::Record {
+        agent: AgentRef::Main,
+        record: hrdr_transcript::Event {
+            seq,
+            at_ms: seq as i64,
+            body,
+        },
+    };
+    handle
+        .inner
+        .events
+        .push(record(1, EventBody::Text("final answer".to_string())));
+    handle.inner.events.push(record(
+        2,
+        EventBody::Notice("out-of-band system line".to_string()),
+    ));
+    let report = handle.report(None);
+    assert_eq!(
+        report.final_text, "final answer",
+        "a Notice is out-of-band and must not clear the assistant's final text"
+    );
     handle.close().await.expect("close succeeds");
 }

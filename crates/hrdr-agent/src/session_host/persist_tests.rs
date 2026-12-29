@@ -16,6 +16,9 @@ fn config_for(base_url: String, cwd: &std::path::Path) -> AgentConfig {
 }
 
 fn service(cfg: AgentConfig) -> SessionService {
+    // These tests hand the service `TrustMode::Trusted` directly, so the
+    // directory it resumes in must be one the trust store would accept.
+    crate::trust::trust_for_process(&cfg.cwd);
     SessionService::new(SessionServiceConfig {
         config: cfg,
         trust: TrustMode::Trusted,
@@ -30,6 +33,7 @@ fn saved_spec(cwd: &std::path::Path, name: Option<&str>, profile: Option<&str>) 
         name: name.map(str::to_string),
         profile: profile.map(str::to_string),
         persistence: Persistence::Save,
+        narrowing: Narrowing::default(),
     }
 }
 
@@ -149,7 +153,7 @@ fn turn_end_persists_and_a_second_service_resumes_the_conversation() {
 
             let second = service(cfg);
             let resumed = second
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("a second service resumes");
             assert_eq!(resumed.snapshot().id, id);
@@ -204,14 +208,14 @@ fn a_live_session_lock_refuses_a_second_resume_and_close_releases_it() {
             let id = handle.snapshot().id.clone();
             let second = service(cfg);
             let error = second
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .err()
                 .expect("the live lock refuses a second host");
             assert!(matches!(error, SessionError::Busy { .. }), "{error:?}");
             handle.close().await.expect("close succeeds");
             let resumed = second
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("close released the open lock");
             resumed.close().await.expect("close succeeds");
@@ -241,7 +245,7 @@ fn stale_open_lock_is_reaped_on_resume() {
             std::fs::write(&lock, "999999999 1").expect("stale lock written");
             let second = service(cfg);
             let resumed = second
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("stale lock is reaped");
             resumed.close().await.expect("close succeeds");
@@ -275,7 +279,7 @@ fn a_torn_transcript_line_is_tolerated_on_resume_and_history() {
 
             let second = service(cfg);
             let resumed = second
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("torn line is tolerated");
             assert!(
@@ -446,7 +450,7 @@ fn fork_creates_an_independent_session_with_history_and_its_own_lock() {
 
             let other = service;
             let busy = other
-                .resume(&fork_id, dir.path())
+                .resume(&fork_id, dir.path(), ResumeOptions::default())
                 .await
                 .err()
                 .expect("the fork holds its own lock");
@@ -507,7 +511,7 @@ fn resume_rechecks_trust_both_ways() {
                 ask_policy: AskPolicy::FailClosed,
             });
             let resumed = untrusted
-                .resume(&trusted_id, dir.path())
+                .resume(&trusted_id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("resume succeeds");
             assert_eq!(
@@ -530,7 +534,7 @@ fn resume_rechecks_trust_both_ways() {
 
             let trusted_again = service(cfg);
             let resumed = trusted_again
-                .resume(&jailed_id, dir.path())
+                .resume(&jailed_id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("resume succeeds");
             assert_eq!(
@@ -567,7 +571,7 @@ fn persisted_profile_is_reapplied_only_when_it_narrows() {
             let id = handle.snapshot().id.clone();
             handle.close().await.expect("close succeeds");
             let resumed = write_service
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("resume succeeds");
             assert!(
@@ -590,7 +594,7 @@ fn persisted_profile_is_reapplied_only_when_it_narrows() {
             let narrow_id = handle.snapshot().id.clone();
             handle.close().await.expect("close succeeds");
             let resumed = write_service
-                .resume(&narrow_id, dir.path())
+                .resume(&narrow_id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("resume succeeds");
             assert!(
@@ -611,7 +615,7 @@ fn persisted_profile_is_reapplied_only_when_it_narrows() {
             let capped_id = handle.snapshot().id.clone();
             handle.close().await.expect("close succeeds");
             let resumed = write_service
-                .resume(&capped_id, dir.path())
+                .resume(&capped_id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("resume succeeds");
             assert_eq!(
@@ -635,6 +639,94 @@ fn old_session_state_without_profile_still_loads() {
         serde_json::from_str(r#"{"model":"local://test-model","cwd":"/tmp/x"}"#)
             .expect("old state loads");
     assert_eq!(state.profile, None);
+}
+
+#[test]
+fn narrowing_read_only_is_sticky_across_resume_and_can_be_added_on_resume() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let svc = service(config_for(server.base_url(), dir.path()));
+
+            let mut spec = saved_spec(dir.path(), Some("ro"), None);
+            spec.narrowing.read_only = true;
+            let handle = svc.start(spec).await.expect("read-only session starts");
+            assert!(handle.snapshot().policy.read_only);
+            let ro_id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+
+            let resumed = svc
+                .resume(&ro_id, dir.path(), ResumeOptions::default())
+                .await
+                .expect("resume succeeds");
+            assert!(
+                resumed.snapshot().policy.read_only,
+                "saved read_only survives a resume that omits it"
+            );
+            assert!(resumed.inner.agent.lock().await.read_only());
+            resumed.close().await.expect("close succeeds");
+
+            let resumed = svc
+                .resume(
+                    &ro_id,
+                    dir.path(),
+                    ResumeOptions {
+                        narrowing: Narrowing {
+                            read_only: false,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("resume succeeds");
+            assert!(
+                resumed.snapshot().policy.read_only,
+                "an explicit false does not lift a saved read_only"
+            );
+            resumed.close().await.expect("close succeeds");
+
+            let handle = svc
+                .start(saved_spec(dir.path(), Some("rw"), None))
+                .await
+                .expect("writable session starts");
+            assert!(!handle.snapshot().policy.read_only);
+            let rw_id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+
+            let confined = svc
+                .resume(
+                    &rw_id,
+                    dir.path(),
+                    ResumeOptions {
+                        narrowing: Narrowing {
+                            read_only: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("resume succeeds");
+            assert!(
+                confined.snapshot().policy.read_only,
+                "read_only: true on resume confines a writable session"
+            );
+            confined.close().await.expect("close succeeds");
+
+            let again = svc
+                .resume(&rw_id, dir.path(), ResumeOptions::default())
+                .await
+                .expect("resume succeeds");
+            assert!(
+                again.snapshot().policy.read_only,
+                "the read_only added on resume was persisted"
+            );
+            assert!(again.inner.agent.lock().await.read_only());
+            again.close().await.expect("close succeeds");
+        });
+    });
 }
 
 #[test]
@@ -687,7 +779,7 @@ fn cancel_persists_and_close_releases_the_lock() {
             handle.close().await.expect("close succeeds");
             let second = service(cfg);
             let resumed = second
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("close released the open lock");
             resumed.close().await.expect("close succeeds");
@@ -741,7 +833,11 @@ fn usage_survives_resume_and_close_without_a_new_turn() {
             save_minimal_session(&cfg, dir.path(), "usage-session", "usage", usage.clone());
             let service = service(cfg);
             let handle = service
-                .resume(&SessionId::new("usage-session"), dir.path())
+                .resume(
+                    &SessionId::new("usage-session"),
+                    dir.path(),
+                    ResumeOptions::default(),
+                )
                 .await
                 .expect("resume succeeds");
             assert_eq!(
@@ -833,7 +929,11 @@ fn history_reads_real_durable_subagent_records() {
             .expect("subagent transcript writes");
             let service = service(cfg);
             let handle = service
-                .resume(&SessionId::new("sub-history"), dir.path())
+                .resume(
+                    &SessionId::new("sub-history"),
+                    dir.path(),
+                    ResumeOptions::default(),
+                )
                 .await
                 .expect("resume succeeds");
             let history = handle
@@ -907,7 +1007,7 @@ fn dropping_a_closed_handle_does_not_evict_a_resumed_host() {
             let id = first.snapshot().id.clone();
             first.close().await.expect("first closes");
             let resumed = service
-                .resume(&id, dir.path())
+                .resume(&id, dir.path(), ResumeOptions::default())
                 .await
                 .expect("resume starts a second host under the same key");
             drop(first);
@@ -952,12 +1052,139 @@ fn cross_cwd_same_slug_sessions_do_not_collide_in_live_hosts() {
             assert_eq!(listed_b.len(), 1, "closing a keeps b: {listed_b:?}");
             assert!(listed_b[0].live);
             let resumed = service
-                .resume(&id_a, dir_a.path())
+                .resume(&id_a, dir_a.path(), ResumeOptions::default())
                 .await
                 .expect("a resumes while b lives in another cwd");
             assert_eq!(resumed.snapshot().id, id_a);
             resumed.close().await.expect("resumed closes");
             b.close().await.expect("b closes");
+        });
+    });
+}
+
+#[test]
+fn starting_with_an_agent_profile_cannot_widen_max_steps() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = config_for(server.base_url(), dir.path());
+            cfg.max_steps = 3;
+            cfg.subagent_profiles.push(SubagentProfile {
+                name: "looser".to_string(),
+                max_steps: Some(10),
+                ..Default::default()
+            });
+            let service = service(cfg);
+            let handle = service
+                .start(saved_spec(dir.path(), Some("capped"), Some("looser")))
+                .await
+                .expect("session starts");
+            assert_eq!(
+                handle.inner.agent.lock().await.max_steps,
+                3,
+                "a profile max_steps above the service cap must not widen it"
+            );
+            handle.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
+fn resume_refuses_a_mismatched_or_untrusted_saved_directory() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let other = tempfile::tempdir().unwrap();
+            let svc = service(config_for(server.base_url(), dir.path()));
+            let handle = svc
+                .start(saved_spec(dir.path(), Some("tampered"), None))
+                .await
+                .expect("session starts");
+            let id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+            let file = crate::session_file_path(&dir.path().display().to_string(), id.as_str());
+            let mut saved: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).expect("session file reads"))
+                    .expect("session file is JSON");
+            saved["cwd"] = serde_json::Value::String(other.path().display().to_string());
+            std::fs::write(&file, serde_json::to_string(&saved).unwrap()).expect("tampered write");
+            let err = svc
+                .resume(&id, dir.path(), ResumeOptions::default())
+                .await
+                .err()
+                .expect("a saved cwd that differs from the requested one is refused");
+            let message = err.to_string();
+            assert!(
+                matches!(err, SessionError::Config(_) | SessionError::Io(_)),
+                "expected a config/io refusal, got {err:?}"
+            );
+            assert!(
+                message.contains("belongs to") || message.contains("no longer reads"),
+                "{message}"
+            );
+
+            let untrusted_service = SessionService::new(SessionServiceConfig {
+                config: config_for(server.base_url(), other.path()),
+                trust: TrustMode::Untrusted,
+                ask_policy: AskPolicy::FailClosed,
+            });
+            let handle = untrusted_service
+                .start(saved_spec(other.path(), Some("untrusted"), None))
+                .await
+                .expect("session starts");
+            let untrusted_id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+            let err = svc
+                .resume(
+                    &untrusted_id,
+                    other.path(),
+                    ResumeOptions {
+                        trust: Some(TrustMode::Trusted),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err()
+                .expect("a trusted resume of an untrusted saved directory is refused");
+            assert!(
+                matches!(err, SessionError::Untrusted),
+                "expected an untrusted refusal, got {err:?}"
+            );
+        });
+    });
+}
+
+#[test]
+fn resumed_session_report_falls_back_to_its_saved_transcript() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server =
+                MockServer::start_with_body_hook(vec![text_sse("m1", "saved answer")], |_, _| {})
+                    .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let svc = service(cfg);
+            let handle = svc
+                .start(saved_spec(dir.path(), Some("resume-report"), None))
+                .await
+                .expect("session starts");
+            submit(&handle, "first").await;
+            wait_idle(&handle).await;
+            let id = handle.snapshot().id.clone();
+            handle.close().await.expect("close succeeds");
+
+            let resumed = svc
+                .resume(&id, dir.path(), ResumeOptions::default())
+                .await
+                .expect("resume succeeds");
+            let report = resumed.report(None);
+            assert_eq!(
+                report.final_text, "saved answer",
+                "a freshly resumed session reports its saved final text"
+            );
+            resumed.close().await.expect("close succeeds");
         });
     });
 }

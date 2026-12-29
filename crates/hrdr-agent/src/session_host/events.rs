@@ -4,6 +4,7 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use super::AgentRef;
 use super::types::{EventCursor, SessionEvent, SessionEventBody, TurnOutcome};
 
 /// Most events one `HostEvents::wait` page returns.
@@ -103,6 +104,16 @@ impl HostEvents {
             .collect()
     }
 
+    /// Every event after `from` in the log, in order.
+    pub(super) fn since(&self, from: EventCursor) -> Vec<SessionEvent> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = usize::try_from(from.get()).unwrap_or(usize::MAX);
+        state
+            .events
+            .get(start..)
+            .map_or_else(Vec::new, |rest| rest.to_vec())
+    }
+
     fn page(&self, from: EventCursor, timed_out: bool) -> EventPage {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let head = state.head;
@@ -121,11 +132,20 @@ impl HostEvents {
                 rest.iter().take(EVENT_PAGE_SIZE).cloned().collect()
             });
         let mut turn_ended = None;
-        if let Some(index) = events
-            .iter()
-            .position(|event| matches!(event.body, SessionEventBody::TurnEnded { .. }))
-        {
-            if let SessionEventBody::TurnEnded { outcome, .. } = &events[index].body {
+        if let Some(index) = events.iter().position(|event| {
+            matches!(
+                event.body,
+                SessionEventBody::TurnEnded {
+                    agent: AgentRef::Main,
+                    ..
+                }
+            )
+        }) {
+            if let SessionEventBody::TurnEnded {
+                agent: AgentRef::Main,
+                outcome,
+            } = &events[index].body
+            {
                 turn_ended = Some(outcome.clone());
             }
             events.truncate(index + 1);

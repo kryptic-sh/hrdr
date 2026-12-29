@@ -44,7 +44,7 @@ pub(crate) fn subagent_base_config(config: &AgentConfig) -> AgentConfig {
     // profiles opt into a persona / read-only scope via `config_for_agent_profile`.
     base.agent_prompt = None;
     base.allowed_tools = None;
-    base.read_only = false;
+    base.read_only = base.narrowing.read_only;
     // The child inherits the parent's chosen mode (`base.sandbox`) as its
     // session mode, not its effective one (the write floor and read-only
     // lowering are re-derived per agent, and jail wins for every agent) and not
@@ -315,7 +315,7 @@ pub fn config_for_agent_profile(
     // notice names what `read` resolved to).
     cfg.agent_prompt = profile.prompt.clone();
     cfg.allowed_tools = profile.tools.clone();
-    cfg.read_only = profile.is_read_only();
+    cfg.read_only = profile.is_read_only() || cfg.narrowing.read_only;
     // Precedence: `docs/sandbox.md`. The built-in `prisoner` is applied here,
     // above any flag. A delegated child without a flag takes its own declaration
     // even over a `jail` baseline, so that `task_tool`'s jailed-parent gate

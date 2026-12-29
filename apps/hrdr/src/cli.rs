@@ -471,6 +471,14 @@ pub(super) enum Command {
     /// List available models, as `provider://model`, across every provider this
     /// machine is set up for.
     Models,
+    /// Run a stdio MCP (Model Context Protocol) server exposing hrdr sessions
+    /// as tools.
+    Mcp {
+        /// Stop a session before its next model call once its estimated session
+        /// spend (USD) reaches this cap.
+        #[arg(long, value_name = "USD")]
+        max_cost: Option<f64>,
+    },
     /// Run the central remote-control hub server (`Noise IK` node listener +
     /// HTTP/SSE client API).
     Hub(hub_cli::HubArgs),

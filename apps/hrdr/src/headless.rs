@@ -122,6 +122,7 @@ pub(crate) async fn run_headless(
             name: None,
             profile: None,
             persistence: Persistence::Ephemeral,
+            narrowing: hrdr_tools::Narrowing::default(),
         })
         .await
     {

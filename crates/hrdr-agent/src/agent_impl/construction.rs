@@ -195,9 +195,11 @@ impl Agent {
                 bg_handles: Arc::clone(&bg_handles),
                 live: registry.clone(),
             }));
-            tools.register(Arc::new(TaskPeerAccessTool {
-                live: registry.clone(),
-            }));
+            if !config.narrowing.no_messaging {
+                tools.register(Arc::new(TaskPeerAccessTool {
+                    live: registry.clone(),
+                }));
+            }
         }
         // Memory: expose the memory tools (registered before scoping so a
         // read-only sub-agent drops the writers) and resolve their storage roots
@@ -241,7 +243,10 @@ impl Agent {
         // sub-agents, and other sessions when the runtime is attached later.
         // Jailed agents get no message tools; sub-agents get theirs registered
         // when they are spawned, with the caller's registry key.
-        if !config.delegated && sandbox_mode != hrdr_tools::SandboxMode::Jail {
+        if !config.delegated
+            && sandbox_mode != hrdr_tools::SandboxMode::Jail
+            && !config.narrowing.no_messaging
+        {
             tools.register(Arc::new(crate::session_tools::SessionListTool {
                 live: registry.clone(),
                 caller: crate::session_tools::CallerRole::Main,
@@ -352,6 +357,7 @@ impl Agent {
             runtime.public.delegation_enabled = delegation_enabled;
         }
         let mut ctx = ToolContext::new(config.cwd.clone());
+        ctx.narrowing = config.narrowing;
         if let Some(resolved) = &config.resolved_cwd {
             ctx.resolved_cwd = resolved.clone();
         }

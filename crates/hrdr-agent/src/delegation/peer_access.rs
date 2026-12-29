@@ -134,7 +134,7 @@ impl hrdr_tools::Tool for TaskPeerAccessTool {
 /// Jailed sub-agents never receive message tools: jail containment forbids
 /// cross-agent messaging.
 pub(super) fn register_subagent_peer_tools(sub: &mut Agent, live: AgentRegistry, caller_key: u64) {
-    if sub.sandbox_mode == hrdr_tools::SandboxMode::Jail {
+    if sub.sandbox_mode == hrdr_tools::SandboxMode::Jail || sub.ctx.narrowing.no_messaging {
         return;
     }
     sub.tools

@@ -34,6 +34,10 @@ pub(crate) enum TrustGateMode<'a> {
     /// `hrdr models`: runs no agent, so it returns `Jail` (nothing runs, and
     /// the untrusted directory contributes no agent files).
     Models,
+    /// `hrdr mcp`: checks trust per session's working directory at tool-call
+    /// time instead of asking or refusing up front; the process cwd only takes
+    /// the `--trust`/`--trust-always` flags.
+    Mcp,
 }
 
 /// The trust mode for a command, and the inputs to compute a bare `hrdr`
@@ -48,6 +52,7 @@ pub(crate) fn trust_gate_mode<'a>(
     match command {
         Some(Command::Run { .. }) => TrustGateMode::Run { explicit_jail },
         Some(Command::Models) => TrustGateMode::Models,
+        Some(Command::Mcp { .. }) => TrustGateMode::Mcp,
         Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
             unreachable!("handled before provider setup")
         }
@@ -243,6 +248,7 @@ fn trust_gate_with(
             eprintln!("{notice}");
             TrustGate::Jail
         }
+        TrustGateMode::Mcp => TrustGate::Proceed,
         TrustGateMode::Run { explicit_jail } => {
             if explicit_jail {
                 let notice = jail_notice(cwd, unix_style_paths);

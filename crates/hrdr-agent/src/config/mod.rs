@@ -657,6 +657,10 @@ pub struct AgentConfig {
     /// Scope this (sub-)agent to the read-only tools (see
     /// [`hrdr_tools::ToolRegistry::read_only_names`]). Ignored when `allowed_tools` is set.
     pub read_only: bool,
+    /// Frontend capability narrowing applied to this agent and inherited by its
+    /// delegated sub-agents: read-only, background commands, watches and
+    /// cross-session messaging. Runtime-only; never read from config.
+    pub narrowing: hrdr_tools::Narrowing,
     /// The chosen sandbox mode for this agent before [`effective_sandbox`]
     /// applies its [`read_only`](Self::read_only) posture in `Agent::new`: a
     /// command-line sandbox flag when one was given (except the built-in
@@ -812,6 +816,7 @@ impl Default for AgentConfig {
             agent_prompt: None,
             allowed_tools: None,
             read_only: false,
+            narrowing: hrdr_tools::Narrowing::default(),
             sandbox: SandboxMode::Write,
             declared_sandbox: None,
             session_sandbox: SandboxMode::Write,
@@ -965,11 +970,10 @@ impl AgentConfig {
     }
 
     /// Whether an agent built from this config runs read-only: its own
-    /// `read_only` flag, or an effective `jail` mode (jail is always read-only
-    /// whatever a profile says). Derived from the active profile/config, never
-    /// from a persisted session flag.
+    /// `read_only` flag, a frontend narrowing's `read_only`, or an effective
+    /// `jail` mode (jail is always read-only whatever a profile says).
     pub fn is_read_only(&self) -> bool {
-        self.read_only || self.is_jailed()
+        self.read_only || self.narrowing.read_only || self.is_jailed()
     }
 }
 

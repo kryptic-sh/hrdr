@@ -17,7 +17,7 @@ mod test_env;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use async_trait::async_trait;
 use hrdr_llm::ToolDef;
 
@@ -192,6 +192,106 @@ pub enum AfterTurnEnd {
     NotWoken,
 }
 
+/// Capability narrowing a frontend may apply to a session's tools. Each flag
+/// only removes capability; a narrower caller (an MCP/ACP translator) sets the
+/// flags it needs and nothing widens them back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Narrowing {
+    /// Run read-only: the registry keeps only read-only tools (plus a shell
+    /// confined by the read sandbox) and the session cannot write.
+    pub read_only: bool,
+    /// Refuse detached background work (`shell` with `background: true`).
+    pub no_background: bool,
+    /// Refuse repeating background watches (`shell` with `type: "watch"`).
+    pub no_watches: bool,
+    /// Disable cross-session messaging tools and transport.
+    pub no_messaging: bool,
+}
+
+impl Narrowing {
+    /// Combine two narrowings: every flag the caller set stays set.
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            read_only: self.read_only || other.read_only,
+            no_background: self.no_background || other.no_background,
+            no_watches: self.no_watches || other.no_watches,
+            no_messaging: self.no_messaging || other.no_messaging,
+        }
+    }
+}
+
+/// Tool names that carry cross-session messaging and are withheld under
+/// [`Narrowing::no_messaging`]. `sessions` and `message_session` are the older
+/// spellings kept refused alongside the live tool names.
+const MESSAGING_TOOLS: &[&str] = &[
+    "session_list",
+    "session_message",
+    "agent_peer_access",
+    "drain_inbox",
+    "sessions",
+    "message_session",
+];
+
+/// Whether `name` is a cross-session messaging tool.
+pub fn is_messaging_tool(name: &str) -> bool {
+    MESSAGING_TOOLS.contains(&name)
+}
+
+/// Enforce a session's [`Narrowing`] against a tool call before the tool runs:
+/// cross-session messaging tools under `no_messaging`, `agent` under
+/// `no_background`, and shell `background`/watch/repeat calls under
+/// `no_background`/`no_watches`.
+///
+/// # Errors
+///
+/// Returns an actionable refusal when the narrowing forbids the call.
+pub fn check_narrowing(
+    tool_name: &str,
+    args: &serde_json::Value,
+    narrowing: &Narrowing,
+) -> Result<()> {
+    if narrowing.no_messaging && is_messaging_tool(tool_name) {
+        bail!(
+            "cross-session messaging is disabled in this session: `{tool_name}` is not available"
+        );
+    }
+    if narrowing.no_background {
+        match tool_name {
+            "agent" => bail!(
+                "sub-agent delegation is disabled in this session: `agent` always spawns \
+                 background sub-agents"
+            ),
+            "shell"
+                if args
+                    .get("background")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false) =>
+            {
+                bail!(
+                    "background commands are disabled in this session; run the command in the \
+                     foreground with a `timeout_secs` that covers the wait"
+                );
+            }
+            _ => {}
+        }
+    }
+    if narrowing.no_watches
+        && tool_name == "shell"
+        && (args
+            .get("repeat")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+            || args.get("type").and_then(serde_json::Value::as_str) == Some("watch"))
+    {
+        bail!(
+            "background watches are disabled in this session; run the command once in the \
+             foreground instead"
+        );
+    }
+    Ok(())
+}
+
 /// Shared execution context handed to every tool call.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -346,6 +446,9 @@ pub struct ToolContext {
     /// session; tests set it false so a one-second deadline can still exercise
     /// the timeout path.
     pub enforce_timeout_floor: bool,
+    /// Frontend policy narrowing applied to this agent's tools: background
+    /// commands, watches and cross-session messaging fail closed when set.
+    pub narrowing: Narrowing,
 }
 
 impl ToolContext {
@@ -383,6 +486,7 @@ impl ToolContext {
             scratch_dir: None,
             output_dir: None,
             enforce_timeout_floor: true,
+            narrowing: Narrowing::default(),
         };
         ctx.set_cwd(cwd.into());
         ctx

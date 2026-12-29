@@ -12,7 +12,8 @@ use super::events::HostEvents;
 use super::host::{HostParts, LiveHosts, SessionHost};
 use super::stream;
 use super::types::{
-    AskPolicy, Persistence, SessionError, SessionId, SessionServiceConfig, SessionSpec, TrustMode,
+    AskPolicy, Persistence, SessionError, SessionId, SessionPolicy, SessionServiceConfig,
+    SessionSpec, TrustMode,
 };
 use crate::{
     Agent, AgentConfig, AgentHandle, MAIN_KEY, ModelRef, SessionLock, SessionNaming, SessionState,
@@ -107,10 +108,11 @@ pub(super) fn apply_persistence(
 pub(super) async fn start_session(
     service: &SessionServiceConfig,
     spec: &SessionSpec,
+    trust: TrustMode,
     minted: MintedSession,
     live_hosts: LiveHosts,
 ) -> Result<Arc<SessionHost>, SessionError> {
-    let config = prepare_config(service, spec)?;
+    let config = prepare_config(service, spec, trust)?;
     let id = minted.id.clone();
     let stored_state = SessionState {
         name: spec.name.clone().unwrap_or_default(),
@@ -118,7 +120,8 @@ pub(super) async fn start_session(
             .name
             .as_deref()
             .is_some_and(|name| !name.trim().is_empty()),
-        profile: spec.profile.clone(),
+        profile: spec.profile.clone().filter(|name| !name.trim().is_empty()),
+        read_only: config.is_read_only(),
         model: config.model.clone(),
         cwd: spec.cwd.display().to_string(),
         ..Default::default()
@@ -133,6 +136,7 @@ pub(super) async fn start_session(
         session_id_reservation: minted.reservation,
         persistence: spec.persistence,
         ask_policy: service.ask_policy,
+        trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,
         startup_notices: Vec::new(),
     })
@@ -147,10 +151,11 @@ pub(super) async fn start_restored(
     id: SessionId,
     open_lock: SessionLock,
     live_hosts: LiveHosts,
+    options: &super::types::ResumeOptions,
 ) -> Result<Arc<SessionHost>, SessionError> {
     // Read before `restored()` clears `active_background_tasks`.
     let highest_persisted_id = state.highest_persisted_id();
-    let state = state.restored();
+    let mut state = state.restored();
     let cwd = if state.cwd.trim().is_empty() {
         return Err(SessionError::Config(
             "the saved session has no working directory".to_string(),
@@ -158,7 +163,17 @@ pub(super) async fn start_restored(
     } else {
         PathBuf::from(&state.cwd)
     };
-    let (config, notices) = prepare_restored_config(service, &cwd, &state)?;
+    let trust = options.trust.unwrap_or(service.trust);
+    let (config, notices) = prepare_restored_config(service, &cwd, &state, options)?;
+    let effective_read_only = config.is_read_only();
+    let requested_profile = options
+        .profile
+        .clone()
+        .filter(|name| !name.trim().is_empty());
+    state.read_only = effective_read_only;
+    if requested_profile.is_some() {
+        state.profile = requested_profile;
+    }
     let restored = RestoredSession {
         state: state.clone(),
         highest_persisted_id,
@@ -173,6 +188,7 @@ pub(super) async fn start_restored(
         session_id_reservation: None,
         persistence: Persistence::Save,
         ask_policy: service.ask_policy,
+        trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,
         startup_notices: notices,
     })
@@ -190,6 +206,7 @@ struct BuildHostParams {
     session_id_reservation: Option<crate::Reservation>,
     persistence: Persistence,
     ask_policy: AskPolicy,
+    trusted: bool,
     live_hosts: LiveHosts,
     startup_notices: Vec<String>,
 }
@@ -213,8 +230,19 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
     let parent_cfg = params.restored.as_ref().map(|_| params.config.clone());
     let cwd = params.cwd.clone();
     let id = params.id.clone();
+    let narrowing = params.config.narrowing;
+    let max_cost_usd = params.config.max_cost;
     let mut agent =
         Agent::new(params.config).map_err(|error| SessionError::Config(format!("{error:#}")))?;
+    let policy = SessionPolicy {
+        sandbox: agent.sandbox_policy().mode,
+        read_only: agent.read_only(),
+        no_background: narrowing.no_background,
+        no_watches: narrowing.no_watches,
+        no_messaging: narrowing.no_messaging,
+        profile: profile.clone(),
+    };
+    params.stored_state.read_only = policy.read_only;
     agent.set_session_id(id.as_str().to_string());
     if matches!(params.persistence, Persistence::Ephemeral) {
         agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::WaitedFor);
@@ -291,6 +319,9 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         profile,
         naming,
         unix_style_paths,
+        policy,
+        trusted: params.trusted,
+        max_cost_usd,
         session_state: params.stored_state,
     })))
 }
@@ -402,17 +433,24 @@ fn restore_subagent_rows(
 fn prepare_config(
     service: &SessionServiceConfig,
     spec: &SessionSpec,
+    trust: TrustMode,
 ) -> Result<AgentConfig, SessionError> {
     let mut config = service.config.clone();
     config.cwd.clone_from(&spec.cwd);
     config.resolved_cwd = None;
+    let narrowing = config.narrowing.merge(spec.narrowing);
+    config.narrowing = narrowing;
+    if narrowing.read_only {
+        config.read_only = true;
+    }
     let base_read_only = config.read_only;
+    let base_max_steps = config.max_steps;
     let base_sandbox = config.sandbox;
     let base_session_sandbox = config.session_sandbox;
     let base_declared_sandbox = config.declared_sandbox;
     let base_sandbox_flag = config.sandbox_flag;
     let base_allowed_tools = config.allowed_tools.clone();
-    apply_trust(&mut config, service.trust);
+    apply_trust(&mut config, trust);
     if let Some(name) = spec
         .profile
         .as_deref()
@@ -424,6 +462,8 @@ fn prepare_config(
             .map_err(|error| SessionError::Config(format!("{error:#}")))?;
         // A profile may narrow the service's policy but never widen it.
         config.read_only |= base_read_only;
+        config.max_steps = base_max_steps.min(config.max_steps);
+        config.narrowing = narrowing;
         if base_sandbox.confinement_rank() > config.sandbox.confinement_rank() {
             config.sandbox = base_sandbox;
             config.session_sandbox = base_session_sandbox;
@@ -436,8 +476,8 @@ fn prepare_config(
         apply_model(&mut config, reference)?;
     }
     // A profile can never relax an untrusted directory's jail; re-assert it.
-    if matches!(service.trust, TrustMode::Untrusted) {
-        apply_trust(&mut config, service.trust);
+    if matches!(trust, TrustMode::Untrusted) {
+        apply_trust(&mut config, trust);
     }
     refuse_jailed_acp(&config)?;
     Ok(config)
@@ -447,14 +487,24 @@ fn prepare_restored_config(
     service: &SessionServiceConfig,
     cwd: &Path,
     state: &SessionState,
+    options: &super::types::ResumeOptions,
 ) -> Result<(AgentConfig, Vec<String>), SessionError> {
+    let trust = options.trust.unwrap_or(service.trust);
     let mut config = service.config.clone();
     config.cwd = cwd.to_path_buf();
     config.resolved_cwd = None;
-    apply_trust(&mut config, service.trust);
+    let mut narrowing = config.narrowing.merge(options.narrowing);
+    narrowing.read_only |= state.read_only;
+    config.narrowing = narrowing;
+    if narrowing.read_only {
+        config.read_only = true;
+    }
+    apply_trust(&mut config, trust);
     let mut notices = Vec::new();
     let configured_window = config.context_window;
-    if !state.model.model().is_empty() && state.model != config.model {
+    if let Some(reference) = &options.model {
+        apply_model(&mut config, reference)?;
+    } else if !state.model.model().is_empty() && state.model != config.model {
         match apply_model(&mut config, &state.model) {
             Ok(()) => {}
             Err(error) => notices.push(format!(
@@ -473,11 +523,22 @@ fn prepare_restored_config(
     {
         apply_persisted_profile(&mut config, name);
     }
-    if state.read_only {
+    if let Some(name) = options
+        .profile
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+    {
+        apply_requested_profile(&mut config, name)?;
+    }
+    if narrowing.read_only {
         config.read_only = true;
     }
     if state.jailed {
         config.apply_jail();
+    }
+    // A profile can never relax an untrusted directory's jail; re-assert it.
+    if matches!(trust, TrustMode::Untrusted) {
+        apply_trust(&mut config, trust);
     }
     refuse_jailed_acp(&config)?;
     Ok((config, notices))
@@ -494,6 +555,21 @@ fn apply_persisted_profile(config: &mut AgentConfig, name: &str) {
     let Ok(candidate) = crate::config_for_agent_profile(config, &profile) else {
         return;
     };
+    apply_candidate_narrowing(config, &candidate);
+}
+
+/// Apply a caller-requested profile on resume, where an unresolvable name is an
+/// error rather than silently skipped, and every field only narrows.
+fn apply_requested_profile(config: &mut AgentConfig, name: &str) -> Result<(), SessionError> {
+    let profile = crate::resolve_main_agent_profile(config, name)
+        .map_err(|error| SessionError::Config(format!("{error:#}")))?;
+    let candidate = crate::config_for_agent_profile(config, &profile)
+        .map_err(|error| SessionError::Config(format!("{error:#}")))?;
+    apply_candidate_narrowing(config, &candidate);
+    Ok(())
+}
+
+fn apply_candidate_narrowing(config: &mut AgentConfig, candidate: &AgentConfig) {
     config.read_only |= candidate.read_only;
     if candidate.sandbox.confinement_rank() > config.sandbox.confinement_rank() {
         config.sandbox = candidate.sandbox;
@@ -512,13 +588,13 @@ fn apply_persisted_profile(config: &mut AgentConfig, name: &str) {
         (base, None) => base.clone(),
     };
     if candidate.agent_prompt.is_some() {
-        config.agent_prompt = candidate.agent_prompt;
+        config.agent_prompt = candidate.agent_prompt.clone();
     }
     if candidate.temperature.is_some() {
         config.temperature = candidate.temperature;
     }
     if candidate.effort.is_some() {
-        config.effort = candidate.effort;
+        config.effort = candidate.effort.clone();
     }
     if candidate.max_steps < config.max_steps {
         config.max_steps = candidate.max_steps;

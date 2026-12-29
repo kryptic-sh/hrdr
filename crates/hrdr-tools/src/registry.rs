@@ -250,6 +250,7 @@ impl ToolRegistry {
             .get(name)
             .ok_or_else(|| anyhow!("{}", self.unknown_tool_message(name)))?;
         check_arg_keys(tool.as_ref(), &tool.timed_parameters(), &args)?;
+        check_narrowing(name, &args, &ctx.narrowing)?;
         // Every tool call runs under a deadline, in one place, so no tool can
         // forget to have one. The model's `timeout_secs` wins over the tool's
         // default; a tool that manages its own deadline (`shell`) reports
@@ -1158,6 +1159,126 @@ mod tests {
                 )
                 .await
                 .unwrap_or_else(|e| panic!("todo_update {alias}: {e:#}"));
+        }
+    }
+
+    /// The registry enforces the session's capability narrowing for every tool:
+    /// messaging tools under `no_messaging`, `agent` and background shells under
+    /// `no_background`, and watch/repeat shells under `no_watches`.
+    #[tokio::test]
+    async fn narrowing_gate_refuses_messaging_agent_and_shell_background() {
+        struct Named(&'static str);
+        #[async_trait::async_trait]
+        impl Tool for Named {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn description(&self) -> &'static str {
+                ""
+            }
+            fn parameters(&self) -> serde_json::Value {
+                serde_json::json!({ "type": "object", "properties": {} })
+            }
+            fn checks_arg_keys(&self) -> bool {
+                false
+            }
+            async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> Result<String> {
+                Ok("ran".to_string())
+            }
+        }
+
+        let names = [
+            "agent",
+            "shell",
+            "session_list",
+            "session_message",
+            "agent_peer_access",
+            "drain_inbox",
+            "sessions",
+            "message_session",
+            "read",
+        ];
+        let mut registry = ToolRegistry::new();
+        for name in names {
+            registry.register(Arc::new(Named(name)));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ToolContext::new(dir.path().to_path_buf());
+
+        for name in names {
+            let out = registry
+                .execute(name, serde_json::json!({}), &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("{name} runs without narrowing: {e}"));
+            assert_eq!(out, "ran");
+        }
+
+        ctx.narrowing.no_background = true;
+        for (name, args, needle) in [
+            (
+                "agent",
+                serde_json::json!({"prompt": "do it"}),
+                "sub-agent delegation is disabled",
+            ),
+            (
+                "shell",
+                serde_json::json!({"command": "echo bg", "background": true}),
+                "background commands are disabled",
+            ),
+        ] {
+            let err = registry
+                .execute(name, args, &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(needle), "{name}: {err}");
+        }
+        assert_eq!(
+            registry
+                .execute("shell", serde_json::json!({"command": "echo fg"}), &ctx)
+                .await
+                .unwrap(),
+            "ran",
+            "foreground shell still runs under no_background"
+        );
+
+        let mut ctx = ToolContext::new(dir.path().to_path_buf());
+        ctx.narrowing.no_messaging = true;
+        for name in [
+            "session_list",
+            "session_message",
+            "agent_peer_access",
+            "drain_inbox",
+            "sessions",
+            "message_session",
+        ] {
+            let err = registry
+                .execute(name, serde_json::json!({}), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("messaging is disabled"), "{name}: {err}");
+        }
+        assert_eq!(
+            registry
+                .execute("read", serde_json::json!({}), &ctx)
+                .await
+                .unwrap(),
+            "ran"
+        );
+
+        let mut ctx = ToolContext::new(dir.path().to_path_buf());
+        ctx.narrowing.no_watches = true;
+        for args in [
+            serde_json::json!({"command": "echo watch", "type": "watch"}),
+            serde_json::json!({"command": "echo watch", "repeat": true}),
+        ] {
+            let err = registry
+                .execute("shell", args, &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("background watches are disabled"), "{err}");
         }
     }
 }
