@@ -6,11 +6,13 @@
 //! attaches to its `<session-id>.jsonl` ([`AgentRegistry::attach_transcript`]);
 //! a delegated agent owns a `<NNN-label>.jsonl` of its own. Neither is a
 //! different kind of artifact, and neither has a reader of its own: each line
-//! is a [`Record`] and the time it was logged. The record is a complete
-//! serializable projection of that agent's `AgentEvent` stream — tool calls
-//! keep their full args and results, so the record shows exactly which files
-//! and paths a tool touched — and on read each `Record` maps back to an
-//! [`hrdr_transcript::EventBody`] and folds through the SAME
+//! is a [`Record`] plus an optional canonical stamp (`seq`, `at_ms`). Event
+//! lines carry the stamp their agent gave the event (the first delta's when
+//! coalesced); framing lines (`Start`/`Error`/`End`/`Cost`) carry neither. The
+//! record is a complete serializable projection of that agent's `AgentEvent`
+//! stream — tool calls keep their full args and results, so the record shows
+//! exactly which files and paths a tool touched — and on read each `Record` maps
+//! back to an [`hrdr_transcript::EventBody`] and folds through the SAME
 //! [`hrdr_transcript::apply_event`] reducer the live panes use. So a durable
 //! transcript renders identically to the run it recorded, whichever agent
 //! produced it.
@@ -25,15 +27,17 @@
 //! Best-effort is *not* licence to leave a half-written line behind, though: a
 //! torn line costs two records (the fragment, and whatever is appended onto it)
 //! and breaks every line-by-line reader of the file. So the two sides hold a
-//! line-atomicity contract — [`TranscriptLog::write`] either lands a whole
-//! record or rolls its bytes back, and the readers here skip a damaged line
-//! instead of stopping at it (a torn file from an older build must still resume).
+//! line-atomicity contract — every write path lands a whole record through
+//! [`TranscriptLog::append_line`] or rolls its bytes back, and the readers here
+//! skip a damaged line instead of stopping at it (a torn file from an older
+//! build must still resume).
 //!
 //! Streamed deltas are **coalesced** before they reach the disk: one `write(2)`
 //! per token is pure waste — a few bytes of payload behind the JSON framing —
 //! when consecutive deltas of one stream fold to exactly the same
 //! transcript as a single record holding their concatenation. See
-//! [`TranscriptLog::write`] for the buffer and the boundaries that end it.
+//! [`TranscriptLog::write_stamped`] for the buffer and the boundaries that end
+//! it.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -118,8 +122,9 @@ const COALESCE_BYTES: usize = 512;
 /// How long one line may go on taking deltas, counted from its first. The size
 /// threshold alone is a *token* bound, and a slow model (or a long, quiet
 /// reasoning burst) could keep one line open for minutes under it. With this cap
-/// a line covers less than this much time, so its [`Line::at_ms`] is that close
-/// to every delta in it, and a delta that follows a silence starts a new line.
+/// a line covers less than this much time, so its canonical `at_ms` is that
+/// close to every delta in it, and a delta that follows a silence starts a new
+/// line.
 ///
 /// Not a timer: the age is checked when the next record arrives, so the last
 /// deltas before a silence stay buffered until then, or until a
@@ -139,10 +144,13 @@ pub struct TranscriptLog {
     /// could not be rolled back, or the file we opened already ended without a
     /// newline (a torn tail left by an earlier process). The next record is
     /// prefixed with `\n` so the fragment stays one broken line instead of
-    /// swallowing the next record too. See [`Self::write`].
+    /// swallowing the next record too. See [`Self::write_stamped`].
     torn: bool,
     /// The streamed record still accumulating deltas, not yet on disk.
     pending: Option<Pending>,
+    /// The highest canonical sequence persisted in the file, scanned when the
+    /// log is opened for append and kept up to date as stamped lines land.
+    highest_seq: Option<u64>,
 }
 
 /// A streamed record that is still accumulating deltas.
@@ -150,36 +158,25 @@ struct Pending {
     /// Held as a `Record` rather than a loose string so the flush cannot
     /// mislabel it.
     record: Record,
-    /// The first delta's time; coalesced deltas keep it.
-    time: PendingTime,
+    /// The first delta's canonical stamp; coalesced deltas keep it.
+    stamp: Option<crate::EventStamp>,
     /// When the first delta arrived, for the [`COALESCE_AGE`] cap: monotonic,
-    /// which `time` is not.
+    /// which `stamp` is not.
     opened_at: Instant,
-}
-
-/// Where an open line's wall-clock time comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingTime {
-    /// The canonical stamp of the first delta.
-    Stamped(crate::EventStamp),
-    /// Log-arrival unix milliseconds, for a record with no canonical stamp.
-    Arrived(u64),
-}
-
-impl PendingTime {
-    /// The line's `at_ms`, clamped to non-negative.
-    fn at_ms(self) -> u64 {
-        match self {
-            Self::Stamped(stamp) => stamp.at_ms.max(0) as u64,
-            Self::Arrived(at_ms) => at_ms,
-        }
-    }
 }
 
 impl TranscriptLog {
     /// The transcript file's path, so a caller can point a reader at it later.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The highest canonical `seq` persisted in the log, scanned when the log
+    /// was opened (and kept up to date as stamped lines land). `None` for a
+    /// fresh or legacy-only file. A continuation seeds its agent's stamp source
+    /// above this so new events never reuse a persisted sequence.
+    pub fn highest_seq(&self) -> Option<u64> {
+        self.highest_seq
     }
 }
 
@@ -220,6 +217,7 @@ impl TranscriptLog {
             len: 0,
             torn: false,
             pending: None,
+            highest_seq: None,
         })
     }
 
@@ -263,18 +261,25 @@ impl TranscriptLog {
         let torn = File::open(path)
             .and_then(|mut f| crate::trust::ends_mid_line(&mut f))
             .unwrap_or(false);
+        // Scan the persisted lines for the highest canonical sequence, so a
+        // resumed or continued agent can seed its stamp source above it. A
+        // torn line is skipped by `max_line_seq`; a legacy file yields `None`.
+        let highest_seq = text_lines(path).and_then(hrdr_transcript::max_line_seq);
         Ok(Self {
             file,
             path: path.to_path_buf(),
             len,
             torn,
             pending: None,
+            highest_seq,
         })
     }
 
-    /// Record one event. A streamed delta joins the open line instead of costing
-    /// a `write(2)` of its own; everything else lands immediately, after whatever
-    /// was buffered, so the file order is always the call order.
+    /// Record a canonical event with its stamp. The line keeps the first
+    /// delta's stamp when deltas coalesce. A streamed delta joins the open line
+    /// instead of costing a `write(2)` of its own; everything else lands
+    /// immediately, after whatever was buffered, so the file order is always
+    /// the call order.
     ///
     /// The buffer ends — and the line lands — at whichever comes first:
     ///
@@ -295,30 +300,32 @@ impl TranscriptLog {
     /// `args` and its `result` ride on non-streaming records, and `ToolEnd`
     /// restates the whole result that the `ToolOutput` deltas were
     /// progressively building.
-    pub fn write(&mut self, rec: &Record) {
-        self.write_timed(
-            rec,
-            PendingTime::Arrived(crate::unix_millis()),
-            Instant::now(),
-        );
-    }
-
-    /// Record a canonical event with its stamp: a coalesced line keeps the first
-    /// delta's stamp, and the line's `at_ms` comes from that stamp.
     pub fn write_stamped(&mut self, rec: &Record, stamp: crate::EventStamp) {
-        self.write_timed(rec, PendingTime::Stamped(stamp), Instant::now());
+        self.write_timed(rec, Some(stamp), Instant::now());
     }
 
-    /// [`Self::write`] with the monotonic time supplied for unit tests.
-    #[cfg(test)]
-    fn write_at(&mut self, rec: &Record, at_ms: u64, now: Instant) {
-        self.write_timed(rec, PendingTime::Arrived(at_ms), now);
+    /// Record a framing record (`Start`, `Error`, `End`, `Cost`) with no
+    /// canonical stamp: the line carries neither `seq` nor `at_ms`, and the
+    /// record's own `ts` says when the agent acted.
+    pub fn write_framing(&mut self, rec: &Record) {
+        #[cfg(any(debug_assertions, test))]
+        debug_assert!(
+            is_framing_record(rec),
+            "framing writer received a canonical transcript record"
+        );
+        self.write_timed(rec, None, Instant::now());
     }
 
-    /// Land a record with its time at `now` on the monotonic clock.
-    fn write_timed(&mut self, rec: &Record, time: PendingTime, now: Instant) {
+    /// Defensive fallback for a canonical event that reached the log without a
+    /// stamp: write the record with no stamp rather than inventing one.
+    pub(crate) fn write_unstamped_fallback(&mut self, rec: &Record) {
+        self.write_timed(rec, None, Instant::now());
+    }
+
+    /// Land a record with its canonical stamp at `now` on the monotonic clock.
+    fn write_timed(&mut self, rec: &Record, stamp: Option<crate::EventStamp>, now: Instant) {
         // Too old to take more: checked before the merge, so that a delta after
-        // a silence gets a line, and a time, of its own.
+        // a silence gets a line, and a stamp, of its own.
         if self
             .pending
             .as_ref()
@@ -327,7 +334,7 @@ impl TranscriptLog {
             self.flush();
         }
         // Same stream as the open line: append and stay buffered, unless this
-        // delta fills it. The line keeps its first delta's time.
+        // delta fills it. The line keeps its first delta's stamp.
         if let Some(open) = self.pending.as_mut()
             && merge(&mut open.record, rec)
         {
@@ -345,12 +352,12 @@ impl TranscriptLog {
         if delta_len(rec).is_some_and(|n| n < COALESCE_BYTES) {
             self.pending = Some(Pending {
                 record: rec.clone(),
-                time,
+                stamp,
                 opened_at: now,
             });
             return;
         }
-        self.append_line(rec, time.at_ms());
+        self.append_line(rec, stamp);
     }
 
     /// Land the buffered deltas, if any. Idempotent, and the boundary an owner
@@ -358,7 +365,7 @@ impl TranscriptLog {
     /// away and the on-disk transcript is what a resume folds back.
     pub fn flush(&mut self) {
         if let Some(open) = self.pending.take() {
-            self.append_line(&open.record, open.time.at_ms());
+            self.append_line(&open.record, open.stamp);
         }
     }
 
@@ -381,22 +388,30 @@ impl TranscriptLog {
     /// * If even the rollback fails, [`Self::torn`] is set and the next record
     ///   opens with a newline — the damage stays confined to one line, which
     ///   [`read_transcript`] skips.
-    fn append_line(&mut self, record: &Record, at_ms: u64) {
-        let Ok(json) = serde_json::to_string(&Line { record, at_ms }) else {
+    fn append_line(&mut self, record: &Record, stamp: Option<crate::EventStamp>) {
+        let line = match stamp {
+            Some(stamp) => Line::stamped(record, stamp.seq, stamp.at_ms),
+            None => Line::framing(record),
+        };
+        let Ok(json) = serde_json::to_string(&line) else {
             return;
         };
-        let mut line = String::with_capacity(json.len() + 2);
+        let mut buf = String::with_capacity(json.len() + 2);
         if self.torn {
-            line.push('\n');
+            buf.push('\n');
         }
-        line.push_str(&json);
-        line.push('\n');
+        buf.push_str(&json);
+        buf.push('\n');
         // The record boundary to roll back to if this append tears.
         let before = self.len;
-        match append_all(&mut self.file, line.as_bytes()) {
+        match append_all(&mut self.file, buf.as_bytes()) {
             Ok(()) => {
                 self.torn = false;
-                self.len += line.len() as u64;
+                self.len += buf.len() as u64;
+                if let Some(stamp) = stamp {
+                    self.highest_seq =
+                        Some(self.highest_seq.map_or(stamp.seq, |h| h.max(stamp.seq)));
+                }
             }
             // Nothing reached the disk: the file is untouched, so it is exactly as
             // torn (or not) as it was before.
@@ -410,6 +425,17 @@ impl TranscriptLog {
         }
         let _ = self.file.flush();
     }
+}
+
+/// Whether `rec` is a framing record (`Start`, `Error`, `End`, `Cost`) rather
+/// than a canonical transcript event. `Start` folds to the opening prompt on
+/// read, but it is written by the framing path beside `End`.
+#[cfg(any(debug_assertions, test))]
+fn is_framing_record(rec: &Record) -> bool {
+    matches!(
+        rec,
+        Record::Start { .. } | Record::Error { .. } | Record::End { .. } | Record::Cost(_)
+    )
 }
 
 /// A writer that goes away mid-stream still owes its buffered deltas to the
@@ -593,7 +619,7 @@ fn text_lines(path: &Path) -> Option<impl Iterator<Item = String>> {
 pub const DEFAULT_TAIL_RESUME_TURNS: usize = 8;
 
 /// Chunk size used when scanning a JSONL transcript backward from EOF for
-/// `Record::Start` turn boundaries.
+/// `Record::Steered` user-turn boundaries (and `Record::Cost` lines).
 const REVERSE_READ_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Result of a tail-first transcript read: the folded entries for the newest
@@ -603,33 +629,40 @@ const REVERSE_READ_CHUNK_BYTES: usize = 64 * 1024;
 pub struct TailTranscriptLoad {
     pub entries: Vec<crate::Entry>,
     pub prefix_end_offset: u64,
-    /// The session's spend: the last `Record::Cost` in the whole file,
-    /// skipped prefix included.
+    /// The session's spend as the read found it: the last `Record::Cost` in the
+    /// folded tail, or, when the tail holds none, the last one within
+    /// `LAST_COST_SCAN_BYTES` before `prefix_end_offset`.
     pub cost: Option<TranscriptCost>,
 }
 
-fn is_start_record_line(line: &[u8]) -> bool {
+/// Whether `line` is a main-session user-turn boundary: a `Record::Steered`
+/// record. `Record::Start` remains sub-agent run framing, not a main turn.
+fn is_turn_boundary_line(line: &[u8]) -> bool {
     if line.is_empty() {
         return false;
     }
     let Ok(s) = std::str::from_utf8(line) else {
         return false;
     };
-    // Fast pre-filter before full JSON deserialization: every `Record::Start`
-    // carries `"t":"start"` (or `"t": "start"`).
-    if !s.contains("\"start\"") {
+    // Fast pre-filter before full JSON deserialization: every `Record::Steered`
+    // carries `"t":"steered"` (or `"t": "steered"`).
+    if !s.contains("\"steered\"") {
         return false;
     }
-    matches!(serde_json::from_str::<Record>(s), Ok(Record::Start { .. }))
+    matches!(
+        serde_json::from_str::<Record>(s),
+        Ok(Record::Steered { .. })
+    )
 }
 
 /// Read the newest `target_turns` turns from an uncompressed `.jsonl`
 /// transcript by scanning backward in `REVERSE_READ_CHUNK_BYTES` chunks for
-/// `Record::Start` boundaries, then folding `prefix_end_offset..file_len`
-/// through the same [`hrdr_transcript::apply_event`] reducer as
-/// `read_transcript`.
+/// `Record::Steered` user-turn boundaries, then folding
+/// `prefix_end_offset..file_len` through the same
+/// [`hrdr_transcript::apply_event`] reducer as `read_transcript` (while
+/// `Record::Start` remains sub-agent run framing).
 ///
-/// When fewer than `target_turns` `Start` records exist (or none are found),
+/// When fewer than `target_turns` `Steered` records exist (or none are found),
 /// `prefix_end_offset` is `0` and the entire file is folded.
 pub fn read_transcript_tail(
     path: &Path,
@@ -640,12 +673,12 @@ pub fn read_transcript_tail(
     let (entries, prefix_end_offset, cost) = if target_turns == 0 {
         (Vec::new(), file_len, None)
     } else {
-        let mut found_starts = 0usize;
+        let mut found_boundaries = 0usize;
         let mut tail_start_offset: Option<u64> = None;
-        visit_lines_rev(&mut file, file_len, |line_start, line| {
-            if is_start_record_line(line) {
-                found_starts += 1;
-                if found_starts >= target_turns {
+        visit_lines_rev(&mut file, 0, file_len, |line_start, line| {
+            if is_turn_boundary_line(line) {
+                found_boundaries += 1;
+                if found_boundaries >= target_turns {
                     tail_start_offset = Some(line_start);
                     return true;
                 }
@@ -658,9 +691,9 @@ pub fn read_transcript_tail(
         let (entries, _, cost) = fold_lines(lines, jiff::Timestamp::now());
         (entries, prefix_end_offset, cost)
     };
-    // The total is the last `cost` line in the file. When the folded tail has
-    // none, it is in the skipped prefix, if anywhere: found by reading that
-    // backward to its last such line, not by folding it.
+    // The total is the last `cost` line in the folded tail; when the folded
+    // tail has none, `last_cost_before` scans within `LAST_COST_SCAN_BYTES`
+    // before `prefix_end_offset` instead of folding the skipped prefix.
     let cost = match cost {
         Some(cost) => Some(cost),
         None => last_cost_before(&mut file, prefix_end_offset)?,
@@ -672,20 +705,28 @@ pub fn read_transcript_tail(
     })
 }
 
-/// Visit the lines of `file[..end]` from the last to the first, each with the
-/// byte offset it starts at, until `f` returns `true`. Reads backward in
+/// Visit the lines of `file[start..end]` from the last to the first, each with
+/// the byte offset it starts at, until `f` returns `true`. Reads backward in
 /// [`REVERSE_READ_CHUNK_BYTES`] chunks, so a visit that stops near the end
-/// never reads the rest. A single line longer than
-/// [`crate::session::MAX_SESSION_FILE_BYTES`] ends the visit there.
+/// never reads the rest, and never reads below `start`.
+///
+/// When `start > 0` the bytes at `start` may be the middle of a line cut by
+/// the lower bound, so that first partial line is not passed to `f` (only
+/// `start == 0`, the file's real beginning, passes its first line). A single
+/// line longer than [`crate::session::MAX_SESSION_FILE_BYTES`] ends the visit
+/// there.
 fn visit_lines_rev(
     file: &mut File,
+    start: u64,
     end: u64,
     mut f: impl FnMut(u64, &[u8]) -> bool,
 ) -> std::io::Result<()> {
     let mut pos = end;
     let mut carry: Vec<u8> = Vec::new();
-    while pos > 0 {
-        let chunk_start = pos.saturating_sub(REVERSE_READ_CHUNK_BYTES as u64);
+    while pos > start {
+        let chunk_start = pos
+            .saturating_sub(REVERSE_READ_CHUNK_BYTES as u64)
+            .max(start);
         let chunk_len = (pos - chunk_start) as usize;
         let mut buf = vec![0u8; chunk_len];
         file.seek(SeekFrom::Start(chunk_start))?;
@@ -703,8 +744,10 @@ fn visit_lines_rev(
             }
         }
 
-        if chunk_start == 0 {
-            f(0, &buf[..line_end]);
+        if chunk_start == start {
+            if start == 0 {
+                f(0, &buf[..line_end]);
+            }
             return Ok(());
         }
         if line_end as u64 > crate::session::MAX_SESSION_FILE_BYTES {
@@ -716,13 +759,31 @@ fn visit_lines_rev(
     Ok(())
 }
 
-/// The last [`Record::Cost`] in `file[..end]`, read backward.
-///
-/// Costs one backward read of the prefix up to its last cost line — linear in
-/// the prefix when it holds none — and runs once per tail-first resume.
+/// How far back [`last_cost_before`] looks for a `cost` line. A tail-first
+/// resume reads the newest turns from the end; walking the whole skipped prefix
+/// backward on every resume whose tail has no `cost` line would cost linear in
+/// the transcript's length. Per-turn checkpoints (a `Record::Cost` after each
+/// `Record::Steered` on the session's own agent) keep the needed line recent,
+/// and this bounds the fallback for older logs that hold no checkpoint.
+const LAST_COST_SCAN_BYTES: u64 = 1024 * 1024;
+
+/// The last [`Record::Cost`] in `file[..end]`, reading backward at most
+/// [`LAST_COST_SCAN_BYTES`] (see [`last_cost_before_within`]).
 fn last_cost_before(file: &mut File, end: u64) -> std::io::Result<Option<TranscriptCost>> {
+    last_cost_before_within(file, end, LAST_COST_SCAN_BYTES)
+}
+
+/// The last [`Record::Cost`] in `file[start..end]`, reading backward from `end`
+/// at most `max_bytes` (never below byte 0). A line cut by that lower bound is
+/// ignored, since its fragment is not a whole record.
+fn last_cost_before_within(
+    file: &mut File,
+    end: u64,
+    max_bytes: u64,
+) -> std::io::Result<Option<TranscriptCost>> {
+    let start = end.saturating_sub(max_bytes);
     let mut cost = None;
-    visit_lines_rev(file, end, |_, line| {
+    visit_lines_rev(file, start, end, |_, line| {
         // Cheap pre-filter before the parse: a cost line's tag is `"cost"`,
         // which a JSON string holding that word would have escaped.
         if !line.windows(6).any(|w| w == b"\"cost\"") {
@@ -841,10 +902,11 @@ mod tests {
             .collect()
     }
 
-    /// Folded kinds with a reasoning block's `took_ms` dropped entirely: a
-    /// pre-seq log `Line` carries no canonical stamp and folds `took_ms` `None`,
-    /// while the live reducer stamps its events and measures the duration, so a
-    /// fold of the log is compared with the event stream on content alone.
+    /// Folded kinds with a reasoning block's `took_ms` dropped entirely: an
+    /// unstamped legacy line carries no canonical stamp and folds `took_ms`
+    /// `None`, while the live reducer stamps its events and measures the
+    /// duration, so a fold of the log is compared with the event stream on
+    /// content alone.
     fn kinds_ignoring_took_ms<'a>(
         entries: impl IntoIterator<Item = &'a crate::Entry>,
     ) -> Vec<crate::EntryKind> {
@@ -860,20 +922,27 @@ mod tests {
             .collect()
     }
 
+    fn stamp(seq: u64, at_ms: i64) -> crate::EventStamp {
+        crate::EventStamp { seq, at_ms }
+    }
+
     #[test]
     fn write_appends_one_line_per_record() {
         let dir = tempfile::tempdir().unwrap();
         let mut t = TranscriptLog::create(dir.path(), "001-x").unwrap();
-        t.write(&Record::Start {
+        t.write_framing(&Record::Start {
             model: "m".into(),
             label: "l".into(),
             prompt: "p".into(),
             ts: 0,
         });
-        t.write(&Record::Text {
-            chunk: "hello".into(),
-        });
-        t.write(&Record::End {
+        t.write_stamped(
+            &Record::Text {
+                chunk: "hello".into(),
+            },
+            stamp(1, 1_700_000_000_000),
+        );
+        t.write_framing(&Record::End {
             status: EndStatus::Ok,
             bytes: 5,
             ts: 0,
@@ -884,6 +953,21 @@ mod tests {
         for l in &lines {
             serde_json::from_str::<Record>(l).expect("each line is a standalone Record");
         }
+        assert!(
+            !lines[0].contains(r#""seq""#) && !lines[0].contains(r#""at_ms""#),
+            "framing lines carry no canonical stamp: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains(r#""seq":1"#) && lines[1].contains(r#""at_ms":1700000000000"#),
+            "event line carries its stamp: {}",
+            lines[1]
+        );
+        assert!(
+            !lines[2].contains(r#""seq""#) && !lines[2].contains(r#""at_ms""#),
+            "framing lines carry no canonical stamp: {}",
+            lines[2]
+        );
     }
 
     /// The whole point of the complete projection: a tool call's args (the path
@@ -897,24 +981,30 @@ mod tests {
         let mut t = TranscriptLog::create(dir.path(), "003-edit").unwrap();
         let args = r#"{"path":"src/lib.rs"}"#;
         let result = "@@ -1 +1 @@\n-old line\n+new line";
-        t.write(&Record::Start {
+        t.write_framing(&Record::Start {
             model: "m".into(),
             label: "edit-task".into(),
             prompt: "edit the file".into(),
             ts: 0,
         });
-        t.write(&Record::ToolStart {
-            id: "call-1".into(),
-            name: "edit".into(),
-            args: args.into(),
-        });
-        t.write(&Record::ToolEnd {
-            id: "call-1".into(),
-            name: "edit".into(),
-            result: result.into(),
-            ok: true,
-        });
-        t.write(&Record::End {
+        t.write_stamped(
+            &Record::ToolStart {
+                id: "call-1".into(),
+                name: "edit".into(),
+                args: args.into(),
+            },
+            stamp(1, 1_000),
+        );
+        t.write_stamped(
+            &Record::ToolEnd {
+                id: "call-1".into(),
+                name: "edit".into(),
+                result: result.into(),
+                ok: true,
+            },
+            stamp(2, 1_100),
+        );
+        t.write_framing(&Record::End {
             status: EndStatus::Ok,
             bytes: 0,
             ts: 0,
@@ -976,17 +1066,24 @@ mod tests {
         let mut t = TranscriptLog::create(dir.path(), "004-main").unwrap();
 
         // Written order: user turn, assistant reply, a tool call (args + result).
-        t.write(&from_event(&AgentEvent::Steered("audit the config".into())).unwrap());
-        t.write(&from_event(&AgentEvent::Text("looking now".into())).unwrap());
-        t.write(
+        t.write_stamped(
+            &from_event(&AgentEvent::Steered("audit the config".into())).unwrap(),
+            stamp(1, 1_000),
+        );
+        t.write_stamped(
+            &from_event(&AgentEvent::Text("looking now".into())).unwrap(),
+            stamp(2, 1_100),
+        );
+        t.write_stamped(
             &from_event(&AgentEvent::ToolStart {
                 id: "call-1".into(),
                 name: "read".into(),
                 args: r#"{"path":"config.toml"}"#.into(),
             })
             .unwrap(),
+            stamp(3, 1_200),
         );
-        t.write(
+        t.write_stamped(
             &from_event(&AgentEvent::ToolEnd {
                 id: "call-1".into(),
                 name: "read".into(),
@@ -994,6 +1091,7 @@ mod tests {
                 ok: true,
             })
             .unwrap(),
+            stamp(4, 1_300),
         );
 
         let entries = read_transcript(&dir.path().join("004-main.jsonl"));
@@ -1088,14 +1186,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        t.write(&Record::Text {
-            chunk: "one ".into(),
-        });
-        t.write(&Record::Cost(TranscriptCost::from_usd(0.5, false)));
-        t.write(&Record::Text {
-            chunk: "reply".into(),
-        });
-        t.write(&Record::Cost(TranscriptCost::from_usd(0.75, true)));
+        t.write_stamped(
+            &Record::Text {
+                chunk: "one ".into(),
+            },
+            stamp(1, 1_000),
+        );
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.5, false)));
+        t.write_stamped(
+            &Record::Text {
+                chunk: "reply".into(),
+            },
+            stamp(2, 1_100),
+        );
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.75, true)));
         drop(t);
 
         let (entries, cost) = read_transcript_with_cost(&path);
@@ -1126,7 +1230,7 @@ mod tests {
         .unwrap();
         let jsonl = dir.path().join("torn.jsonl");
         let mut t = TranscriptLog::append(&jsonl).unwrap();
-        t.write(&Record::Cost(TranscriptCost::from_usd(0.5, true)));
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.5, true)));
         drop(t);
         // The line that would have said 1.25: cut off mid-write.
         {
@@ -1143,26 +1247,34 @@ mod tests {
     }
 
     /// A tail-first read folds only the newest turns, but the session's total
-    /// is the file's last `cost` line wherever it is — here only in the
-    /// skipped prefix, behind a tail that holds none.
+    /// is the last `cost` line within `LAST_COST_SCAN_BYTES` before
+    /// `prefix_end_offset` — here only in the skipped prefix, behind a tail
+    /// that holds none.
     #[test]
     fn a_tail_read_finds_the_last_cost_line_in_the_skipped_prefix() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("000-x.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        let start = |prompt: &str| Record::Start {
-            model: "m".into(),
-            label: "x".into(),
-            prompt: prompt.into(),
-            ts: 1,
-        };
-        t.write(&start("first"));
-        t.write(&Record::Cost(TranscriptCost::from_usd(0.25, false)));
-        t.write(&Record::Cost(TranscriptCost::from_usd(1.5, true)));
-        t.write(&start("second"));
-        t.write(&Record::Text {
-            chunk: "tail".into(),
-        });
+        t.write_stamped(
+            &Record::Steered {
+                text: "first".into(),
+            },
+            stamp(1, 1_000),
+        );
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.25, false)));
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(1.5, true)));
+        t.write_stamped(
+            &Record::Steered {
+                text: "second".into(),
+            },
+            stamp(2, 2_000),
+        );
+        t.write_stamped(
+            &Record::Text {
+                chunk: "tail".into(),
+            },
+            stamp(3, 2_100),
+        );
         drop(t);
 
         let tail = read_transcript_tail(&path, 1).unwrap();
@@ -1172,6 +1284,107 @@ mod tests {
             read_transcript_tail(&path, 0).unwrap().cost,
             tail.cost,
             "a read that folds nothing still finds it"
+        );
+    }
+
+    /// The fallback cost scan is bounded: a `cost` line beyond the window is
+    /// not found, one inside it is, and a line the lower bound cuts is ignored
+    /// even when its suffix would parse as a `Record::Cost`.
+    #[test]
+    fn last_cost_before_within_stays_inside_its_window_and_ignores_a_cut_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.jsonl");
+        let window = 512u64;
+        let mut t = TranscriptLog::append(&path).unwrap();
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.25, false)));
+        t.write_stamped(
+            &Record::Text {
+                chunk: "x".repeat((window * 2) as usize),
+            },
+            stamp(1, 1_000),
+        );
+        drop(t);
+
+        let mut file = File::open(&path).unwrap();
+        let end = file.metadata().unwrap().len();
+        assert_eq!(
+            last_cost_before_within(&mut file, end, window).unwrap(),
+            None,
+            "the only cost line is beyond the window"
+        );
+
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let near = TranscriptCost::from_usd(1.5, true);
+        t.write_framing(&Record::Cost(near));
+        drop(t);
+        let end = file.metadata().unwrap().len();
+        assert_eq!(
+            last_cost_before_within(&mut file, end, window).unwrap(),
+            Some(near),
+            "a cost line inside the window is found"
+        );
+
+        // A record line with junk before the window start: the suffix from the
+        // window start is valid `Record::Cost` JSON, so handing the cut
+        // fragment to the parser would falsely report it.
+        let cut_path = dir.path().join("cut.jsonl");
+        let valid =
+            serde_json::to_string(&Record::Cost(TranscriptCost::from_usd(2.5, false))).unwrap();
+        let prefix = "not-a-record:";
+        let body = format!("{prefix}{valid}\n");
+        std::fs::write(&cut_path, &body).unwrap();
+        let mut cut = File::open(&cut_path).unwrap();
+        let cut_end = body.len() as u64;
+        assert_eq!(
+            last_cost_before_within(&mut cut, cut_end, cut_end - prefix.len() as u64).unwrap(),
+            None,
+            "a line cut by the window's lower bound is ignored"
+        );
+    }
+
+    /// A main-shaped log — a `Steered` boundary, the per-turn `Cost`
+    /// checkpoint written right after it, then the turn's records — carries the
+    /// session's spend inside the tail, so the tail-first read needs no
+    /// backward prefix scan for it.
+    #[test]
+    fn a_tail_read_of_main_shaped_turns_takes_the_cost_checkpoint_in_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let mut seq = 0u64;
+        for (prompt, cost) in [("first", 0.25), ("second", 1.5)] {
+            seq += 1;
+            t.write_stamped(
+                &Record::Steered {
+                    text: prompt.into(),
+                },
+                stamp(seq, 1_000 + seq as i64),
+            );
+            t.write_framing(&Record::Cost(TranscriptCost::from_usd(cost, false)));
+            seq += 1;
+            t.write_stamped(
+                &Record::Text {
+                    chunk: format!("reply to {prompt}"),
+                },
+                stamp(seq, 1_000 + seq as i64),
+            );
+        }
+        t.flush();
+        drop(t);
+
+        let tail = read_transcript_tail(&path, 1).unwrap();
+        assert!(tail.prefix_end_offset > 0, "the first turn was skipped");
+        assert_eq!(
+            tail.cost,
+            Some(TranscriptCost::from_usd(1.5, false)),
+            "the checkpoint in the folded tail is the session's spend"
+        );
+        assert_eq!(
+            normalised_kinds(&tail.entries),
+            vec![
+                crate::EntryKind::User("second".into()),
+                crate::EntryKind::Assistant("reply to second".into()),
+            ]
         );
     }
 
@@ -1187,9 +1400,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("005-torn.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        t.write(&Record::Text {
-            chunk: "before".into(),
-        });
+        t.write_stamped(
+            &Record::Text {
+                chunk: "before".into(),
+            },
+            stamp(1, 1_000),
+        );
         drop(t);
         // Exactly what the ENOSPC append left behind: a record cut mid-key, no
         // trailing newline.
@@ -1202,14 +1418,20 @@ mod tests {
         }
 
         let mut t = TranscriptLog::append(&path).unwrap();
-        t.write(&Record::ToolStart {
-            id: "call-1".into(),
-            name: "shell".into(),
-            args: "{}".into(),
-        });
-        t.write(&Record::Text {
-            chunk: "after".into(),
-        });
+        t.write_stamped(
+            &Record::ToolStart {
+                id: "call-1".into(),
+                name: "shell".into(),
+                args: "{}".into(),
+            },
+            stamp(2, 1_100),
+        );
+        t.write_stamped(
+            &Record::Text {
+                chunk: "after".into(),
+            },
+            stamp(3, 1_200),
+        );
         t.flush();
 
         let body = std::fs::read_to_string(&path).unwrap();
@@ -1270,7 +1492,8 @@ mod tests {
                         // write syscall, and so what tears.
                         let chunk = format!("{tag}-{i}-{}", "x".repeat(4096));
                         let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
-                        w.write(&Record::Text { chunk });
+                        let seq = if tag == "a" { 1 } else { 10_000 } + i as u64;
+                        w.write_stamped(&Record::Text { chunk }, stamp(seq, seq as i64));
                     }
                 })
             })
@@ -1314,11 +1537,13 @@ mod tests {
     }
 
     /// Writes records as if they arrived together, so that a stalled machine
-    /// cannot age an open line between two of them.
+    /// cannot age an open line between two of them. Framing records carry no
+    /// stamp; canonical records get increasing `(seq, at_ms)` stamps.
     fn write_together(t: &mut TranscriptLog, records: impl IntoIterator<Item = Record>) {
         let now = Instant::now();
-        for rec in records {
-            t.write_at(&rec, 1_000, now);
+        for (i, rec) in records.into_iter().enumerate() {
+            let stamp = (!is_framing_record(&rec)).then(|| stamp(i as u64 + 1, 1_000 + i as i64));
+            t.write_timed(&rec, stamp, now);
         }
     }
 
@@ -1343,12 +1568,16 @@ mod tests {
         );
     }
 
-    /// The `at_ms` of each line of a transcript, `None` for a line without one.
-    fn line_times(path: &Path) -> Vec<Option<u64>> {
+    /// The `(seq, at_ms)` stamp of each line of a transcript, both `None` for a
+    /// line that carries neither.
+    fn line_stamps(path: &Path) -> Vec<(Option<u64>, Option<i64>)> {
         std::fs::read_to_string(path)
             .unwrap()
             .lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["at_ms"].as_u64())
+            .map(|l| {
+                let value: serde_json::Value = serde_json::from_str(l).unwrap();
+                (value["seq"].as_u64(), value["at_ms"].as_i64())
+            })
             .collect()
     }
 
@@ -1425,72 +1654,289 @@ mod tests {
         ]
     }
 
-    /// Every kind of line says when it happened, on the wall clock.
+    /// Event lines carry the canonical stamp their agent gave the record; the
+    /// framing records (`Start`/`Error`/`End`/`Cost`) carry neither, and their
+    /// own `ts` says when the agent acted.
     #[test]
-    fn every_written_line_carries_the_time_it_was_written() {
+    fn event_lines_carry_their_canonical_stamps_and_framing_lines_carry_neither() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("014-times.jsonl");
+        let path = dir.path().join("014-stamps.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        let before = crate::unix_millis();
-        for rec in one_of_each_record() {
-            t.write(&rec);
+        let records = one_of_each_record();
+        let mut expected = Vec::new();
+        let mut seq = 0u64;
+        for rec in &records {
+            if is_framing_record(rec) {
+                t.write_framing(rec);
+                expected.push((None, None));
+            } else {
+                seq += 1;
+                let s = stamp(seq, 1_700_000_000_000 + seq as i64);
+                t.write_stamped(rec, s);
+                expected.push((Some(s.seq), Some(s.at_ms)));
+            }
+            t.flush();
         }
         drop(t);
-        let after = crate::unix_millis();
-        let times = line_times(&path);
-        assert!(times.len() >= 13, "a line per kind: {times:?}");
-        for time in &times {
-            let time = time.expect("every line carries at_ms");
-            assert!((before..=after).contains(&time), "{before} {time} {after}");
+        assert_eq!(line_stamps(&path), expected);
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<serde_json::Value> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), records.len());
+        for (line, rec) in lines.iter().zip(&records) {
+            if is_framing_record(rec) {
+                assert!(
+                    line.get("seq").is_none() && line.get("at_ms").is_none(),
+                    "framing line carries no stamp: {line}"
+                );
+            } else {
+                assert!(
+                    line.get("seq").is_some() && line.get("at_ms").is_some(),
+                    "event line carries its stamp: {line}"
+                );
+            }
         }
     }
 
+    /// `write_stamped` serializes `seq` and `at_ms`, and a read folds them into
+    /// the entry's `seq`, `first_at_ms` and thinking duration.
+    #[test]
+    fn write_stamped_serializes_the_stamp_and_read_transcript_folds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stamped-fold.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        t.write_stamped(
+            &Record::Reasoning {
+                text: "think".into(),
+            },
+            stamp(7, 1_000),
+        );
+        t.write_stamped(
+            &Record::Text {
+                chunk: "answer".into(),
+            },
+            stamp(8, 1_250),
+        );
+        drop(t);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains(r#""seq":7"#) && raw.contains(r#""at_ms":1000"#),
+            "{raw}"
+        );
+        assert!(
+            raw.contains(r#""seq":8"#) && raw.contains(r#""at_ms":1250"#),
+            "{raw}"
+        );
+        let entries = read_transcript(&path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].seq, Some(7));
+        assert_eq!(entries[0].first_at_ms, Some(1_000));
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Reasoning { text, took_ms: Some(250) } if text == "think"
+        ));
+        assert_eq!(entries[1].seq, Some(8));
+        assert_eq!(entries[1].first_at_ms, Some(1_250));
+    }
+
+    /// `write_framing` writes framing records with neither `seq` nor `at_ms`.
+    #[test]
+    fn write_framing_serializes_without_seq_or_at_ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("framing.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        t.write_framing(&Record::Start {
+            model: "m".into(),
+            label: "l".into(),
+            prompt: "p".into(),
+            ts: 1_700_000_001,
+        });
+        t.write_framing(&Record::Error {
+            msg: "boom".into(),
+            ts: 1_700_000_002,
+        });
+        t.write_framing(&Record::End {
+            status: EndStatus::Failed,
+            bytes: 6,
+            ts: 1_700_000_003,
+        });
+        t.write_framing(&Record::Cost(TranscriptCost::from_usd(0.5, true)));
+        drop(t);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 4);
+        for line in &lines {
+            assert!(!line.contains(r#""seq""#), "framing line has seq: {line}");
+            assert!(
+                !line.contains(r#""at_ms""#),
+                "framing line has at_ms: {line}"
+            );
+            let value: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(value.get("seq").is_none() && value.get("at_ms").is_none());
+            serde_json::from_str::<Record>(line).expect("standalone Record");
+        }
+        assert!(line_stamps(&path).iter().all(|s| *s == (None, None)));
+    }
+
+    /// `write_unstamped_fallback` writes the canonical record with neither
+    /// `seq` nor `at_ms` rather than inventing a wall-clock timestamp.
+    #[test]
+    fn write_unstamped_fallback_serializes_without_seq_or_at_ms() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fallback.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        t.write_unstamped_fallback(&Record::Text {
+            chunk: "unstamped".into(),
+        });
+        t.flush();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(
+            !lines[0].contains(r#""seq""#) && !lines[0].contains(r#""at_ms""#),
+            "fallback line carries no stamp: {}",
+            lines[0]
+        );
+        assert_eq!(
+            serde_json::from_str::<Record>(lines[0]).unwrap(),
+            Record::Text {
+                chunk: "unstamped".into()
+            }
+        );
+    }
+
+    /// `highest_seq` reports the highest persisted sequence across the shapes a
+    /// log can be opened in: fresh, plaintext, compressed, legacy, torn and
+    /// non-monotonic.
+    #[test]
+    fn highest_seq_covers_fresh_reopened_compressed_legacy_torn_and_unordered_logs() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Fresh create: nothing persisted yet.
+        let fresh = TranscriptLog::create(dir.path(), "fresh").unwrap();
+        assert_eq!(fresh.highest_seq(), None);
+        drop(fresh);
+
+        // Reopened .jsonl with stamped lines: the maximum wins, not the last.
+        let jsonl = dir.path().join("plain.jsonl");
+        let mut t = TranscriptLog::append(&jsonl).unwrap();
+        t.write_stamped(&Record::Text { chunk: "a".into() }, stamp(9, 10));
+        t.flush();
+        t.write_stamped(&Record::Text { chunk: "b".into() }, stamp(2, 20));
+        t.flush();
+        t.write_stamped(&Record::Text { chunk: "c".into() }, stamp(5, 30));
+        t.flush();
+        t.write_framing(&Record::End {
+            status: EndStatus::Ok,
+            bytes: 3,
+            ts: 1,
+        });
+        drop(t);
+        let reopened = TranscriptLog::append(&jsonl).unwrap();
+        assert_eq!(reopened.highest_seq(), Some(9), "non-monotonic max wins");
+        drop(reopened);
+
+        // Reopened .jsonl.zst: decompressed on append, then scanned.
+        let plain = dir.path().join("packed.jsonl");
+        let zst = compressed_transcript_path(&plain);
+        {
+            let mut t = TranscriptLog::append(&plain).unwrap();
+            t.write_stamped(&Record::Text { chunk: "x".into() }, stamp(12, 100));
+            t.flush();
+            t.write_stamped(&Record::Text { chunk: "y".into() }, stamp(4, 200));
+            t.flush();
+            drop(t);
+        }
+        std::fs::write(
+            &zst,
+            zstd::encode_all(&std::fs::read(&plain).unwrap()[..], 3).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(&plain).unwrap();
+        let reopened_zst = TranscriptLog::append(&plain).unwrap();
+        assert_eq!(reopened_zst.highest_seq(), Some(12));
+        drop(reopened_zst);
+
+        // Legacy-only log: no seq anywhere.
+        let legacy = dir.path().join("legacy.jsonl");
+        std::fs::write(
+            &legacy,
+            "{\"t\":\"text\",\"chunk\":\"old\"}\n{\"t\":\"text\",\"chunk\":\"arrival\",\"at_ms\":1700}\n",
+        )
+        .unwrap();
+        let legacy_log = TranscriptLog::append(&legacy).unwrap();
+        assert_eq!(legacy_log.highest_seq(), None);
+        drop(legacy_log);
+
+        // Torn tail: the fragment is skipped, intact lines before it count.
+        let torn = dir.path().join("torn.jsonl");
+        std::fs::write(
+            &torn,
+            "{\"t\":\"text\",\"chunk\":\"first\",\"seq\":5,\"at_ms\":10}\n{\"t\":\"text\",\"chunk\":\"second\",\"seq\":8,\"at_ms\":20}\n{\"t\":\"text\",\"chunk\":\"torn\",\"seq\":99",
+        )
+        .unwrap();
+        let torn_log = TranscriptLog::append(&torn).unwrap();
+        assert_eq!(torn_log.highest_seq(), Some(8));
+        drop(torn_log);
+    }
+
     /// Writes text deltas at chosen times, in milliseconds after a common start
-    /// on both clocks.
+    /// on both clocks, stamping each with `seq = at_ms` so a test can follow the
+    /// stamps through coalescing.
     fn write_text_at(t: &mut TranscriptLog, start: Instant, deltas: &[(&str, u64)]) {
         for (chunk, ms) in deltas {
-            t.write_at(
+            let at_ms = 1_000 + *ms as i64;
+            t.write_timed(
                 &Record::Text {
                     chunk: (*chunk).into(),
                 },
-                1_000 + ms,
+                Some(stamp(at_ms as u64, at_ms)),
                 start + Duration::from_millis(*ms),
             );
         }
     }
 
-    /// A coalesced line covers a short span, and its time is where that starts,
+    /// A coalesced line covers a short span, and its stamp is the first delta's,
     /// whichever rule ends the line.
     #[test]
-    fn a_coalesced_line_carries_the_time_of_its_first_delta() {
+    fn a_coalesced_line_carries_the_stamp_of_its_first_delta() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("015-first-delta.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
         let start = Instant::now();
         write_text_at(&mut t, start, &[("a", 0), ("b", 100), ("c", 200)]);
-        // A boundary flushes the open line, which keeps its own time.
-        t.write_at(
+        // A boundary flushes the open line, which keeps its own stamp.
+        t.write_timed(
             &Record::Notice { msg: "n".into() },
-            1_300,
+            Some(stamp(1_300, 1_300)),
             start + Duration::from_millis(300),
         );
-        // A new stream has a new time, also when it lands by size.
+        // A new stream has a new stamp, also when it lands by size.
         let filling = "x".repeat(COALESCE_BYTES);
         let filling = filling.as_str();
         write_text_at(&mut t, start, &[("d", 400), (filling, 500)]);
-        // Too big to buffer: written straight through with its own time.
+        // Too big to buffer: written straight through with its own stamp.
         write_text_at(&mut t, start, &[(filling, 600)]);
         assert_eq!(
-            line_times(&path),
-            [Some(1_000), Some(1_300), Some(1_400), Some(1_600)]
+            line_stamps(&path),
+            [
+                (Some(1_000), Some(1_000)),
+                (Some(1_300), Some(1_300)),
+                (Some(1_400), Some(1_400)),
+                (Some(1_600), Some(1_600)),
+            ]
         );
     }
 
-    /// Output after a silence starts a line, and so a time, of its own. Joined to
-    /// the line before the silence it would hide the wait: a tool that prints,
-    /// works for ten minutes and prints again would show one time, the first.
+    /// Output after a silence starts a line, and so a stamp, of its own. Joined
+    /// to the line before the silence it would hide the wait: a tool that
+    /// prints, works for ten minutes and prints again would show one stamp, the
+    /// first.
     #[test]
-    fn a_delta_after_a_silence_opens_a_line_with_its_own_time() {
+    fn a_delta_after_a_silence_opens_a_line_with_its_own_stamp() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("016-silence.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
@@ -1513,8 +1959,12 @@ mod tests {
         };
         assert_eq!(records(&path), [text("ab"), text("c"), text("done!")]);
         assert_eq!(
-            line_times(&path),
-            [Some(1_000), Some(1_000 + age), Some(1_000 + later)]
+            line_stamps(&path),
+            [
+                (Some(1_000), Some(1_000)),
+                (Some(1_000 + age), Some(1_000 + age as i64)),
+                (Some(1_000 + later), Some(1_000 + later as i64)),
+            ]
         );
         // The split is invisible to a reader: still one reply.
         assert_eq!(
@@ -1524,8 +1974,8 @@ mod tests {
     }
 
     /// A coalesced line keeps its first delta's canonical stamp: the open
-    /// buffer's stamp is the first one, and the `at_ms` written to disk is the
-    /// stamp's own time rather than the wall clock at flush. A delta after
+    /// buffer's stamp is the first one, and the `(seq, at_ms)` written to disk
+    /// is the stamp's own rather than the wall clock at flush. A delta after
     /// `COALESCE_AGE` opens a line with its own stamp instead.
     #[test]
     fn a_coalesced_line_keeps_the_first_stamp_and_its_time() {
@@ -1544,17 +1994,17 @@ mod tests {
         let text = |chunk: &str| Record::Text {
             chunk: chunk.into(),
         };
-        t.write_timed(&text("Hello"), PendingTime::Stamped(first), start);
+        t.write_timed(&text("Hello"), Some(first), start);
         t.write_timed(
             &text(" world"),
-            PendingTime::Stamped(second),
+            Some(second),
             start + Duration::from_millis(100),
         );
         {
             let pending = t.pending.as_ref().expect("two small deltas stay buffered");
             assert_eq!(
-                pending.time,
-                PendingTime::Stamped(first),
+                pending.stamp,
+                Some(first),
                 "the open line keeps the first delta's stamp"
             );
             assert_eq!(pending.record, text("Hello world"));
@@ -1567,17 +2017,17 @@ mod tests {
             seq: 9,
             at_ms: 2_300,
         };
-        t.write_timed(&text("Again"), PendingTime::Stamped(third), aged);
+        t.write_timed(&text("Again"), Some(third), aged);
         assert_eq!(records(&path), [text("Hello world")]);
         assert_eq!(
-            line_times(&path),
-            [Some(1_000)],
-            "at_ms comes from the stamp, not the wall clock"
+            line_stamps(&path),
+            [(Some(7), Some(1_000))],
+            "seq and at_ms come from the stamp, not the wall clock"
         );
         let pending = t.pending.as_ref().expect("the aged delta buffered anew");
         assert_eq!(
-            pending.time,
-            PendingTime::Stamped(third),
+            pending.stamp,
+            Some(third),
             "a delta after COALESCE_AGE opens a line with the new stamp"
         );
 
@@ -1585,50 +2035,57 @@ mod tests {
             seq: 10,
             at_ms: 2_400,
         };
-        t.write_timed(
-            &text("!"),
-            PendingTime::Stamped(fourth),
-            aged + Duration::from_millis(100),
-        );
+        t.write_timed(&text("!"), Some(fourth), aged + Duration::from_millis(100));
         assert_eq!(
-            t.pending.as_ref().expect("still buffered").time,
-            PendingTime::Stamped(third),
+            t.pending.as_ref().expect("still buffered").stamp,
+            Some(third),
             "coalescing keeps the new line's first stamp too"
         );
         t.flush();
         assert_eq!(records(&path), [text("Hello world"), text("Again!")]);
-        assert_eq!(line_times(&path), [Some(1_000), Some(2_300)]);
+        assert_eq!(
+            line_stamps(&path),
+            [(Some(7), Some(1_000)), (Some(9), Some(2_300))]
+        );
     }
 
-    /// The time changes nothing a reader sees: the same log with the times taken
-    /// out, which is what an older build wrote, reads the same everywhere.
+    /// A legacy log with no stamps reads the same content everywhere: stripping
+    /// every canonical stamp, which is what an older build wrote, folds the same
+    /// entries, cost and retention, with no timing.
     #[test]
-    fn a_log_without_line_times_reads_the_same() {
+    fn a_legacy_log_without_stamps_reads_the_same_content() {
         let dir = tempfile::tempdir().unwrap();
-        let timed = dir.path().join("timed.jsonl");
-        let mut t = TranscriptLog::append(&timed).unwrap();
+        let stamped_path = dir.path().join("stamped.jsonl");
+        let mut t = TranscriptLog::append(&stamped_path).unwrap();
         for rec in one_of_each_record().iter().chain(&one_of_each_record()) {
-            t.write(rec);
+            if is_framing_record(rec) {
+                t.write_framing(rec);
+            } else {
+                t.write_stamped(rec, stamp(1, 1_700_000_000_000));
+            }
+            t.flush();
         }
         drop(t);
-        let untimed = dir.path().join("untimed.jsonl");
-        let stripped: String = std::fs::read_to_string(&timed)
+        let legacy_path = dir.path().join("legacy.jsonl");
+        let stripped: String = std::fs::read_to_string(&stamped_path)
             .unwrap()
             .lines()
             .map(|line| {
-                let (record, time) = line.rsplit_once(",\"at_ms\":").unwrap();
-                assert!(time.trim_end_matches('}').parse::<u64>().is_ok(), "{line}");
-                format!("{record}}}\n")
+                let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+                let obj = value.as_object_mut().expect("line is a JSON object");
+                obj.remove("seq");
+                obj.remove("at_ms");
+                format!("{value}\n")
             })
             .collect();
-        std::fs::write(&untimed, stripped).unwrap();
+        std::fs::write(&legacy_path, stripped).unwrap();
 
-        assert_eq!(records(&timed), records(&untimed));
-        let (timed_entries, timed_cost) = read_transcript_with_cost(&timed);
-        let (untimed_entries, untimed_cost) = read_transcript_with_cost(&untimed);
+        assert_eq!(records(&stamped_path), records(&legacy_path));
+        let (stamped_entries, stamped_cost) = read_transcript_with_cost(&stamped_path);
+        let (legacy_entries, legacy_cost) = read_transcript_with_cost(&legacy_path);
         assert_eq!(
-            normalised_kinds(&timed_entries),
-            normalised_kinds(&untimed_entries)
+            kinds_ignoring_took_ms(&stamped_entries),
+            kinds_ignoring_took_ms(&legacy_entries)
         );
         let took_ms = |entries: &[crate::Entry]| -> Vec<Option<u64>> {
             entries
@@ -1639,38 +2096,63 @@ mod tests {
                 })
                 .collect()
         };
-        let timed_took = took_ms(&timed_entries);
-        let untimed_took = took_ms(&untimed_entries);
-        assert!(!timed_took.is_empty(), "the fixture has a thinking block");
-        assert_eq!(timed_took.len(), untimed_took.len());
+        let stamped_took = took_ms(&stamped_entries);
+        let legacy_took = took_ms(&legacy_entries);
+        assert!(!stamped_took.is_empty(), "the fixture has a thinking block");
+        assert_eq!(stamped_took.len(), legacy_took.len());
         assert!(
-            timed_took.iter().all(Option::is_none),
-            "a Line's at_ms is the log-arrival time, without seq: no thinking \
-             duration: {timed_took:?}"
+            stamped_took.iter().all(Option::is_some),
+            "stamped lines give a thinking duration: {stamped_took:?}"
         );
         assert!(
-            untimed_took.iter().all(Option::is_none),
-            "untimed legacy log leaves took_ms unset: {untimed_took:?}"
+            legacy_took.iter().all(Option::is_none),
+            "a legacy log without stamps leaves took_ms unset: {legacy_took:?}"
         );
-        assert_eq!(timed_cost, Some(TranscriptCost::from_usd(0.5, true)));
-        assert_eq!(timed_cost, untimed_cost);
+        assert!(
+            legacy_entries
+                .iter()
+                .all(|e| e.seq.is_none() && e.first_at_ms.is_none()),
+            "legacy entries carry no stamp"
+        );
+        assert!(
+            stamped_entries
+                .iter()
+                .any(|e| e.seq.is_some() && e.first_at_ms.is_some()),
+            "stamped log entries carry their stamps"
+        );
+        assert_eq!(stamped_cost, Some(TranscriptCost::from_usd(0.5, true)));
+        assert_eq!(stamped_cost, legacy_cost);
         assert_eq!(
-            inspect_transcript_retention(&timed),
-            inspect_transcript_retention(&untimed)
+            inspect_transcript_retention(&stamped_path),
+            inspect_transcript_retention(&legacy_path)
         );
-        for path in [&timed, &untimed] {
-            // The newest turn starts at the second `Start` line.
+        let stamps = |entries: &[crate::Entry]| -> Vec<(Option<u64>, Option<i64>)> {
+            entries.iter().map(|e| (e.seq, e.first_at_ms)).collect()
+        };
+        for (path, entries) in [
+            (&stamped_path, &stamped_entries),
+            (&legacy_path, &legacy_entries),
+        ] {
+            // The newest turn starts at the second `Steered` line.
             let tail = read_transcript_tail(path, 1).unwrap();
             assert!(tail.prefix_end_offset > 0, "{}", path.display());
-            assert_eq!(tail.cost, timed_cost);
+            assert_eq!(tail.cost, stamped_cost);
             let mut file = File::open(path).unwrap();
             assert_eq!(
                 last_cost_before(&mut file, tail.prefix_end_offset).unwrap(),
-                timed_cost
+                stamped_cost
             );
             let mut whole = read_transcript_prefix(path, tail.prefix_end_offset).unwrap();
             whole.extend(tail.entries);
-            assert_eq!(normalised_kinds(&whole), normalised_kinds(&timed_entries));
+            assert_eq!(
+                kinds_ignoring_took_ms(&whole),
+                kinds_ignoring_took_ms(entries)
+            );
+            assert_eq!(
+                stamps(&whole),
+                stamps(entries),
+                "tail + prefix preserve seq and first_at_ms like the full fold"
+            );
         }
     }
 
@@ -1847,10 +2329,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("013-long.jsonl");
         let mut t = TranscriptLog::append(&path).unwrap();
-        for _ in 0..500 {
-            t.write(&Record::Text {
-                chunk: "tok ".into(),
-            });
+        for i in 0..500u64 {
+            t.write_stamped(
+                &Record::Text {
+                    chunk: "tok ".into(),
+                },
+                stamp(i + 1, 1_000 + i as i64),
+            );
         }
         let lines = records(&path);
         assert!(lines.len() > 1, "not one giant line at the end");
@@ -1867,7 +2352,7 @@ mod tests {
         // stream, one line, one syscall.)
         t.flush();
         let big = "x".repeat(COALESCE_BYTES * 2);
-        t.write(&Record::Text { chunk: big.clone() });
+        t.write_stamped(&Record::Text { chunk: big.clone() }, stamp(501, 2_000));
         assert_eq!(
             records(&path).last().unwrap(),
             &Record::Text { chunk: big },
@@ -1894,7 +2379,7 @@ mod tests {
     fn create_refuses_to_reuse_an_existing_run_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut first = TranscriptLog::create(dir.path(), "000-sub-task").unwrap();
-        first.write(&Record::Start {
+        first.write_framing(&Record::Start {
             model: "m".into(),
             label: "sub-task".into(),
             prompt: "first run".into(),
@@ -1992,12 +2477,18 @@ mod tests {
         let mut log = TranscriptLog::append(&plain_path).unwrap();
         assert!(plain_path.exists(), "plaintext materialized on append");
         assert!(!zst_path.exists(), "stale .zst removed after decompress");
-        log.write(&Record::Steered {
-            text: "second turn".into(),
-        });
-        log.write(&Record::Text {
-            chunk: "second reply".into(),
-        });
+        log.write_stamped(
+            &Record::Steered {
+                text: "second turn".into(),
+            },
+            stamp(1, 1_000),
+        );
+        log.write_stamped(
+            &Record::Text {
+                chunk: "second reply".into(),
+            },
+            stamp(2, 1_100),
+        );
         log.flush();
         drop(log);
 
@@ -2067,13 +2558,13 @@ mod tests {
         let complete = dir.path().join("complete.jsonl");
         {
             let mut t = TranscriptLog::create(dir.path(), "complete").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "l".into(),
                 prompt: "p".into(),
                 ts: 1000,
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: 2000,
@@ -2106,7 +2597,7 @@ mod tests {
         let interrupted = dir.path().join("interrupted.jsonl");
         {
             let mut t = TranscriptLog::create(dir.path(), "interrupted").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "l".into(),
                 prompt: "p".into(),
@@ -2215,7 +2706,15 @@ mod tests {
         ];
         let valid_lines: Vec<String> = valid_records
             .iter()
-            .map(|r| serde_json::to_string(r).unwrap())
+            .enumerate()
+            .map(|(i, r)| {
+                let line = if is_framing_record(r) {
+                    Line::framing(r)
+                } else {
+                    Line::stamped(r, i as u64 + 1, 1_700_000_000_000 + i as i64)
+                };
+                serde_json::to_string(&line).unwrap()
+            })
             .collect();
 
         // 1) Mutated single-line Record JSON fuzzing + round-trip check.
@@ -2431,34 +2930,50 @@ mod tests {
         // Write 14 multi-event turns with large payloads so the JSONL spans
         // multiple 64 KiB reverse-read chunks.
         let payload = "x".repeat(6_000);
-        for turn in 0..14usize {
-            log.write(&Record::Start {
-                model: "local://test".into(),
-                label: "main".into(),
-                prompt: format!("user prompt turn {turn}"),
-                ts: 1_700_000_000 + turn as u64,
-            });
-            log.write(&Record::Reasoning {
-                text: format!("thinking for turn {turn}: {payload}"),
-            });
-            log.write(&Record::ToolStart {
-                id: format!("call-{turn}"),
-                name: "read_file".into(),
-                args: format!("{{\"path\":\"file_{turn}.rs\"}}"),
-            });
-            log.write(&Record::ToolEnd {
-                id: format!("call-{turn}"),
-                name: "read_file".into(),
-                result: format!("file content {turn}: {payload}"),
-                ok: true,
-            });
-            log.write(&Record::Text {
-                chunk: format!("assistant reply turn {turn}: {payload}"),
-            });
-            log.write(&Record::End {
+        for turn in 0..14u64 {
+            let event_stamp = |offset: u64| {
+                let seq = turn * 5 + offset;
+                stamp(seq, 1_700_000_000_000 + seq as i64)
+            };
+            log.write_stamped(
+                &Record::Steered {
+                    text: format!("user prompt turn {turn}"),
+                },
+                event_stamp(1),
+            );
+            log.write_stamped(
+                &Record::Reasoning {
+                    text: format!("thinking for turn {turn}: {payload}"),
+                },
+                event_stamp(2),
+            );
+            log.write_stamped(
+                &Record::ToolStart {
+                    id: format!("call-{turn}"),
+                    name: "read_file".into(),
+                    args: format!("{{\"path\":\"file_{turn}.rs\"}}"),
+                },
+                event_stamp(3),
+            );
+            log.write_stamped(
+                &Record::ToolEnd {
+                    id: format!("call-{turn}"),
+                    name: "read_file".into(),
+                    result: format!("file content {turn}: {payload}"),
+                    ok: true,
+                },
+                event_stamp(4),
+            );
+            log.write_stamped(
+                &Record::Text {
+                    chunk: format!("assistant reply turn {turn}: {payload}"),
+                },
+                event_stamp(5),
+            );
+            log.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: payload.len(),
-                ts: 1_700_000_100 + turn as u64,
+                ts: 1_700_000_100 + turn,
             });
         }
         log.flush();
@@ -2486,6 +3001,16 @@ mod tests {
             normalised_kinds(prefix.iter().chain(tail.entries.iter())),
             normalised_kinds(&full)
         );
+        let stamps = |entries: &[crate::Entry]| -> Vec<(Option<u64>, Option<i64>)> {
+            entries.iter().map(|e| (e.seq, e.first_at_ms)).collect()
+        };
+        let combined: Vec<crate::Entry> =
+            prefix.iter().chain(tail.entries.iter()).cloned().collect();
+        assert_eq!(
+            stamps(&combined),
+            stamps(&full),
+            "tail + prefix fold preserves seq and first_at_ms like the full read"
+        );
 
         // Verify the tail starts with the 6th turn (turns 6..14 = 8 turns).
         assert!(matches!(
@@ -2500,20 +3025,23 @@ mod tests {
         let path = dir.path().join("small-session.jsonl");
         let mut log = TranscriptLog::append(&path).unwrap();
 
-        for turn in 0..3usize {
-            log.write(&Record::Start {
-                model: "local://test".into(),
-                label: "main".into(),
-                prompt: format!("short prompt {turn}"),
-                ts: 1_700_000_000 + turn as u64,
-            });
-            log.write(&Record::Text {
-                chunk: format!("short reply {turn}"),
-            });
-            log.write(&Record::End {
+        for turn in 0..3u64 {
+            log.write_stamped(
+                &Record::Steered {
+                    text: format!("short prompt {turn}"),
+                },
+                stamp(turn * 2 + 1, 1_700_000_000_000 + turn as i64),
+            );
+            log.write_stamped(
+                &Record::Text {
+                    chunk: format!("short reply {turn}"),
+                },
+                stamp(turn * 2 + 2, 1_700_000_000_500 + turn as i64),
+            );
+            log.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 16,
-                ts: 1_700_000_010 + turn as u64,
+                ts: 1_700_000_010 + turn,
             });
         }
         log.flush();

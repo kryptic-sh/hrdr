@@ -336,6 +336,9 @@ impl Agent {
         }
         let transcript = transcript_log::TranscriptLog::append(&jsonl_path)
             .map_err(|e| format!("could not open transcript for append: {e}"))?;
+        if let Some(h) = transcript.highest_seq() {
+            sub.stamp_source().seed_above(h);
+        }
         let transcript = Arc::new(Mutex::new(transcript));
 
         // A fresh id from the session's counter. `record` comes from a session

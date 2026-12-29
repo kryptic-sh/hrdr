@@ -106,9 +106,9 @@ stays with each renderer. "Hub-only" is network-stack state.
   `apply_event` and its stored-line path (`transcript.rs`), which fill `seq`,
   `first_at_ms` and the wire `time` from the event's stamps; and
   `finish_open_reasoning_at`, which measures a thought's `took_ms` from its
-  `first_at_ms` to the next event's `at_ms`. A legacy line, or a pre-seq `Line`
-  whose `at_ms` is only the log-arrival time, carries no canonical stamp and
-  folds with `took_ms` `None`.
+  `first_at_ms` to the next event's `at_ms`. A legacy line — without a stamp or
+  with log-arrival `at_ms` alone — carries no canonical stamp and folds with
+  `took_ms` `None`.
 
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
@@ -377,12 +377,15 @@ Owner, 2026-12-21:
   between the TUI and the hub.
 - **Every transcript record persists a per-agent sequence and a unix-millisecond
   time** ([stable identity and time](#stable-identity-and-time)). This reverses
-  the earlier rule that `took_ms` is display-only. Partly built: the core
+  the earlier rule that `took_ms` is display-only. Built: the core
   `Event`/`AgentRef`/`EntryKey`/`SubagentId` types and the clock-free reducer
-  with stamp-based thinking time are in `hrdr-transcript`, and log lines carry
-  the time stamped at the log; the sequence on the lines, stamping at the source
-  and the time in the hub and panes are not built yet, so legacy and pre-seq
-  files show no thinking time (no migration before 1.0).
+  with stamp-based thinking time are in `hrdr-transcript`; canonical events are
+  stamped at the source in `hrdr-agent`; durable event lines carry their
+  canonical `(seq, at_ms)` (first delta's when coalesced) while framing lines
+  carry neither; reopening, forking and restoring seed `StampSource` above the
+  log's highest persisted sequence. Not built: the time in the hub and the
+  panes. Legacy and pre-seq files fold with no stamp or thinking time (no
+  migration before 1.0).
 - **Activity sections:** `edit` and `replace` keep breaking a section and render
   in full, since their diffs are the point of those calls; the summary counts
   distinct paths for the built-in file tools and calls for everything else (MCP
@@ -401,14 +404,22 @@ optional stamp, none for bookkeeping) through turns and every out-of-band
 producer (`record_live_notice`, `record_parked_tool_end`,
 `open_tool_ends`/`end_open_tools`, `Router::deliver`'s `PeerRelayed`,
 `record_outside_turn` and `record`); coalescing keeps the first stamp and held
-asides keep their production stamps. A stamped canonical record's log line takes
-its `at_ms` from that stamp; framing records and an unstamped legacy write use
-the log-arrival time, a field of the line (`Line`), not of `Record`. That
-`at_ms` without a sequence is not a canonical stamp, so a legacy or pre-seq log
-file folds with `took_ms` `None`. **Not built:** serializing `seq` onto event
-log lines and seeding a continued agent's counter from the log's highest
-sequence, `hrdr run --json` stamps, the time in the hub and the panes, and
-wiring `EntryKey` into panes to replace `EntryId`.
+asides keep their production stamps. Durable event lines carry the canonical
+`(seq, at_ms)` via `Line::stamped` (the first delta's stamp for a coalesced
+line); framing lines (`Start`/`Error`/`End`/`Cost`) carry neither via
+`Line::framing`, keeping their own `ts`, and `TranscriptLog` never invents a
+stamp. `fold_lines` stamps a line only when both `seq` and `at_ms` are present
+(epoch `0` and negative times included), so a legacy or pre-seq line with no
+stamp or with `at_ms` alone folds unstamped with `took_ms` `None`. Reopening a
+log scans its lines for the highest persisted sequence (`max_line_seq`,
+`TranscriptLog::highest_seq`); attaching, restoring a sub-agent and a forked
+session's reopened log seed `StampSource` above it (`StampSource::seed_above`),
+and `Session::fork` copies the stamped transcript, so continued events never
+reuse a persisted key. `hrdr run --json` emits `seq` and `at_ms` on every
+canonical event line (`prompt`/`steer`, peer events included) and neither on
+`usage`, `history`, `todo`, startup/wait `notice`, `done` or `error`. **Not
+built:** the time in the hub and the panes, and wiring `EntryKey` into panes to
+replace `EntryId`.
 
 Decided for the extraction (owner, 2026-12-21): every canonical event gets a
 per-agent sequence number and a unix-millisecond time where it is produced,

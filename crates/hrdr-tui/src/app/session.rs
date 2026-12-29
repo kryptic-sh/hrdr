@@ -420,7 +420,8 @@ impl super::App {
                     }
                 }
             }
-            // Our own save of a session that `/new` has just left ([`LeftSave`]).
+            // Our own save of a session that `/new` has just left
+            // ([`Self::keep_saves_of_left_session`]).
             Err(hrdr_app::OpenError::Busy { pid, .. })
                 if pid == std::process::id()
                     && self.save_in_flight
@@ -923,6 +924,7 @@ impl super::App {
             tail,
         } = plan;
         self.round_cursor = Some(next);
+        self.saving_id = Some(id.clone());
         self.save_gen = self.save_gen.wrapping_add(1);
         let seq = self.save_gen;
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -950,8 +952,8 @@ impl super::App {
     /// Spawn the serialize + atomic-write for `snapshot`. The id is captured
     /// from the CURRENT state at spawn time — the pending snapshot belongs to
     /// whatever session is current (see the guard in
-    /// [`Self::promote_pending_save`]; `/new` takes its own aside,
-    /// [`Self::keep_queued_save`]).
+    /// [`Self::promote_pending_save`]). [`Self::keep_saves_of_left_session`]
+    /// moves the one of a session that `/new` leaves to `left_saves`.
     fn spawn_save(
         &mut self,
         snapshot: hrdr_app::SessionState,
@@ -986,6 +988,7 @@ impl super::App {
             Option<hrdr_app::SessionLock>,
         ),
     ) {
+        self.saving_id = Some(id.clone());
         self.save_gen = self.save_gen.wrapping_add(1);
         let seq = self.save_gen;
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -1021,6 +1024,8 @@ impl super::App {
 
     fn finish_save(&mut self, result: Result<String, String>) {
         self.save_in_flight = false;
+        self.saving_id = None;
+        self.left_lock = None;
         match result {
             Ok(_) => self.session_save_error = None,
             Err(error) => {
@@ -1034,10 +1039,13 @@ impl super::App {
     }
 
     /// `/new` is about to leave the session: a save of it that waits for the one
-    /// being written still goes to its own file, under its lock.
-    pub(super) fn keep_queued_save(&mut self) {
+    /// being written still goes to its own file. Its lock is held until the last of
+    /// its saves is written, so that nobody opens the file before.
+    pub(super) fn keep_saves_of_left_session(&mut self) {
+        let Some(id) = self.state().id.clone() else {
+            return;
+        };
         if let Some(snapshot) = self.pending_save.take()
-            && let Some(id) = self.state().id.clone()
             && snapshot.id.as_ref() == Some(&id)
         {
             self.pending_full = false;
@@ -1047,6 +1055,8 @@ impl super::App {
                 reservation: self.pending_reservation.take(),
                 lock: self.active_lock.take(),
             });
+        } else if self.saving_id.as_ref() == Some(&id) {
+            self.left_lock = self.active_lock.take();
         }
     }
 
@@ -1088,7 +1098,7 @@ impl super::App {
                     errors.push(error.clone());
                 }
                 self.finish_save(result);
-            } else if self.pending_save.is_some() {
+            } else if self.pending_save.is_some() || !self.left_saves.is_empty() {
                 self.save_in_flight = false;
                 self.promote_pending_save();
                 if self.save_done_rx.is_none() {
@@ -1183,13 +1193,17 @@ impl super::App {
         }
     }
 
-    /// Why a resume is refused right now — the same condition the typed
-    /// `/resume` command's `is_busy` applies: a running turn or a compaction.
+    /// Why a resume or a fork is refused right now: a running turn or a compaction,
+    /// as the typed `/resume` command's `is_busy` has it, or a queued command. That
+    /// waits for a sub-agent's compaction while this agent is idle, and would run,
+    /// with the messages behind it, on the session switched to.
     pub(super) fn resume_refusal(&self) -> Option<String> {
         if self.turn_unsettled() {
             Some(hrdr_app::RESUME_BUSY_MSG.to_string())
         } else if self.compacting() {
             Some(hrdr_app::busy_generic())
+        } else if self.queued_commands() > 0 {
+            Some("a /compact is queued — wait for it before switching sessions".to_string())
         } else {
             None
         }
@@ -1619,6 +1633,13 @@ pub(super) struct LeftSave {
     snapshot: hrdr_app::SessionState,
     reservation: Option<hrdr_agent::Reservation>,
     lock: Option<hrdr_app::SessionLock>,
+}
+
+#[cfg(test)]
+impl LeftSave {
+    pub(super) fn reserved(&self) -> bool {
+        self.reservation.is_some()
+    }
 }
 
 /// A planned round-journal append: the cursor the journal is at, the one it

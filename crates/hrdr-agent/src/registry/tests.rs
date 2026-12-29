@@ -1537,6 +1537,81 @@ fn the_session_cost_survives_a_reload_from_its_transcript() {
     assert!(back.cost_partial, "and so is the floor mark");
 }
 
+/// A `Steered` event on the session's own agent is its user-turn boundary, so
+/// `record` writes a `cost` checkpoint right after it — with no `Usage` event
+/// needed — and a tail-first resume reads the session's spend from its tail.
+#[test]
+fn recording_a_steered_turn_on_the_session_writes_a_cost_checkpoint() {
+    use crate::transcript_log::Record;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("turn.jsonl");
+    let live = AgentRegistry::new();
+    live.register(entry(MAIN_KEY));
+    live.register(entry(1));
+    live.attach_transcript(MAIN_KEY, &path);
+    live.seed_session_spend(0.75, false);
+
+    live.record(MAIN_KEY, crate::AgentEvent::Steered("next".into()));
+
+    let body = std::fs::read_to_string(&path).unwrap();
+    let records: Vec<Record> = body
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Record>(l).unwrap())
+        .collect();
+    assert_eq!(
+        records,
+        vec![
+            Record::Steered {
+                text: "next".into(),
+            },
+            Record::Cost(crate::TranscriptCost::from_usd(0.75, false)),
+        ],
+        "the cost checkpoint follows the Steered boundary with no Usage event: {body:?}"
+    );
+}
+
+/// Only the session's own agent writes a `cost` checkpoint at a `Steered`
+/// boundary: a sub-agent's turn writes to its own transcript and leaves the
+/// session transcript without a `Cost` line.
+#[test]
+fn recording_a_steered_turn_on_a_sub_agent_writes_no_session_cost_checkpoint() {
+    use crate::transcript_log::{Record, TranscriptLog};
+    let dir = tempfile::tempdir().unwrap();
+    let main_path = dir.path().join("main.jsonl");
+    let sub_path = dir.path().join("000-sub.jsonl");
+    let live = AgentRegistry::new();
+    live.register(entry(MAIN_KEY));
+    live.register(entry(1));
+    live.attach_transcript(MAIN_KEY, &main_path);
+    let sub_writer = Arc::new(Mutex::new(
+        TranscriptLog::create(dir.path(), "000-sub").unwrap(),
+    ));
+    live.update(1, |e| e.transcript = Some(sub_writer));
+    live.seed_session_spend(1.25, false);
+
+    live.record(1, crate::AgentEvent::Steered("sub turn".into()));
+
+    let main_body = std::fs::read_to_string(&main_path).unwrap();
+    assert!(
+        !main_body.lines().any(|l| l.contains("\"cost\"")),
+        "a sub-agent's turn writes no session cost checkpoint: {main_body:?}"
+    );
+    let sub_body = std::fs::read_to_string(&sub_path).unwrap();
+    let sub_records: Vec<Record> = sub_body
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Record>(l).unwrap())
+        .collect();
+    assert_eq!(
+        sub_records,
+        vec![Record::Steered {
+            text: "sub turn".into(),
+        }],
+        "the sub-agent's own transcript has the turn but no cost line: {sub_body:?}"
+    );
+}
+
 /// The session's agent accounts against the registry's counter, which is
 /// what lets the registry read the live total: a resumed session's seed
 /// and a reset land on the same number the main entry is folded from.
@@ -2045,6 +2120,65 @@ fn attach_transcript_never_leaves_two_writers_on_one_file() {
             serde_json::from_str::<transcript_log::Record>(l).expect("a standalone line");
         }
     }
+}
+
+/// Attaching a transcript seeds the agent's stamp source above the log's
+/// highest persisted sequence, and a counter already ahead is never lowered.
+#[test]
+fn attach_transcript_seeds_the_stamp_source_above_the_persisted_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("continue.jsonl");
+    {
+        let mut w = crate::transcript_log::TranscriptLog::create(dir.path(), "continue").unwrap();
+        for seq in [5u64, 41, 17] {
+            w.write_stamped(
+                &crate::transcript_log::Record::Text {
+                    chunk: format!("old {seq}"),
+                },
+                crate::EventStamp {
+                    seq,
+                    at_ms: 1_000 + seq as i64,
+                },
+            );
+            w.flush();
+        }
+    }
+
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    live.attach_transcript(1, &path);
+    let source = live.stamp_source(1).expect("registered entry");
+    let next = source.stamp(crate::AgentEvent::Text("new".into()));
+    assert_eq!(
+        next.stamp().expect("stamped").seq,
+        42,
+        "the next event lands above 41, not 1"
+    );
+
+    // A log below an already-ahead counter must not lower it.
+    let lower_path = dir.path().join("lower.jsonl");
+    {
+        let mut w = crate::transcript_log::TranscriptLog::create(dir.path(), "lower").unwrap();
+        w.write_stamped(
+            &crate::transcript_log::Record::Text {
+                chunk: "old".into(),
+            },
+            crate::EventStamp { seq: 3, at_ms: 10 },
+        );
+        w.flush();
+    }
+    let ahead = AgentRegistry::new();
+    ahead.register(entry(2));
+    ahead
+        .stamp_source(2)
+        .expect("registered entry")
+        .seed_above(100);
+    ahead.attach_transcript(2, &lower_path);
+    let next = ahead
+        .stamp_source(2)
+        .expect("registered entry")
+        .stamp(crate::AgentEvent::Text("next".into()));
+    assert_eq!(next.stamp().expect("stamped").seq, 101);
 }
 
 /// `continue_or_finish` is the delegation loop's turn-boundary decision. With

@@ -101,7 +101,7 @@ pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[Stamped
                 Some(stamp) => w.write_stamped(&rec, stamp),
                 None => {
                     debug_assert!(false, "canonical event reached the log unstamped");
-                    w.write(&rec);
+                    w.write_unstamped_fallback(&rec);
                 }
             },
             None => w.flush(),
@@ -120,6 +120,10 @@ impl AgentRegistry {
     pub fn record(&self, key: u64, ev: impl Into<StampedEvent>) -> StampedEvent {
         let ev = ev.into();
         let is_usage = matches!(ev.event(), AgentEvent::Usage { .. });
+        // The session's own `Steered` event marks a turn boundary in its jsonl:
+        // a cost checkpoint written right after it lets a tail-first resume read
+        // the session's spend from the folded tail instead of scanning the prefix.
+        let is_steered = matches!(ev.event(), AgentEvent::Steered(_));
         // Record usage/turn/events under the registry lock; the transcript
         // writers are cloned out so the file I/O below runs outside it.
         let (recorded, out, cost) = self.with(|v| {
@@ -131,11 +135,18 @@ impl AgentRegistry {
             // Read before the event lands: the session's own `Usage` event moves
             // the figure itself.
             let before = if is_usage { spend(v) } else { None };
+            let mut cost = None;
             let (recorded, out) = match v.iter_mut().find(|e| e.key == key) {
-                Some(e) => record_event_on_entry(e, ev),
+                Some(e) => {
+                    let session_steered = is_steered && e.owns_session();
+                    let out = record_event_on_entry(e, ev);
+                    if session_steered {
+                        cost = e.transcript.clone();
+                    }
+                    out
+                }
                 None => (ev, None),
             };
-            let mut cost = None;
             if is_usage && let Some(main) = v.iter_mut().find(|e| e.owns_session()) {
                 self.fold_session_spend(&mut main.usage);
                 // A call by ANY agent moves the session's total, so it is written
@@ -157,7 +168,7 @@ impl AgentRegistry {
             // line in the file is the total.
             let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (usd, partial) = self.session_spend_now();
-            w.write(&crate::transcript_log::Record::Cost(
+            w.write_framing(&crate::transcript_log::Record::Cost(
                 crate::transcript_log::TranscriptCost::from_usd(usd, partial),
             ));
         }
@@ -364,10 +375,16 @@ impl AgentRegistry {
         let Ok(writer) = crate::transcript_log::TranscriptLog::append(path) else {
             return;
         };
+        let highest = writer.highest_seq();
         let writer = Arc::new(Mutex::new(writer));
         self.update(key, |e| {
             if e.transcript.is_none() {
                 e.transcript = Some(writer);
+                // A continued agent's fresh events must not reuse a sequence
+                // already persisted in the log it just attached to.
+                if let Some(h) = highest {
+                    e.stamp.seed_above(h);
+                }
             }
         });
     }

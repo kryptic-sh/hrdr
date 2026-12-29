@@ -74,7 +74,10 @@ examples) is corrected in the first slice.
 `enqueue_save_as` clones the whole `SessionState` into `pending_save`; the
 snapshot is taken at enqueue time so `/rename` and `/clear` cannot interleave
 with the write. Capturing it at promote time was rejected because those commands
-would need another way to stay ordered with the write.
+would need another way to stay ordered with the write. `/new` leaves a pending
+snapshot of the old session in the queue, with that session's lock, and it is
+written before anything of the new session. The lock is held until the old
+session's last save is written, also when none is pending behind it.
 
 ## Persistence format
 
@@ -156,51 +159,54 @@ The durable contract every writer of session files has to match
   write-capable record faces a read-only or jailed parent. The mode a restored
   run gets follows [precedence](sandbox.md#precedence).
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
-  `transcript_log::Record` per line, tagged by `t` in snake case. Written by
-  `TranscriptLog`: owner-only (`owner_only_options`, directory through
-  `create_dir_owner_only`); a line lands whole or is rolled back with `set_len`,
-  and a file that already ends mid-line (`ends_mid_line`) gets a leading newline
-  so the fragment stays one bad line; streamed deltas coalesce per kind (and per
-  tool id for output) up to `COALESCE_BYTES`, flushed at boundaries, at a turn
-  end and on `Drop`. A line already `COALESCE_AGE` old takes no more: the next
-  record flushes it, so a delta after a silence has a line of its own. There is
-  no timer: the last deltas before a silence reach the disk with the next record
-  or flush, or on `Drop`. Readers split on bytes, decode lossily and skip lines
-  that do not parse (`fold_lines`), so one torn line never truncates a resume.
-  The main agent's log is opened with `TranscriptLog::append` (stable across
-  resumes); a sub-agent's with `TranscriptLog::create` (exclusive: a taken id is
-  `AlreadyExists`, also when only its `.zst` exists).
-- **Every line carries `at_ms`**, the unix-millisecond time at which
-  `TranscriptLog::write` was handed the record; a coalesced line has its first
-  delta's. It is wall-clock time, so it can step back when the clock is set. An
-  event the registry holds back has the time it was released to the log, not the
-  time it happened: a notice that arrives mid-thought, or a parked call's
-  `ToolEnd` that waits for a later call with its id
-  (`AgentRegistry::record_parked_tool_end`), possibly much later. Lines written
-  before the field was added have none. No reader uses it yet: it is there for
-  whoever reads the file, and `Record` ignores it.
+  `transcript_log::Record` per line, tagged by `t` in snake case, plus the
+  optional canonical line stamp (`seq`, `at_ms`). Written by `TranscriptLog`:
+  owner-only (`owner_only_options`, directory through `create_dir_owner_only`);
+  a line lands whole or is rolled back with `set_len`, and a file that already
+  ends mid-line (`ends_mid_line`) gets a leading newline so the fragment stays
+  one bad line; streamed deltas coalesce per kind (and per tool id for output)
+  up to `COALESCE_BYTES`, flushed at boundaries, at a turn end and on `Drop`. A
+  line already `COALESCE_AGE` old takes no more: the next record flushes it, so
+  a delta after a silence has a line of its own. There is no timer: the last
+  deltas before a silence reach the disk with the next record or flush, or on
+  `Drop`. Readers split on bytes, decode lossily and skip lines that do not
+  parse (`fold_lines`), so one torn line never truncates a resume. The main
+  agent's log is opened with `TranscriptLog::append` (stable across resumes); a
+  sub-agent's with `TranscriptLog::create` (exclusive: a taken id is
+  `AlreadyExists`, also when only its `.zst` exists). `append` scans the
+  existing lines (`max_line_seq`) for the highest persisted `seq`, exposed by
+  `TranscriptLog::highest_seq`, so a reopened log seeds its agent's
+  `StampSource` above it.
+- **Event lines carry canonical `(seq, at_ms)`** (`Line::stamped`), the stamp
+  the agent's `StampSource` gave the event when it was produced; a coalesced
+  line carries its first delta's stamp. It is wall-clock time, so it can step
+  back when the clock is set. `TranscriptLog::write_framing` writes framing
+  lines (`Start`, `Error`, `End`, `Cost`) with neither `seq` nor `at_ms`; their
+  own `ts` says when the agent acted. Legacy lines may carry `at_ms` alone or
+  neither; `fold_lines` stamps a line only when both `seq` and `at_ms` are
+  present (epoch `0` and negative pre-epoch values included), so legacy files
+  fold unstamped with no thinking duration. A continued agent (resumed,
+  attached, restored sub-agent, or a forked session's reopened log) seeds its
+  `StampSource` above the log's highest persisted `seq`
+  (`StampSource::seed_above`), so new events never reuse a persisted key;
+  `Session::fork` copies the stamped transcript.
 - **`Start`, `Error` and `End` also carry `ts`** (unix seconds; `0` means
   absent), the agent's own activity. The sub-agent sweep takes a run's age from
-  it (`inspect_transcript_retention`), for old and new files alike.
-- **Records carry no entry ids or sequence number**, and `Record::Cost` carries
-  the session total. A fold rebuilds entries with the time of the fold, which is
-  why restored thoughts settle as `took_ms: Some(0)`
-  (`settle_restored_entries`). Decided to change (owner, 2026-12-21; not built):
-  every record also gets a per-agent sequence, and thinking time is computed
-  from event times
-  ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
+  it (`inspect_transcript_retention`), for old and new files alike, and a
+  restored sub-agent seeds its stamp source above the log's highest `seq`.
+- **Records carry no entry ids or sequence field**, and `Record::Cost` carries
+  the session total. The sequence and time live on the line beside the record:
+  entries opened by stamped lines carry their `seq`, `first_at_ms` and wire
+  `time`, and a thought's `took_ms` comes from the next stamped event's `at_ms`;
+  legacy lines without a stamp fold with neither.
 - **Tail-first reads** (`read_transcript_tail`) scan backward in
-  `REVERSE_READ_CHUNK_BYTES` chunks for `Start` lines, fold the newest
+  `REVERSE_READ_CHUNK_BYTES` chunks for `Record::Steered` user-turn boundaries
+  (`Record::Start` remains sub-agent run framing), fold the newest
   `DEFAULT_TAIL_RESUME_TURNS` turns, and hand the skipped prefix back as a byte
   offset (`BackfillSpec { path, end_offset }`, `read_transcript_prefix`); the
-  last `cost` line is found backward too (`last_cost_before`). Tail reads work
-  on plaintext only: a `.jsonl.zst` folds whole. **The main session's jsonl has
-  no `Start` lines** — only `delegation/worker.rs` writes `Record::Start`, while
-  the main log carries `Record::Steered` — so `prefix_end_offset` is always 0
-  and `Session::load_path_tail_first` folds the whole file. Once tail-first
-  resume skips a prefix, `last_cost_before` will read that prefix backward on
-  every resume whose tail has no `cost` line
-  ([backlog item](backlog/main-tail-first-resume-skips-nothing.md)).
+  last `cost` line is found backward too, bounded by `LAST_COST_SCAN_BYTES`
+  (`last_cost_before`). Tail reads work on plaintext only: a `.jsonl.zst` folds
+  whole.
 - **Compression:** retention zstd-compresses (level 3, atomic) an idle
   `<id>.json` and `<id>.jsonl` to `<…>.zst`; readers resolve plaintext first,
   then `.zst` (`resolve_transcript_path`), and `TranscriptLog::append`
@@ -246,21 +252,26 @@ A run ended by SIGINT, SIGTERM or SIGHUP, or by Ctrl+C or a console close on
 Windows, ends by the signal, without a closing event.
 
 On `--json`, the run's opening input is `{"type":"prompt","text":…}`; later
-queued input stays `{"type":"steer","text":…}`. Every failure from the run,
-including one before the turn starts (an unknown provider, a bad config file)
-and a `user_prompt` hook block, emits an `error` event with its `kind` —
-argument parsing errors are clap's own (code 2) and print no event — and a
-step-limited turn still emits `done` with `reason: "max_steps"`. The cost-cap
-message is emitted once, formatted with the status line's cost formatter
-(`fmt_cost`). After a turn ends, `hrdr run` waits while active sub-agent work or
-any background row still `Running` that reports by itself — of any kind, `Task`
-rows included (a sub-agent waiting for a slot has no running registry entry),
-except one with `repeating_command` — remains, and gives owed reports another
-turn (`drain_background` folds every owed report into that one turn) before
-exiting; detached tool-call (`Tool`) rows are included in that row check
-defensively even though only a TUI interrupt creates them. `--max-steps` counts
-per turn, so after a step-limited turn `hrdr run` still waits for running work
-and gives owed reports their turn, then exits `3`. The cost cap is checked
+queued input stays `{"type":"steer","text":…}`. Canonical event lines (`prompt`,
+`steer`, `text`, `reasoning`, `tool_start`, `tool_output`, `tool_end`, turn
+`notice`, `peer`, `peer_relayed`) carry the producer's per-agent `seq` and
+`at_ms`, strictly increasing within the turn stream, with `peer_relayed`
+carrying its acceptance-time stamp when it is drained later; `usage`, `history`,
+`todo`, startup/wait `notice`, `done` and `error` carry neither. Every failure
+from the run, including one before the turn starts (an unknown provider, a bad
+config file) and a `user_prompt` hook block, emits an `error` event with its
+`kind` — argument parsing errors are clap's own (code 2) and print no event —
+and a step-limited turn still emits `done` with `reason: "max_steps"`. The
+cost-cap message is emitted once, formatted with the status line's cost
+formatter (`fmt_cost`). After a turn ends, `hrdr run` waits while active
+sub-agent work or any background row still `Running` that reports by itself — of
+any kind, `Task` rows included (a sub-agent waiting for a slot has no running
+registry entry), except one with `repeating_command` — remains, and gives owed
+reports another turn (`drain_background` folds every owed report into that one
+turn) before exiting; detached tool-call (`Tool`) rows are included in that row
+check defensively even though only a TUI interrupt creates them. `--max-steps`
+counts per turn, so after a step-limited turn `hrdr run` still waits for running
+work and gives owed reports their turn, then exits `3`. The cost cap is checked
 before each model call (`budget_preflight`) as before, so a run that crosses
 `max_cost` also waits and gives owed reports their turn, and the next model call
 is then refused with exit `4`. There is no limit on follow-up turns: a model
@@ -341,15 +352,19 @@ since carries them forward like the token counts.
 `cost` line (`transcript_log::Record::Cost`, holding a `TranscriptCost`: whole
 `cost_micro_usd`, an integer so it survives a JSON round trip exactly, and
 `cost_partial` when the total is a floor) each time a model call by any agent in
-the session changes the total (`AgentRegistry::record`). The line holds the
+the session changes the total (`AgentRegistry::record`), plus a checkpoint line
+right after every `Record::Steered` turn boundary on the session's own agent, so
+a tail-first resume's newest turns hold a recent total. The line holds the
 shared counter as read under the transcript writer's lock, so lines land in
 counter order and the last one is the total. A resume (`Session::load_path`)
 raises the snapshot's total to the last line's and sets the floor mark if either
 has it (`transcript_log::apply_to`), so a process that died between saves
 resumes with the spend it made since, and a torn final line — skipped on read —
-cannot lower a total the snapshot already holds; a tail-first load reads the
-skipped prefix backward for that line when the folded tail has none. Sub-agent
-transcripts carry no `cost` line; a run's figures are in its own snapshot.
+cannot lower a total the snapshot already holds; a tail-first load takes the
+last line in its folded tail, and when the tail has none, scans back only
+`LAST_COST_SCAN_BYTES` from the prefix end (`last_cost_before`), ignoring a line
+cut by that bound. Sub-agent transcripts carry no `cost` line; a run's figures
+are in its own snapshot.
 
 **A resume seeds the session's spend before attaching its transcript.**
 `App::adopt_state_inner` sets the shared counter and floor mark

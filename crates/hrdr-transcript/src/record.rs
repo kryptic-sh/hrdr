@@ -109,23 +109,47 @@ pub enum Record {
     Cost(TranscriptCost),
 }
 
-/// One line as `TranscriptLog` writes it: a [`Record`]'s own fields, then the
-/// time the log was handed the record. That `at_ms` is a log-arrival time, not
-/// a canonical stamp (the line carries no `seq`), so [`fold_lines`] applies a
-/// canonical `(seq, at_ms)` stamp only when both are present, and ignores
-/// `at_ms` alone.
+/// One line as `TranscriptLog` writes it: a [`Record`]'s own fields, plus its
+/// optional canonical stamp. An event line carries the `(seq, at_ms)` stamp its
+/// agent gave the record (the first delta's stamp when coalesced), and a framing
+/// line (`Start`/`Error`/`End`/`Cost`) carries neither — its own `ts` says when
+/// the agent acted. A legacy line may carry `at_ms` alone; [`fold_lines`] treats
+/// that as unstamped, applying a canonical stamp only when both `seq` and
+/// `at_ms` are present.
 #[derive(Serialize)]
 pub struct Line<'a> {
     /// The record carried by the line.
     #[serde(flatten)]
     pub record: &'a Record,
-    /// Unix time (milliseconds) at which the log was handed the record: for a
-    /// coalesced line, its first delta. Wall-clock time, so it can step back
-    /// when the clock is set. An event the registry held back has the time it
-    /// was released to the log, not the time it happened: a notice that arrived
-    /// mid-thought, or a parked call's `ToolEnd` waiting for a later call with
-    /// its id (`AgentRegistry::record_parked_tool_end`), possibly much later.
-    pub at_ms: u64,
+    /// The canonical per-agent sequence number of the record's event, absent on
+    /// framing and legacy lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// Unix milliseconds at which the record's event was produced (the first
+    /// delta's for a coalesced line), absent on framing and legacy lines.
+    /// Wall-clock time, so it can step back when the clock is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+}
+
+impl<'a> Line<'a> {
+    /// A line for a canonical event record carrying `stamp`'s sequence and time.
+    pub fn stamped(record: &'a Record, seq: u64, at_ms: i64) -> Self {
+        Self {
+            record,
+            seq: Some(seq),
+            at_ms: Some(at_ms),
+        }
+    }
+
+    /// A line for a framing record, carrying no canonical stamp.
+    pub fn framing(record: &'a Record) -> Self {
+        Self {
+            record,
+            seq: None,
+            at_ms: None,
+        }
+    }
 }
 
 /// Micro-dollars in a dollar: [`TranscriptCost`]'s unit.
@@ -286,11 +310,11 @@ pub fn delta_len(rec: &Record) -> Option<usize> {
 }
 
 /// The optional line-level stamp beside a [`Record`] in a JSONL log: a line is
-/// canonically stamped only when it carries both a `seq` and a non-zero
-/// `at_ms`. Legacy lines carry neither, a pre-seq `Line` has only the
-/// log-arrival `at_ms`, and `Line`'s `at_ms: u64` used `0` for absent — so a
-/// missing or zero value is `None` and the fold never synthesizes a placeholder
-/// stamp.
+/// canonically stamped only when it carries both a `seq` and an `at_ms`. The
+/// `at_ms` is any unix millisecond time — epoch `0` and negative pre-epoch
+/// values are real stamps, so presence decides, not magnitude. Legacy lines
+/// carry neither and a legacy `at_ms` alone carries no `seq`; the fold never
+/// synthesizes a placeholder stamp.
 #[derive(Debug, Default, Deserialize)]
 struct StoredLineStamp {
     #[serde(default)]
@@ -299,15 +323,42 @@ struct StoredLineStamp {
     at_ms: Option<i64>,
 }
 
+/// Parse each non-blank line for its optional `seq`, returning the highest
+/// sequence seen, or `None` when no line carries one. Parsing goes through a
+/// tiny `{ seq }` struct rather than [`Record`] so a future or unknown record
+/// kind still contributes its sequence; torn, unparseable and legacy lines are
+/// skipped. Unknown fields are ignored.
+pub fn max_line_seq(lines: impl Iterator<Item = String>) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct SeqOnly {
+        #[serde(default)]
+        seq: Option<u64>,
+    }
+    let mut highest: Option<u64> = None;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<SeqOnly>(&line) else {
+            continue;
+        };
+        if let Some(seq) = parsed.seq {
+            highest = Some(highest.map_or(seq, |h| h.max(seq)));
+        }
+    }
+    highest
+}
+
 /// Fold non-empty JSONL lines into transcript entries: each line is parsed as a
 /// [`Record`] (unparseable lines are counted as skipped), and records fold
 /// through [`crate::apply_event`]'s stored-event path, with [`Record::Error`]'s
 /// marker applied here. Canonical stamping is all-or-nothing: a line is stamped
-/// only when it carries both a `seq` and a non-zero `at_ms`. Anything else — a
-/// legacy line, or a pre-seq `Line` whose `at_ms` is only the log-arrival time —
-/// folds unstamped (`seq`, `first_at_ms` and thought `took_ms` stay `None`) and
-/// falls back to `fallback_time` for the wire time. Returns the folded entries,
-/// the skipped count, and the last [`TranscriptCost`] seen.
+/// only when it carries both a `seq` and an `at_ms` (any value, epoch `0` and
+/// negative times included). Anything else — a legacy line, a `seq` without an
+/// `at_ms`, or a legacy `at_ms` without a `seq` — folds unstamped (`seq`,
+/// `first_at_ms` and thought `took_ms` stay `None`) and falls back to
+/// `fallback_time` for the wire time. Returns the folded entries, the skipped
+/// count, and the last [`TranscriptCost`] seen.
 pub fn fold_lines(
     lines: impl Iterator<Item = String>,
     fallback_time: Timestamp,
@@ -324,10 +375,9 @@ pub fn fold_lines(
             continue;
         };
         let line_stamp: StoredLineStamp = serde_json::from_str(&line).unwrap_or_default();
-        // All-or-nothing: an `at_ms` without a `seq` is the log-arrival time of
-        // a pre-seq `Line`, and taking it as a canonical stamp would invent a
-        // sequence and a thinking duration on every such log file.
-        let stamp = match (line_stamp.seq, line_stamp.at_ms.filter(|&ms| ms != 0)) {
+        // All-or-nothing: a `seq` without an `at_ms`, or an `at_ms` without a
+        // `seq` (a legacy log-arrival time), is not a canonical stamp.
+        let stamp = match (line_stamp.seq, line_stamp.at_ms) {
             (Some(seq), Some(at_ms)) => StoredStamp {
                 seq: Some(seq),
                 at_ms: Some(at_ms),
@@ -643,28 +693,33 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_or_missing_line_at_ms_is_unstamped() {
+    fn a_zero_or_negative_at_ms_with_a_seq_is_a_real_stamp_but_a_missing_one_is_not() {
         let fallback = Timestamp::from_millisecond(1_600_000_000_000).unwrap();
         let lines = [
-            r#"{"t":"reasoning","text":"hmm","seq":4,"at_ms":0}"#,
-            r#"{"t":"text","chunk":"hi","seq":5}"#,
+            r#"{"t":"reasoning","text":"zero","seq":4,"at_ms":0}"#,
+            r#"{"t":"text","chunk":"pre-epoch","seq":5,"at_ms":-500}"#,
+            r#"{"t":"notice","msg":"missing","seq":6}"#,
         ];
         let (entries, skipped, _) = fold_lines(lines.into_iter().map(str::to_string), fallback);
         assert_eq!(skipped, 0);
-        for entry in &entries {
-            assert_eq!(entry.seq, None);
-            assert_eq!(entry.first_at_ms, None);
-            assert_eq!(entry.time, fallback);
-        }
-        assert!(matches!(
-            &entries[0].kind,
-            crate::EntryKind::Reasoning { took_ms: None, .. }
-        ));
+        assert_eq!(entries.len(), 3);
+
+        assert_eq!(entries[0].seq, Some(4));
+        assert_eq!(entries[0].first_at_ms, Some(0));
+        assert_eq!(entries[0].time.as_millisecond(), 0);
+
+        assert_eq!(entries[1].seq, Some(5));
+        assert_eq!(entries[1].first_at_ms, Some(-500));
+        assert_eq!(entries[1].time.as_millisecond(), -500);
+
+        assert_eq!(entries[2].seq, None);
+        assert_eq!(entries[2].first_at_ms, None);
+        assert_eq!(entries[2].time, fallback);
     }
 
-    /// A `Line` as `TranscriptLog` writes it carries the log-arrival `at_ms`
-    /// and no `seq`. That time is not a canonical stamp: folding it must leave
-    /// the entries unstamped and invent no thinking duration.
+    /// A legacy `Line` carries `at_ms` and no `seq`. That time is not a
+    /// canonical stamp: folding it must leave the entries unstamped and invent
+    /// no thinking duration.
     #[test]
     fn a_line_with_at_ms_but_no_seq_folds_unstamped() {
         let fallback = Timestamp::from_millisecond(1_600_000_000_000).unwrap();
@@ -675,11 +730,13 @@ mod tests {
         let lines = [
             Line {
                 record: &reasoning,
-                at_ms: 1_700_000_000_000,
+                seq: None,
+                at_ms: Some(1_700_000_000_000),
             },
             Line {
                 record: &text,
-                at_ms: 1_700_000_000_500,
+                seq: None,
+                at_ms: Some(1_700_000_000_500),
             },
         ]
         .map(|line| serde_json::to_string(&line).unwrap());
@@ -701,6 +758,94 @@ mod tests {
             &entries[0].kind,
             crate::EntryKind::Reasoning { took_ms: None, .. }
         ));
+    }
+
+    /// A log mixing legacy unstamped lines with canonical stamped lines folds
+    /// each line on its own terms: the legacy entries keep `seq`, `first_at_ms`
+    /// and `took_ms` unset and the fallback wire time, while the stamped entries
+    /// carry their sequence, canonical time and measured thinking duration.
+    #[test]
+    fn a_mixed_legacy_and_stamped_log_folds_each_line_on_its_own_terms() {
+        let fallback = Timestamp::from_millisecond(1_600_000_000_000).unwrap();
+        let lines = [
+            r#"{"t":"reasoning","text":"legacy thought"}"#,
+            r#"{"t":"text","chunk":"legacy reply","at_ms":1700000000000}"#,
+            r#"{"t":"reasoning","text":"stamped thought","seq":10,"at_ms":2000}"#,
+            r#"{"t":"text","chunk":"stamped reply","seq":11,"at_ms":2250}"#,
+        ];
+        let (entries, skipped, _) = fold_lines(lines.into_iter().map(str::to_string), fallback);
+        assert_eq!(skipped, 0);
+        assert_eq!(entries.len(), 4);
+
+        assert_eq!(entries[0].seq, None);
+        assert_eq!(entries[0].first_at_ms, None);
+        assert_eq!(entries[0].time, fallback);
+
+        assert_eq!(entries[1].seq, None);
+        assert_eq!(entries[1].first_at_ms, None);
+        assert_eq!(entries[1].time, fallback, "legacy at_ms alone is ignored");
+
+        assert_eq!(entries[2].seq, Some(10));
+        assert_eq!(entries[2].first_at_ms, Some(2000));
+        assert_eq!(entries[2].time.as_millisecond(), 2000);
+        assert!(matches!(
+            &entries[2].kind,
+            crate::EntryKind::Reasoning { text, took_ms: Some(250) } if text == "stamped thought"
+        ));
+
+        assert_eq!(entries[3].seq, Some(11));
+        assert_eq!(entries[3].first_at_ms, Some(2250));
+        assert_eq!(entries[3].time.as_millisecond(), 2250);
+    }
+
+    #[test]
+    fn max_line_seq_finds_the_highest_sequence_across_line_shapes() {
+        let empty: [&str; 0] = [];
+        assert_eq!(max_line_seq(empty.into_iter().map(str::to_string)), None);
+
+        let legacy = [
+            r#"{"t":"text","chunk":"old"}"#,
+            r#"{"t":"text","chunk":"old arrival","at_ms":1700000000000}"#,
+        ];
+        assert_eq!(
+            max_line_seq(legacy.into_iter().map(str::to_string)),
+            None,
+            "legacy lines without seq yield None"
+        );
+
+        let with_torn = [
+            r#"{"t":"text","chunk":"first","seq":3,"at_ms":10}"#,
+            r#"{"t":"reasoning","tex"#,
+            r#"{"t":"text","chunk":"torn""#,
+            r#"{"t":"text","chunk":"second","seq":7,"at_ms":20}"#,
+        ];
+        assert_eq!(
+            max_line_seq(with_torn.into_iter().map(str::to_string)),
+            Some(7),
+            "torn and unparseable lines are skipped"
+        );
+
+        let non_monotonic = [
+            r#"{"t":"text","chunk":"a","seq":9,"at_ms":10}"#,
+            r#"{"t":"text","chunk":"b","seq":2,"at_ms":20}"#,
+            r#"{"t":"text","chunk":"c","seq":5,"at_ms":30}"#,
+        ];
+        assert_eq!(
+            max_line_seq(non_monotonic.into_iter().map(str::to_string)),
+            Some(9),
+            "the maximum wins regardless of line order"
+        );
+
+        let unknown_kind = [
+            r#"{"t":"future_record","payload":{"nested":true},"seq":12}"#,
+            r#"{"t":"text","chunk":"known","seq":4,"at_ms":10}"#,
+            r#"{"seq":15,"t":"another_future"}"#,
+        ];
+        assert_eq!(
+            max_line_seq(unknown_kind.into_iter().map(str::to_string)),
+            Some(15),
+            "unknown record kinds still contribute their seq"
+        );
     }
 
     #[test]

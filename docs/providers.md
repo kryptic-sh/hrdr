@@ -117,6 +117,19 @@ vendor-doc facts.
   clamped to `MAX_BACKOFF`. The false positives are pinned by
   `retry_after_hint_refuses_numbers_that_are_not_a_delay`.
 
+- **A 400 is a usage limit only when the error itself says so**
+  (`is_spent_account_error`). Anthropic sends one for an empty balance or a
+  spend limit, and Command Code when the credits do not cover the request. A
+  plain bad request can quote words like "billing", a tool's name for one, so
+  only the error code or the start of the message counts there. Known limit:
+  other wordings, a gateway's own prefix before the message included, stay a bad
+  request.
+- **An error object inside a Chat Completions stream is judged as over HTTP.**
+  Its `code` or `status`, where that is a number from 400 to 599, also written
+  as a string (`"400"`), becomes `ChatError::status`; any other number is the
+  vendor's own and is ignored. Unlike over HTTP, a 413 counts as `Other`, not
+  `Overflow`, so only its message can name it an overflow. The Anthropic and
+  Codex streams name no status.
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value
   (`1871631`), and guessing a direction is wrong either way — folding to `stop`
@@ -135,23 +148,19 @@ said twice and no tool of the failed turn runs again.
 
 - **What failed decides** (`TurnFailure::of`): a transient error, a spent quota,
   a 402 or a status from 500 up is the provider's and goes on the timer. So is a
-  400 that says the balance or the spend limit is used up, as Anthropic's does,
-  or that the credits do not cover the request, as Command Code's does: only its
-  error code or the start of its message counts (`is_spent_account_error`), also
-  inside a Chat Completions stream, since a plain bad request can quote words
-  like "billing". Known limit: other wordings, a gateway's own prefix before the
-  message included, are only recorded. A 401 needs another key and waits for
-  `/login` or a switch. Everything else (400, 403, a hook's block, `max_cost`)
-  is only recorded. hrdr's own refusals and a request that is too long are
-  sorted out before the text is read for signs of a lost connection, since a
-  hook can say "timed out" too. An ACP agent keeps the conversation itself, and
-  sending the last message again could say it twice, so its failures are left
-  out. A switch to one does not try the turn either when a tool round came last:
-  such a turn would send nothing. Known limit: with a report or a `!command`'s
-  note after that round, only that is sent and the turn passes as answered.
-  Another: an error that the Anthropic or Codex stream reports inside a 200 has
-  no status, so a refused key there is only recorded, and so is an empty balance
-  unless the stream calls it a rate limit or a server error.
+  400 that is a usage limit ([above](#retry-and-stop-reason-behaviour)); one in
+  other words is only recorded. A 401 needs another key and waits for `/login`
+  or a switch. Everything else (400, 403, a hook's block, `max_cost`) is only
+  recorded. hrdr's own refusals and a request that is too long are sorted out
+  before the text is read for signs of a lost connection, since a hook can say
+  "timed out" too. An ACP agent keeps the conversation itself, and sending the
+  last message again could say it twice, so its failures are left out. A switch
+  to one does not try the turn either when a tool round came last: such a turn
+  would send nothing. Known limit: with a report or a `!command`'s note after
+  that round, only that is sent and the turn passes as answered. Another: an
+  error that the Anthropic or Codex stream reports inside a 200 has no status,
+  so a refused key there is only recorded, and so is an empty balance unless the
+  stream calls it a rate limit or a server error.
 - **Pauses of 5, 10 and 20 minutes, then every 30, for 24 hours** after the
   first failure of an outage: an unbroken run of the provider's failures. A turn
   that failed for another reason ends it, and so does any request the model

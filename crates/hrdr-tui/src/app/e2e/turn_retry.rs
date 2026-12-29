@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::late_ends::{after_first_turn, count, land_report, next_compaction_end, says, settle};
 use super::*;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -13,28 +14,6 @@ fn refused(status: u16) -> MockReply {
         status,
         body: r#"{"error":"refused"}"#.to_string(),
     }
-}
-
-/// Drive the turn to its end, its `Done` handled.
-async fn settle(h: &mut Harness) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while h.app.turn_handle.is_some() || h.app.running() {
-            let msg = h.rx.recv().await.expect("turn channel closed");
-            h.app.on_turn_msg(msg);
-        }
-    })
-    .await
-    .expect("the turn ends and its Done message is handled");
-}
-
-/// A harness whose first turn, on "hello there", got these replies.
-async fn after_first_turn(replies: Vec<MockReply>) -> Harness {
-    let mut h = Harness::new(replies).await;
-    h.render();
-    h.type_str("hello there");
-    h.press(KeyCode::Enter);
-    settle(&mut h).await;
-    h
 }
 
 /// Assert that the next try is due `pause` after the turn that just ended.
@@ -59,26 +38,6 @@ fn saved(h: &Harness) -> serde_json::Value {
         h.app.state().id.as_deref().expect("saved"),
     );
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
-/// A finished one-shot watch whose report nobody has read.
-fn land_report(h: &mut Harness, id: u64, report: &str) {
-    push_background_command(h, id, "shell: watch", "");
-    let mut tasks = h.app.background_tasks.lock().unwrap();
-    let task = tasks.last_mut().unwrap();
-    task.done = true;
-    task.result = Some(report.to_string());
-}
-
-fn count(body: &str, needle: &str) -> usize {
-    body.matches(needle).count()
-}
-
-fn says(h: &Harness, text: &str) -> bool {
-    h.app
-        .transcript()
-        .iter()
-        .any(|e| matches!(&e.kind, EntryKind::System(line) if line.contains(text)))
 }
 
 #[tokio::test]
@@ -508,26 +467,6 @@ async fn a_new_session_during_a_save_leaves_no_next_try_in_the_old_file() {
     );
 }
 
-/// Our own lock is no other window.
-#[tokio::test]
-async fn resuming_the_session_just_left_says_that_it_is_still_being_saved() {
-    let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![refused(402)]).await;
-    h.save_drain().await;
-    let id = h.app.state().id.clone().expect("saved");
-    let path = hrdr_app::session_file_path(&h.app.state().cwd, &id);
-    h.app.enqueue_save();
-    h.app.clear_all();
-    h.app.resume_locked_path(id.clone(), &path);
-    let said = h.app.toasts.last_body().unwrap_or_default();
-    assert!(said.contains("is still being saved"), "{said}");
-    assert!(h.app.pending_fork.is_none(), "no copy is offered");
-
-    h.app.await_saves().await.expect("both saves land");
-    h.app.resume_locked_path(id.clone(), &path);
-    assert_eq!(h.app.state().id, Some(id));
-}
-
 /// What a switch reports, without the network a real one may need.
 fn finish_switch(h: &mut Harness, pane: hrdr_app::PaneId, succeeded: bool) {
     h.app.on_turn_msg(TurnMsg::SwitchComplete(
@@ -805,249 +744,6 @@ async fn a_real_compaction_reports_its_answer() {
     }
 }
 
-/// Handle messages up to the end of a compaction, which is returned unhandled.
-async fn next_compaction_end(h: &mut Harness) -> TurnMsg {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            match h.rx.recv().await.expect("turn channel closed") {
-                end @ (TurnMsg::Compacted { .. } | TurnMsg::CacheExpiryCompacted { .. }) => {
-                    return end;
-                }
-                msg => h.app.on_turn_msg(msg),
-            }
-        }
-    })
-    .await
-    .expect("the compaction ends")
-}
-
-/// Its end can be on its way when the user cancels it and sends a message.
-#[tokio::test]
-async fn a_late_end_of_a_cancelled_compaction_does_not_end_the_turn_that_followed() {
-    let _data_home = isolated_data_home();
-    for cache_expiry in [false, true] {
-        let mut h = after_first_turn(vec![
-            MockReply::Text("hi".to_string()),
-            MockReply::Text("second answer".to_string()),
-        ])
-        .await;
-        h.type_str("/compact");
-        h.press(KeyCode::Enter);
-        let mut end = next_compaction_end(&mut h).await;
-        if cache_expiry {
-            let TurnMsg::Compacted { generation, .. } = end else {
-                unreachable!("a /compact")
-            };
-            end = TurnMsg::CacheExpiryCompacted {
-                generation,
-                report: None,
-            };
-        }
-        h.press(KeyCode::Esc);
-        h.press(KeyCode::Esc);
-        assert!(!h.app.running(), "cancelled");
-        h.type_str("second question");
-        h.press(KeyCode::Enter);
-        // Once it has taken its message, nothing is queued that could start another.
-        while !h.app.pending().is_empty() {
-            tokio::task::yield_now().await;
-        }
-        let second = h.app.registry.turn_generation(hrdr_agent::MAIN_KEY);
-
-        let said = h.app.transcript().len();
-        h.app.on_turn_msg(end);
-        assert_eq!(h.app.transcript().len(), said, "it says nothing");
-        assert!(h.app.running(), "the turn still runs");
-        assert_eq!(
-            h.app.registry.turn_generation(hrdr_agent::MAIN_KEY),
-            second,
-            "and no other replaced it"
-        );
-        assert!(h.app.turn_handle.is_some(), "and can still be cancelled");
-        settle(&mut h).await;
-        assert_eq!(user_entries(&h), ["hello there", "second question"]);
-    }
-}
-
-/// A sub-agent's compaction leaves the session's agent idle, so a turn can take the
-/// one slot there is. The compaction ends on its own pane then.
-#[tokio::test]
-async fn the_end_of_a_sub_agents_compaction_leaves_the_sessions_turn_alone() {
-    let _data_home = isolated_data_home();
-    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
-    let mut h = Harness::new(vec![MockReply::Text("hi".to_string())]).await;
-    h.app
-        .registry
-        .register(subagent_entry(SUB.key(), "parent-sub".to_string(), false));
-    h.app.sync_panes();
-    assert!(h.app.spawn_compaction_for(SUB, None));
-    let end = next_compaction_end(&mut h).await;
-    h.type_str("hello there");
-    h.press(KeyCode::Enter);
-    assert!(h.app.running());
-
-    h.app.on_turn_msg(end);
-    assert!(!h.app.registry.is_running(SUB.key()), "its own clock stops");
-    assert!(h.app.turn_handle.is_some(), "the turn keeps its handle");
-    settle(&mut h).await;
-}
-
-/// A sub-agent whose compaction has ended, with that end not handled yet. A message
-/// for the session's agent waits behind it.
-async fn sub_agents_compaction_with_its_end_unhandled(
-    sub: hrdr_app::PaneId,
-    restored: bool,
-) -> (Harness, TurnMsg) {
-    let mut h = Harness::new(vec![MockReply::Text("read it".to_string())]).await;
-    let mut entry = subagent_entry(sub.key(), "explorer".to_string(), false);
-    if restored {
-        entry.restored = Some(Arc::new(hrdr_agent::RestoredRun {
-            record: hrdr_agent::PersistedSubagentRun {
-                spawn_bg_id: 11,
-                label: "explorer".to_string(),
-                transcript_dir: h._tmp.path().join("left"),
-                transcript_stem: "000-explore".to_string(),
-                snapshot: None,
-                model: h.app.state().model.clone(),
-                base_url: h.app.state().base_url.clone(),
-                cwd: h._tmp.path().to_path_buf(),
-                read_only: true,
-                allowed_tools: None,
-                sandbox: hrdr_tools::SandboxMode::Read,
-                builtin_prisoner: Some(false),
-                unix_style_paths: true,
-                finished_at: None,
-            },
-            history: Vec::new(),
-            rebuild_error: None,
-        }));
-    }
-    h.app.registry.register(entry);
-    h.app.sync_panes();
-    assert!(h.app.spawn_compaction_for(sub, None));
-    let end = next_compaction_end(&mut h).await;
-    (h, end)
-}
-
-/// Handle `end`: the slot is free, and the report that waited for it starts a turn.
-async fn assert_the_slot_is_freed(h: &mut Harness, end: TurnMsg) {
-    land_report(h, 41, "the build is green");
-    h.app.maybe_deliver_background();
-    assert!(!h.app.running(), "the compaction holds the slot");
-    h.app.on_turn_msg(end);
-    assert!(h.app.turn_handle.is_none() && !h.app.turn_handle_is_compaction());
-    h.app.maybe_deliver_background();
-    assert!(h.app.running(), "the report starts its turn");
-    settle(h).await;
-    let bodies = h._mock.bodies();
-    assert_eq!(count(bodies.last().unwrap(), "the build is green"), 1);
-}
-
-/// A retained sub-agent takes a steer as a turn of its own, begun while the
-/// compaction still has its agent.
-#[tokio::test]
-async fn a_compaction_whose_sub_agent_was_woken_meanwhile_frees_the_slot() {
-    let _data_home = isolated_data_home();
-    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
-    let (mut h, mut end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
-    let TurnMsg::Compacted { result, .. } = &mut end else {
-        panic!("the end of a compaction");
-    };
-    *result = Ok(hrdr_agent::CompactionReport {
-        reason: hrdr_agent::CompactionReason::UserRequested,
-        before: 10,
-        after: 3,
-        context_after: 4242,
-        prompt_tokens: 0,
-        cached_prompt_tokens: None,
-        output_tokens: 0,
-        cost_usd: None,
-        stage: hrdr_agent::ShrinkStage::Full,
-        attempts: 1,
-    });
-    let registry = h.app.registry.clone();
-    registry.begin_turn(SUB.key());
-    registry.update(SUB.key(), |entry| entry.usage.set_last(Some((100, 5))));
-    assert_the_slot_is_freed(&mut h, end).await;
-    assert!(registry.is_running(SUB.key()), "its new turn runs on");
-    let mut reading = None;
-    registry.update(SUB.key(), |entry| reading = entry.usage.last());
-    assert_eq!(reading, Some((100, 5)), "the reading is of its new turn");
-}
-
-/// A message that waits behind the compaction starts with its end.
-#[tokio::test]
-async fn a_queued_message_starts_when_a_woken_sub_agents_compaction_ends() {
-    let _data_home = isolated_data_home();
-    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
-    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
-    h.app.registry.begin_turn(SUB.key());
-    h.app
-        .mailbox
-        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain(
-            "look at the lathe",
-        )));
-    h.app.on_turn_msg(end);
-    assert!(h.app.running(), "no other event has to come first");
-    settle(&mut h).await;
-    assert_eq!(
-        count(h._mock.bodies().last().unwrap(), "look at the lathe"),
-        1
-    );
-}
-
-#[tokio::test]
-async fn a_compaction_whose_sub_agent_a_resume_removed_frees_the_slot() {
-    let _data_home = isolated_data_home();
-    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
-    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, true).await;
-    let other = hrdr_app::SessionState {
-        messages: vec![hrdr_agent::Message::user("another question")],
-        model: h.app.state().model.clone(),
-        base_url: h.app.state().base_url.clone(),
-        ..Default::default()
-    };
-    h.app
-        .apply_session("other".to_string(), hrdr_app::Session::new(other));
-    assert_eq!(h.app.state().id.as_deref(), Some("other"), "not refused");
-    assert_eq!(h.app.registry.turn_generation(SUB.key()), 0, "it is gone");
-    assert_the_slot_is_freed(&mut h, end).await;
-    assert!(
-        !says(&h, "compact"),
-        "the session that was resumed was not compacted"
-    );
-}
-
-/// In the new registry the ids start over, so another sub-agent can have the pane
-/// of the one that was compacted. A message that waited starts with the end.
-#[tokio::test]
-async fn a_compaction_of_a_replaced_agent_only_frees_the_slot() {
-    let _data_home = isolated_data_home();
-    const SUB: hrdr_app::PaneId = hrdr_app::PaneId(7);
-    let (mut h, end) = sub_agents_compaction_with_its_end_unhandled(SUB, false).await;
-    h.app
-        .mailbox
-        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain(
-            "look at the lathe",
-        )));
-    h.app.force_jail_agent().expect("jailed");
-
-    h.app
-        .registry
-        .register(subagent_entry(SUB.key(), "other".to_string(), false));
-    h.app.registry.begin_turn(SUB.key());
-    h.app.sync_panes();
-    h.app.on_turn_msg(end);
-    assert!(h.app.registry.is_running(SUB.key()), "its own turn runs on");
-    assert!(!says(&h, "compact"), "nothing here was compacted");
-    assert!(h.app.running(), "the message starts its turn");
-    settle(&mut h).await;
-    assert_eq!(
-        count(h._mock.bodies().last().unwrap(), "look at the lathe"),
-        1
-    );
-}
-
 /// The answer to the prompt is refused while a turn runs.
 #[tokio::test]
 async fn a_due_try_waits_for_the_answer_to_a_jailed_resume() {
@@ -1230,144 +926,11 @@ async fn an_acp_agents_failure_is_not_tried_again() {
     assert!(!h.app.waits_for_provider());
 }
 
-/// The next status the hub is sent.
-async fn next_status(hub: &mut TestHub) -> (hrdr_agent::hub::HubRunState, Option<String>) {
-    use hrdr_agent::hub::HubEvent;
-
-    let upload = wait_hub_event(hub, |event| matches!(event, HubEvent::StatusUpdate { .. })).await;
-    let HubEvent::StatusUpdate { run_state, detail } = upload.event else {
-        unreachable!("waited for a status");
-    };
-    (run_state, detail)
-}
-
-/// The next status that is idle.
-async fn next_idle_note(hub: &mut TestHub) -> Option<String> {
-    loop {
-        let (run_state, note) = next_status(hub).await;
-        if run_state == hrdr_agent::hub::HubRunState::Idle {
-            return note;
-        }
-        assert_eq!(note, None, "only an idle session waits");
-    }
-}
-
-/// A session on a hub, whose turn on "hello there" got these replies.
-async fn after_first_turn_on_a_hub(replies: Vec<MockReply>) -> (Harness, TestHub) {
-    let mut h = Harness::new(replies).await;
-    let mut hub = TestHub::start().await;
-    assert_eq!(connect_to_test_hub(&mut h, &mut hub).await, None);
-    h.type_str("hello there");
-    h.press(KeyCode::Enter);
-    settle(&mut h).await;
-    (h, hub)
-}
-
-#[tokio::test]
-async fn the_hub_hears_when_the_next_try_is_and_that_it_runs() {
-    let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![
-        refused(402),
-        MockReply::Text("back again".to_string()),
-    ])
-    .await;
-
-    let at_ms = failed_turn(&h).unwrap().next_try_at_ms.unwrap();
-    let at = jiff::Timestamp::from_millisecond(at_ms as i64)
-        .unwrap()
-        .to_zoned_datetime(jiff::tz::TimeZone::system());
-    assert_eq!(
-        next_idle_note(&mut hub).await,
-        Some(format!(
-            "failed turn: next try {}",
-            at.strftime("%H:%M (UTC%:z)")
-        ))
-    );
-
-    h.app
-        .maybe_retry_turn_at(h.app.turn_retry_deadline().unwrap());
-    let running = hrdr_agent::hub::HubRunState::Running;
-    assert_eq!(next_status(&mut hub).await, (running, None));
-    settle(&mut h).await;
-    assert_eq!(next_idle_note(&mut hub).await, None);
-}
-
-#[tokio::test]
-async fn a_local_stop_takes_the_note_back_from_the_hub() {
-    let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
-    assert!(next_idle_note(&mut hub).await.is_some());
-
-    h.press(KeyCode::Esc);
-    h.press(KeyCode::Esc);
-    assert!(!h.app.turn_retry_armed());
-    assert_eq!(next_idle_note(&mut hub).await, None);
-}
-
-#[tokio::test]
-async fn the_hub_hears_what_a_turn_off_the_timer_waits_for() {
-    let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(401)]).await;
-    assert_eq!(
-        next_idle_note(&mut hub).await.as_deref(),
-        Some("failed turn: waits for /login or another model")
-    );
-
-    let request = hub.send(hrdr_agent::hub::HubCommand::Cancel);
-    let (ok, error) = pump_until_hub_ack(&mut h, &mut hub, &request).await;
-    assert!(ok, "{error:?}");
-    assert!(!h.app.waits_for_provider());
-    assert_eq!(next_idle_note(&mut hub).await, None);
-}
-
-/// A retry that runs, its status read.
-async fn running_retry_on_a_hub() -> (Harness, TestHub) {
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
-    assert!(next_idle_note(&mut hub).await.is_some());
-    h.app
-        .maybe_retry_turn_at(h.app.turn_retry_deadline().unwrap());
-    let running = hrdr_agent::hub::HubRunState::Running;
-    assert_eq!(next_status(&mut hub).await, (running, None));
-    (h, hub)
-}
-
-/// The abort tells the hub that the session is idle, and nothing waits then.
-#[tokio::test]
-async fn cancelling_a_running_retry_sends_the_hub_no_note() {
-    let _data_home = isolated_data_home();
-    let (mut h, mut hub) = running_retry_on_a_hub().await;
-    h.press(KeyCode::Esc);
-    h.press(KeyCode::Esc);
-    assert!(!h.app.running());
-    assert_eq!(next_idle_note(&mut hub).await, None, "stopped here");
-
-    let (mut h, mut hub) = running_retry_on_a_hub().await;
-    let request = hub.send(hrdr_agent::hub::HubCommand::Cancel);
-    let (ok, error) = pump_until_hub_ack(&mut h, &mut hub, &request).await;
-    assert!(ok, "{error:?}");
-    assert_eq!(next_idle_note(&mut hub).await, None, "stopped by the hub");
-}
-
-/// Of two messages queued behind a turn that fails, the second waits while the
-/// first has its turn. A flush then is idle for a moment, with a failure held.
-#[tokio::test]
-async fn a_flush_during_a_retry_sends_the_hub_no_note() {
-    let _data_home = isolated_data_home();
-    let (mut h, mut hub) = running_retry_on_a_hub().await;
-    h.app
-        .mailbox
-        .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("wait")));
-    h.app.interrupt_and_flush().await;
-    assert!(h.app.running(), "started again");
-    assert_eq!(next_idle_note(&mut hub).await, None);
-}
-
 /// Something can hold the retry that a switch made due: the old time is wrong then.
 #[tokio::test]
-async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
+async fn a_switch_corrects_the_label_while_something_holds_the_retry() {
     let _data_home = isolated_data_home();
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
-    assert!(next_idle_note(&mut hub).await.is_some());
+    let mut h = after_first_turn(vec![refused(402)]).await;
     // The switch that settles below, and a second one still on its way.
     h.app
         .switches_in_flight
@@ -1375,10 +938,6 @@ async fn a_switch_corrects_the_note_while_something_holds_the_retry() {
 
     finish_switch(&mut h, hrdr_app::PaneId::MAIN, true);
     assert_eq!(h.app.turn_retry_deadline(), None, "held");
-    assert_eq!(
-        next_idle_note(&mut hub).await.as_deref(),
-        Some("failed turn: about to be tried again")
-    );
     let screen = h.render();
     assert!(
         screen.contains("Turn failed · about to be tried again"),
@@ -1447,17 +1006,6 @@ async fn stopping_a_user_command_leaves_the_retry_waiting() {
     assert!(failed_turn(&h).unwrap().next_try_at_ms.is_some());
     let screen = h.render();
     assert!(screen.contains("Esc twice stops it"), "{screen}");
-}
-
-#[tokio::test]
-async fn a_hub_that_is_connected_later_hears_of_the_waiting_turn() {
-    let _data_home = isolated_data_home();
-    let mut h = after_first_turn(vec![refused(402)]).await;
-    let mut hub = TestHub::start().await;
-    let note = connect_to_test_hub(&mut h, &mut hub)
-        .await
-        .expect("a turn waits");
-    assert!(note.starts_with("failed turn: next try "), "{note}");
 }
 
 #[tokio::test]

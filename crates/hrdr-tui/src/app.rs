@@ -137,6 +137,11 @@ pub(crate) struct App {
     /// The queued snapshots of sessions left by `/new` while an earlier save was
     /// being written, which go to disk before `pending_save`.
     left_saves: Vec<session::LeftSave>,
+    /// The session that the save being written belongs to.
+    saving_id: Option<String>,
+    /// The open-lock of a session that `/new` left while its last save was being
+    /// written, held until that is done.
+    left_lock: Option<hrdr_app::SessionLock>,
     /// What the session's files on disk hold, for deciding whether a mid-turn
     /// save can append the round to the journal instead of rewriting the
     /// `.json`. `None` → the next save is a full one.
@@ -674,8 +679,8 @@ pub(crate) struct App {
     hub_generation: u64,
     /// One-shot deferred disconnect for the hub-originated `/remote-control off`.
     pending_hub_disconnect: Option<HubDisconnectState>,
-    /// What the hub client was last told about this session, for dedupe.
-    hub_synced: Option<hub::HubSnapshot>,
+    /// Last registration snapshot pushed to the hub client, for dedupe.
+    hub_synced_registration: Option<hrdr_agent::hub::HubSessionRegistration>,
     /// True when a hub connect was deferred until startup auto-resume settles.
     deferred_hub_connect: bool,
     /// Notices from the startup MCP connect held while startup auto-resume is

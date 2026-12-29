@@ -42,6 +42,14 @@ impl StampSource {
         }
     }
 
+    /// Seed the counter from a persisted log's highest sequence, so a continued
+    /// agent's next canonical event gets `highest + 1` or above and never reuses
+    /// a sequence already on disk. A counter already ahead of `highest` is never
+    /// lowered.
+    pub fn seed_above(&self, highest: u64) {
+        self.next_seq.fetch_max(highest, Ordering::Relaxed);
+    }
+
     /// Stamp `event` when it is canonical (adds a transcript row), advancing the
     /// sequence by one. Bookkeeping events keep `None` and leave the counter
     /// untouched.
@@ -189,6 +197,44 @@ mod tests {
         }
         let after = source.stamp(AgentEvent::Text("second".into()));
         assert_eq!(after.stamp().expect("stamped").seq, 2);
+    }
+
+    #[test]
+    fn seeding_fresh_source_above_the_persisted_sequence_yields_the_next_one() {
+        let source = StampSource::new();
+        source.seed_above(41);
+        let stamped = source.stamp(AgentEvent::Text("continued".into()));
+        assert_eq!(stamped.stamp().expect("stamped").seq, 42);
+    }
+
+    #[test]
+    fn seeding_below_the_current_counter_does_not_lower_it() {
+        let source = StampSource::new();
+        for _ in 0..5 {
+            source.stamp(AgentEvent::Text("existing".into()));
+        }
+        source.seed_above(2);
+        let stamped = source.stamp(AgentEvent::Text("next".into()));
+        assert_eq!(
+            stamped.stamp().expect("stamped").seq,
+            6,
+            "an already-ahead counter is untouched"
+        );
+    }
+
+    #[test]
+    fn seeding_twice_takes_the_highest_sequence() {
+        let source = StampSource::new();
+        source.seed_above(4);
+        source.seed_above(10);
+        let after_higher = source.stamp(AgentEvent::Text("first".into()));
+        assert_eq!(after_higher.stamp().expect("stamped").seq, 11);
+
+        let second = StampSource::new();
+        second.seed_above(10);
+        second.seed_above(4);
+        let after_lower = second.stamp(AgentEvent::Text("first".into()));
+        assert_eq!(after_lower.stamp().expect("stamped").seq, 11);
     }
 
     #[test]

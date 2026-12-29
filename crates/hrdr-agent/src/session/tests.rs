@@ -838,6 +838,101 @@ fn fork_clears_acp_session_binding_so_fork_never_reattaches_parent_session() {
     });
 }
 
+/// A fork carries the source's transcript including its canonical stamps, so
+/// reopening the fork's log reports the same highest sequence and a continued
+/// agent starts above it. A compressed source transcript is carried too.
+#[test]
+fn fork_carries_stamped_transcripts_and_continues_above_the_highest_sequence() {
+    use crate::transcript_log::{EndStatus, Record, TranscriptLog};
+    with_test_env(|tmp| {
+        let cwd = tmp.path().join("p");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.to_str().unwrap().to_string();
+        let sdir = session_dir(&cwd);
+
+        Session::new(state("Orig", &cwd))
+            .save("orig", true)
+            .unwrap();
+        let source_path = session_file_path(&cwd, "orig");
+        {
+            let mut log = TranscriptLog::create(&sdir, "orig").unwrap();
+            log.write_stamped(
+                &Record::Text {
+                    chunk: "kept".into(),
+                },
+                crate::EventStamp {
+                    seq: 12,
+                    at_ms: 1_000,
+                },
+            );
+            log.flush();
+            log.write_framing(&Record::End {
+                status: EndStatus::Ok,
+                bytes: 4,
+                ts: 1,
+            });
+        }
+        let (new_id, _forked, _lock) = Session::fork(&cwd, &source_path, true).unwrap();
+        let fork_jsonl = sdir.join(format!("{new_id}.jsonl"));
+        let reopened = TranscriptLog::append(&fork_jsonl).unwrap();
+        assert_eq!(reopened.highest_seq(), Some(12));
+        drop(reopened);
+
+        // Continuing the fork's log seeds above 12 and writes 13.
+        let mut continued = TranscriptLog::append(&fork_jsonl).unwrap();
+        let source = crate::StampSource::new();
+        source.seed_above(continued.highest_seq().expect("fork carries stamps"));
+        let next = source.stamp(crate::AgentEvent::Text("fresh".into()));
+        assert_eq!(next.stamp().expect("stamped").seq, 13);
+        let event = next.event().clone();
+        let rec = crate::transcript_log::from_event(&event).expect("canonical record");
+        continued.write_stamped(&rec, next.stamp().expect("stamped"));
+        continued.flush();
+        drop(continued);
+        assert_eq!(
+            TranscriptLog::append(&fork_jsonl).unwrap().highest_seq(),
+            Some(13)
+        );
+
+        // A compressed source transcript is copied as .jsonl.zst, and reopening
+        // the fork still reports the persisted sequence.
+        Session::new(state("Packed", &cwd))
+            .save("packed", true)
+            .unwrap();
+        let packed_path = session_file_path(&cwd, "packed");
+        let packed_jsonl = sdir.join("packed.jsonl");
+        {
+            let mut log = TranscriptLog::create(&sdir, "packed").unwrap();
+            log.write_stamped(
+                &Record::Text {
+                    chunk: "compressed".into(),
+                },
+                crate::EventStamp {
+                    seq: 21,
+                    at_ms: 2_000,
+                },
+            );
+            log.flush();
+        }
+        let packed_zst = sdir.join("packed.jsonl.zst");
+        std::fs::write(
+            &packed_zst,
+            zstd::encode_all(&std::fs::read(&packed_jsonl).unwrap()[..], 3).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(&packed_jsonl).unwrap();
+        let (packed_fork_id, _forked, _lock) = Session::fork(&cwd, &packed_path, true).unwrap();
+        let fork_zst = sdir.join(format!("{packed_fork_id}.jsonl.zst"));
+        assert!(
+            fork_zst.exists(),
+            "the compressed transcript is carried over"
+        );
+        let fork_plain = sdir.join(format!("{packed_fork_id}.jsonl"));
+        let reopened_zst = TranscriptLog::append(&fork_plain).unwrap();
+        assert_eq!(reopened_zst.highest_seq(), Some(21));
+    });
+}
+
 /// Forking copies the source's on-disk snapshot into a NEW, independently
 /// locked session: a distinct id, a `" (fork)"` name, the content copied —
 /// while the SOURCE file and its held open-lock are left untouched.
@@ -857,11 +952,15 @@ fn fork_copies_content_into_a_new_locked_session_leaving_the_source_alone() {
         // Give the source a real display transcript too, as a busy live
         // session would have: a sibling `orig.jsonl` the fork must carry.
         let mut log = crate::transcript_log::TranscriptLog::create(&sdir, "orig").unwrap();
-        log.write(
+        log.write_stamped(
             &crate::transcript_log::from_event(&crate::AgentEvent::Text(
                 "the conversation so far".into(),
             ))
             .unwrap(),
+            crate::EventStamp {
+                seq: 4,
+                at_ms: 1_700_000_000_000,
+            },
         );
         log.flush();
         assert!(sdir.join("orig.jsonl").exists());
@@ -1572,5 +1671,87 @@ fn an_unreadable_session_stops_the_blob_gc() {
             vec![digest],
             "the blob is kept: a session we cannot read might need it"
         );
+    });
+}
+
+/// The main session jsonl has no `Record::Start` lines, so tail-first resume
+/// used to fold the whole file. `Record::Steered` boundaries make it skip the
+/// older turns, and the prefix read reassembles the rest.
+#[test]
+fn load_path_tail_first_skips_older_turns_on_main_jsonl() {
+    use crate::transcript_log::{Record, TranscriptLog, read_transcript, read_transcript_prefix};
+
+    with_test_env(|_tmp| {
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let id = "tail-first-main";
+        let json_path = session_file_path(&cwd, id);
+        Session::new(state("Tail First", &cwd))
+            .save(id, true)
+            .unwrap();
+        let jsonl = session_transcript_path(&cwd, id);
+        let mut log = TranscriptLog::append(&jsonl).unwrap();
+        for turn in 0..6u64 {
+            log.write_stamped(
+                &Record::Steered {
+                    text: format!("prompt turn {turn}"),
+                },
+                crate::EventStamp {
+                    seq: turn * 2 + 1,
+                    at_ms: 1_700_000_000_000 + turn as i64 * 1_000,
+                },
+            );
+            log.write_stamped(
+                &Record::Text {
+                    chunk: format!("reply turn {turn}"),
+                },
+                crate::EventStamp {
+                    seq: turn * 2 + 2,
+                    at_ms: 1_700_000_000_500 + turn as i64 * 1_000,
+                },
+            );
+        }
+        log.flush();
+        drop(log);
+
+        let file_len = std::fs::metadata(&jsonl).unwrap().len();
+        let (session, backfill) = Session::load_path_tail_first(&json_path, true, 2).unwrap();
+        let backfill = backfill.expect("older turns are skipped and backfilled");
+        assert_eq!(backfill.path, jsonl);
+        assert!(
+            backfill.end_offset > 0 && backfill.end_offset < file_len,
+            "end_offset {} should lie inside the {file_len}-byte file",
+            backfill.end_offset
+        );
+
+        let mut expected = Vec::new();
+        for turn in 4..6u64 {
+            expected.push(EntryKind::User(format!("prompt turn {turn}")));
+            expected.push(EntryKind::Assistant(format!("reply turn {turn}")));
+        }
+        assert_eq!(
+            session
+                .state
+                .transcript
+                .iter()
+                .map(|e| e.kind.clone())
+                .collect::<Vec<_>>(),
+            expected,
+            "only the newest 2 turns are folded"
+        );
+
+        let mut combined = read_transcript_prefix(&jsonl, backfill.end_offset).unwrap();
+        combined.extend(session.state.transcript.iter().cloned());
+        let full = read_transcript(&jsonl);
+        let kinds = |entries: &[Entry]| -> Vec<EntryKind> {
+            entries.iter().map(|e| e.kind.clone()).collect()
+        };
+        let stamps = |entries: &[Entry]| -> Vec<(Option<u64>, Option<i64>)> {
+            entries.iter().map(|e| (e.seq, e.first_at_ms)).collect()
+        };
+        assert_eq!(kinds(&combined), kinds(&full));
+        assert_eq!(stamps(&combined), stamps(&full));
     });
 }

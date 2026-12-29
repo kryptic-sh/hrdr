@@ -93,12 +93,12 @@ async fn close_run_stretch(
         // prose stream of this stretch, not the (possibly narrower) report
         // delivered to the parent.
         if let Err(e) = turn {
-            t.write(&transcript_log::Record::Error {
+            t.write_framing(&transcript_log::Record::Error {
                 msg: format!("{e:#}"),
                 ts: hrdr_tools::unix_now(),
             });
         }
-        t.write(&transcript_log::Record::End {
+        t.write_framing(&transcript_log::Record::End {
             status: if turn.is_ok() {
                 transcript_log::EndStatus::Ok
             } else {
@@ -340,7 +340,7 @@ pub(super) async fn spawn_background(
     if let Some(ts) = &transcript
         && let Ok(mut t) = ts.lock()
     {
-        t.write(&transcript_log::Record::Start {
+        t.write_framing(&transcript_log::Record::Start {
             model: model_for_live.clone(),
             label: label.clone(),
             prompt: opening.sent.clone(),
@@ -752,11 +752,11 @@ pub(super) fn spawn_retained_worker(
                     // The same pair `close_run_stretch` writes: the reason first,
                     // so the durable transcript says why the run failed — replay
                     // folds it back into a notice — and the terminal frame after.
-                    t.write(&transcript_log::Record::Error {
+                    t.write_framing(&transcript_log::Record::Error {
                         msg: format!("{error:#}"),
                         ts: hrdr_tools::unix_now(),
                     });
-                    t.write(&transcript_log::Record::End {
+                    t.write_framing(&transcript_log::Record::End {
                         status: transcript_log::EndStatus::Failed,
                         bytes: 0,
                         ts: hrdr_tools::unix_now(),
@@ -791,7 +791,7 @@ pub(super) fn spawn_retained_worker(
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()
                 {
-                    t.write(&transcript_log::Record::End {
+                    t.write_framing(&transcript_log::Record::End {
                         status: transcript_log::EndStatus::Panicked,
                         bytes: 0,
                         ts: hrdr_tools::unix_now(),

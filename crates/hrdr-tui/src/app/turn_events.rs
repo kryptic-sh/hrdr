@@ -69,6 +69,11 @@ impl App {
                         self.restore_held_startup_input();
                     }
                 }
+                // What was typed while the switch compacted waits for its end. A
+                // flush starts the turn for the queue itself.
+                if pane == hrdr_app::PaneId::MAIN && !self.flush_in_flight {
+                    self.run_due_input();
+                }
             }
             TurnMsg::System(text) => {
                 // An async/passive line (e.g. a late `/models` result) is

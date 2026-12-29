@@ -15,11 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and without repeating the message. Before, a report or a peer message that
   arrived during an outage stayed unanswered until the next one. A line above
   the input says when the next try is, and `Esc` twice, `Ctrl+C` on an empty
-  input or the hub's cancel request stops it; the hub's web page says the same
-  and has a "Don't retry" button. A switch of the model or `/login` tries once
-  at once, also after a refused key, which the timer leaves alone. The idle
-  nudge and the compaction before the prompt cache expires wait meanwhile
-  (`crates/hrdr-tui`, `crates/hrdr-agent`).
+  input or the hub's cancel request stops it. A switch of the model or `/login`
+  tries once at once, also after a refused key, which the timer leaves alone.
+  The idle nudge and the compaction before the prompt cache expires wait
+  meanwhile (`crates/hrdr-tui`, `crates/hrdr-agent`).
 - **The session file says when its last turn failed**, in `failed_turn`: the
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
@@ -27,6 +26,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Durable transcript event lines carry canonical `seq` and `at_ms`.** Event
+  records serialize their agent's per-agent sequence and unix-millisecond time
+  (a coalesced line keeps its first delta's); `Start`/`Error`/`End`/`Cost`
+  framing lines carry neither and keep their own `ts`, while legacy lines with
+  `at_ms` alone fold unstamped. Reopening a log scans its highest persisted
+  sequence, and reopened, forked and restored transcripts seed the agent's
+  `StampSource` above it so new events never collide (`crates/hrdr-transcript`,
+  `crates/hrdr-agent`).
+- **`hrdr run --json` canonical event lines carry `seq` and `at_ms`.** `prompt`,
+  `steer`, `text`, `reasoning`, `tool_start`, `tool_output`, `tool_end`, agent
+  `notice`, `peer` and `peer_relayed` lines carry the producer's per-agent `seq`
+  and unix-millisecond `at_ms`, strictly increasing within the turn stream;
+  `peer_relayed` carries the stamp assigned when recorded at acceptance and is
+  drained later, so it is not in global stdout `seq` order. `usage`, `history`,
+  `todo`, startup/heartbeat `notice`, `done` and `error` lines carry neither
+  (`apps/hrdr`).
 - **The hub page collapses each tool call to one line** naming the tool and its
   target (path, pattern, shell description or command), opened by a tap: a shell
   call shows its output once, a failure keeps its last lines visible, and
@@ -37,18 +52,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A message sent in the moment a turn ends starts a turn that keeps running.**
-  The end of the first turn could mark the new one idle, so that `Esc` no longer
-  stopped it. So could the end of a compaction that was cancelled just before
-  (`crates/hrdr-tui`).
-- **`/new` no longer loses the last save of the session it leaves** when an
-  earlier save is still being written (`crates/hrdr-tui`).
+- **An ACP agent gets the messages nobody has answered yet** when a turn without
+  a message of its own, such as `/init`, is the first one after a switch to it.
+  It was sent only the last message, or only the notes since then
+  (`crates/hrdr-agent`).
 - **An error object inside a Chat Completions stream counts by its HTTP code.**
   A 400 there that names an optional parameter as unsupported now drops the
   parameter and sends the request again, as a refused request always did
   (`crates/hrdr-llm`).
 - **A 400 for an empty balance or a spend limit is a usage limit**, not a bad
   request (`crates/hrdr-llm`).
+- **A tail-first resume now skips the main session's older turns.** Main session
+  turn boundaries are `Record::Steered` lines, so `read_transcript_tail` finally
+  finds them (previously it counted only sub-agent `Record::Start` lines), and
+  every main-session `Steered` boundary writes a per-turn `Record::Cost`
+  checkpoint so the folded tail carries the session's spend. The fallback
+  `last_cost_before` scan is bounded by `LAST_COST_SCAN_BYTES`
+  (`crates/hrdr-agent`).
+- **A message sent in the moment a turn ends starts a turn that keeps running.**
+  The end of the first turn could mark the new one idle, so that `Esc` no longer
+  stopped it. So could the end of a compaction that was cancelled just before.
+  Until the end of a turn is handled, `/resume` and the other commands that need
+  an idle agent are refused, as during the turn (`crates/hrdr-tui`).
+- **A `/compact` typed while a sub-agent's compaction runs waits for it**, and
+  messages typed after it wait for both. It took that one's place, which then
+  could not be stopped. A `/resume` is refused until a queued `/compact` has run
+  (`crates/hrdr-tui`).
+- **A message or a `/compact` sent while a model switch compacts runs when the
+  switch ends.** It stayed queued until something else ran (`crates/hrdr-tui`).
+- **`/new` no longer loses the last save of the session it leaves** when an
+  earlier save is still being written. The old session also stays locked until
+  its last save is written, so a `/resume` of it cannot open an older state:
+  until then it says that the session is still being saved (`crates/hrdr-tui`).
 
 ## [0.38.0] - 2026-12-28
 

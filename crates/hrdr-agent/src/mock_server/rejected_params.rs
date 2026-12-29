@@ -172,6 +172,48 @@ async fn several_rejected_parameters_are_each_dropped_in_turn() {
     assert_eq!(agent.unsupported_params.len(), 2);
 }
 
+/// A gateway can refuse inside a 200, after the stream has begun. The parameter is
+/// dropped there too.
+#[tokio::test]
+async fn a_parameter_rejected_mid_stream_is_dropped() {
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = bodies.clone();
+    let server = MockServer::start_with_body_hook(
+        vec![
+            MockResp::Sse(vec![
+                json!({"error": {"code": 400, "message": "Unsupported parameter: temperature"}})
+                    .to_string(),
+            ]),
+            MockResp::Sse(vec![
+                text_chunk("c1", "Answered without it."),
+                stop_chunk("c1"),
+                "[DONE]".to_string(),
+            ]),
+        ],
+        move |_, body| {
+            captured
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<serde_json::Value>(body).unwrap());
+        },
+    )
+    .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_cfg(server.base_url(), dir.path());
+    cfg.temperature = Some(0.7);
+    let mut agent = Agent::new(cfg).unwrap();
+    agent
+        .run_input("hello", |_| {})
+        .await
+        .expect("the rejection is recoverable");
+
+    let bodies = bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2, "one drop, then success: {bodies:#?}");
+    assert!(bodies[0].get("temperature").is_some());
+    assert!(bodies[1].get("temperature").is_none(), "{bodies:#?}");
+}
+
 /// A 400 whose body reads as a context overflow must compact, not drop a
 /// parameter. Both classifiers inspect a 400 body, so their order in
 /// `connect_stream` is load-bearing: reversed, an oversized request would

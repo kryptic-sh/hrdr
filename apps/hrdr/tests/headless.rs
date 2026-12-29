@@ -29,7 +29,14 @@
 //!     while waiting on background work. Types seen:
 //!     `prompt` (the run's first input), `text`, `reasoning`, `tool_start`,
 //!     `tool_output`, `tool_end`, `history`, `notice`, `steer` (later queued
-//!     input), `todo`, `usage`, `done`. A turn ends with exactly one
+//!     input), `todo`, `usage`, `peer`, `peer_relayed`, `done`. Canonical
+//!     event lines (`prompt`, `steer`, `text`, `reasoning`, `tool_start`,
+//!     `tool_output`, `tool_end`, agent `notice`, `peer`, `peer_relayed`)
+//!     carry the producer's per-agent `seq` and `at_ms`, strictly increasing
+//!     within the turn stream; `peer_relayed` carries its acceptance-time
+//!     stamp and is drained later, so it is not in global stdout `seq` order.
+//!     `history`, `todo`, `usage`, `done`, `error` and startup/heartbeat
+//!     `notice` lines carry neither. A turn ends with exactly one
 //!     `{"type":"done","reason":…}` as its final line (`completed` or
 //!     `max_steps`). `usage` carries `prompt_tokens`, `completion_tokens`,
 //!     `cached_prompt_tokens`, `reasoning_tokens`, `cost_usd`, `session_cost_usd`,
@@ -206,6 +213,19 @@ fn text_turn(text: &str) -> Chat {
         stop_chunk("c1"),
         "[DONE]".to_string(),
     ])
+}
+
+/// A scripted reasoning delta chunk for a mock assistant turn.
+fn reasoning_chunk(id: &str, text: &str) -> String {
+    serde_json::json!({
+        "id": id,
+        "choices": [{"index": 0, "delta": {
+            "role": "assistant",
+            "content": null,
+            "reasoning_content": text
+        }, "finish_reason": null}]
+    })
+    .to_string()
 }
 
 /// A scripted turn that asks the model to write `content` to `path`.
@@ -2178,6 +2198,63 @@ fn run_completes_a_tool_round_trip() {
 
 // ── 3. NDJSON stream (`--json`) ──────────────────────────────────────────────
 
+/// Asserts the `--json` stamp contract over `events`: every canonical line
+/// (`prompt`, `steer`, `text`, `reasoning`, `tool_start`, `tool_output`,
+/// `tool_end`, `notice`, `peer`, `peer_relayed`) carries integer `seq` and
+/// `at_ms` with strictly increasing `seq`, while every other line is a known
+/// bookkeeping type (`usage`, `history`, `todo`, `done`, `error`) carrying
+/// neither.
+///
+/// Its callers emit no startup or wait notices, so every `"notice"` here is a
+/// canonical turn notice; startup/wait notices are verified unstamped in
+/// `a_json_run_reports_a_session_start_hook_note_as_a_notice_event`.
+fn assert_turn_stream_stamps(events: &[serde_json::Value]) {
+    let canonical = [
+        "prompt",
+        "steer",
+        "text",
+        "reasoning",
+        "tool_start",
+        "tool_output",
+        "tool_end",
+        "notice",
+        "peer",
+        "peer_relayed",
+    ];
+    let bookkeeping = ["usage", "history", "todo", "done", "error"];
+    let mut last_seq = 0u64;
+    for ev in events {
+        let ty = ev["type"]
+            .as_str()
+            .expect("every event has a string `type`");
+        let seq = ev.get("seq");
+        let at_ms = ev.get("at_ms");
+        if let Some(ty) = canonical.iter().copied().find(|c| *c == ty) {
+            let seq = seq
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_else(|| panic!("{ty} carries integer seq: {ev}"));
+            assert!(
+                at_ms.is_some_and(serde_json::Value::is_i64),
+                "{ty} carries integer at_ms: {ev}"
+            );
+            assert!(
+                seq > last_seq,
+                "{ty} seq {seq} must be greater than {last_seq}: {events:?}"
+            );
+            last_seq = seq;
+        } else {
+            assert!(
+                bookkeeping.contains(&ty),
+                "unexpected event type {ty}: {ev}"
+            );
+            assert!(
+                seq.is_none() && at_ms.is_none(),
+                "{ty} carries neither seq nor at_ms: {ev}"
+            );
+        }
+    }
+}
+
 /// `--json`: every stdout line is a JSON object, a `usage` event carries the
 /// documented numeric fields, and the turn's final line is `{"type":"done"}`.
 #[test]
@@ -2210,16 +2287,26 @@ fn run_json_emits_well_formed_ndjson() {
         );
     }
 
-    // The run's opening input is labelled `prompt`, not `steer`.
+    // The run's opening input is labelled `prompt`, not `steer`, and carries a
+    // canonical stamp.
+    let first = events.first().expect("the prompt");
     assert_eq!(
-        events.first(),
-        Some(&serde_json::json!({"type": "prompt", "text": "hi"})),
+        first["type"], "prompt",
         "the first event is the prompt: {events:?}"
+    );
+    assert_eq!(first["text"], "hi", "the prompt carries the input: {first}");
+    assert!(
+        first["seq"].as_u64().is_some() && first["at_ms"].is_i64(),
+        "the prompt carries integer seq and at_ms: {first}"
     );
     assert!(
         events.iter().all(|e| e["type"] != "steer"),
         "no later input was queued, so nothing is a steer: {events:?}"
     );
+
+    // Every canonical line carries seq and at_ms with strictly increasing seq;
+    // bookkeeping lines (usage, history, todo, done, error) carry neither.
+    assert_turn_stream_stamps(&events);
 
     // The reply text is carried by a `text` event.
     assert!(
@@ -2238,6 +2325,18 @@ fn run_json_emits_well_formed_ndjson() {
         .expect("a usage event is emitted");
     assert!(usage["prompt_tokens"].is_number(), "usage: {usage}");
     assert!(usage["completion_tokens"].is_number(), "usage: {usage}");
+    assert!(
+        usage.get("seq").is_none() && usage.get("at_ms").is_none(),
+        "usage carries neither seq nor at_ms: {usage}"
+    );
+    let done_line = events
+        .iter()
+        .find(|e| e["type"] == "done")
+        .expect("a done event is emitted");
+    assert!(
+        done_line.get("seq").is_none() && done_line.get("at_ms").is_none(),
+        "done carries neither seq nor at_ms: {done_line}"
+    );
     for field in [
         "cached_prompt_tokens",
         "reasoning_tokens",
@@ -2261,6 +2360,66 @@ fn run_json_emits_well_formed_ndjson() {
         1,
         "exactly one `done`"
     );
+}
+
+/// `--json` stamps every canonical line of a reasoning + tool + text turn in
+/// strictly increasing `seq` order, while bookkeeping lines (`usage`, `history`,
+/// `todo`, `done`, `error`) carry neither stamp. Works on every OS: the turn
+/// needs only any shell to run `echo`.
+#[test]
+fn run_json_canonical_lines_carry_strictly_increasing_seq_and_at_ms() {
+    if hrdr_test_support::skip_for_want_of("a shell", hrdr_tools::Shell::detect().is_some()) {
+        return;
+    }
+    let shell_args = serde_json::json!({
+        "command": "echo canonical-output",
+        "description": "emit one line of output",
+    })
+    .to_string();
+    let server = MockServer::start(vec![
+        Chat::Sse(vec![
+            reasoning_chunk("r1", "thinking it over"),
+            tool_start_chunk("c1", "call_1", "shell"),
+            tool_args_chunk("c1", &shell_args),
+            tool_calls_stop_chunk("c1"),
+            "[DONE]".to_string(),
+        ]),
+        Chat::Sse(vec![
+            text_chunk("c2", "all done"),
+            stop_chunk("c2"),
+            "[DONE]".to_string(),
+        ]),
+    ]);
+    let out = run_hrdr(&server, &["run", "--json", "reason, run, answer"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "exit {:?}\nstdout: {stdout}\nstderr: {stderr}",
+        out.status.code()
+    );
+    let events = json_events(&out);
+    assert_turn_stream_stamps(&events);
+    for want in [
+        "prompt",
+        "reasoning",
+        "tool_start",
+        "tool_output",
+        "tool_end",
+        "text",
+    ] {
+        assert!(
+            events.iter().any(|e| e["type"] == want),
+            "missing canonical {want}: {events:?}"
+        );
+    }
+    for want in ["usage", "done"] {
+        assert!(
+            events.iter().any(|e| e["type"] == want),
+            "{want} observed: {events:?}"
+        );
+    }
 }
 
 /// `--json` on a provider error: a `{"type":"error","kind":"provider",…}` line
@@ -2414,10 +2573,15 @@ fn run_json_reports_max_steps_on_done_and_its_own_exit_code() {
         String::from_utf8_lossy(&out.stderr)
     );
     let events = json_events(&out);
+    let first = events.first().expect("a first event");
     assert_eq!(
-        events.first(),
-        Some(&serde_json::json!({"type": "prompt", "text": "read the note"})),
+        (first["type"].as_str(), first["text"].as_str()),
+        (Some("prompt"), Some("read the note")),
         "the opening input is the prompt: {events:?}"
+    );
+    assert!(
+        first["seq"].as_u64().is_some() && first["at_ms"].as_i64().is_some(),
+        "the prompt carries its stamp: {first}"
     );
     let done = events.last().expect("a done event");
     assert_eq!(done["type"], "done", "the last event is `done`: {events:?}");
@@ -2858,8 +3022,10 @@ fn run_json_reports_a_dropped_parameter_as_a_notice() {
         events.iter().any(|e| e["type"] == "notice"
             && e["text"]
                 .as_str()
-                .is_some_and(|m| m.contains("rejected `top_p`"))),
-        "the drop is a notice event: {events:#?}"
+                .is_some_and(|m| m.contains("rejected `top_p`"))
+            && e["seq"].as_u64().is_some()
+            && e["at_ms"].is_i64()),
+        "the drop is a stamped canonical notice event: {events:#?}"
     );
     assert_eq!(
         events.iter().filter(|e| e["type"] == "done").count(),
@@ -3751,6 +3917,11 @@ fn a_json_run_reports_a_session_start_hook_note_as_a_notice_event() {
         notes.len(),
         1,
         "one notice event carries the session_start hook note: {events:?}"
+    );
+    assert!(
+        notes[0].get("seq").is_none() && notes[0].get("at_ms").is_none(),
+        "a startup notice carries neither seq nor at_ms: {}",
+        notes[0]
     );
     assert!(
         !stderr.contains("[hook `exit 1` failed"),
