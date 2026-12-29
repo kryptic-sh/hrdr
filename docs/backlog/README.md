@@ -25,7 +25,6 @@
 - [CI does not check the minimum Rust version](ci-minimum-rust-version.md)
 - [Dependency updates that wait for their own change: hjkl 0.49 and the hub page](dependency-updates-waiting.md)
 - [Fold the shared `kryptic-sh/actions` templates into `fuzz.yml` and add miri](fold-shared-actions-into-fuzz-and-miri.md)
-- [One import per line in every Rust file](one-import-per-line.md)
 - [The packaged README links to docs the packages leave out](packaged-readme-dead-links.md)
 - [Dependency majors waiting for their own change: `windows-sys` 0.61 → 0.101](windows-sys-major-upgrade.md)
 
