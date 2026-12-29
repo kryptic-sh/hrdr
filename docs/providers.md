@@ -121,9 +121,9 @@ vendor-doc facts.
   (`is_spent_account_error`). Anthropic sends one for an empty balance or a
   spend limit, and Command Code when the credits do not cover the request. A
   plain bad request can quote words like "billing", a tool's name for one, so
-  only the error code or the start of the message counts there. Known limit:
-  other wordings, a gateway's own prefix before the message included, stay a bad
-  request.
+  only the error's code, its type or the start of its message counts there.
+  Known limit: other wordings, a gateway's own prefix before the message
+  included, stay a bad request.
 - **An error object inside a Chat Completions stream is judged as over HTTP.**
   Its `code` or `status`, where that is a number from 400 to 599, also written
   as a string (`"400"`), becomes `ChatError::status`; any other number is the

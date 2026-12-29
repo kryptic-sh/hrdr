@@ -220,8 +220,9 @@ const SPENT_ACCOUNT_OPENINGS: &[&str] = &[
     "you have insufficient credits",
 ];
 
-/// Whether the error object of a 400, or of any refusal inside a stream that is not
-/// transient, says that the account's balance or spend limit is used up. Such a
+/// Whether the error object of a 400 says that the account's balance or spend limit is
+/// used up. Inside a stream it is asked for every error whose HTTP code is not a
+/// transient one, or that has no code but the type of an invalid request. Such a
 /// refusal is mostly about what the request holds and can quote it, a tool named
 /// `billing` for one, so [`is_usage_limit_text`] would be too wide: only the code, the
 /// type or the start of the message counts.
