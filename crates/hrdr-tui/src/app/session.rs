@@ -420,6 +420,21 @@ impl super::App {
                     }
                 }
             }
+            // Our own save of a session that `/new` has just left ([`LeftSave`]).
+            Err(hrdr_app::OpenError::Busy { pid, .. })
+                if pid == std::process::id()
+                    && self.save_in_flight
+                    && self.state().id.as_deref() != Some(id.as_str()) =>
+            {
+                let message = format!("session {id} is still being saved — try again in a moment");
+                if from_hub {
+                    self.run_deferred_startup_work();
+                    return Err(message);
+                }
+                self.system(message);
+                self.run_deferred_startup_work();
+                Ok(())
+            }
             Err(hrdr_app::OpenError::Busy { pid, .. }) => {
                 let message = format!(
                     "session {id} is open in another hrdr window (pid {pid}) — \
@@ -842,7 +857,7 @@ impl super::App {
     /// `/clear` after this point cannot corrupt an in-flight write; the next
     /// enqueue supersedes it (latest-wins: at most one save task runs, and a
     /// newer snapshot is always what it writes next).
-    fn enqueue_save(&mut self) {
+    pub(super) fn enqueue_save(&mut self) {
         self.enqueue_save_as(true);
     }
 
@@ -934,9 +949,9 @@ impl super::App {
 
     /// Spawn the serialize + atomic-write for `snapshot`. The id is captured
     /// from the CURRENT state at spawn time — the pending snapshot belongs to
-    /// whatever session is current, and `/clear` or `/resume` since it was
-    /// captured leaves the pipeline stale (see the guard in
-    /// [`Self::promote_pending_save`]).
+    /// whatever session is current (see the guard in
+    /// [`Self::promote_pending_save`]). [`Self::keep_queued_save`] moves the one
+    /// of a session that `/new` leaves to `left_saves`.
     fn spawn_save(
         &mut self,
         snapshot: hrdr_app::SessionState,
@@ -958,6 +973,19 @@ impl super::App {
         // A full save puts the whole history in the `.json` and drops the
         // journal: the next round starts a fresh one on top of it.
         self.round_cursor = Some(RoundCursor::after_full_save(&id, &snapshot.messages));
+        self.spawn_full_save(id, snapshot, (reservation, None));
+    }
+
+    /// Write `snapshot` whole as session `id`, holding `locks` until it is written.
+    fn spawn_full_save(
+        &mut self,
+        id: String,
+        snapshot: hrdr_app::SessionState,
+        locks: (
+            Option<hrdr_agent::Reservation>,
+            Option<hrdr_app::SessionLock>,
+        ),
+    ) {
         self.save_gen = self.save_gen.wrapping_add(1);
         let seq = self.save_gen;
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -966,11 +994,11 @@ impl super::App {
         let tx = self.tx.clone();
         let unix_style_paths = self.unix_style_paths();
         tokio::spawn(async move {
-            // Drop `reservation` after the write attempt and before signaling
+            // Drop the reservation after the write attempt and before signaling
             // completion, so on failure the `.id.lock` cleanup has already
             // happened by the time `await_saves` returns.
             let res = hrdr_app::Session::new(snapshot.persisted()).save(&id, unix_style_paths);
-            drop(reservation);
+            drop(locks);
             let result = res
                 .map(|p| p.display().to_string())
                 .map_err(|e| e.to_string());
@@ -1005,12 +1033,34 @@ impl super::App {
         self.promote_pending_save();
     }
 
-    /// Write the pending snapshot (if any) next. The snapshot must belong to
-    /// the CURRENT session: `/clear` or `/resume` since it was captured resets
-    /// the id, and the old session's snapshot must never be written under the
-    /// new one's filename — drop it instead (the session it belonged to was
-    /// deliberately discarded).
+    /// `/new` is about to leave the session: a save of it that waits for the one
+    /// being written still goes to its own file, under its lock.
+    pub(super) fn keep_queued_save(&mut self) {
+        if let Some(snapshot) = self.pending_save.take()
+            && let Some(id) = self.state().id.clone()
+            && snapshot.id.as_ref() == Some(&id)
+        {
+            self.pending_full = false;
+            self.left_saves.push(LeftSave {
+                id,
+                snapshot,
+                reservation: self.pending_reservation.take(),
+                lock: self.active_lock.take(),
+            });
+        }
+    }
+
+    /// Write the oldest save of a session left by `/new` next, else the pending
+    /// snapshot (if any). The latter must belong to the CURRENT session: a
+    /// `/resume` since it was captured changes the id, and the old session's
+    /// snapshot must never be written under the new one's filename — drop it
+    /// instead.
     fn promote_pending_save(&mut self) {
+        if !self.left_saves.is_empty() {
+            let left = self.left_saves.remove(0);
+            self.spawn_full_save(left.id, left.snapshot, (left.reservation, left.lock));
+            return;
+        }
         let full = std::mem::take(&mut self.pending_full);
         if let Some(next) = self.pending_save.take()
             && next.id.as_deref() == self.state().id.as_deref()
@@ -1558,6 +1608,22 @@ fn journal_tail(
         return None;
     }
     Some(tail.to_vec())
+}
+
+/// The queued save of a session that `/new` left, with what keeps other processes
+/// out of it until it is written.
+pub(super) struct LeftSave {
+    id: String,
+    snapshot: hrdr_app::SessionState,
+    reservation: Option<hrdr_agent::Reservation>,
+    lock: Option<hrdr_app::SessionLock>,
+}
+
+#[cfg(test)]
+impl LeftSave {
+    pub(super) fn reserved(&self) -> bool {
+        self.reservation.is_some()
+    }
 }
 
 /// A planned round-journal append: the cursor the journal is at, the one it

@@ -74,7 +74,9 @@ examples) is corrected in the first slice.
 `enqueue_save_as` clones the whole `SessionState` into `pending_save`; the
 snapshot is taken at enqueue time so `/rename` and `/clear` cannot interleave
 with the write. Capturing it at promote time was rejected because those commands
-would need another way to stay ordered with the write.
+would need another way to stay ordered with the write. `/new` leaves a pending
+snapshot of the old session in the queue, with that session's lock, and it is
+written before anything of the new session.
 
 ## Persistence format
 

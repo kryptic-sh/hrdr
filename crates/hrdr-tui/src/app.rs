@@ -133,6 +133,9 @@ pub(crate) struct App {
     /// Whether any save folded into `pending_save` needed the full `.json`
     /// rather than a round-journal append (see [`RoundCursor`]).
     pending_full: bool,
+    /// The queued snapshots of sessions left by `/new` while an earlier save was
+    /// being written, which go to disk before `pending_save`.
+    left_saves: Vec<session::LeftSave>,
     /// What the session's files on disk hold, for deciding whether a mid-turn
     /// save can append the round to the journal instead of rewriting the
     /// `.json`. `None` → the next save is a full one.

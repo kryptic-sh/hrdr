@@ -432,8 +432,8 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   `REPEATING_COMMAND_MAX_CHARS` is saved shortened, and the notice then says not
   to start the cut text. A report not delivered by then is lost and its event
   was already taken, so the model is also told to check the source for what it
-  missed. Known limit: a queued save of the session left is dropped on a session
-  switch, so its watch is missing from that resume's notice
+  missed. Known limit: a queued save of the session left is dropped on a
+  `/resume`, so its watch is missing from that resume's notice
   ([backlog item](backlog/queued-save-dropped-on-session-switch.md)).
 - **A fork is told too.** `Session::fork` keeps its source's repeating watches
   in the saved list, so the copy hears that they do not listen in it, though the

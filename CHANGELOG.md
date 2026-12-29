@@ -55,6 +55,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The end of the first turn could mark the new one idle, so that `Esc` no longer
   stopped it. So could the end of a compaction that was cancelled just before
   (`crates/hrdr-tui`).
+- **`/new` no longer loses the last save of the session it leaves** when an
+  earlier save is still being written (`crates/hrdr-tui`).
 
 ## [0.38.0] - 2026-12-28
 
