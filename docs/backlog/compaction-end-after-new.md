@@ -7,9 +7,11 @@ queued when the user enters `/new`, or stops and enters `/resume`. No turn has
 started since, so `App::settle_compaction` takes the end for that of the main
 agent's latest turn. The session that is open now shows "compacted … 10 → 3
 messages" and the old session's context reading until its next answer. No turn
-starts from it. Reproduced by handling the held end after the switch. The
-cache-expiry pass goes through the same check, by reading. After a plain `Esc`
-the same end is right, since that history was compacted.
+starts from it. Reproduced by handling the held end after the switch. The end of
+the cache-expiry pass does the same, by reading: once past the check, its
+context reading and its save do not even ask whether the pass was the agent's
+latest turn. After a plain `Esc` the same end is right, since that history was
+compacted.
 
 **What it takes:** drop the end when its session has been left, for example with
 a number that `/new` and `adopt_state_inner` raise and the end carries. A test
