@@ -164,6 +164,9 @@ struct HandleInner {
     servers: Servers,
     /// [`Agent`]'s own language servers, never ones it borrows.
     lsp: Option<Arc<hrdr_tools::LspRegistry>>,
+    /// The agent's canonical-event counter, cached beside the mutex so the
+    /// registry entry and out-of-band producers share it without locking.
+    stamp: Arc<crate::StampSource>,
 }
 
 impl AgentHandle {
@@ -173,6 +176,7 @@ impl AgentHandle {
         let background = agent.background_stop();
         let servers = agent.servers.clone();
         let lsp = agent.own_lsp.clone();
+        let stamp = agent.stamp_source();
         Self {
             inner: Arc::new(HandleInner {
                 agent: TokioMutex::new(agent),
@@ -182,8 +186,15 @@ impl AgentHandle {
                 background,
                 servers,
                 lsp,
+                stamp,
             }),
         }
+    }
+
+    /// The agent's canonical-event counter, readable without taking the agent
+    /// lock so out-of-band records share its sequence.
+    pub fn stamp_source(&self) -> Arc<crate::StampSource> {
+        Arc::clone(&self.inner.stamp)
     }
 
     /// Stop every piece of background work of an agent that is being replaced

@@ -12,13 +12,14 @@ fn the_file_id_counter_walks_past_the_runs_already_on_disk() {
     std::fs::write(dir.path().join("007-b.json"), "{}").unwrap();
 
     let ids = hrdr_tools::SessionIds::new();
-    let (id, log) = mint_subagent_run(&ids, Some(dir.path()), "next");
+    let (id, stem, log) = mint_subagent_run(&ids, Some(dir.path()), "next");
     let log = log.expect("a free id in a writable dir");
     assert_eq!(
         log.path().file_stem().and_then(|s| s.to_str()),
         Some("008-next"),
         "the id after the highest one on disk"
     );
+    assert_eq!(stem.as_str(), "008-next", "the minted id matches the file");
     assert_eq!(id, 8, "the run's id is its transcript number");
 }
 

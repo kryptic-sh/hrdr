@@ -401,6 +401,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -435,7 +436,7 @@ async fn the_loader_belongs_to_the_agent_on_screen() {
     h.app.focus_pane(hrdr_app::PaneId(1));
     h.app
         .registry
-        .record(1, &hrdr_agent::AgentEvent::Text("looking".into()));
+        .record(1, hrdr_agent::AgentEvent::Text("looking".into()));
     term.draw(|f| ui::draw(f, &mut h.app)).unwrap();
     let screen = buffer_to_string(term.backend().buffer());
     assert!(

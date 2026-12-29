@@ -40,7 +40,7 @@ async fn anthropic_rate_limit_headers_reach_the_usage_counters() {
 
     let mut counters = crate::AgentUsage::default();
     agent
-        .run_input("hi", |event| counters.record_event(&event))
+        .run_input("hi", |event| counters.record_event(event.event()))
         .await
         .expect("the turn completes");
 
@@ -94,7 +94,7 @@ async fn a_headerless_response_clears_the_rate_limit_report() {
 
     let mut counters = crate::AgentUsage::default();
     agent
-        .run_input("hi", |event| counters.record_event(&event))
+        .run_input("hi", |event| counters.record_event(event.event()))
         .await
         .expect("the first turn completes");
     assert!(
@@ -103,7 +103,7 @@ async fn a_headerless_response_clears_the_rate_limit_report() {
     );
 
     agent
-        .run_input("again", |event| counters.record_event(&event))
+        .run_input("again", |event| counters.record_event(event.event()))
         .await
         .expect("the second turn completes");
     assert_eq!(
@@ -128,7 +128,7 @@ async fn an_openai_compatible_response_reports_no_quota() {
 
     let mut counters = crate::AgentUsage::default();
     agent
-        .run_input("hi", |event| counters.record_event(&event))
+        .run_input("hi", |event| counters.record_event(event.event()))
         .await
         .expect("the turn completes");
 
@@ -182,7 +182,7 @@ pub(crate) async fn codex_turn_counters(resp: MockResp) -> crate::AgentUsage {
     agent.client.set_backend_for_test(hrdr_llm::Backend::Codex);
     let mut counters = crate::AgentUsage::default();
     agent
-        .run_input("hi", |event| counters.record_event(&event))
+        .run_input("hi", |event| counters.record_event(event.event()))
         .await
         .expect("the turn completes");
     counters
@@ -258,10 +258,10 @@ async fn a_go_usage_limit_refusal_reaches_the_usage_counters() {
         .as_secs();
     let err = agent
         .run_input("hi", |event| {
-            if let AgentEvent::Notice(n) = &event {
+            if let AgentEvent::Notice(n) = event.event() {
                 notices.push(n.clone());
             }
-            counters.record_event(&event);
+            counters.record_event(event.event());
         })
         .await
         .expect_err("the call is refused");
@@ -306,7 +306,7 @@ async fn a_go_refusal_from_another_endpoint_reaches_no_counters() {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut counters = crate::AgentUsage::default();
     agent
-        .run_input("hi", |event| counters.record_event(&event))
+        .run_input("hi", |event| counters.record_event(event.event()))
         .await
         .expect("the retry lands and the turn completes");
     assert_eq!(counters.quota, None);

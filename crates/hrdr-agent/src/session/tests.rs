@@ -731,6 +731,9 @@ fn forking_a_busy_session_clears_restart_markers() {
             "fork must not inherit sub-agent pointers: its dir is new, and its own \
              first run would reuse the 000- stem of the copied one"
         );
+        // The source owned a subagent run; the fork carries no `SubagentId`s.
+        assert_eq!(busy.subagent_runs.len(), 1);
+        assert!(forked.state.subagent_runs.is_empty());
 
         let restored = forked.state.restored();
         assert_eq!(
@@ -855,7 +858,7 @@ fn fork_copies_content_into_a_new_locked_session_leaving_the_source_alone() {
         // session would have: a sibling `orig.jsonl` the fork must carry.
         let mut log = crate::transcript_log::TranscriptLog::create(&sdir, "orig").unwrap();
         log.write(
-            &crate::transcript_log::Record::from_event(&crate::AgentEvent::Text(
+            &crate::transcript_log::from_event(&crate::AgentEvent::Text(
                 "the conversation so far".into(),
             ))
             .unwrap(),

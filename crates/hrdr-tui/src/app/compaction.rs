@@ -150,7 +150,9 @@ impl App {
         let live = self.registry.clone();
         let handle = tokio::spawn(async move {
             let mut agent = agent.lock().await;
-            let mut on_event = |ev| live.record(hrdr_agent::MAIN_KEY, &ev);
+            let mut on_event = |ev| {
+                live.record(hrdr_agent::MAIN_KEY, ev);
+            };
             let report = agent.maybe_compact_expiring_cache(&mut on_event).await;
             drop(agent);
             let _ = tx

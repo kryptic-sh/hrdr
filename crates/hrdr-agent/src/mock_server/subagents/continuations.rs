@@ -79,7 +79,7 @@ async fn a_steered_turn_persists_to_the_durable_transcript() {
     live.start_turn(
         key,
         move |ev| {
-            if matches!(ev, crate::AgentEvent::TurnDone)
+            if matches!(ev.event(), crate::AgentEvent::TurnDone)
                 && let Some(tx) = tx.take()
             {
                 let _ = tx.send(());

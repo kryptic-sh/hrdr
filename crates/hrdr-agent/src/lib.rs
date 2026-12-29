@@ -78,6 +78,8 @@ pub use registry::{
     PromptDelivery, ReleaseOutcome, RemotePeerContext, RestoredRun, Retention, RunGuard,
     SiblingPeer, TurnOutcome, age_completed_todos, event_log,
 };
+mod stamp;
+pub use stamp::{EventStamp, StampSource, StampedEvent};
 mod transcript;
 mod transcript_log;
 pub use transcript::*;
@@ -511,6 +513,9 @@ pub struct Agent {
     /// frontend steers, views, and drives further turns on them through this.
     /// Pruned at turn end (see [`AgentRegistry::prune`]).
     registry: AgentRegistry,
+    /// This agent's canonical-event counter: the same source its registry entry
+    /// holds, so turn events and out-of-band records share one sequence.
+    stamp: Arc<StampSource>,
     /// This agent's own entry in the registry a frontend reads — set by
     /// [`Agent::attach_live`]. `None` when nothing is displaying it (headless).
     live_home: Option<(AgentRegistry, u64)>,

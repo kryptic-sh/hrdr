@@ -221,7 +221,7 @@ impl AgentRegistry {
                     Some(
                         e.transcript_dir
                             .as_ref()?
-                            .join(e.transcript_stem.as_deref()?),
+                            .join(e.transcript_stem.as_ref()?.as_str()),
                     )
                 })
                 .collect()

@@ -44,7 +44,7 @@ async fn wire_log_rotation_notice_uses_agent_path_style() {
     let mut notices = Vec::new();
     agent
         .run_input("hello", |event| {
-            if let AgentEvent::Notice(text) = event {
+            if let AgentEvent::Notice(text) = event.into_event() {
                 notices.push(text);
             }
         })
@@ -138,7 +138,10 @@ async fn agent_run_plain_text_turn() {
     let dir = tempfile::tempdir().unwrap();
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
-    agent.run_input("hi", |ev| events.push(ev)).await.unwrap();
+    agent
+        .run_input("hi", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
 
     let text: String = events
         .iter()
@@ -208,7 +211,10 @@ async fn sandbox_notice_reaches_the_event_stream() {
         .sandbox_notices
         .set("sandbox: pretend degradation for the event stream".to_string());
     let mut events: Vec<AgentEvent> = Vec::new();
-    agent.run_input("hi", |ev| events.push(ev)).await.unwrap();
+    agent
+        .run_input("hi", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
 
     assert!(
         events
@@ -239,7 +245,10 @@ async fn every_queued_sandbox_notice_reaches_the_event_stream() {
         agent.ctx.sandbox_notices.set(queued.to_string());
     }
     let mut events: Vec<AgentEvent> = Vec::new();
-    agent.run_input("hi", |ev| events.push(ev)).await.unwrap();
+    agent
+        .run_input("hi", |ev| events.push(ev.into_event()))
+        .await
+        .unwrap();
 
     for queued in [
         "sandbox: first queued notice",
@@ -289,7 +298,7 @@ async fn agent_run_tool_call_then_final_answer() {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev))
+        .run_input("read the file", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -402,7 +411,7 @@ async fn history_event_shares_the_agents_message_arc() {
     let mut shared_at_emission = None;
     agent
         .run_input("read the file", |ev| {
-            if let AgentEvent::History(m) = &ev {
+            if let AgentEvent::History(m) = ev.event() {
                 shared_at_emission = Some(Arc::strong_count(m) >= 2);
             }
         })
@@ -532,7 +541,7 @@ async fn a_panicking_tool_closes_its_transcript_entry() {
     );
     assert!(
         seen.iter().any(|e| matches!(
-            e,
+            e.event(),
             AgentEvent::ToolEnd { result, .. } if result.contains("never returned")
         )),
         "and the result says why: {seen:?}"
@@ -542,11 +551,11 @@ async fn a_panicking_tool_closes_its_transcript_entry() {
     // reported, and the watcher is still told the turn is over last.
     assert!(
         seen.iter()
-            .any(|e| matches!(e, AgentEvent::Notice(n) if n.starts_with("[error]"))),
+            .any(|e| matches!(e.event(), AgentEvent::Notice(n) if n.starts_with("[error]"))),
         "the crash is still reported: {seen:?}"
     );
     assert!(
-        matches!(seen.last(), Some(AgentEvent::TurnDone)),
+        matches!(seen.last().map(|e| e.event()), Some(AgentEvent::TurnDone)),
         "and `TurnDone` is still last: {seen:?}"
     );
 }
@@ -609,7 +618,7 @@ async fn a_tool_s_last_live_output_is_not_dropped() {
     let mut chunks: Vec<String> = Vec::new();
     agent
         .run_input("go", |ev| {
-            if let AgentEvent::ToolOutput { chunk, .. } = ev {
+            if let AgentEvent::ToolOutput { chunk, .. } = ev.into_event() {
                 chunks.push(chunk);
             }
         })
@@ -664,7 +673,7 @@ async fn agent_run_tells_the_model_its_reply_was_truncated() {
     let mut agent = Agent::new(cfg).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read them", |ev| events.push(ev))
+        .run_input("read them", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -728,7 +737,7 @@ async fn a_notice_queued_before_the_turn_is_emitted_once_at_its_start() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("hello", |ev| events.push(ev))
+        .run_input("hello", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
     assert_eq!(
@@ -749,7 +758,7 @@ async fn a_notice_queued_before_the_turn_is_emitted_once_at_its_start() {
     // Taken, not copied: the next turn does not repeat it.
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("hello again", |ev| events.push(ev))
+        .run_input("hello again", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
     assert!(

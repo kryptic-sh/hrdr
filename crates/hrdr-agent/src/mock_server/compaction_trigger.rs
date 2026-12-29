@@ -126,7 +126,7 @@ async fn a_drain_time_context_overflow_compacts_once_and_retries() {
     }
     let mut events = Vec::new();
     agent
-        .run(Mailbox::new(), |event| events.push(event))
+        .run(Mailbox::new(), |event| events.push(event.into_event()))
         .await
         .expect("drain-time overflow should compact and retry");
 
@@ -817,7 +817,7 @@ async fn a_configured_size_compacts_at_the_round_boundary_not_before_it() {
     let mut notices = Vec::new();
     agent
         .run_input("go", |ev| {
-            if let AgentEvent::Notice(notice) = ev {
+            if let AgentEvent::Notice(notice) = ev.into_event() {
                 notices.push(notice);
             }
         })
@@ -1002,7 +1002,7 @@ async fn a_share_below_the_floor_falls_back_to_the_context_full_trigger() {
     let mut notices = Vec::new();
     agent
         .run_input("go", |ev| {
-            if let AgentEvent::Notice(notice) = ev {
+            if let AgentEvent::Notice(notice) = ev.into_event() {
                 notices.push(notice);
             }
         })

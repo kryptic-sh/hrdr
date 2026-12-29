@@ -310,8 +310,11 @@ async fn a_real_tool_round_keeps_the_scrolled_up_viewport() {
             .expect("channel stays open");
         saw_tool |= matches!(
             msg,
-            TurnMsg::Event(AgentEvent::ToolStart { .. })
-                | TurnMsg::Event(AgentEvent::ToolEnd { .. })
+            TurnMsg::Event(ref ev)
+                if matches!(
+                    ev.event(),
+                    AgentEvent::ToolStart { .. } | AgentEvent::ToolEnd { .. }
+                )
         );
         saw_done = matches!(msg, TurnMsg::Done(_));
         h.app.on_turn_msg(msg);
@@ -391,6 +394,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -410,7 +414,7 @@ async fn main_scrollback_pruning_preserves_an_open_subagent_thought() {
     });
     h.app.registry.record(
         1,
-        &hrdr_agent::AgentEvent::Reasoning("sub-agent thought body".to_string()),
+        hrdr_agent::AgentEvent::Reasoning("sub-agent thought body".to_string()),
     );
     h.app.registry.record(1, &hrdr_agent::AgentEvent::TurnDone);
     h.app.sync_panes();

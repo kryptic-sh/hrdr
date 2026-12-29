@@ -313,6 +313,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             ..Default::default()
         },
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -356,6 +357,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
             ..Default::default()
         },
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),

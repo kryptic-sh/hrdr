@@ -1312,6 +1312,7 @@ fn register_subagent_entry(
         background_tasks: Default::default(),
         usage: Default::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),

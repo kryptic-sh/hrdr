@@ -28,11 +28,12 @@ pub(crate) fn resolve_child_dir(cell: &ChildDirCell) -> Option<std::path::PathBu
 /// must never fail because we could not name its log).
 const SUBAGENT_ID_ATTEMPTS: u64 = 10_000;
 
-/// Mint a new run's id from the session's counter and open its transcript
-/// under `dir` as `NNN-<slug>` with that same number, so the run's `task#N`,
-/// registry key and transcript file agree. `None` for the transcript when there
-/// is no `dir` or it cannot be written — best-effort: a run must never fail
-/// because we could not name its log.
+/// Mint a new run's id from the session's counter, returning its
+/// `NNN-<slug>` [`SubagentId`] and, when `dir` is present and writable, an open
+/// transcript with that stem. The id is minted even without a transcript dir,
+/// so every sub-agent run has a durable identity unique within the session.
+/// `None` for the transcript is best-effort: a run must never fail because we
+/// could not name its log.
 ///
 /// The counter is first seeded past the ids already on disk: a resume seeds it
 /// from the session file, but a dir can hold runs the file never recorded (a
@@ -43,22 +44,31 @@ pub(crate) fn mint_subagent_run(
     ids: &hrdr_tools::SessionIds,
     dir: Option<&std::path::Path>,
     label: &str,
-) -> (u64, Option<transcript_log::TranscriptLog>) {
+) -> (
+    u64,
+    crate::SubagentId,
+    Option<transcript_log::TranscriptLog>,
+) {
     let Some(dir) = dir else {
-        return (ids.next(), None);
+        let id = ids.next();
+        let stem = crate::SubagentId::new(child_transcript_id(id, label));
+        return (id, stem, None);
     };
     ids.seed_above(highest_subagent_seq(dir));
     for _ in 0..SUBAGENT_ID_ATTEMPTS {
         let id = ids.next();
-        match transcript_log::TranscriptLog::create(dir, &child_transcript_id(id, label)) {
-            Ok(t) => return (id, Some(t)),
+        let stem = crate::SubagentId::new(child_transcript_id(id, label));
+        match transcript_log::TranscriptLog::create(dir, stem.as_str()) {
+            Ok(t) => return (id, stem, Some(t)),
             // Taken by a previous run (or a concurrent spawn): try the next id.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             // Anything else (unwritable dir, …) is not going to fix itself.
-            Err(_) => return (id, None),
+            Err(_) => return (id, stem, None),
         }
     }
-    (ids.next(), None)
+    let id = ids.next();
+    let stem = crate::SubagentId::new(child_transcript_id(id, label));
+    (id, stem, None)
 }
 
 /// The highest `NNN-` prefix in `dir`: `0` for a missing, empty, or unnumbered

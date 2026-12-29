@@ -236,6 +236,7 @@ pub(crate) async fn run_headless(
         headless_provider,
         headless_base_url,
         sandbox_mode,
+        agent.stamp_source(),
     );
     if let Some(messaging) = &messaging {
         // Headless runs wire local IPC session messaging only; `[[peers]]`
@@ -258,13 +259,13 @@ pub(crate) async fn run_headless(
     // the turn's end reason.
     let mut first_input = true;
     let saw_turn_done = std::cell::Cell::new(false);
-    let mut on_event = |ev| {
+    let mut on_event = |ev: hrdr_agent::StampedEvent| {
         // Nothing is reported once a signal is ending the run: what the killed
         // commands would answer is not part of it.
         if hrdr_tools::process_groups_ended() {
             return;
         }
-        if matches!(ev, AgentEvent::PeerDelivered { .. }) {
+        if matches!(ev.event(), AgentEvent::PeerDelivered { .. }) {
             // An accepted message's `PeerRelayed` notice is recorded before the
             // turn delivers it, so emit it before the `PeerDelivered` event
             // reaches the output (and before the turn ends).
@@ -272,20 +273,20 @@ pub(crate) async fn run_headless(
             recorder.record(hrdr_agent::MAIN_KEY, &ev);
         }
         if json {
-            if matches!(&ev, AgentEvent::TurnDone) {
+            if matches!(ev.event(), AgentEvent::TurnDone) {
                 saw_turn_done.set(true);
                 return;
             }
-            if let Some(line) = event_json(&ev, first_input) {
+            if let Some(line) = event_json(ev.event(), first_input) {
                 println!("{line}");
                 let _ = std::io::stdout().flush();
             }
-            if matches!(&ev, AgentEvent::Steered(_)) {
+            if matches!(ev.event(), AgentEvent::Steered(_)) {
                 first_input = false;
             }
             return;
         }
-        match ev {
+        match ev.into_event() {
             AgentEvent::Text(t) => {
                 print!("{}", sanitize_terminal_text(&t));
                 let _ = std::io::stdout().flush();

@@ -40,7 +40,7 @@ impl App {
             Ok(hrdr_agent::Admitted::StartTurn) => {
                 self.registry.record(
                     hrdr_agent::MAIN_KEY,
-                    &hrdr_agent::AgentEvent::Notice(hrdr_agent::IDLE_NUDGE_NOTICE.to_string()),
+                    hrdr_agent::AgentEvent::Notice(hrdr_agent::IDLE_NUDGE_NOTICE.to_string()),
                 );
                 self.sync_panes();
                 self.launch_turn();

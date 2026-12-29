@@ -1,0 +1,750 @@
+//! The durable transcript record: one line of an agent's transcript and the
+//! fold back into transcript entries.
+
+use crate::EventBody;
+use crate::event::StoredStamp;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// Terminal status of an agent's run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndStatus {
+    Ok,
+    Failed,
+    Panicked,
+    Cancelled,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// What one line of an agent's transcript records; the line adds the time
+/// (`Line`). A complete, serializable projection of that agent's `AgentEvent`
+/// stream — tool calls keep their full args and results — plus the
+/// `Start`/`End`/`Error` framing needed for orphan detection, and the session's
+/// running cost ([`Record::Cost`]). Serialized with a `t` discriminator so a
+/// reader can dispatch on the record kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Record {
+    Start {
+        model: String,
+        label: String,
+        prompt: String,
+        /// Unix timestamp (seconds) of the last moment the agent itself did
+        /// something (started, erred, ended) — never a filesystem event. `0`
+        /// means absent (legacy files written before timestamps existed).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts: u64,
+    },
+    Reasoning {
+        text: String,
+    },
+    Text {
+        chunk: String,
+    },
+    ToolStart {
+        id: String,
+        name: String,
+        args: String,
+    },
+    ToolOutput {
+        id: String,
+        chunk: String,
+    },
+    ToolEnd {
+        id: String,
+        name: String,
+        result: String,
+        ok: bool,
+    },
+    Notice {
+        msg: String,
+    },
+    PeerDelivered {
+        sender: crate::PeerIdentity,
+        text: String,
+    },
+    PeerRelayed {
+        from: String,
+        to: String,
+        text: String,
+    },
+    Steered {
+        text: String,
+    },
+    Error {
+        msg: String,
+        /// Unix timestamp (seconds) of the last moment the agent itself did
+        /// something (started, erred, ended) — never a filesystem event. `0`
+        /// means absent (legacy files written before timestamps existed).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts: u64,
+    },
+    End {
+        status: EndStatus,
+        /// Byte length of the sub-agent's trimmed text output at the terminal
+        /// point — the same measure on the blocking and background paths, so runs
+        /// are comparable. `0` on `Panicked`/`Cancelled`, where the output was
+        /// never collected. A size hint only; it gates nothing.
+        bytes: usize,
+        /// Unix timestamp (seconds) of the last moment the agent itself did
+        /// something (started, erred, ended) — never a filesystem event. `0`
+        /// means absent (legacy files written before timestamps existed).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ts: u64,
+    },
+    /// The session's estimated spend so far: the shared counter every model
+    /// call by any agent in the session adds to. Only the session's own
+    /// transcript carries it, one line each time a call changes the figure
+    /// (`AgentRegistry::record`), so the file holds the total as of the last
+    /// call that reached the disk — including calls made after the session
+    /// `.json` was last saved. Folds to no transcript entry.
+    ///
+    /// The counter is read under the transcript writer's lock, so the lines
+    /// land in counter order and the last one is the total; a reader takes the
+    /// last.
+    Cost(TranscriptCost),
+}
+
+/// One line as `TranscriptLog` writes it: a [`Record`]'s own fields, then the
+/// time the log was handed the record. That `at_ms` is a log-arrival time, not
+/// a canonical stamp (the line carries no `seq`), so [`fold_lines`] applies a
+/// canonical `(seq, at_ms)` stamp only when both are present, and ignores
+/// `at_ms` alone.
+#[derive(Serialize)]
+pub struct Line<'a> {
+    /// The record carried by the line.
+    #[serde(flatten)]
+    pub record: &'a Record,
+    /// Unix time (milliseconds) at which the log was handed the record: for a
+    /// coalesced line, its first delta. Wall-clock time, so it can step back
+    /// when the clock is set. An event the registry held back has the time it
+    /// was released to the log, not the time it happened: a notice that arrived
+    /// mid-thought, or a parked call's `ToolEnd` waiting for a later call with
+    /// its id (`AgentRegistry::record_parked_tool_end`), possibly much later.
+    pub at_ms: u64,
+}
+
+/// Micro-dollars in a dollar: [`TranscriptCost`]'s unit.
+const MICRO_USD_PER_USD: f64 = 1_000_000.0;
+
+/// The session's spend as a transcript records it (a `Record::Cost` line).
+///
+/// Whole micro-dollars rather than an `f64`: a decimal float does not always
+/// survive a JSON round trip bit for bit, and an integer does. A micro-dollar
+/// is far below what any cost display shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TranscriptCost {
+    pub cost_micro_usd: u64,
+    /// The total is only a floor: some call was unpriced and left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_partial: bool,
+}
+
+impl TranscriptCost {
+    /// The record of a total in USD, rounded to the micro-dollar.
+    pub fn from_usd(cost_usd: f64, cost_partial: bool) -> Self {
+        Self {
+            // `as` saturates: a negative or NaN total, which no counter holds,
+            // records as zero.
+            cost_micro_usd: (cost_usd * MICRO_USD_PER_USD).round() as u64,
+            cost_partial,
+        }
+    }
+
+    /// The recorded total in USD.
+    pub fn cost_usd(self) -> f64 {
+        self.cost_micro_usd as f64 / MICRO_USD_PER_USD
+    }
+}
+
+impl Record {
+    /// This record as the canonical transcript event body the shared reducer
+    /// expects, if it carries transcript content. The read side of the
+    /// sub-agent transcript.
+    ///
+    /// `Start` opens the folded transcript with the task as a user turn
+    /// (`Steered`), matching the live path (`delegation/worker.rs` records the prompt as
+    /// a `Steered` event before the run). `End` is pure framing and folds to
+    /// nothing. `Error` also folds to `None` here, because its notice carries
+    /// the [`crate::ERROR_NOTICE_MARKER`] built onto the stored bare text — the
+    /// caller builds that owned notice through `error_notice` (see `fold_lines`).
+    pub fn as_transcript(&self) -> Option<EventBody> {
+        match self {
+            Record::Start { prompt, .. } => Some(EventBody::Steered(prompt.clone())),
+            Record::Reasoning { text } => Some(EventBody::Reasoning(text.clone())),
+            Record::Text { chunk } => Some(EventBody::Text(chunk.clone())),
+            Record::ToolStart { id, name, args } => Some(EventBody::ToolStart {
+                id: id.clone(),
+                name: name.clone(),
+                args: args.clone(),
+            }),
+            Record::ToolOutput { id, chunk } => Some(EventBody::ToolOutput {
+                id: id.clone(),
+                chunk: chunk.clone(),
+            }),
+            Record::ToolEnd {
+                id,
+                name,
+                result,
+                ok,
+            } => Some(EventBody::ToolEnd {
+                id: id.clone(),
+                name: name.clone(),
+                result: result.clone(),
+                ok: *ok,
+            }),
+            Record::Notice { msg } => Some(EventBody::Notice(msg.clone())),
+            Record::PeerDelivered { sender, text } => Some(EventBody::PeerDelivered {
+                sender: sender.clone(),
+                text: text.clone(),
+            }),
+            Record::PeerRelayed { from, to, text } => Some(EventBody::PeerRelayed {
+                from: from.clone(),
+                to: to.clone(),
+                text: text.clone(),
+            }),
+            Record::Steered { text } => Some(EventBody::Steered(text.clone())),
+            // The durable `Error` stores the bare failure text; the marker is
+            // put on where the record folds into a notice, so replay draws it
+            // as an error exactly like the live one. The caller (`fold_lines`)
+            // folds this case through `error_notice`.
+            Record::Error { .. } | Record::End { .. } | Record::Cost(_) => None,
+        }
+    }
+
+    /// Unix timestamp (seconds) of this interaction record, if recorded (`ts > 0`).
+    pub fn timestamp(&self) -> Option<u64> {
+        match *self {
+            Record::Start { ts, .. } | Record::Error { ts, .. } | Record::End { ts, .. }
+                if ts > 0 =>
+            {
+                Some(ts)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The notice text a [`Record::Error`] folds to: the stored text with the
+/// error marker on it, so replay draws it as an error like the live notice —
+/// unless the text already carries the marker, which then keeps just the one.
+pub fn error_notice(msg: &str) -> String {
+    if msg.starts_with(crate::ERROR_NOTICE_MARKER) {
+        msg.to_string()
+    } else {
+        format!("{}{msg}", crate::ERROR_NOTICE_MARKER)
+    }
+}
+
+/// Append `next` onto the open streamed record `open`, if they are the same
+/// stream. Only the three delta kinds coalesce, and only onto their own kind —
+/// [`crate::apply_event`] folds each by pushing onto the entry it already has
+/// open, so N consecutive deltas and one record holding their concatenation
+/// reconstruct the identical transcript. `ToolOutput` additionally has to match
+/// on `id`: two tools' output interleaved into one record would fold onto the
+/// wrong call.
+///
+/// Everything else returns `false` and is therefore a boundary — which covers
+/// the ones that matter on their own: reasoning giving way to output (different
+/// kinds), and a tool call opening or closing mid-stream.
+pub fn merge(open: &mut Record, next: &Record) -> bool {
+    match (open, next) {
+        (Record::Reasoning { text }, Record::Reasoning { text: more }) => {
+            text.push_str(more);
+            true
+        }
+        (Record::Text { chunk }, Record::Text { chunk: more }) => {
+            chunk.push_str(more);
+            true
+        }
+        (
+            Record::ToolOutput { id, chunk },
+            Record::ToolOutput {
+                id: next_id,
+                chunk: more,
+            },
+        ) if id == next_id => {
+            chunk.push_str(more);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The coalesced payload a streamed record carries, for the size threshold.
+/// `None` for a record that is not a delta and so is never buffered.
+pub fn delta_len(rec: &Record) -> Option<usize> {
+    match rec {
+        Record::Reasoning { text } => Some(text.len()),
+        Record::Text { chunk } | Record::ToolOutput { chunk, .. } => Some(chunk.len()),
+        _ => None,
+    }
+}
+
+/// The optional line-level stamp beside a [`Record`] in a JSONL log: a line is
+/// canonically stamped only when it carries both a `seq` and a non-zero
+/// `at_ms`. Legacy lines carry neither, a pre-seq `Line` has only the
+/// log-arrival `at_ms`, and `Line`'s `at_ms: u64` used `0` for absent — so a
+/// missing or zero value is `None` and the fold never synthesizes a placeholder
+/// stamp.
+#[derive(Debug, Default, Deserialize)]
+struct StoredLineStamp {
+    #[serde(default)]
+    seq: Option<u64>,
+    #[serde(default)]
+    at_ms: Option<i64>,
+}
+
+/// Fold non-empty JSONL lines into transcript entries: each line is parsed as a
+/// [`Record`] (unparseable lines are counted as skipped), and records fold
+/// through [`crate::apply_event`]'s stored-event path, with [`Record::Error`]'s
+/// marker applied here. Canonical stamping is all-or-nothing: a line is stamped
+/// only when it carries both a `seq` and a non-zero `at_ms`. Anything else — a
+/// legacy line, or a pre-seq `Line` whose `at_ms` is only the log-arrival time —
+/// folds unstamped (`seq`, `first_at_ms` and thought `took_ms` stay `None`) and
+/// falls back to `fallback_time` for the wire time. Returns the folded entries,
+/// the skipped count, and the last [`TranscriptCost`] seen.
+pub fn fold_lines(
+    lines: impl Iterator<Item = String>,
+    fallback_time: Timestamp,
+) -> (Vec<crate::Entry>, usize, Option<TranscriptCost>) {
+    let mut entries = Vec::new();
+    let mut skipped = 0usize;
+    let mut cost = None;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(rec) = serde_json::from_str::<Record>(&line) else {
+            skipped += 1;
+            continue;
+        };
+        let line_stamp: StoredLineStamp = serde_json::from_str(&line).unwrap_or_default();
+        // All-or-nothing: an `at_ms` without a `seq` is the log-arrival time of
+        // a pre-seq `Line`, and taking it as a canonical stamp would invent a
+        // sequence and a thinking duration on every such log file.
+        let stamp = match (line_stamp.seq, line_stamp.at_ms.filter(|&ms| ms != 0)) {
+            (Some(seq), Some(at_ms)) => StoredStamp {
+                seq: Some(seq),
+                at_ms: Some(at_ms),
+            },
+            _ => StoredStamp::default(),
+        };
+        if let Record::Cost(c) = rec {
+            cost = Some(c);
+            continue;
+        }
+        // Each record folds through the shared event reducer. `Record::Error`
+        // stores bare text that the marker is added to here.
+        let body = match &rec {
+            Record::Error { msg, .. } => EventBody::Notice(error_notice(msg)),
+            _ => match rec.as_transcript() {
+                Some(body) => body,
+                None => continue,
+            },
+        };
+        crate::transcript::apply_stored_event(&mut entries, &body, stamp, fallback_time);
+    }
+    (entries, skipped, cost)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_serializes_with_t_tag_and_snake_case() {
+        let start = Record::Start {
+            model: "m".into(),
+            label: "l".into(),
+            prompt: "p".into(),
+            ts: 0,
+        };
+        let s = serde_json::to_string(&start).unwrap();
+        assert!(s.contains(r#""t":"start""#), "got {s}");
+        assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
+        // Round-trips.
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), start);
+        // A log written by an older build carried a `kind` here and no `ts`.
+        // Unknown fields are ignored and missing `ts` defaults to 0, so those
+        // runs still read back rather than being skipped as unparsable lines.
+        let legacy = r#"{"t":"start","model":"m","label":"l","kind":"background","prompt":"p"}"#;
+        assert_eq!(serde_json::from_str::<Record>(legacy).unwrap(), start);
+
+        // A tool call keeps its full args on the wire (the whole point of the
+        // complete projection).
+        let tool = Record::ToolStart {
+            id: "t1".into(),
+            name: "edit".into(),
+            args: r#"{"path":"src/main.rs"}"#.into(),
+        };
+        let s = serde_json::to_string(&tool).unwrap();
+        assert!(s.contains(r#""t":"tool_start""#), "got {s}");
+        assert!(s.contains("src/main.rs"), "args survive serialization: {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), tool);
+
+        let end = Record::End {
+            status: EndStatus::Panicked,
+            bytes: 3,
+            ts: 0,
+        };
+        let s = serde_json::to_string(&end).unwrap();
+        assert!(
+            s.contains(r#""t":"end""#) && s.contains(r#""status":"panicked""#),
+            "got {s}"
+        );
+        assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
+    }
+
+    #[test]
+    fn record_timestamps_serialize_nonzero_omit_zero_and_parse_legacy() {
+        let start = Record::Start {
+            model: "m".into(),
+            label: "l".into(),
+            prompt: "p".into(),
+            ts: 1_700_000_001,
+        };
+        let s = serde_json::to_string(&start).unwrap();
+        assert!(s.contains(r#""ts":1700000001"#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), start);
+        assert_eq!(start.timestamp(), Some(1_700_000_001));
+
+        let err = Record::Error {
+            msg: "boom".into(),
+            ts: 1_700_000_002,
+        };
+        let s = serde_json::to_string(&err).unwrap();
+        assert!(s.contains(r#""ts":1700000002"#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), err);
+        assert_eq!(err.timestamp(), Some(1_700_000_002));
+
+        let end = Record::End {
+            status: EndStatus::Ok,
+            bytes: 42,
+            ts: 1_700_000_003,
+        };
+        let s = serde_json::to_string(&end).unwrap();
+        assert!(s.contains(r#""ts":1700000003"#), "got {s}");
+        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), end);
+        assert_eq!(end.timestamp(), Some(1_700_000_003));
+
+        // Zero timestamps are omitted and report None.
+        let err_zero = Record::Error {
+            msg: "old".into(),
+            ts: 0,
+        };
+        let s_zero = serde_json::to_string(&err_zero).unwrap();
+        assert!(!s_zero.contains(r#""ts""#), "got {s_zero}");
+        assert_eq!(err_zero.timestamp(), None);
+        let legacy_err = r#"{"t":"error","msg":"old"}"#;
+        assert_eq!(
+            serde_json::from_str::<Record>(legacy_err).unwrap(),
+            err_zero
+        );
+        let legacy_end = r#"{"t":"end","status":"ok","bytes":0}"#;
+        assert_eq!(
+            serde_json::from_str::<Record>(legacy_end).unwrap(),
+            Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: 0,
+            }
+        );
+        assert_eq!(Record::Text { chunk: "hi".into() }.timestamp(), None);
+    }
+
+    /// A `Record` line is a durable contract: every variant, with and without its
+    /// optional fields, reads back and writes out byte for byte as the checked-in
+    /// lines, so a transcript written by any build stays readable by every other.
+    #[test]
+    fn record_lines_round_trip_byte_for_byte() {
+        let sender = crate::PeerIdentity {
+            session_id: "s1".into(),
+            session_name: "worker".into(),
+            cwd: "/repo".into(),
+            agent: "main".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        let full_sender = crate::PeerIdentity {
+            machine: Some("box".into()),
+            fingerprint: Some("ab12".into()),
+            harness: Some(crate::Harness::Claude),
+            ..sender.clone()
+        };
+        let built = [
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 0,
+            },
+            Record::Start {
+                model: "m".into(),
+                label: "l".into(),
+                prompt: "p".into(),
+                ts: 1_700_000_001,
+            },
+            Record::Reasoning { text: "hmm".into() },
+            Record::Text {
+                chunk: "hello \"quoted\" ✓\n".into(),
+            },
+            Record::ToolStart {
+                id: "t1".into(),
+                name: "edit".into(),
+                args: r#"{"path":"src/main.rs"}"#.into(),
+            },
+            Record::ToolOutput {
+                id: "t1".into(),
+                chunk: "out".into(),
+            },
+            Record::ToolEnd {
+                id: "t1".into(),
+                name: "edit".into(),
+                result: "ok".into(),
+                ok: true,
+            },
+            Record::ToolEnd {
+                id: "t2".into(),
+                name: "shell".into(),
+                result: "boom".into(),
+                ok: false,
+            },
+            Record::Notice {
+                msg: "retrying".into(),
+            },
+            Record::PeerDelivered {
+                sender,
+                text: "hi".into(),
+            },
+            Record::PeerDelivered {
+                sender: full_sender,
+                text: "hi".into(),
+            },
+            Record::PeerRelayed {
+                from: "task#1".into(),
+                to: "task#2".into(),
+                text: "check line 42".into(),
+            },
+            Record::Steered {
+                text: "stop".into(),
+            },
+            Record::Error {
+                msg: "old".into(),
+                ts: 0,
+            },
+            Record::Error {
+                msg: "boom".into(),
+                ts: 1_700_000_002,
+            },
+            Record::End {
+                status: EndStatus::Ok,
+                bytes: 0,
+                ts: 0,
+            },
+            Record::End {
+                status: EndStatus::Failed,
+                bytes: 3,
+                ts: 1_700_000_003,
+            },
+            Record::End {
+                status: EndStatus::Panicked,
+                bytes: 0,
+                ts: 0,
+            },
+            Record::End {
+                status: EndStatus::Cancelled,
+                bytes: 0,
+                ts: 0,
+            },
+            Record::Cost(TranscriptCost::default()),
+            Record::Cost(TranscriptCost::from_usd(0.75, true)),
+        ];
+        let lines: Vec<&str> = include_str!("golden_records.jsonl").lines().collect();
+        assert_eq!(
+            lines.len(),
+            built.len(),
+            "one fixture line per built record"
+        );
+        for (line, record) in lines.iter().zip(&built) {
+            assert_eq!(&serde_json::to_string(record).unwrap(), line);
+            let parsed: Record = serde_json::from_str(line).unwrap();
+            assert_eq!(&parsed, record);
+            assert_eq!(&serde_json::to_string(&parsed).unwrap(), line);
+        }
+    }
+
+    /// Legacy unstamped record lines fold with no sequence, no opening time,
+    /// no thought duration and the caller's fallback time. `Record::Error`
+    /// still folds through `error_notice`.
+    #[test]
+    fn legacy_unstamped_lines_fold_with_no_stamps_or_duration() {
+        let fallback = Timestamp::from_millisecond(1_500_000_000_000).unwrap();
+        let lines = include_str!("golden_records.jsonl")
+            .lines()
+            .map(str::to_string);
+        let (entries, skipped, cost) = fold_lines(lines, fallback);
+        assert_eq!(skipped, 0);
+        assert_eq!(cost, Some(TranscriptCost::from_usd(0.75, true)));
+        assert!(!entries.is_empty());
+        for entry in &entries {
+            assert_eq!(entry.seq, None);
+            assert_eq!(entry.first_at_ms, None);
+            assert_eq!(entry.time, fallback);
+        }
+        assert!(
+            entries.iter().any(
+                |e| matches!(&e.kind, crate::EntryKind::Reasoning { text, took_ms: None } if text == "hmm")
+            ),
+            "the legacy thought keeps took_ms None: {entries:?}"
+        );
+        for msg in ["[error] old", "[error] boom"] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| matches!(&e.kind, crate::EntryKind::System(s) if s == msg)),
+                "error record folds to its marked notice: {msg}"
+            );
+        }
+    }
+
+    /// Stamped lines fill `seq`, `first_at_ms` and the wire time; coalescing
+    /// keeps the opening line's stamp and the next event's time measures the
+    /// thought's duration.
+    #[test]
+    fn stamped_lines_fold_with_sequence_time_and_thinking_duration() {
+        let lines = [
+            r#"{"t":"reasoning","text":"think","seq":1,"at_ms":1000}"#,
+            r#"{"t":"reasoning","text":"ing","seq":2,"at_ms":1100}"#,
+            r#"{"t":"text","chunk":"answer","seq":3,"at_ms":1250}"#,
+            r#"{"t":"text","chunk":" more","seq":4,"at_ms":1300}"#,
+        ];
+        let (entries, skipped, cost) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert_eq!(skipped, 0);
+        assert_eq!(cost, None);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].seq, Some(1));
+        assert_eq!(entries[0].first_at_ms, Some(1000));
+        assert_eq!(entries[0].time.as_millisecond(), 1000);
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Reasoning { text, took_ms: Some(250) } if text == "thinking"
+        ));
+        assert_eq!(entries[1].seq, Some(3));
+        assert_eq!(entries[1].first_at_ms, Some(1250));
+        assert_eq!(entries[1].time.as_millisecond(), 1250);
+        assert!(matches!(&entries[1].kind, crate::EntryKind::Assistant(s) if s == "answer more"));
+    }
+
+    #[test]
+    fn a_zero_or_missing_line_at_ms_is_unstamped() {
+        let fallback = Timestamp::from_millisecond(1_600_000_000_000).unwrap();
+        let lines = [
+            r#"{"t":"reasoning","text":"hmm","seq":4,"at_ms":0}"#,
+            r#"{"t":"text","chunk":"hi","seq":5}"#,
+        ];
+        let (entries, skipped, _) = fold_lines(lines.into_iter().map(str::to_string), fallback);
+        assert_eq!(skipped, 0);
+        for entry in &entries {
+            assert_eq!(entry.seq, None);
+            assert_eq!(entry.first_at_ms, None);
+            assert_eq!(entry.time, fallback);
+        }
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Reasoning { took_ms: None, .. }
+        ));
+    }
+
+    /// A `Line` as `TranscriptLog` writes it carries the log-arrival `at_ms`
+    /// and no `seq`. That time is not a canonical stamp: folding it must leave
+    /// the entries unstamped and invent no thinking duration.
+    #[test]
+    fn a_line_with_at_ms_but_no_seq_folds_unstamped() {
+        let fallback = Timestamp::from_millisecond(1_600_000_000_000).unwrap();
+        let reasoning = Record::Reasoning { text: "hmm".into() };
+        let text = Record::Text {
+            chunk: "answer".into(),
+        };
+        let lines = [
+            Line {
+                record: &reasoning,
+                at_ms: 1_700_000_000_000,
+            },
+            Line {
+                record: &text,
+                at_ms: 1_700_000_000_500,
+            },
+        ]
+        .map(|line| serde_json::to_string(&line).unwrap());
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains(r#""at_ms":"#) && !line.contains(r#""seq""#)),
+            "the fixture lines carry at_ms and no seq: {lines:?}"
+        );
+        let (entries, skipped, _) = fold_lines(lines.into_iter(), fallback);
+        assert_eq!(skipped, 0);
+        assert_eq!(entries.len(), 2);
+        for entry in &entries {
+            assert_eq!(entry.seq, None);
+            assert_eq!(entry.first_at_ms, None);
+            assert_eq!(entry.time, fallback);
+        }
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Reasoning { took_ms: None, .. }
+        ));
+    }
+
+    #[test]
+    fn backward_clock_on_stored_lines_clamps_to_zero() {
+        let lines = [
+            r#"{"t":"reasoning","text":"hmm","seq":1,"at_ms":2000}"#,
+            r#"{"t":"text","chunk":"answer","seq":2,"at_ms":1000}"#,
+        ];
+        let (entries, _, _) =
+            fold_lines(lines.into_iter().map(str::to_string), Timestamp::UNIX_EPOCH);
+        assert!(matches!(
+            &entries[0].kind,
+            crate::EntryKind::Reasoning {
+                took_ms: Some(0),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stored_fold_is_deterministic_with_a_future_timestamp() {
+        let future_ms = 4_102_444_800_000_i64; // 2100-01-01T00:00:00Z
+        let lines = [
+            format!(r#"{{"t":"reasoning","text":"hmm","seq":1,"at_ms":{future_ms}}}"#),
+            format!(
+                r#"{{"t":"text","chunk":"answer","seq":2,"at_ms":{}}}"#,
+                future_ms + 500
+            ),
+        ];
+        let fold = |fallback: Timestamp| fold_lines(lines.iter().cloned(), fallback).0;
+        let a = fold(Timestamp::UNIX_EPOCH);
+        let b = fold(Timestamp::from_millisecond(1_700_000_000_000).unwrap());
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+        assert_eq!(a[0].time.as_millisecond(), future_ms);
+        assert_eq!(a[1].time.as_millisecond(), future_ms + 500);
+        assert!(matches!(
+            &a[0].kind,
+            crate::EntryKind::Reasoning {
+                took_ms: Some(500),
+                ..
+            }
+        ));
+    }
+}

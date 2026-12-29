@@ -4,9 +4,10 @@ use std::{fs::File, io, path::Path};
 
 mod registration;
 mod storage;
+pub use hrdr_transcript::{DeliveryShape, Harness};
 pub use registration::{
-    DeliveryShape, Harness, MAX_DIRECTORY_ENTRIES, MAX_RECORD_BYTES, MAX_SESSION_ID_BYTES,
-    MAX_SESSION_NAME_BYTES, MAX_WORKING_DIRECTORY_BYTES, Registration, SessionDescriptor,
+    MAX_DIRECTORY_ENTRIES, MAX_RECORD_BYTES, MAX_SESSION_ID_BYTES, MAX_SESSION_NAME_BYTES,
+    MAX_WORKING_DIRECTORY_BYTES, Registration, SessionDescriptor,
 };
 
 mod transport;

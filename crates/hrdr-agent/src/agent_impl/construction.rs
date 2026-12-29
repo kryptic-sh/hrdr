@@ -684,6 +684,7 @@ impl Agent {
             invalid_guardrails,
             delegation_runtime,
             registry,
+            stamp: Arc::new(StampSource::new()),
             live_home: None,
             delegated: config.delegated,
             read_only,

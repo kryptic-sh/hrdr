@@ -345,7 +345,7 @@ the session changes the total (`AgentRegistry::record`). The line holds the
 shared counter as read under the transcript writer's lock, so lines land in
 counter order and the last one is the total. A resume (`Session::load_path`)
 raises the snapshot's total to the last line's and sets the floor mark if either
-has it (`TranscriptCost::apply_to`), so a process that died between saves
+has it (`transcript_log::apply_to`), so a process that died between saves
 resumes with the spend it made since, and a torn final line — skipped on read —
 cannot lower a total the snapshot already holds; a tail-first load reads the
 skipped prefix backward for that line when the folded tail has none. Sub-agent

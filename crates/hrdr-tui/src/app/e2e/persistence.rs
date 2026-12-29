@@ -128,13 +128,15 @@ async fn cancelling_settles_a_thought_left_streaming() {
     // Opened twelve seconds ago, so a real elapsed is distinguishable from the
     // placeholder zero.
     let opened = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(12);
-    h.app.push_entry(Entry::at(
+    let mut entry = Entry::at(
         EntryKind::Reasoning {
             text: "a half-finished thought".into(),
             took_ms: None,
         },
         opened,
-    ));
+    );
+    entry.first_at_ms = Some(opened.as_millisecond());
+    h.app.push_entry(entry);
     let screen = h.render();
     assert!(
         screen.contains("Thinking for"),

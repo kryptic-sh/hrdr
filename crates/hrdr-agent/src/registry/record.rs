@@ -4,29 +4,33 @@
 use std::sync::{Arc, Mutex};
 
 use super::{AgentEntry, AgentRegistry};
+use crate::{AgentEvent, StampedEvent};
 
 type TranscriptWriter = Arc<Mutex<crate::transcript_log::TranscriptLog>>;
+type Flush = (TranscriptWriter, Vec<StampedEvent>);
 
 /// Record one event on an entry while the registry's entries lock is already
-/// held, returning the transcript writer and copied events when the entry has
-/// one so the caller can flush outside the lock.
+/// held, returning the event with its stamp and the transcript writer plus
+/// events to flush once the lock is released.
 pub(crate) fn record_event_on_entry(
     e: &mut AgentEntry,
-    ev: &crate::AgentEvent,
-) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
-    e.usage.record_event(ev);
-    e.turn.record(ev);
+    ev: StampedEvent,
+) -> (StampedEvent, Option<Flush>) {
+    let ev = e.stamp.ensure_stamped(ev);
+    e.usage.record_event(ev.event());
+    e.turn.record(ev.event());
     let aside = matches!(
-        ev,
-        crate::AgentEvent::Notice(_) | crate::AgentEvent::PeerRelayed { .. }
+        ev.event(),
+        AgentEvent::Notice(_) | AgentEvent::PeerRelayed { .. }
     );
-    log_event_on_entry(e, ev, aside)
+    let out = log_event_on_entry(e, &ev, aside);
+    (ev, out)
 }
 
 /// Close the entry's thinking stream and release the asides held behind it,
 /// returning them for the caller to write ahead of whatever closes it — `None`
 /// when nothing was open or held.
-fn take_held_asides(e: &mut AgentEntry) -> Option<Vec<crate::AgentEvent>> {
+fn take_held_asides(e: &mut AgentEntry) -> Option<Vec<StampedEvent>> {
     if !e.reasoning_open && e.pending_notices.is_empty() {
         return None;
     }
@@ -42,16 +46,12 @@ fn take_held_asides(e: &mut AgentEntry) -> Option<Vec<crate::AgentEvent>> {
 /// landing mid-thought must not split the thinking block: it is held and
 /// written when the stream ends, just before whatever closes it, so the record
 /// reads `[reasoning][aside][closing]` and the fold shows one complete thought
-/// with the aside below it.
-fn log_event_on_entry(
-    e: &mut AgentEntry,
-    ev: &crate::AgentEvent,
-    aside: bool,
-) -> Option<(TranscriptWriter, Vec<crate::AgentEvent>)> {
-    let mut to_write: Vec<crate::AgentEvent> = Vec::new();
-    match ev {
+/// with the aside below it. A held aside keeps the stamp it was produced with.
+fn log_event_on_entry(e: &mut AgentEntry, ev: &StampedEvent, aside: bool) -> Option<Flush> {
+    let mut to_write: Vec<StampedEvent> = Vec::new();
+    match ev.event() {
         // A reasoning delta opens — or continues — the model's thinking stream.
-        crate::AgentEvent::Reasoning(_) => {
+        AgentEvent::Reasoning(_) => {
             e.reasoning_open = true;
             to_write.push(ev.clone());
         }
@@ -93,11 +93,17 @@ pub(super) fn close_reasoning_stream(e: &mut AgentEntry) {
     }
 }
 
-pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[crate::AgentEvent]) {
+pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[StampedEvent]) {
     let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     for ev in to_write {
-        match crate::transcript_log::Record::from_event(ev) {
-            Some(rec) => w.write(&rec),
+        match crate::transcript_log::from_event(ev.event()) {
+            Some(rec) => match ev.stamp() {
+                Some(stamp) => w.write_stamped(&rec, stamp),
+                None => {
+                    debug_assert!(false, "canonical event reached the log unstamped");
+                    w.write(&rec);
+                }
+            },
             None => w.flush(),
         }
     }
@@ -111,11 +117,12 @@ impl AgentRegistry {
     /// (blocking or background) and any later turn the user drives on it — so what
     /// the agent did and what it spent are recorded in one place, by the agent,
     /// with nothing required to be watching.
-    pub fn record(&self, key: u64, ev: &crate::AgentEvent) {
-        let is_usage = matches!(ev, crate::AgentEvent::Usage { .. });
+    pub fn record(&self, key: u64, ev: impl Into<StampedEvent>) -> StampedEvent {
+        let ev = ev.into();
+        let is_usage = matches!(ev.event(), AgentEvent::Usage { .. });
         // Record usage/turn/events under the registry lock; the transcript
         // writers are cloned out so the file I/O below runs outside it.
-        let (out, cost) = self.with(|v| {
+        let (recorded, out, cost) = self.with(|v| {
             let spend = |v: &[AgentEntry]| {
                 v.iter()
                     .find(|e| e.owns_session())
@@ -124,10 +131,10 @@ impl AgentRegistry {
             // Read before the event lands: the session's own `Usage` event moves
             // the figure itself.
             let before = if is_usage { spend(v) } else { None };
-            let out = v
-                .iter_mut()
-                .find(|e| e.key == key)
-                .and_then(|e| record_event_on_entry(e, ev));
+            let (recorded, out) = match v.iter_mut().find(|e| e.key == key) {
+                Some(e) => record_event_on_entry(e, ev),
+                None => (ev, None),
+            };
             let mut cost = None;
             if is_usage && let Some(main) = v.iter_mut().find(|e| e.owns_session()) {
                 self.fold_session_spend(&mut main.usage);
@@ -139,7 +146,7 @@ impl AgentRegistry {
                     cost = main.transcript.clone();
                 }
             }
-            (out, cost)
+            (recorded, out, cost)
         });
         if let Some((ts, to_write)) = out {
             flush_transcript_events(&ts, &to_write);
@@ -154,16 +161,18 @@ impl AgentRegistry {
                 crate::transcript_log::TranscriptCost::from_usd(usd, partial),
             ));
         }
+        recorded
     }
 
     /// Log an event no turn of agent `key` produced (a user's `!command` block):
     /// into the event log and the durable transcript, without the usage counters
     /// or the turn clock. Counted as a turn's, a `ToolEnd` would start the
     /// inference clock with no turn to stop it.
-    pub fn record_outside_turn(&self, key: u64, ev: &crate::AgentEvent) {
+    pub fn record_outside_turn(&self, key: u64, ev: &AgentEvent) {
         let out = self.with(|v| {
             let e = v.iter_mut().find(|e| e.key == key)?;
-            log_event_on_entry(e, ev, true)
+            let ev = e.stamp.stamp(ev.clone());
+            log_event_on_entry(e, &ev, true)
         });
         if let Some((ts, to_write)) = out {
             flush_transcript_events(&ts, &to_write);
@@ -175,11 +184,11 @@ impl AgentRegistry {
     /// its own `Record::Error` (which replays as a notice), so writing this one
     /// too would show the error twice after a resume.
     pub(crate) fn record_live_notice(&self, key: u64, text: &str) {
-        let ev = crate::AgentEvent::Notice(text.to_string());
         let out = self.with(|v| {
             let e = v.iter_mut().find(|e| e.key == key)?;
-            e.usage.record_event(&ev);
-            e.turn.record(&ev);
+            let ev = e.stamp.stamp(AgentEvent::Notice(text.to_string()));
+            e.usage.record_event(ev.event());
+            e.turn.record(ev.event());
             // Close any open reasoning stream first: asides held behind it go
             // to the event log and the transcript as usual, while the notice
             // itself lands only on the event log.
@@ -218,20 +227,21 @@ impl AgentRegistry {
     /// it cannot settle the wrong block. Every call gets one: a call killed by
     /// an interrupt is ended by [`Self::end_open_tools`]. Held ends live only in
     /// memory — `docs/sessions.md` says what a resume shows for them.
-    pub(crate) fn record_parked_tool_end(&self, key: u64, ev: &crate::AgentEvent) {
+    pub(crate) fn record_parked_tool_end(&self, key: u64, ev: &AgentEvent) {
         let out = self.with(|v| {
             let e = v.iter_mut().find(|e| e.key == key)?;
-            if let crate::AgentEvent::ToolEnd { id, .. } = ev {
+            let ev = e.stamp.stamp(ev.clone());
+            if let AgentEvent::ToolEnd { id, .. } = ev.event() {
                 let mut log = e
                     .events
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if log.open_tools().iter().any(|t| &t.id == id) {
-                    log.held_parked_ends.push(ev.clone());
+                    log.held_parked_ends.push(ev);
                     return None;
                 }
             }
-            log_event_on_entry(e, ev, true)
+            log_event_on_entry(e, &ev, true)
         });
         if let Some((ts, to_write)) = out {
             flush_transcript_events(&ts, &to_write);
@@ -250,7 +260,7 @@ impl AgentRegistry {
     ///
     /// Logged without touching the turn clock, like a parked end: the turn is
     /// over, and a `ToolEnd` counted against it would start its clock again.
-    pub fn end_open_tools(&self, key: u64, reason: &str) -> Vec<crate::AgentEvent> {
+    pub fn end_open_tools(&self, key: u64, reason: &str) -> Vec<StampedEvent> {
         let ends = self.open_tool_ends(key, reason);
         for ev in &ends {
             let out = self.with(|v| {
@@ -297,7 +307,7 @@ impl AgentRegistry {
     /// two crash paths hand their events on differently — a driven turn wraps
     /// [`Self::record`] in the watcher's callback, a delegated run calls it
     /// directly — and only the caller knows which.
-    pub fn open_tool_ends(&self, key: u64, reason: &str) -> Vec<crate::AgentEvent> {
+    pub fn open_tool_ends(&self, key: u64, reason: &str) -> Vec<StampedEvent> {
         self.with(|v| {
             let Some(e) = v.iter().find(|e| e.key == key) else {
                 return Vec::new();
@@ -308,13 +318,24 @@ impl AgentRegistry {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             log.open_tools()
                 .iter()
-                .map(|t| crate::AgentEvent::ToolEnd {
-                    id: t.id.clone(),
-                    name: t.name.clone(),
-                    result: format!("(this call never returned — {reason})"),
-                    ok: false,
+                .map(|t| {
+                    e.stamp.stamp(AgentEvent::ToolEnd {
+                        id: t.id.clone(),
+                        name: t.name.clone(),
+                        result: format!("(this call never returned — {reason})"),
+                        ok: false,
+                    })
                 })
                 .collect()
+        })
+    }
+
+    /// The canonical-event counter of agent `key`, when it is registered.
+    pub fn stamp_source(&self, key: u64) -> Option<Arc<crate::StampSource>> {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .map(|e| Arc::clone(&e.stamp))
         })
     }
 
@@ -377,9 +398,12 @@ impl AgentRegistry {
     /// A frontend keeps a cursor per pane and folds what it hasn't seen yet, so a
     /// pane opened long after the agent started still shows the whole run — and one
     /// that was never opened costs nothing to keep up to date.
-    pub fn events_since(&self, key: u64, from: usize) -> Option<(Vec<crate::AgentEvent>, usize)> {
+    pub fn events_since(&self, key: u64, from: usize) -> Option<(Vec<AgentEvent>, usize)> {
         let (timed, next) = self.timed_events_since(key, from)?;
-        Some((timed.into_iter().map(|(ev, _)| ev).collect(), next))
+        Some((
+            timed.into_iter().map(|(ev, _)| ev.into_event()).collect(),
+            next,
+        ))
     }
 
     /// [`Self::events_since`], each event with when the agent recorded it.
@@ -387,7 +411,7 @@ impl AgentRegistry {
         &self,
         key: u64,
         from: usize,
-    ) -> Option<(Vec<(crate::AgentEvent, std::time::Instant)>, usize)> {
+    ) -> Option<(Vec<(StampedEvent, std::time::Instant)>, usize)> {
         self.with(|v| {
             let e = v.iter().find(|e| e.key == key)?;
             let log = e

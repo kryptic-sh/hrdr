@@ -222,11 +222,12 @@ impl AgentRegistry {
     /// `None` if `key` names no agent (released, or never registered).
     pub fn start_turn<F, D, Fut>(&self, key: u64, on_event: F, on_done: D) -> Option<JoinHandle<()>>
     where
-        F: FnMut(crate::AgentEvent) + Send + 'static,
+        F: FnMut(crate::StampedEvent) + Send + 'static,
         D: FnOnce(TurnOutcome) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send,
     {
         let (agent, mailbox) = self.handle(key)?;
+        let stamp = self.stamp_source(key)?;
         // The turn clock belongs to the agent whose turn it is, so a frontend
         // showing that agent shows its loader.
         let generation = self.begin_turn(key);
@@ -246,8 +247,8 @@ impl AgentRegistry {
             // Recorded on the agent's own entry rather than by whoever is watching:
             // what a turn did and what it spent are facts about the agent, not
             // about the fact that someone happened to be looking at it.
-            let mut on_event = move |ev: crate::AgentEvent| {
-                live.record(key, &ev);
+            let mut on_event = move |ev: crate::StampedEvent| {
+                let ev = live.record(key, ev);
                 on_event(ev);
             };
             // A tool that panics unwinds this task. Guarded, so a crash becomes a
@@ -300,12 +301,12 @@ impl AgentRegistry {
                 for ev in crashed.open_tool_ends(key, error) {
                     on_event(ev);
                 }
-                on_event(crate::AgentEvent::Notice(format!(
+                on_event(stamp.stamp(crate::AgentEvent::Notice(format!(
                     "{ERROR_NOTICE_MARKER}{error}"
-                )));
+                ))));
                 // `run` only emits `TurnDone` on success; whoever is watching still
                 // needs to know the turn is over.
-                on_event(crate::AgentEvent::TurnDone);
+                on_event(stamp.stamp(crate::AgentEvent::TurnDone));
             }
             on_done(outcome).await;
         });

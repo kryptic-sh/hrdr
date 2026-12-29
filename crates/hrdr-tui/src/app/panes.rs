@@ -65,12 +65,12 @@ impl App {
                         .find(|e| {
                             e.is_view_only_restored()
                                 && e.transcript_dir.as_deref() == Some(dir.as_path())
-                                && e.transcript_stem.as_deref() == Some(stem.as_str())
+                                && e.transcript_stem.as_ref() == Some(stem)
                         })
                         .map(|e| e.key)
                 });
                 let restored_key = existing_restored.or_else(|| {
-                    let run = self.find_persisted_subagent_run(dir, stem)?;
+                    let run = self.find_persisted_subagent_run(dir, stem.as_str())?;
                     let fallback_transcript = self.panes.active_pane().transcript().clone();
                     let fallback_usage = self.panes.active_pane().state().usage.clone();
                     let (history, usage) = match run.load(self.unix_style_paths()) {

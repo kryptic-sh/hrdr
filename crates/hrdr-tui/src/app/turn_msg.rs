@@ -5,7 +5,7 @@ use super::*;
 
 /// Messages from the background agent task back to the UI loop.
 pub(crate) enum TurnMsg {
-    Event(AgentEvent),
+    Event(hrdr_agent::StampedEvent),
     /// An event emitted by model-switch compaction outside a turn, bound to the
     /// pane whose agent incurred it.
     SwitchEvent(hrdr_app::PaneId, AgentEvent),
@@ -274,7 +274,8 @@ impl EventSender {
 
     /// Enqueue one event — coalescing streaming deltas into the backlog tail —
     /// then push as much of the backlog into the channel as it will accept.
-    pub(super) fn send(&mut self, ev: AgentEvent) {
+    pub(super) fn send(&mut self, ev: impl Into<hrdr_agent::StampedEvent>) {
+        let ev = ev.into();
         if !self.coalesce_into_tail(&ev) {
             self.backlog.push_back(TurnMsg::Event(ev));
         }
@@ -285,11 +286,11 @@ impl EventSender {
     /// matches the current backlog tail, append its text there and report
     /// `true`. Only the tail is eligible: any earlier message may have an
     /// order-sensitive event queued behind it.
-    fn coalesce_into_tail(&mut self, ev: &AgentEvent) -> bool {
+    fn coalesce_into_tail(&mut self, ev: &hrdr_agent::StampedEvent) -> bool {
         let Some(TurnMsg::Event(tail)) = self.backlog.back_mut() else {
             return false;
         };
-        match (tail, ev) {
+        match (tail.event_mut(), ev.event()) {
             (AgentEvent::Text(acc), AgentEvent::Text(delta)) => {
                 acc.push_str(delta);
                 true
@@ -353,5 +354,100 @@ impl EventSender {
     /// completion hook are separate closures over the same sink.
     pub(super) fn take_backlog(&mut self) -> Vec<TurnMsg> {
         self.backlog.drain(..).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hrdr_agent::{AgentEvent, StampSource};
+
+    /// Coalescing two streamed deltas into the backlog tail mutates the first
+    /// message's payload but keeps that message's `StampedEvent` stamp (kind
+    /// `Text`, `Reasoning` and same-id `ToolOutput` alike), not the later
+    /// delta's.
+    #[test]
+    fn coalescing_deltas_keeps_the_first_stamped_events_stamp() {
+        let cases = [
+            (
+                "text",
+                AgentEvent::Text("Hello".into()),
+                AgentEvent::Text(" world".into()),
+                AgentEvent::Text("Hello world".into()),
+            ),
+            (
+                "reasoning",
+                AgentEvent::Reasoning("thin".into()),
+                AgentEvent::Reasoning("king".into()),
+                AgentEvent::Reasoning("thinking".into()),
+            ),
+            (
+                "tool_output",
+                AgentEvent::ToolOutput {
+                    id: "call-1".into(),
+                    chunk: "out".into(),
+                },
+                AgentEvent::ToolOutput {
+                    id: "call-1".into(),
+                    chunk: "put".into(),
+                },
+                AgentEvent::ToolOutput {
+                    id: "call-1".into(),
+                    chunk: "output".into(),
+                },
+            ),
+        ];
+        for (kind, first_ev, second_ev, merged_ev) in cases {
+            let source = StampSource::new();
+            let first = source.stamp(first_ev);
+            let second = source.stamp(second_ev);
+            assert_ne!(first.stamp(), second.stamp(), "{kind}: distinct stamps");
+
+            let (tx, _rx) = mpsc::channel::<TurnMsg>(1);
+            let mut sender = EventSender::new(tx);
+            // Fill the channel so both deltas sit in the backlog and coalesce.
+            sender.send(AgentEvent::TurnDone);
+            sender.send(first.clone());
+            sender.send(second.clone());
+
+            assert_eq!(
+                sender.backlog.len(),
+                1,
+                "{kind}: the second delta coalesced into the tail"
+            );
+            let TurnMsg::Event(coalesced) = &sender.backlog[0] else {
+                panic!("{kind}: expected an event message");
+            };
+            let same_payload = match (coalesced.event(), &merged_ev) {
+                (AgentEvent::Text(got), AgentEvent::Text(want)) => got == want,
+                (AgentEvent::Reasoning(got), AgentEvent::Reasoning(want)) => got == want,
+                (
+                    AgentEvent::ToolOutput {
+                        id: got_id,
+                        chunk: got,
+                    },
+                    AgentEvent::ToolOutput {
+                        id: want_id,
+                        chunk: want,
+                    },
+                ) => got == want && got_id == want_id,
+                _ => false,
+            };
+            assert!(
+                same_payload,
+                "{kind}: deltas concatenated: {:?}",
+                coalesced.event()
+            );
+            assert_eq!(
+                coalesced.stamp(),
+                first.stamp(),
+                "{kind}: coalescing keeps the first StampedEvent's stamp"
+            );
+            assert_ne!(
+                coalesced.stamp(),
+                second.stamp(),
+                "{kind}: not the second delta's stamp"
+            );
+        }
     }
 }

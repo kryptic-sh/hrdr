@@ -129,11 +129,12 @@ weighed then.
   copies: `drain_stream` (`turn_loop/request.rs`) calls `Accumulator::absorb`
   and moves the reasoning and text deltas into the events. What remains per
   chunk: `record` clones the event into the log (`AgentRegistry::record` in
-  `registry/record.rs`), `Record::from_event` clones every string field again
-  (`transcript_log.rs`), and the pane drain clones once more (`Events::since` in
-  `registry/events.rs`). Fix: `Record::from_event` takes the event by value (the
-  `on_event` closure in `AgentRegistry::start_turn` owns it and drops it
-  immediately), moving the strings.
+  `registry/record.rs`), `transcript_log::from_event` clones every string field
+  again (`transcript_log.rs`), and the pane drain clones once more
+  (`Events::since` in `registry/events.rs`). Fix: `transcript_log::from_event`
+  takes the event by value (the `on_event` closure in
+  `AgentRegistry::start_turn` owns it and drops it immediately), moving the
+  strings.
 
 - **No-usage fallback re-estimates the whole history every round.** **[dropped —
   risk > value: a running token counter must track ~11 message-mutation sites

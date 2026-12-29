@@ -102,6 +102,7 @@ fn app_viewing_a_sub_agent() -> (App, u64, tempfile::TempDir) {
         background_tasks: Default::default(),
         usage: Default::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -1373,7 +1374,7 @@ async fn event_sender_never_exceeds_channel_capacity() {
     tokio::spawn(async move { sender.drain().await });
     let mut starts = 0;
     while let Some(TurnMsg::Event(ev)) = rx.recv().await {
-        if matches!(ev, AgentEvent::ToolStart { .. }) {
+        if matches!(ev.event(), AgentEvent::ToolStart { .. }) {
             starts += 1;
         }
     }
@@ -1418,7 +1419,7 @@ async fn event_sender_coalescing_preserves_content_and_order() {
 
     let mut got = Vec::new();
     while let Some(TurnMsg::Event(ev)) = rx.recv().await {
-        got.push(ev);
+        got.push(ev.into_event());
     }
 
     assert_eq!(

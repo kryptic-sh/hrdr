@@ -8,8 +8,9 @@
 //! (`error_display_text`).
 
 pub use hrdr_agent::{
-    Entry, EntryKind, ToolBody, ToolDisplay, apply_event, extract_shell_command, find_hits,
-    settle_restored_entries, settle_restored_entries_with_reason, time_from_system, time_from_unix,
+    AgentRef, Entry, EntryKey, EntryKind, Event, EventBody, SubagentId, ToolBody, ToolDisplay,
+    apply_event, extract_shell_command, find_hits, settle_restored_entries,
+    settle_restored_entries_with_reason, time_from_system, time_from_unix, time_from_unix_ms,
     tool_display, transcript_to_text,
 };
 

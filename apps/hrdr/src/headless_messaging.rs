@@ -404,6 +404,7 @@ mod tests {
             background_tasks: Default::default(),
             usage: Default::default(),
             events: Default::default(),
+            stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: Default::default(),

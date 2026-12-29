@@ -298,7 +298,7 @@ async fn acp_agent_turn_streams_events_persists_history_and_reuses_session_on_mo
     mailbox.send(Envelope::user(Steer::plain("inspect repo")));
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("turn 1 succeeds");
 
@@ -350,7 +350,7 @@ async fn acp_agent_turn_streams_events_persists_history_and_reuses_session_on_mo
     mailbox.send(Envelope::user(Steer::plain("follow up")));
     let mut events2 = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events2.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events2.push(ev.into_event()))
         .await
         .expect("turn 2 succeeds");
     assert!(
@@ -433,7 +433,7 @@ async fn acp_agent_turn_delivers_peer_message_with_verified_peer_framing() {
 
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("peer ACP turn succeeds");
 
@@ -593,7 +593,7 @@ async fn a_note_an_http_request_carried_is_not_sent_to_acp() {
             let replying = Arc::new(tokio::sync::Notify::new());
             let seen = Arc::clone(&replying);
             let turn = agent.run(mailbox, move |event| {
-                if matches!(event, AgentEvent::Text(_)) {
+                if matches!(event.event(), AgentEvent::Text(_)) {
                     seen.notify_one();
                 }
             });
@@ -1035,7 +1035,7 @@ async fn an_acp_agents_own_cost_is_unknown_not_zero() {
     mailbox.send(Envelope::user(Steer::plain("price me")));
     let mut usage = hrdr_agent::AgentUsage::default();
     agent
-        .run(Arc::clone(&mailbox), |ev| usage.record_event(&ev))
+        .run(Arc::clone(&mailbox), |ev| usage.record_event(ev.event()))
         .await
         .expect("the turn succeeds");
     server.await.expect("server task clean");
@@ -1202,7 +1202,7 @@ async fn acp_agent_resumes_persisted_session_via_session_load_and_applies_model(
     mailbox.send(Envelope::user(Steer::plain("continue work")));
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("resumed turn succeeds");
 
@@ -1309,7 +1309,7 @@ async fn acp_agent_prefers_session_resume_over_session_load_when_both_advertised
     mailbox.send(Envelope::user(Steer::plain("continue")));
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("resume turn succeeds");
 
@@ -1417,7 +1417,7 @@ async fn acp_agent_falls_back_to_session_new_when_session_load_returns_rpc_error
     mailbox.send(Envelope::user(Steer::plain("retry after expiry")));
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("fallback turn succeeds");
 
@@ -1483,7 +1483,7 @@ async fn acp_agent_preserves_pending_binding_and_propagates_error_on_session_loa
     mailbox.send(Envelope::user(Steer::plain("resume after crash")));
     let mut events = Vec::new();
     let err = agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect_err("transport EOF during session/load must propagate");
 
@@ -1671,7 +1671,7 @@ async fn acp_agent_passes_hrdr_mcp_bridge_user_mcp_servers_and_antigravity_promp
     mailbox.send(Envelope::user(Steer::plain("check mcp bridge")));
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("ACP turn with MCP bridge succeeds");
 
@@ -1694,7 +1694,7 @@ async fn a_jailed_acp_agent_refuses_the_turn_with_the_jail_reason() {
     mailbox.send(Envelope::user(Steer::plain("audit")));
     let mut events = Vec::new();
     let err = agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect_err("a jailed ACP turn is refused");
     assert_eq!(
@@ -1718,7 +1718,7 @@ async fn a_resumed_jailed_acp_session_refuses_to_spawn() {
     mailbox.send(Envelope::user(Steer::plain("audit")));
     let mut events = Vec::new();
     let err = agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect_err("a jailed resumed ACP turn is refused");
     assert_eq!(
@@ -1928,7 +1928,7 @@ async fn acp_agent_syncs_plan_commands_modes_tool_diffs_and_set_mode() {
     mailbox.send(Envelope::user(Steer::plain("run parity test")));
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect("ACP parity turn succeeds");
 
@@ -2336,7 +2336,7 @@ async fn a_quota_exceeded_reply_is_a_turn_error_and_the_next_turn_reuses_the_ses
     mailbox.send(Envelope::user(Steer::plain("one more")));
     let mut events = Vec::new();
     let err = agent
-        .run(Arc::clone(&mailbox), |ev| events.push(ev))
+        .run(Arc::clone(&mailbox), |ev| events.push(ev.into_event()))
         .await
         .expect_err("a spent quota fails the turn");
 
@@ -2444,7 +2444,9 @@ async fn answer_prompt_with_costs<R, W>(
 async fn run_turn(agent: &mut Agent, usage: &mut hrdr_agent::AgentUsage) -> anyhow::Result<()> {
     let mailbox = Mailbox::new();
     mailbox.send(Envelope::user(Steer::plain("go")));
-    agent.run(mailbox, |ev| usage.record_event(&ev)).await
+    agent
+        .run(mailbox, |ev| usage.record_event(ev.event()))
+        .await
 }
 
 /// The ledger's `cost_usd` for `provider`, summed over every entry.
@@ -2788,7 +2790,7 @@ async fn a_dropped_acp_turn_keeps_the_cost_its_agent_reported() {
         let mut seen_tx = Some(seen_tx);
         let _ = agent
             .run(mailbox, |ev| {
-                if matches!(ev, AgentEvent::Text(_))
+                if matches!(ev.event(), AgentEvent::Text(_))
                     && let Some(tx) = seen_tx.take()
                 {
                     let _ = tx.send(());

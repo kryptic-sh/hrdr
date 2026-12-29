@@ -64,7 +64,9 @@ impl AgentRegistry {
             v.iter().any(|e| {
                 e.agent.is_some()
                     && e.transcript_dir.as_deref() == Some(record.transcript_dir.as_path())
-                    && e.transcript_stem.as_deref() == Some(record.transcript_stem.as_str())
+                    && e.transcript_stem
+                        .as_ref()
+                        .is_some_and(|s| s.as_str() == record.transcript_stem)
             })
         });
         if already_live {
@@ -93,6 +95,7 @@ impl AgentRegistry {
             background_tasks: Default::default(),
             usage,
             events: event_log(),
+            stamp: Arc::new(crate::StampSource::new()),
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
@@ -109,7 +112,7 @@ impl AgentRegistry {
             transcript: None,
             // The durable identity, kept for the same dedup on a later adopt.
             transcript_dir: Some(record.transcript_dir.clone()),
-            transcript_stem: Some(record.transcript_stem.clone()),
+            transcript_stem: Some(crate::SubagentId::new(record.transcript_stem.clone())),
             restored: Some(Arc::new(RestoredRun {
                 record,
                 history,
@@ -174,7 +177,10 @@ impl AgentRegistry {
                     && v[i].agent.is_some()
                     && !keep.iter().any(|r| {
                         v[i].transcript_dir.as_deref() == Some(r.transcript_dir.as_path())
-                            && v[i].transcript_stem.as_deref() == Some(r.transcript_stem.as_str())
+                            && v[i]
+                                .transcript_stem
+                                .as_ref()
+                                .is_some_and(|s| s.as_str() == r.transcript_stem)
                     });
                 if stale {
                     removed.push(v.remove(i));

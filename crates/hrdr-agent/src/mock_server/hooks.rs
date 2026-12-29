@@ -134,7 +134,7 @@ async fn tool_hooks_block_and_annotate() {
     let mut agent = Agent::new(cfg).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev))
+        .run_input("read the file", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
     let blocked = events.iter().any(|e| {
@@ -162,7 +162,7 @@ async fn tool_hooks_block_and_annotate() {
     let mut agent = Agent::new(cfg).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev))
+        .run_input("read the file", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
     let annotated = events.iter().any(|e| {
@@ -271,7 +271,7 @@ async fn blocking_hooks_fail_closed_on_crash_and_timeout() {
     let mut agent = Agent::new(cfg).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev))
+        .run_input("read the file", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
     let blocked = events.iter().any(|e| {
@@ -430,7 +430,7 @@ async fn a_jailed_agent_runs_no_hook_and_a_guard_does_not_block() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev))
+        .run_input("read the file", |ev| events.push(ev.into_event()))
         .await
         .expect("a jailed guard hook must not block the prompt or the turn");
     assert!(

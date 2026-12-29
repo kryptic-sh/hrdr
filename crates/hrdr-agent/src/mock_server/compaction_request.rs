@@ -454,7 +454,7 @@ async fn a_doc_notice_is_not_repeated_after_mcp_connect_a_turn_and_a_resume() {
     let mut first = Vec::new();
     agent
         .run_input("first turn", |ev| {
-            if let AgentEvent::Notice(n) = ev {
+            if let AgentEvent::Notice(n) = ev.into_event() {
                 first.push(n);
             }
         })
@@ -474,7 +474,7 @@ async fn a_doc_notice_is_not_repeated_after_mcp_connect_a_turn_and_a_resume() {
     let mut resumed = Vec::new();
     agent
         .run_input("after resume", |ev| {
-            if let AgentEvent::Notice(n) = ev {
+            if let AgentEvent::Notice(n) = ev.into_event() {
                 resumed.push(n);
             }
         })

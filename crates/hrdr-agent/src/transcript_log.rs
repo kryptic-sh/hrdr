@@ -10,9 +10,10 @@
 //! serializable projection of that agent's `AgentEvent` stream — tool calls
 //! keep their full args and results, so the record shows exactly which files
 //! and paths a tool touched — and on read each `Record` maps back to an
-//! `AgentEvent` and folds through the SAME [`crate::apply_event`] reducer the
-//! live panes use. So a durable transcript renders identically to the run it
-//! recorded, whichever agent produced it.
+//! [`hrdr_transcript::EventBody`] and folds through the SAME
+//! [`hrdr_transcript::apply_event`] reducer the live panes use. So a durable
+//! transcript renders identically to the run it recorded, whichever agent
+//! produced it.
 //!
 //! Persistence is best-effort: every write error is swallowed, because writing a
 //! transcript must never break the run it is recording. A brand-new, never-saved
@@ -40,294 +41,70 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+pub use hrdr_transcript::error_notice;
+pub use hrdr_transcript::{EndStatus, Line, Record, TranscriptCost, delta_len, fold_lines, merge};
 
-/// Terminal status of an agent's run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndStatus {
-    Ok,
-    Failed,
-    Panicked,
-    Cancelled,
+/// Bring a loaded session's counters up to `cost`'s figure. The transcript is
+/// written at every call that moves the total while the snapshot is written
+/// only at a save, so the transcript is normally ahead; but a torn final line
+/// is skipped on read, leaving an earlier total that the snapshot may already
+/// have passed. Within one file the total only grows (`/clear` starts a new
+/// session), so the larger of the two is the true one, and the floor mark is
+/// set if either says so.
+pub fn apply_to(cost: TranscriptCost, usage: &mut crate::AgentUsage) {
+    usage.cost_usd = usage.cost_usd.max(cost.cost_usd());
+    usage.cost_partial |= cost.cost_partial;
 }
 
-fn is_zero(n: &u64) -> bool {
-    *n == 0
-}
-
-/// What one line of an agent's transcript records; the line adds the time
-/// (`Line`). A complete, serializable projection of that agent's `AgentEvent`
-/// stream — tool calls keep their full args and results — plus the
-/// `Start`/`End`/`Error` framing needed for orphan detection, and the session's
-/// running cost ([`Record::Cost`]). Serialized with a `t` discriminator so a
-/// reader can dispatch on the record kind.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "t", rename_all = "snake_case")]
-pub enum Record {
-    Start {
-        model: String,
-        label: String,
-        prompt: String,
-        /// Unix timestamp (seconds) of the last moment the agent itself did
-        /// something (started, erred, ended) — never a filesystem event. `0`
-        /// means absent (legacy files written before timestamps existed).
-        #[serde(default, skip_serializing_if = "is_zero")]
-        ts: u64,
-    },
-    Reasoning {
-        text: String,
-    },
-    Text {
-        chunk: String,
-    },
-    ToolStart {
-        id: String,
-        name: String,
-        args: String,
-    },
-    ToolOutput {
-        id: String,
-        chunk: String,
-    },
-    ToolEnd {
-        id: String,
-        name: String,
-        result: String,
-        ok: bool,
-    },
-    Notice {
-        msg: String,
-    },
-    PeerDelivered {
-        sender: crate::PeerIdentity,
-        text: String,
-    },
-    PeerRelayed {
-        from: String,
-        to: String,
-        text: String,
-    },
-    Steered {
-        text: String,
-    },
-    Error {
-        msg: String,
-        /// Unix timestamp (seconds) of the last moment the agent itself did
-        /// something (started, erred, ended) — never a filesystem event. `0`
-        /// means absent (legacy files written before timestamps existed).
-        #[serde(default, skip_serializing_if = "is_zero")]
-        ts: u64,
-    },
-    End {
-        status: EndStatus,
-        /// Byte length of the sub-agent's trimmed text output at the terminal
-        /// point — the same measure on the blocking and background paths, so runs
-        /// are comparable. `0` on `Panicked`/`Cancelled`, where the output was
-        /// never collected. A size hint only; it gates nothing.
-        bytes: usize,
-        /// Unix timestamp (seconds) of the last moment the agent itself did
-        /// something (started, erred, ended) — never a filesystem event. `0`
-        /// means absent (legacy files written before timestamps existed).
-        #[serde(default, skip_serializing_if = "is_zero")]
-        ts: u64,
-    },
-    /// The session's estimated spend so far: the shared counter every model
-    /// call by any agent in the session adds to. Only the session's own
-    /// transcript carries it, one line each time a call changes the figure
-    /// (`AgentRegistry::record`), so the file holds the total as of the last
-    /// call that reached the disk — including calls made after the session
-    /// `.json` was last saved. Folds to no transcript entry.
-    ///
-    /// The counter is read under the transcript writer's lock, so the lines
-    /// land in counter order and the last one is the total; a reader takes the
-    /// last.
-    Cost(TranscriptCost),
-}
-
-/// One line as [`TranscriptLog`] writes it: a [`Record`]'s own fields, then the
-/// time. Readers parse the `Record` alone and ignore `at_ms`, so a line without
-/// it, from an older build, folds the same.
-#[derive(Serialize)]
-struct Line<'a> {
-    #[serde(flatten)]
-    record: &'a Record,
-    /// Unix time (milliseconds) at which the log was handed the record: for a
-    /// coalesced line, its first delta. Wall-clock time, so it can step back
-    /// when the clock is set. An event the registry held back has the time it
-    /// was released to the log, not the time it happened: a notice that arrived
-    /// mid-thought, or a parked call's `ToolEnd` waiting for a later call with
-    /// its id (`AgentRegistry::record_parked_tool_end`), possibly much later.
-    at_ms: u64,
-}
-
-/// Micro-dollars in a dollar: [`TranscriptCost`]'s unit.
-const MICRO_USD_PER_USD: f64 = 1_000_000.0;
-
-/// The session's spend as a transcript records it (a `Record::Cost` line).
+/// Project a live agent event onto the transcript record to persist, if any.
+/// The write side of the sub-agent transcript: keeps tool args and results
+/// intact. Bulky bookkeeping (`Usage`, `History`) and non-transcript signals
+/// (`TurnDone`, `TodoUpdated`) are dropped.
 ///
-/// Whole micro-dollars rather than an `f64`: a decimal float does not always
-/// survive a JSON round trip bit for bit, and an integer does. A micro-dollar
-/// is far below what any cost display shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct TranscriptCost {
-    pub cost_micro_usd: u64,
-    /// The total is only a floor: some call was unpriced and left out.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub cost_partial: bool,
-}
-
-impl TranscriptCost {
-    /// The record of a total in USD, rounded to the micro-dollar.
-    pub fn from_usd(cost_usd: f64, cost_partial: bool) -> Self {
-        Self {
-            // `as` saturates: a negative or NaN total, which no counter holds,
-            // records as zero.
-            cost_micro_usd: (cost_usd * MICRO_USD_PER_USD).round() as u64,
-            cost_partial,
-        }
-    }
-
-    /// The recorded total in USD.
-    pub fn cost_usd(self) -> f64 {
-        self.cost_micro_usd as f64 / MICRO_USD_PER_USD
-    }
-
-    /// Bring a loaded session's counters up to this figure. The transcript is
-    /// written at every call that moves the total while the snapshot is written
-    /// only at a save, so the transcript is normally ahead; but a torn final
-    /// line is skipped on read, leaving an earlier total that the snapshot may
-    /// already have passed. Within one file the total only grows (`/clear`
-    /// starts a new session), so the larger of the two is the true one, and the
-    /// floor mark is set if either says so.
-    pub fn apply_to(self, usage: &mut crate::AgentUsage) {
-        usage.cost_usd = usage.cost_usd.max(self.cost_usd());
-        usage.cost_partial |= self.cost_partial;
-    }
-}
-
-impl Record {
-    /// Project a live agent event onto the transcript record to persist, if any.
-    /// The write side of the sub-agent transcript: keeps tool args and results
-    /// intact. Bulky bookkeeping (`Usage`, `History`) and non-transcript signals
-    /// (`TurnDone`, `TodoUpdated`) are dropped.
-    pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
-        use crate::AgentEvent;
-        match ev {
-            AgentEvent::Reasoning(t) => Some(Record::Reasoning { text: t.clone() }),
-            AgentEvent::Text(t) => Some(Record::Text { chunk: t.clone() }),
-            AgentEvent::ToolStart { id, name, args } => Some(Record::ToolStart {
-                id: id.clone(),
-                name: name.clone(),
-                args: args.clone(),
-            }),
-            AgentEvent::ToolOutput { id, chunk } => Some(Record::ToolOutput {
-                id: id.clone(),
-                chunk: chunk.clone(),
-            }),
-            AgentEvent::ToolEnd {
-                id,
-                name,
-                result,
-                ok,
-            } => Some(Record::ToolEnd {
-                id: id.clone(),
-                name: name.clone(),
-                result: result.clone(),
-                ok: *ok,
-            }),
-            AgentEvent::Notice(n) => Some(Record::Notice { msg: n.clone() }),
-            AgentEvent::PeerDelivered { sender, text } => Some(Record::PeerDelivered {
-                sender: sender.clone(),
-                text: text.clone(),
-            }),
-            AgentEvent::PeerRelayed { from, to, text } => Some(Record::PeerRelayed {
-                from: from.clone(),
-                to: to.clone(),
-                text: text.clone(),
-            }),
-            AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
-            AgentEvent::Usage { .. }
-            | AgentEvent::Quota(_)
-            | AgentEvent::History(_)
-            | AgentEvent::TodoUpdated(_)
-            | AgentEvent::TurnDone => None,
-        }
-    }
-
-    /// Map this record back to the `AgentEvent` the shared reducer expects, if
-    /// it carries transcript content. The read side of the sub-agent transcript.
-    ///
-    /// `Start` opens the folded transcript with the task as a user turn
-    /// (`Steered`), matching the live path (`delegation/worker.rs` records the prompt as
-    /// a `Steered` event before the run). `Error` surfaces as a `Notice`. `End`
-    /// is pure framing and folds to nothing.
-    pub fn as_event(&self) -> Option<crate::AgentEvent> {
-        use crate::AgentEvent;
-        match self {
-            Record::Start { prompt, .. } => Some(AgentEvent::Steered(prompt.clone())),
-            Record::Reasoning { text } => Some(AgentEvent::Reasoning(text.clone())),
-            Record::Text { chunk } => Some(AgentEvent::Text(chunk.clone())),
-            Record::ToolStart { id, name, args } => Some(AgentEvent::ToolStart {
-                id: id.clone(),
-                name: name.clone(),
-                args: args.clone(),
-            }),
-            Record::ToolOutput { id, chunk } => Some(AgentEvent::ToolOutput {
-                id: id.clone(),
-                chunk: chunk.clone(),
-            }),
-            Record::ToolEnd {
-                id,
-                name,
-                result,
-                ok,
-            } => Some(AgentEvent::ToolEnd {
-                id: id.clone(),
-                name: name.clone(),
-                result: result.clone(),
-                ok: *ok,
-            }),
-            Record::Notice { msg } => Some(AgentEvent::Notice(msg.clone())),
-            Record::PeerDelivered { sender, text } => Some(AgentEvent::PeerDelivered {
-                sender: sender.clone(),
-                text: text.clone(),
-            }),
-            Record::PeerRelayed { from, to, text } => Some(AgentEvent::PeerRelayed {
-                from: from.clone(),
-                to: to.clone(),
-                text: text.clone(),
-            }),
-            Record::Steered { text } => Some(AgentEvent::Steered(text.clone())),
-            // The durable `Error` stores the bare failure text; the marker is
-            // put on here, where the record folds into a notice, so replay
-            // draws it as an error exactly like the live one.
-            Record::Error { msg, .. } => Some(AgentEvent::Notice(error_notice(msg))),
-            Record::End { .. } | Record::Cost(_) => None,
-        }
-    }
-
-    /// Unix timestamp (seconds) of this interaction record, if recorded (`ts > 0`).
-    pub fn timestamp(&self) -> Option<u64> {
-        match *self {
-            Record::Start { ts, .. } | Record::Error { ts, .. } | Record::End { ts, .. }
-                if ts > 0 =>
-            {
-                Some(ts)
-            }
-            _ => None,
-        }
-    }
-}
-
-/// The notice text a [`Record::Error`] folds to: the stored text with the
-/// error marker on it, so replay draws it as an error like the live notice —
-/// unless the text already carries the marker, which then keeps just the one.
-fn error_notice(msg: &str) -> String {
-    if msg.starts_with(hrdr_transcript::ERROR_NOTICE_MARKER) {
-        msg.to_string()
-    } else {
-        format!("{}{msg}", hrdr_transcript::ERROR_NOTICE_MARKER)
+/// A free function rather than a `Record` method because it names
+/// [`crate::AgentEvent`], which stays in `hrdr-agent`.
+pub fn from_event(ev: &crate::AgentEvent) -> Option<Record> {
+    use crate::AgentEvent;
+    match ev {
+        AgentEvent::Reasoning(t) => Some(Record::Reasoning { text: t.clone() }),
+        AgentEvent::Text(t) => Some(Record::Text { chunk: t.clone() }),
+        AgentEvent::ToolStart { id, name, args } => Some(Record::ToolStart {
+            id: id.clone(),
+            name: name.clone(),
+            args: args.clone(),
+        }),
+        AgentEvent::ToolOutput { id, chunk } => Some(Record::ToolOutput {
+            id: id.clone(),
+            chunk: chunk.clone(),
+        }),
+        AgentEvent::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } => Some(Record::ToolEnd {
+            id: id.clone(),
+            name: name.clone(),
+            result: result.clone(),
+            ok: *ok,
+        }),
+        AgentEvent::Notice(n) => Some(Record::Notice { msg: n.clone() }),
+        AgentEvent::PeerDelivered { sender, text } => Some(Record::PeerDelivered {
+            sender: sender.clone(),
+            text: text.clone(),
+        }),
+        AgentEvent::PeerRelayed { from, to, text } => Some(Record::PeerRelayed {
+            from: from.clone(),
+            to: to.clone(),
+            text: text.clone(),
+        }),
+        AgentEvent::Steered(s) => Some(Record::Steered { text: s.clone() }),
+        AgentEvent::Usage { .. }
+        | AgentEvent::Quota(_)
+        | AgentEvent::History(_)
+        | AgentEvent::TodoUpdated(_)
+        | AgentEvent::TurnDone => None,
     }
 }
 
@@ -373,55 +150,29 @@ struct Pending {
     /// Held as a `Record` rather than a loose string so the flush cannot
     /// mislabel it.
     record: Record,
-    /// The first delta's [`Line::at_ms`].
-    at_ms: u64,
+    /// The first delta's time; coalesced deltas keep it.
+    time: PendingTime,
     /// When the first delta arrived, for the [`COALESCE_AGE`] cap: monotonic,
-    /// which `at_ms` is not.
+    /// which `time` is not.
     opened_at: Instant,
 }
 
-/// Append `next` onto the open streamed record `open`, if they are the same
-/// stream. Only the three delta kinds coalesce, and only onto their own kind —
-/// [`crate::apply_event`] folds each by pushing onto the entry it already has
-/// open, so N consecutive deltas and one record holding their concatenation
-/// reconstruct the identical transcript. `ToolOutput` additionally has to match
-/// on `id`: two tools' output interleaved into one record would fold onto the
-/// wrong call.
-///
-/// Everything else returns `false` and is therefore a boundary — which covers
-/// the ones that matter on their own: reasoning giving way to output (different
-/// kinds), and a tool call opening or closing mid-stream.
-fn merge(open: &mut Record, next: &Record) -> bool {
-    match (open, next) {
-        (Record::Reasoning { text }, Record::Reasoning { text: more }) => {
-            text.push_str(more);
-            true
-        }
-        (Record::Text { chunk }, Record::Text { chunk: more }) => {
-            chunk.push_str(more);
-            true
-        }
-        (
-            Record::ToolOutput { id, chunk },
-            Record::ToolOutput {
-                id: next_id,
-                chunk: more,
-            },
-        ) if id == next_id => {
-            chunk.push_str(more);
-            true
-        }
-        _ => false,
-    }
+/// Where an open line's wall-clock time comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingTime {
+    /// The canonical stamp of the first delta.
+    Stamped(crate::EventStamp),
+    /// Log-arrival unix milliseconds, for a record with no canonical stamp.
+    Arrived(u64),
 }
 
-/// The coalesced payload a streamed record carries, for the size threshold.
-/// `None` for a record that is not a delta and so is never buffered.
-fn delta_len(rec: &Record) -> Option<usize> {
-    match rec {
-        Record::Reasoning { text } => Some(text.len()),
-        Record::Text { chunk } | Record::ToolOutput { chunk, .. } => Some(chunk.len()),
-        _ => None,
+impl PendingTime {
+    /// The line's `at_ms`, clamped to non-negative.
+    fn at_ms(self) -> u64 {
+        match self {
+            Self::Stamped(stamp) => stamp.at_ms.max(0) as u64,
+            Self::Arrived(at_ms) => at_ms,
+        }
     }
 }
 
@@ -545,12 +296,27 @@ impl TranscriptLog {
     /// restates the whole result that the `ToolOutput` deltas were
     /// progressively building.
     pub fn write(&mut self, rec: &Record) {
-        self.write_at(rec, crate::unix_millis(), Instant::now());
+        self.write_timed(
+            rec,
+            PendingTime::Arrived(crate::unix_millis()),
+            Instant::now(),
+        );
     }
 
-    /// [`Self::write`] for a record that reached the log at `at_ms` on the wall
-    /// clock and `now` on the monotonic one.
+    /// Record a canonical event with its stamp: a coalesced line keeps the first
+    /// delta's stamp, and the line's `at_ms` comes from that stamp.
+    pub fn write_stamped(&mut self, rec: &Record, stamp: crate::EventStamp) {
+        self.write_timed(rec, PendingTime::Stamped(stamp), Instant::now());
+    }
+
+    /// [`Self::write`] with the monotonic time supplied for unit tests.
+    #[cfg(test)]
     fn write_at(&mut self, rec: &Record, at_ms: u64, now: Instant) {
+        self.write_timed(rec, PendingTime::Arrived(at_ms), now);
+    }
+
+    /// Land a record with its time at `now` on the monotonic clock.
+    fn write_timed(&mut self, rec: &Record, time: PendingTime, now: Instant) {
         // Too old to take more: checked before the merge, so that a delta after
         // a silence gets a line, and a time, of its own.
         if self
@@ -579,12 +345,12 @@ impl TranscriptLog {
         if delta_len(rec).is_some_and(|n| n < COALESCE_BYTES) {
             self.pending = Some(Pending {
                 record: rec.clone(),
-                at_ms,
+                time,
                 opened_at: now,
             });
             return;
         }
-        self.append_line(rec, at_ms);
+        self.append_line(rec, time.at_ms());
     }
 
     /// Land the buffered deltas, if any. Idempotent, and the boundary an owner
@@ -592,7 +358,7 @@ impl TranscriptLog {
     /// away and the on-disk transcript is what a resume folds back.
     pub fn flush(&mut self) {
         if let Some(open) = self.pending.take() {
-            self.append_line(&open.record, open.at_ms);
+            self.append_line(&open.record, open.time.at_ms());
         }
     }
 
@@ -860,7 +626,8 @@ fn is_start_record_line(line: &[u8]) -> bool {
 /// Read the newest `target_turns` turns from an uncompressed `.jsonl`
 /// transcript by scanning backward in `REVERSE_READ_CHUNK_BYTES` chunks for
 /// `Record::Start` boundaries, then folding `prefix_end_offset..file_len`
-/// through the same [`crate::apply_event`] reducer as `read_transcript`.
+/// through the same [`hrdr_transcript::apply_event`] reducer as
+/// `read_transcript`.
 ///
 /// When fewer than `target_turns` `Start` records exist (or none are found),
 /// `prefix_end_offset` is `0` and the entire file is folded.
@@ -888,7 +655,7 @@ pub fn read_transcript_tail(
         let prefix_end_offset = tail_start_offset.unwrap_or(0);
         file.seek(SeekFrom::Start(prefix_end_offset))?;
         let lines = text_lines_from_reader(&mut file, crate::session::MAX_SESSION_FILE_BYTES);
-        let (entries, _, cost) = fold_lines(lines);
+        let (entries, _, cost) = fold_lines(lines, jiff::Timestamp::now());
         (entries, prefix_end_offset, cost)
     };
     // The total is the last `cost` line in the file. When the folded tail has
@@ -979,7 +746,7 @@ pub fn read_transcript_prefix(path: &Path, end_offset: u64) -> std::io::Result<V
     let file = File::open(path)?;
     let bounded = file.take(end_offset);
     let lines = text_lines_from_reader(bounded, crate::session::MAX_SESSION_FILE_BYTES);
-    Ok(fold_lines(lines).0)
+    Ok(fold_lines(lines, jiff::Timestamp::now()).0)
 }
 
 /// Read a sub-agent transcript file and fold it into a Vec<Entry> using the
@@ -1001,34 +768,8 @@ pub(crate) fn read_transcript_with_cost(
     let Some(lines) = text_lines(path) else {
         return (Vec::new(), None);
     };
-    let (entries, _, cost) = fold_lines(lines);
+    let (entries, _, cost) = fold_lines(lines, jiff::Timestamp::now());
     (entries, cost)
-}
-
-fn fold_lines(
-    lines: impl Iterator<Item = String>,
-) -> (Vec<crate::Entry>, usize, Option<TranscriptCost>) {
-    let mut entries = Vec::new();
-    let mut skipped = 0usize;
-    let mut cost = None;
-    for line in lines {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Ok(rec) = serde_json::from_str::<Record>(&line) else {
-            skipped += 1;
-            continue;
-        };
-        if let Record::Cost(c) = rec {
-            cost = Some(c);
-            continue;
-        }
-        // Each record folds through the shared event reducer.
-        if let Some(ev) = rec.as_event() {
-            crate::apply_event(&mut entries, &ev);
-        }
-    }
-    (entries, skipped, cost)
 }
 
 /// [`read_transcript`] plus how many non-empty lines had to be skipped because
@@ -1040,7 +781,7 @@ fn fold_transcript(path: &Path) -> (Vec<crate::Entry>, usize) {
     let Some(lines) = text_lines(path) else {
         return (Vec::new(), 0);
     };
-    let (entries, skipped, _) = fold_lines(lines);
+    let (entries, skipped, _) = fold_lines(lines, jiff::Timestamp::now());
     (entries, skipped)
 }
 
@@ -1052,23 +793,26 @@ pub(crate) fn fuzz_record_line(line: &str) {
             serde_json::from_str::<Record>(&reencoded).expect("re-encoded Record must deserialize"),
             rec
         );
-        let _ = rec.as_event();
+        let _ = rec.as_transcript();
         let _ = rec.timestamp();
     }
 }
 
 #[cfg(feature = "fuzzing")]
 pub(crate) fn fuzz_jsonl_bytes(bytes: &[u8], max_bytes: u64) {
-    let _ = fold_lines(text_lines_from_reader(
-        std::io::Cursor::new(bytes),
-        max_bytes,
-    ));
+    let _ = fold_lines(
+        text_lines_from_reader(std::io::Cursor::new(bytes), max_bytes),
+        jiff::Timestamp::UNIX_EPOCH,
+    );
 }
 
 #[cfg(feature = "fuzzing")]
 pub(crate) fn fuzz_zst_bytes(bytes: &[u8], max_bytes: u64) {
     if let Ok(dec) = zstd::stream::read::Decoder::new(std::io::Cursor::new(bytes)) {
-        let _ = fold_lines(text_lines_from_reader(dec, max_bytes));
+        let _ = fold_lines(
+            text_lines_from_reader(dec, max_bytes),
+            jiff::Timestamp::UNIX_EPOCH,
+        );
     }
 }
 
@@ -1079,9 +823,9 @@ mod tests {
     use std::sync::Arc;
 
     /// Folded kinds with `Reasoning::took_ms` normalised: a closed reasoning
-    /// block derives its duration from the wall clock, so two folds of one
-    /// stream differ there by however long apart they ran. Compare that a
-    /// duration was recorded, not the milliseconds.
+    /// block derives its duration from the event stamps, so two folds of one
+    /// stream can differ there. Compare that a duration was recorded, not the
+    /// milliseconds.
     fn normalised_kinds<'a>(
         entries: impl IntoIterator<Item = &'a crate::Entry>,
     ) -> Vec<crate::EntryKind> {
@@ -1097,48 +841,23 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn record_serializes_with_t_tag_and_snake_case() {
-        let start = Record::Start {
-            model: "m".into(),
-            label: "l".into(),
-            prompt: "p".into(),
-            ts: 0,
-        };
-        let s = serde_json::to_string(&start).unwrap();
-        assert!(s.contains(r#""t":"start""#), "got {s}");
-        assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
-        // Round-trips.
-        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), start);
-        // A log written by an older build carried a `kind` here and no `ts`.
-        // Unknown fields are ignored and missing `ts` defaults to 0, so those
-        // runs still read back rather than being skipped as unparsable lines.
-        let legacy = r#"{"t":"start","model":"m","label":"l","kind":"background","prompt":"p"}"#;
-        assert_eq!(serde_json::from_str::<Record>(legacy).unwrap(), start);
-
-        // A tool call keeps its full args on the wire (the whole point of the
-        // complete projection).
-        let tool = Record::ToolStart {
-            id: "t1".into(),
-            name: "edit".into(),
-            args: r#"{"path":"src/main.rs"}"#.into(),
-        };
-        let s = serde_json::to_string(&tool).unwrap();
-        assert!(s.contains(r#""t":"tool_start""#), "got {s}");
-        assert!(s.contains("src/main.rs"), "args survive serialization: {s}");
-        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), tool);
-
-        let end = Record::End {
-            status: EndStatus::Panicked,
-            bytes: 3,
-            ts: 0,
-        };
-        let s = serde_json::to_string(&end).unwrap();
-        assert!(
-            s.contains(r#""t":"end""#) && s.contains(r#""status":"panicked""#),
-            "got {s}"
-        );
-        assert!(!s.contains(r#""ts""#), "zero ts is omitted: {s}");
+    /// Folded kinds with a reasoning block's `took_ms` dropped entirely: a
+    /// pre-seq log `Line` carries no canonical stamp and folds `took_ms` `None`,
+    /// while the live reducer stamps its events and measures the duration, so a
+    /// fold of the log is compared with the event stream on content alone.
+    fn kinds_ignoring_took_ms<'a>(
+        entries: impl IntoIterator<Item = &'a crate::Entry>,
+    ) -> Vec<crate::EntryKind> {
+        entries
+            .into_iter()
+            .map(|e| match &e.kind {
+                crate::EntryKind::Reasoning { text, .. } => crate::EntryKind::Reasoning {
+                    text: text.clone(),
+                    took_ms: None,
+                },
+                kind => kind.clone(),
+            })
+            .collect()
     }
 
     #[test]
@@ -1257,10 +976,10 @@ mod tests {
         let mut t = TranscriptLog::create(dir.path(), "004-main").unwrap();
 
         // Written order: user turn, assistant reply, a tool call (args + result).
-        t.write(&Record::from_event(&AgentEvent::Steered("audit the config".into())).unwrap());
-        t.write(&Record::from_event(&AgentEvent::Text("looking now".into())).unwrap());
+        t.write(&from_event(&AgentEvent::Steered("audit the config".into())).unwrap());
+        t.write(&from_event(&AgentEvent::Text("looking now".into())).unwrap());
         t.write(
-            &Record::from_event(&AgentEvent::ToolStart {
+            &from_event(&AgentEvent::ToolStart {
                 id: "call-1".into(),
                 name: "read".into(),
                 args: r#"{"path":"config.toml"}"#.into(),
@@ -1268,7 +987,7 @@ mod tests {
             .unwrap(),
         );
         t.write(
-            &Record::from_event(&AgentEvent::ToolEnd {
+            &from_event(&AgentEvent::ToolEnd {
                 id: "call-1".into(),
                 name: "read".into(),
                 result: "port = 8080".into(),
@@ -1804,6 +1523,83 @@ mod tests {
         );
     }
 
+    /// A coalesced line keeps its first delta's canonical stamp: the open
+    /// buffer's stamp is the first one, and the `at_ms` written to disk is the
+    /// stamp's own time rather than the wall clock at flush. A delta after
+    /// `COALESCE_AGE` opens a line with its own stamp instead.
+    #[test]
+    fn a_coalesced_line_keeps_the_first_stamp_and_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("017-stamps.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let start = Instant::now();
+        let first = crate::EventStamp {
+            seq: 7,
+            at_ms: 1_000,
+        };
+        let second = crate::EventStamp {
+            seq: 8,
+            at_ms: 1_200,
+        };
+        let text = |chunk: &str| Record::Text {
+            chunk: chunk.into(),
+        };
+        t.write_timed(&text("Hello"), PendingTime::Stamped(first), start);
+        t.write_timed(
+            &text(" world"),
+            PendingTime::Stamped(second),
+            start + Duration::from_millis(100),
+        );
+        {
+            let pending = t.pending.as_ref().expect("two small deltas stay buffered");
+            assert_eq!(
+                pending.time,
+                PendingTime::Stamped(first),
+                "the open line keeps the first delta's stamp"
+            );
+            assert_eq!(pending.record, text("Hello world"));
+        }
+
+        // Advance the monotonic clock past the cap: the buffered line lands
+        // with its first stamp, and this delta opens a new line with its own.
+        let aged = start + COALESCE_AGE;
+        let third = crate::EventStamp {
+            seq: 9,
+            at_ms: 2_300,
+        };
+        t.write_timed(&text("Again"), PendingTime::Stamped(third), aged);
+        assert_eq!(records(&path), [text("Hello world")]);
+        assert_eq!(
+            line_times(&path),
+            [Some(1_000)],
+            "at_ms comes from the stamp, not the wall clock"
+        );
+        let pending = t.pending.as_ref().expect("the aged delta buffered anew");
+        assert_eq!(
+            pending.time,
+            PendingTime::Stamped(third),
+            "a delta after COALESCE_AGE opens a line with the new stamp"
+        );
+
+        let fourth = crate::EventStamp {
+            seq: 10,
+            at_ms: 2_400,
+        };
+        t.write_timed(
+            &text("!"),
+            PendingTime::Stamped(fourth),
+            aged + Duration::from_millis(100),
+        );
+        assert_eq!(
+            t.pending.as_ref().expect("still buffered").time,
+            PendingTime::Stamped(third),
+            "coalescing keeps the new line's first stamp too"
+        );
+        t.flush();
+        assert_eq!(records(&path), [text("Hello world"), text("Again!")]);
+        assert_eq!(line_times(&path), [Some(1_000), Some(2_300)]);
+    }
+
     /// The time changes nothing a reader sees: the same log with the times taken
     /// out, which is what an older build wrote, reads the same everywhere.
     #[test]
@@ -1833,6 +1629,28 @@ mod tests {
         assert_eq!(
             normalised_kinds(&timed_entries),
             normalised_kinds(&untimed_entries)
+        );
+        let took_ms = |entries: &[crate::Entry]| -> Vec<Option<u64>> {
+            entries
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    crate::EntryKind::Reasoning { took_ms, .. } => Some(*took_ms),
+                    _ => None,
+                })
+                .collect()
+        };
+        let timed_took = took_ms(&timed_entries);
+        let untimed_took = took_ms(&untimed_entries);
+        assert!(!timed_took.is_empty(), "the fixture has a thinking block");
+        assert_eq!(timed_took.len(), untimed_took.len());
+        assert!(
+            timed_took.iter().all(Option::is_none),
+            "a Line's at_ms is the log-arrival time, without seq: no thinking \
+             duration: {timed_took:?}"
+        );
+        assert!(
+            untimed_took.iter().all(Option::is_none),
+            "untimed legacy log leaves took_ms unset: {untimed_took:?}"
         );
         assert_eq!(timed_cost, Some(TranscriptCost::from_usd(0.5, true)));
         assert_eq!(timed_cost, untimed_cost);
@@ -1998,10 +1816,7 @@ mod tests {
         let path = dir.path().join("012-fold.jsonl");
         {
             let mut t = TranscriptLog::append(&path).unwrap();
-            write_together(
-                &mut t,
-                events.iter().map(|ev| Record::from_event(ev).unwrap()),
-            );
+            write_together(&mut t, events.iter().map(|ev| from_event(ev).unwrap()));
             // No explicit flush: the writer going out of scope owes the file its
             // last buffered deltas, and that is exactly a run ending mid-stream.
         }
@@ -2014,12 +1829,12 @@ mod tests {
 
         let mut want = Vec::new();
         for ev in &events {
-            crate::apply_event(&mut want, ev);
+            crate::apply_event(&mut want, &crate::StampedEvent::from(ev));
         }
         let got = read_transcript(&path);
         assert_eq!(
-            normalised_kinds(&got),
-            normalised_kinds(&want),
+            kinds_ignoring_took_ms(&got),
+            kinds_ignoring_took_ms(&want),
             "same fold, fewer lines"
         );
     }
@@ -2131,63 +1946,6 @@ mod tests {
             text.contains("first") && text.contains("second"),
             "the read did not stop at the bad line: {entries:?}"
         );
-    }
-
-    #[test]
-    fn record_timestamps_serialize_nonzero_omit_zero_and_parse_legacy() {
-        let start = Record::Start {
-            model: "m".into(),
-            label: "l".into(),
-            prompt: "p".into(),
-            ts: 1_700_000_001,
-        };
-        let s = serde_json::to_string(&start).unwrap();
-        assert!(s.contains(r#""ts":1700000001"#), "got {s}");
-        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), start);
-        assert_eq!(start.timestamp(), Some(1_700_000_001));
-
-        let err = Record::Error {
-            msg: "boom".into(),
-            ts: 1_700_000_002,
-        };
-        let s = serde_json::to_string(&err).unwrap();
-        assert!(s.contains(r#""ts":1700000002"#), "got {s}");
-        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), err);
-        assert_eq!(err.timestamp(), Some(1_700_000_002));
-
-        let end = Record::End {
-            status: EndStatus::Ok,
-            bytes: 42,
-            ts: 1_700_000_003,
-        };
-        let s = serde_json::to_string(&end).unwrap();
-        assert!(s.contains(r#""ts":1700000003"#), "got {s}");
-        assert_eq!(serde_json::from_str::<Record>(&s).unwrap(), end);
-        assert_eq!(end.timestamp(), Some(1_700_000_003));
-
-        // Zero timestamps are omitted and report None.
-        let err_zero = Record::Error {
-            msg: "old".into(),
-            ts: 0,
-        };
-        let s_zero = serde_json::to_string(&err_zero).unwrap();
-        assert!(!s_zero.contains(r#""ts""#), "got {s_zero}");
-        assert_eq!(err_zero.timestamp(), None);
-        let legacy_err = r#"{"t":"error","msg":"old"}"#;
-        assert_eq!(
-            serde_json::from_str::<Record>(legacy_err).unwrap(),
-            err_zero
-        );
-        let legacy_end = r#"{"t":"end","status":"ok","bytes":0}"#;
-        assert_eq!(
-            serde_json::from_str::<Record>(legacy_end).unwrap(),
-            Record::End {
-                status: EndStatus::Ok,
-                bytes: 0,
-                ts: 0,
-            }
-        );
-        assert_eq!(Record::Text { chunk: "hi".into() }.timestamp(), None);
     }
 
     #[test]
@@ -2496,7 +2254,7 @@ mod tests {
             if let Ok(rec) = serde_json::from_str::<Record>(&line) {
                 let reencoded = serde_json::to_string(&rec).unwrap();
                 assert_eq!(serde_json::from_str::<Record>(&reencoded).unwrap(), rec);
-                let _ = rec.as_event();
+                let _ = rec.as_transcript();
                 let _ = rec.timestamp();
             }
         }
@@ -2633,21 +2391,30 @@ mod tests {
             to: "task#2".into(),
             text: "check line 42".into(),
         };
-        let rec = Record::from_event(&ev).expect("PeerRelayed projects to a Record");
+        let rec = from_event(&ev).expect("PeerRelayed projects to a Record");
         let json = serde_json::to_string(&rec).unwrap();
         assert!(json.contains(r#""t":"peer_relayed""#), "got {json}");
         let back: Record = serde_json::from_str(&json).unwrap();
         assert_eq!(back, rec);
 
-        let replayed = back.as_event().expect("Record maps back to AgentEvent");
+        let replayed = back
+            .as_transcript()
+            .expect("Record maps back to an EventBody");
         assert!(matches!(
             &replayed,
-            crate::AgentEvent::PeerRelayed { from, to, text }
+            hrdr_transcript::EventBody::PeerRelayed { from, to, text }
                 if from == "task#1" && to == "task#2" && text == "check line 42"
         ));
 
         let mut transcript = Vec::new();
-        crate::apply_event(&mut transcript, &replayed);
+        hrdr_transcript::apply_event(
+            &mut transcript,
+            &hrdr_transcript::Event {
+                seq: 1,
+                at_ms: 1_000,
+                body: replayed,
+            },
+        );
         assert_eq!(transcript.len(), 1);
         assert!(matches!(
             &transcript[0].kind,
@@ -2758,139 +2525,17 @@ mod tests {
         assert_eq!(normalised_kinds(&tail.entries), normalised_kinds(&full));
     }
 
-    /// A `Record` line is a durable contract: every variant, with and without its
-    /// optional fields, reads back and writes out byte for byte as the checked-in
-    /// lines, so a transcript written by any build stays readable by every other.
-    #[test]
-    fn record_lines_round_trip_byte_for_byte() {
-        let sender = crate::PeerIdentity {
-            session_id: "s1".into(),
-            session_name: "worker".into(),
-            cwd: "/repo".into(),
-            agent: "main".into(),
-            machine: None,
-            fingerprint: None,
-            harness: None,
-        };
-        let full_sender = crate::PeerIdentity {
-            machine: Some("box".into()),
-            fingerprint: Some("ab12".into()),
-            harness: Some(hrdr_tools::local_ipc::Harness::Claude),
-            ..sender.clone()
-        };
-        let built = [
-            Record::Start {
-                model: "m".into(),
-                label: "l".into(),
-                prompt: "p".into(),
-                ts: 0,
-            },
-            Record::Start {
-                model: "m".into(),
-                label: "l".into(),
-                prompt: "p".into(),
-                ts: 1_700_000_001,
-            },
-            Record::Reasoning { text: "hmm".into() },
-            Record::Text {
-                chunk: "hello \"quoted\" ✓\n".into(),
-            },
-            Record::ToolStart {
-                id: "t1".into(),
-                name: "edit".into(),
-                args: r#"{"path":"src/main.rs"}"#.into(),
-            },
-            Record::ToolOutput {
-                id: "t1".into(),
-                chunk: "out".into(),
-            },
-            Record::ToolEnd {
-                id: "t1".into(),
-                name: "edit".into(),
-                result: "ok".into(),
-                ok: true,
-            },
-            Record::ToolEnd {
-                id: "t2".into(),
-                name: "shell".into(),
-                result: "boom".into(),
-                ok: false,
-            },
-            Record::Notice {
-                msg: "retrying".into(),
-            },
-            Record::PeerDelivered {
-                sender,
-                text: "hi".into(),
-            },
-            Record::PeerDelivered {
-                sender: full_sender,
-                text: "hi".into(),
-            },
-            Record::PeerRelayed {
-                from: "task#1".into(),
-                to: "task#2".into(),
-                text: "check line 42".into(),
-            },
-            Record::Steered {
-                text: "stop".into(),
-            },
-            Record::Error {
-                msg: "old".into(),
-                ts: 0,
-            },
-            Record::Error {
-                msg: "boom".into(),
-                ts: 1_700_000_002,
-            },
-            Record::End {
-                status: EndStatus::Ok,
-                bytes: 0,
-                ts: 0,
-            },
-            Record::End {
-                status: EndStatus::Failed,
-                bytes: 3,
-                ts: 1_700_000_003,
-            },
-            Record::End {
-                status: EndStatus::Panicked,
-                bytes: 0,
-                ts: 0,
-            },
-            Record::End {
-                status: EndStatus::Cancelled,
-                bytes: 0,
-                ts: 0,
-            },
-            Record::Cost(TranscriptCost::default()),
-            Record::Cost(TranscriptCost::from_usd(0.75, true)),
-        ];
-        let lines: Vec<&str> = include_str!("golden_records.jsonl").lines().collect();
-        assert_eq!(
-            lines.len(),
-            built.len(),
-            "one fixture line per built record"
-        );
-        for (line, record) in lines.iter().zip(&built) {
-            assert_eq!(&serde_json::to_string(record).unwrap(), line);
-            let parsed: Record = serde_json::from_str(line).unwrap();
-            assert_eq!(&parsed, record);
-            assert_eq!(&serde_json::to_string(&parsed).unwrap(), line);
-        }
-    }
-
     #[test]
     fn record_from_event_keeps_tool_args_and_drops_bookkeeping() {
         use super::Record;
         assert_eq!(
-            Record::from_event(&AgentEvent::Text("hi".into())),
+            from_event(&AgentEvent::Text("hi".into())),
             Some(Record::Text { chunk: "hi".into() })
         );
         // The complete projection keeps the tool call's id AND args, so the
         // on-disk record shows which paths the tool touched.
         assert_eq!(
-            Record::from_event(&AgentEvent::ToolStart {
+            from_event(&AgentEvent::ToolStart {
                 id: "x".into(),
                 name: "bash".into(),
                 args: r#"{"command":"ls /tmp"}"#.into(),
@@ -2903,14 +2548,11 @@ mod tests {
         );
         // Reasoning is now recorded too (it's transcript content).
         assert_eq!(
-            Record::from_event(&AgentEvent::Reasoning("hmm".into())),
+            from_event(&AgentEvent::Reasoning("hmm".into())),
             Some(Record::Reasoning { text: "hmm".into() })
         );
         // Bulky bookkeeping is dropped.
-        assert_eq!(Record::from_event(&AgentEvent::TurnDone), None);
-        assert_eq!(
-            Record::from_event(&AgentEvent::History(Arc::new(Vec::new()))),
-            None
-        );
+        assert_eq!(from_event(&AgentEvent::TurnDone), None);
+        assert_eq!(from_event(&AgentEvent::History(Arc::new(Vec::new()))), None);
     }
 }

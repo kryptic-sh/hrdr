@@ -104,7 +104,7 @@ mod tests {
 
 pub(crate) enum Wake {
     Input(Option<std::io::Result<Event>>),
-    Message(crate::app::TurnMsg),
+    Message(Box<crate::app::TurnMsg>),
     Animation,
 }
 
@@ -138,7 +138,7 @@ pub(crate) async fn wait_for_event_until(
     let rate = app.tick_rate();
     tokio::select! {
         event = events.next() => Wake::Input(event),
-        Some(msg) = rx.recv() => Wake::Message(msg),
+        Some(msg) = rx.recv() => Wake::Message(Box::new(msg)),
         // An offscreen logo must not keep an idle transcript redrawing.
         _ = ticker.tick(), if rate == TickRate::Animated => Wake::Animation,
         () = tokio::time::sleep(LISTENING_TICK), if rate == TickRate::Listening => Wake::Animation,
@@ -469,7 +469,7 @@ pub(crate) async fn run_loop(
             Wake::Message(msg) => {
                 dirty = true;
                 let mut saw_messaging = trace_messaging && app.trace_messaging_turn_msg(&msg);
-                app.on_turn_msg(msg);
+                app.on_turn_msg(*msg);
                 // Drain any further messages that arrived in the same burst so
                 // fast-streaming endpoints don't cause 100+ full redraws/sec —
                 // all buffered tokens are folded into state before the next draw.

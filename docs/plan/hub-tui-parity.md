@@ -59,10 +59,10 @@ prologue `hrdr-hub-v5`, command domain `hrdr-hub-command-v5`):
   `data_dir("hrdr")/sessions/<cwd-slug>/<session-id>.jsonl`; the displayed
   transcript is pruned to the `scrollback` setting (default 500). The durable
   JSONL only records the agent-event fold (`transcript_log::Record`:
-  `AgentEvent` values plus `Start`/`Error`/`End` framing; `Record::as_event`
-  folds them through `apply_event`). Frontend display chrome pushed through
-  `App::push_entry` — `Header`, `Stats`, `Diff`, welcome/refusal/cancel/error
-  notices and similar — is not persisted:
+  `AgentEvent` values plus `Start`/`Error`/`End` framing;
+  `Record::as_transcript` folds them through `apply_event`). Frontend display
+  chrome pushed through `App::push_entry` — `Header`, `Stats`, `Diff`,
+  welcome/refusal/cancel/error notices and similar — is not persisted:
   `autosave_writes_the_state_and_it_loads_back_identically` pins that
   `Header`/`Stats`/`Notice` chrome does not round-trip from the JSONL.
 - The hub PWA is a Svelte 5 app built with Vite and npm under

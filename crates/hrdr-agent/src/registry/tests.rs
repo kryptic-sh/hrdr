@@ -96,6 +96,7 @@ pub(crate) fn entry(key: u64) -> AgentEntry {
         background_tasks: Default::default(),
         usage: crate::AgentUsage::default(),
         events: event_log(),
+        stamp: std::sync::Arc::new(crate::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
@@ -330,7 +331,7 @@ fn a_live_runs_saved_pointer_is_not_restored_beside_it() {
     live.register(entry(1));
     live.update(1, |e| {
         e.transcript_dir = Some(dir.clone());
-        e.transcript_stem = Some(stem.clone());
+        e.transcript_stem = Some(crate::SubagentId::new(stem.clone()));
     });
 
     let record = crate::PersistedSubagentRun {
@@ -904,7 +905,7 @@ fn retained_transcript_stems_cover_every_run_the_process_still_holds() {
         live.update(key, |e| {
             e.bg_id = Some(key);
             e.transcript_dir = Some(dir.to_path_buf());
-            e.transcript_stem = Some(stem.to_string());
+            e.transcript_stem = Some(crate::SubagentId::new(stem.to_string()));
         });
     };
 
@@ -1121,11 +1122,14 @@ async fn a_failed_turn_reports_the_error_and_leaves_the_agent_idle() {
     let seen = seen.lock().unwrap();
     assert!(
         seen.iter()
-            .any(|e| matches!(e, crate::AgentEvent::Notice(n) if n.starts_with("[error]"))),
+            .any(|e| matches!(e.event(), crate::AgentEvent::Notice(n) if n.starts_with("[error]"))),
         "the watcher is told what went wrong: {seen:?}"
     );
     assert!(
-        matches!(seen.last(), Some(crate::AgentEvent::TurnDone)),
+        matches!(
+            seen.last().map(|e| e.event()),
+            Some(crate::AgentEvent::TurnDone)
+        ),
         "and that the turn is over: {seen:?}"
     );
     assert!(
@@ -1241,8 +1245,8 @@ fn an_agents_events_are_recorded_on_it_and_replayed_from_a_cursor() {
     let live = AgentRegistry::new();
     live.register(entry(1));
 
-    live.record(1, &crate::AgentEvent::Text("looking".into()));
-    live.record(1, &crate::AgentEvent::Text(" around".into()));
+    live.record(1, crate::AgentEvent::Text("looking".into()));
+    live.record(1, crate::AgentEvent::Text(" around".into()));
 
     // A frontend attaching now — long after the work started — gets all of it.
     let (events, cursor) = live.events_since(1, 0).expect("a live agent has a record");
@@ -1250,7 +1254,7 @@ fn an_agents_events_are_recorded_on_it_and_replayed_from_a_cursor() {
     assert_eq!(cursor, 2);
 
     // From its cursor it sees only what is new.
-    live.record(1, &crate::AgentEvent::Text(" done".into()));
+    live.record(1, crate::AgentEvent::Text(" done".into()));
     let (events, cursor) = live.events_since(1, cursor).unwrap();
     assert!(
         matches!(&events[..], [crate::AgentEvent::Text(t)] if t == " done"),
@@ -1281,7 +1285,7 @@ fn a_poisoned_event_log_keeps_recording() {
     });
     assert!(poisoner.join().is_err());
 
-    live.record(1, &crate::AgentEvent::Text("after".into()));
+    live.record(1, crate::AgentEvent::Text("after".into()));
     let (events, cursor) = live.events_since(1, 0).unwrap();
     assert!(
         matches!(&events[..], [crate::AgentEvent::Text(t)] if t == "after"),
@@ -1299,8 +1303,8 @@ fn a_poisoned_event_log_keeps_recording() {
 fn a_folded_in_record_is_released_without_disturbing_the_cursor() {
     let live = AgentRegistry::new();
     live.register(entry(1));
-    live.record(1, &crate::AgentEvent::Text("a".into()));
-    live.record(1, &crate::AgentEvent::Text("b".into()));
+    live.record(1, crate::AgentEvent::Text("a".into()));
+    live.record(1, crate::AgentEvent::Text("b".into()));
 
     let (_, cursor) = live.events_since(1, 0).unwrap();
     assert_eq!(cursor, 2);
@@ -1313,7 +1317,7 @@ fn a_folded_in_record_is_released_without_disturbing_the_cursor() {
     // The cursor still means the same thing: nothing is replayed, and new work
     // is picked up exactly once.
     assert!(live.events_since(1, cursor).unwrap().0.is_empty());
-    live.record(1, &crate::AgentEvent::Text("c".into()));
+    live.record(1, crate::AgentEvent::Text("c".into()));
     let (events, cursor) = live.events_since(1, cursor).unwrap();
     assert!(
         matches!(&events[..], [crate::AgentEvent::Text(t)] if t == "c"),
@@ -1338,8 +1342,8 @@ fn the_calls_in_flight_survive_the_record_being_compacted_away() {
         name: "shell".to_string(),
         args: "{}".to_string(),
     };
-    live.record(1, &start("a"));
-    live.record(1, &start("b"));
+    live.record(1, start("a"));
+    live.record(1, start("b"));
     live.record(
         1,
         &crate::AgentEvent::ToolEnd {
@@ -1358,8 +1362,11 @@ fn the_calls_in_flight_survive_the_record_being_compacted_away() {
     assert!(
         matches!(
             &ends[..],
-            [crate::AgentEvent::ToolEnd { id, ok: false, result, .. }]
-                if id == "b" && result.contains("turn crashed: boom")
+            [e] if matches!(
+                e.event(),
+                crate::AgentEvent::ToolEnd { id, ok: false, result, .. }
+                    if id == "b" && result.contains("turn crashed: boom")
+            )
         ),
         "only the call still running is closed, and it is closed as failed: {ends:?}"
     );
@@ -1394,7 +1401,7 @@ fn a_sub_agents_calls_are_counted_on_its_own_entry() {
         },
     );
     // Everything else in the stream leaves the counters alone.
-    live.record(1, &crate::AgentEvent::Text("hi".into()));
+    live.record(1, crate::AgentEvent::Text("hi".into()));
 
     let u = live.usage(1).expect("a live sub-agent has usage");
     assert_eq!((u.tokens_in, u.tokens_out), (120, 30));
@@ -1577,8 +1584,8 @@ fn record_writes_to_the_durable_transcript() {
     // Give the entry a real writer, as a spawned sub-agent's does.
     live.update(1, |e| e.transcript = Some(writer.clone()));
 
-    live.record(1, &crate::AgentEvent::Text("steered ".into()));
-    live.record(1, &crate::AgentEvent::Text("reply".into()));
+    live.record(1, crate::AgentEvent::Text("steered ".into()));
+    live.record(1, crate::AgentEvent::Text("reply".into()));
     // An event with no record of its own is a boundary: it lands the deltas
     // the writer has been coalescing.
     live.record(1, &crate::AgentEvent::TurnDone);
@@ -1619,17 +1626,17 @@ fn a_notice_mid_thought_is_deferred_until_the_stream_ends() {
     let path = writer.lock().unwrap().path().to_path_buf();
     live.update(1, |e| e.transcript = Some(writer.clone()));
 
-    live.record(1, &crate::AgentEvent::Reasoning("first half ".into()));
-    live.record(1, &crate::AgentEvent::Notice("mid-thought warning".into()));
-    live.record(1, &crate::AgentEvent::Reasoning("second half".into()));
-    live.record(1, &crate::AgentEvent::Text("the reply".into()));
+    live.record(1, crate::AgentEvent::Reasoning("first half ".into()));
+    live.record(1, crate::AgentEvent::Notice("mid-thought warning".into()));
+    live.record(1, crate::AgentEvent::Reasoning("second half".into()));
+    live.record(1, crate::AgentEvent::Text("the reply".into()));
     // A boundary event lands the reply the writer has been coalescing.
     live.record(1, &crate::AgentEvent::TurnDone);
 
-    let (events, _) = live.events_since(1, 0).expect("recorded");
+    let (events, _) = live.timed_events_since(1, 0).expect("recorded");
     let kinds: Vec<&str> = events
         .iter()
-        .map(|e| match e {
+        .map(|(e, _)| match e.event() {
             crate::AgentEvent::Reasoning(_) => "R",
             crate::AgentEvent::Notice(_) => "N",
             crate::AgentEvent::Text(_) => "T",
@@ -1645,7 +1652,7 @@ fn a_notice_mid_thought_is_deferred_until_the_stream_ends() {
     // Folding the reordered record produces one complete thought, then the
     // notice, then the reply — the block is never split.
     let mut t: Vec<crate::Entry> = Vec::new();
-    for ev in &events {
+    for (ev, _) in &events {
         crate::apply_event(&mut t, ev);
     }
     assert_eq!(t.len(), 3, "one thought, one notice, one reply: {t:?}");
@@ -1691,7 +1698,7 @@ fn a_parked_call_s_tool_end_leaves_the_running_turn_alone() {
             args: "{}".into(),
         },
     );
-    live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+    live.record(1, crate::AgentEvent::Reasoning("thinking".into()));
     let tools_running = || live.with(|v| v[0].turn.tools_running);
     assert_eq!(tools_running(), 1, "this turn's own tool is running");
 
@@ -1709,8 +1716,8 @@ fn a_parked_call_s_tool_end_leaves_the_running_turn_alone() {
         1,
         "the parked call's end is not this turn's tool returning"
     );
-    live.record(1, &crate::AgentEvent::Reasoning(" harder".into()));
-    live.record(1, &crate::AgentEvent::Text("reply".into()));
+    live.record(1, crate::AgentEvent::Reasoning(" harder".into()));
+    live.record(1, crate::AgentEvent::Text("reply".into()));
 
     let (events, _) = live.events_since(1, 0).expect("recorded");
     let kinds: Vec<&str> = events
@@ -1746,7 +1753,7 @@ fn ending_a_turn_mid_thought_lets_a_parked_end_through() {
     let path = writer.lock().unwrap().path().to_path_buf();
     live.update(1, |e| e.transcript = Some(writer.clone()));
 
-    live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+    live.record(1, crate::AgentEvent::Reasoning("thinking".into()));
     live.end_turn(1);
     live.record_parked_tool_end(
         1,
@@ -1789,17 +1796,17 @@ fn a_parked_end_waits_for_a_later_call_reusing_its_id() {
         ok: true,
     };
     // The interrupted turn's call, moved out of it.
-    live.record(1, &start());
+    live.record(1, start());
     live.detach_open_tool(1, "call_0");
     // The next turn's call reuses the id, and is running when the parked
     // one finishes.
-    live.record(1, &start());
+    live.record(1, start());
     live.record_parked_tool_end(1, &end("parked"));
-    live.record(1, &end("later"));
+    live.record(1, end("later"));
 
-    let (events, _) = live.events_since(1, 0).expect("recorded");
+    let (events, _) = live.timed_events_since(1, 0).expect("recorded");
     let mut t: Vec<crate::Entry> = Vec::new();
-    for ev in &events {
+    for (ev, _) in &events {
         crate::apply_event(&mut t, ev);
     }
     let results: Vec<&str> = t
@@ -1836,20 +1843,20 @@ fn a_held_parked_end_follows_a_parked_call_reusing_its_id() {
         result: result.into(),
         ok: true,
     };
-    live.record(1, &start());
+    live.record(1, start());
     live.detach_open_tool(1, "call_0");
-    live.record(1, &start());
+    live.record(1, start());
     live.record_parked_tool_end(1, &end("parked-1"));
     live.detach_open_tool(1, "call_0");
     // Mid-thought, so the second end is itself held behind the stream and
     // the release happens where that flush writes it.
-    live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
+    live.record(1, crate::AgentEvent::Reasoning("thinking".into()));
     live.record_parked_tool_end(1, &end("parked-2"));
-    live.record(1, &crate::AgentEvent::Text("reply".into()));
+    live.record(1, crate::AgentEvent::Text("reply".into()));
 
-    let (events, _) = live.events_since(1, 0).expect("recorded");
+    let (events, _) = live.timed_events_since(1, 0).expect("recorded");
     let mut t: Vec<crate::Entry> = Vec::new();
-    for ev in &events {
+    for (ev, _) in &events {
         crate::apply_event(&mut t, ev);
     }
     let results: Vec<&str> = t
@@ -1880,10 +1887,10 @@ fn ending_the_open_tools_settles_the_killed_calls_and_releases_held_ends() {
         name: "shell".into(),
         args: "{}".into(),
     };
-    live.record(1, &start());
+    live.record(1, start());
     live.detach_open_tool(1, "call_0");
     live.begin_turn(1);
-    live.record(1, &start());
+    live.record(1, start());
     live.record_parked_tool_end(
         1,
         &crate::AgentEvent::ToolEnd {
@@ -1901,9 +1908,9 @@ fn ending_the_open_tools_settles_the_killed_calls_and_releases_held_ends() {
         !live.with(|v| v[0].turn.inferring()),
         "the ended turn's clock stays stopped"
     );
-    let (events, _) = live.events_since(1, 0).expect("recorded");
+    let (events, _) = live.timed_events_since(1, 0).expect("recorded");
     let mut t: Vec<crate::Entry> = Vec::new();
-    for ev in &events {
+    for (ev, _) in &events {
         crate::apply_event(&mut t, ev);
     }
     let blocks: Vec<(bool, &str)> = t
@@ -1959,8 +1966,8 @@ fn detaching_the_transcript_settles_what_was_held_for_the_old_session() {
             ok: true,
         },
     );
-    live.record(1, &crate::AgentEvent::Reasoning("thinking".into()));
-    live.record(1, &crate::AgentEvent::Notice("held notice".into()));
+    live.record(1, crate::AgentEvent::Reasoning("thinking".into()));
+    live.record(1, crate::AgentEvent::Notice("held notice".into()));
 
     live.detach_transcript(1);
     let (before_switch, _) = live.events_since(1, 0).expect("recorded");
@@ -2009,12 +2016,12 @@ fn attach_transcript_never_leaves_two_writers_on_one_file() {
     live.attach_transcript(1, &first);
     // Idempotent: this must not open a second handle on `first`.
     live.attach_transcript(1, &first);
-    live.record(1, &crate::AgentEvent::Text("one".into()));
+    live.record(1, crate::AgentEvent::Text("one".into()));
 
     // A session switch points the agent at another file.
     live.detach_transcript(1);
     live.attach_transcript(1, &second);
-    live.record(1, &crate::AgentEvent::Text("two".into()));
+    live.record(1, crate::AgentEvent::Text("two".into()));
     // `first` was flushed by dropping its writer at `detach`; `second` still
     // holds its delta until a boundary — the end of the turn is one.
     live.end_turn(1);
@@ -2599,9 +2606,9 @@ fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice
         main_mailbox.is_empty(),
         "relaying a sibling DM must never push to MAIN_KEY's mailbox"
     );
-    let (main_events, _) = live.events_since(MAIN_KEY, 0).expect("main events");
+    let (main_events, _) = live.timed_events_since(MAIN_KEY, 0).expect("main events");
     assert_eq!(main_events.len(), 1);
-    match &main_events[0] {
+    match main_events[0].0.event() {
         crate::AgentEvent::PeerRelayed { from, to, text } => {
             assert_eq!(from, "task#10");
             assert_eq!(to, "task#20");
@@ -2610,7 +2617,7 @@ fn granting_peer_access_relays_sibling_dm_only_to_target_and_records_main_notice
         other => panic!("expected PeerRelayed, got {other:?}"),
     }
     let mut transcript = Vec::new();
-    crate::apply_event(&mut transcript, &main_events[0]);
+    crate::apply_event(&mut transcript, &main_events[0].0);
     assert!(matches!(
         &transcript[0].kind,
         crate::EntryKind::Notice(s) if s == "[peer DM task#10 → task#20] check src/auth.rs"
@@ -2925,4 +2932,72 @@ fn discarding_recorded_runs_keeps_an_adopted_list() {
         .map(|r| r.transcript_stem)
         .collect();
     assert_eq!(stems, ["adopted"]);
+}
+
+/// `agent_ref` names the main entry as `Main` and each sub-agent by its
+/// durable transcript stem; an unregistered key has no name.
+#[test]
+fn agent_ref_maps_main_and_subagent_entries() {
+    let live = AgentRegistry::new();
+    assert_eq!(live.agent_ref(MAIN_KEY), None);
+
+    live.register(entry(MAIN_KEY));
+    live.register(entry(1));
+    live.update(1, |e| {
+        e.transcript_stem = Some(crate::SubagentId::new("000-explore"));
+    });
+
+    assert_eq!(live.agent_ref(MAIN_KEY), Some(crate::AgentRef::Main));
+    assert_eq!(
+        live.agent_ref(1),
+        Some(crate::AgentRef::Sub(crate::SubagentId::new("000-explore")))
+    );
+    assert_eq!(live.agent_ref(99), None);
+    assert_eq!(
+        live.with(|v| v.iter().find(|e| e.key == 1).and_then(|e| e.agent_ref())),
+        Some(crate::AgentRef::Sub(crate::SubagentId::new("000-explore")))
+    );
+}
+
+/// A non-main row that never got a transcript stem has no durable identity:
+/// `agent_ref` reports `None` rather than panicking.
+#[test]
+fn a_non_main_entry_without_a_stem_has_no_agent_ref() {
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    assert_eq!(live.agent_ref(1), None);
+    assert_eq!(
+        live.with(|v| v.iter().find(|e| e.key == 1).and_then(|e| e.agent_ref())),
+        None
+    );
+}
+
+/// Restoring a saved run gives it a fresh registry key while keeping its
+/// persisted transcript stem as the durable `SubagentId`.
+#[test]
+fn restore_keeps_the_persisted_stem_as_subagent_id_under_a_new_key() {
+    let live = AgentRegistry::new();
+    let record = crate::PersistedSubagentRun {
+        spawn_bg_id: 9,
+        label: "explorer".into(),
+        transcript_dir: "runs".into(),
+        transcript_stem: "007-explore".into(),
+        ..Default::default()
+    };
+    let key = live
+        .register_restored_run(record, Vec::new(), crate::AgentUsage::default())
+        .expect("a new restored row registers");
+    assert_ne!(key, 9, "the restore mints a new key, not the old task id");
+    assert_eq!(
+        live.agent_ref(key),
+        Some(crate::AgentRef::Sub(crate::SubagentId::new("007-explore")))
+    );
+    let stored = live
+        .with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .and_then(|e| e.transcript_stem.clone())
+        })
+        .expect("the restored row keeps its stem");
+    assert_eq!(stored.as_str(), "007-explore");
 }

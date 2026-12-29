@@ -225,7 +225,8 @@ pub(super) async fn spawn_background(
     // be opened (no session dir yet, or an unwritable one) — best-effort, like
     // every transcript write.
     let child_dir = resolve_child_dir(&transcript_dir);
-    let (id, transcript) = mint_subagent_run(&live.ids(), child_dir.as_deref(), &label);
+    let (id, transcript_stem, transcript) =
+        mint_subagent_run(&live.ids(), child_dir.as_deref(), &label);
     let transcript: Option<Arc<Mutex<transcript_log::TranscriptLog>>> =
         transcript.map(|t| Arc::new(Mutex::new(t)));
     let header = format!("↳ task#{id} ({model_for_live}): {label}");
@@ -239,14 +240,8 @@ pub(super) async fn spawn_background(
         .and_then(|ts| ts.lock().ok().map(|g| g.path().to_path_buf()));
     // What takes the run back if a stop lands before it is published.
     let discarded = sub.clone();
-    // The run's durable identity, taken before the entry is registered: this is
-    // what `register_restored_run` matches a saved pointer against, so a session
-    // adopted away and back does not restore a run this process still has live.
-    let transcript_stem = transcript_path
-        .as_ref()
-        .and_then(|p| p.file_stem())
-        .and_then(|s| s.to_str())
-        .map(str::to_string);
+    // The durable identity is the id minted above, always present for a
+    // sub-agent run even when there is no transcript directory.
     live.register(AgentEntry {
         key: live_key,
         bg_id: Some(id),
@@ -267,6 +262,7 @@ pub(super) async fn spawn_background(
         background_tasks: Default::default(),
         usage: usage_for_live,
         events: registry::event_log(),
+        stamp: sub.stamp_source(),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
@@ -285,7 +281,7 @@ pub(super) async fn spawn_background(
         // The run's durable identity, so a saved pointer for this same run is not
         // restored beside it after an adopt.
         transcript_dir: child_dir.clone(),
-        transcript_stem: transcript_stem.clone(),
+        transcript_stem: Some(transcript_stem.clone()),
         // A spawned run is live, not restored.
         restored: None,
         retention: Default::default(),
@@ -314,12 +310,14 @@ pub(super) async fn spawn_background(
     // can find the transcript again. The dir + stem is the run's identity across
     // processes; a run with no transcript has no pointer to record, and the
     // background-task row (whose notice still covers it) is all that describes it.
-    if let (Some(dir), Some(stem)) = (child_dir.as_ref(), transcript_stem.as_deref()) {
+    if let Some(dir) = child_dir.as_ref()
+        && transcript_path.is_some()
+    {
         live.record_subagent_run(crate::PersistedSubagentRun {
             spawn_bg_id: id,
             label: label.clone(),
             transcript_dir: dir.clone(),
-            transcript_stem: stem.to_string(),
+            transcript_stem: transcript_stem.to_string(),
             snapshot: snapshot.path.clone(),
             model: snapshot.model.clone(),
             base_url: snapshot.base_url.clone(),
@@ -349,7 +347,9 @@ pub(super) async fn spawn_background(
             ts: hrdr_tools::unix_now(),
         });
     }
-    let identity = child_dir.clone().zip(transcript_stem.clone());
+    let identity = child_dir
+        .clone()
+        .map(|dir| (dir, transcript_stem.to_string()));
     let take_back = || {
         // The stop may have read the sub-agents' lists before this one's was
         // among them.
@@ -577,12 +577,12 @@ pub(super) fn spawn_retained_worker(
                             // which drives `record` through `send_prompt` instead. The
                             // `Start`/`End`/`Error` framing stays written directly, from the
                             // spawn scope, around this run.
-                            usage_live.record(live_key, &ev);
-                            let chunk = match ev {
+                            let ev = usage_live.record(live_key, ev);
+                            let chunk = match ev.event() {
                                 AgentEvent::Text(t) => {
-                                    out.push_str(&t);
-                                    final_segment.push_str(&t);
-                                    Some(t)
+                                    out.push_str(t);
+                                    final_segment.push_str(t);
+                                    Some(t.clone())
                                 }
                                 AgentEvent::ToolStart { name, .. } => {
                                     // A new tool call starts a fresh segment — whatever
@@ -786,7 +786,7 @@ pub(super) fn spawn_retained_worker(
                 }
                 live_done.record(
                     live_key,
-                    &AgentEvent::Notice(format!("{ERROR_NOTICE_MARKER}turn crashed: {msg}")),
+                    AgentEvent::Notice(format!("{ERROR_NOTICE_MARKER}turn crashed: {msg}")),
                 );
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()

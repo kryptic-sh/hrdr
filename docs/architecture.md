@@ -80,12 +80,12 @@ refactors already weighed and declined.
   main agent because it is the same code.
 
 - **The transcript model lives in `hrdr-transcript`** (`Entry`, `EntryKind`, the
-  `apply_event` reducer over `TranscriptEvent`, the transcript queries): a pure
-  crate that also builds for wasm32. hrdr-agent re-exports it and folds
-  `AgentEvent`s into it through `AgentEvent::as_transcript`. `hrdr-transcript`'s
-  `wrapper` module is the only place that writes or strips the
-  `<untrusted-content-…>`, `<verified-agent-message-…>` and `<session_lists>`
-  framing; `hrdr-tools` generates the nonces.
+  `apply_event` reducer over stamped `Event`/`EventBody`, the transcript
+  queries): a pure crate that also builds for wasm32. hrdr-agent re-exports it
+  and folds `AgentEvent`s into it through `AgentEvent::as_transcript`.
+  `hrdr-transcript`'s `wrapper` module is the only place that writes or strips
+  the `<untrusted-content-…>`, `<verified-agent-message-…>` and
+  `<session_lists>` framing; `hrdr-tools` generates the nonces.
 
 ## Terminal-only
 
@@ -211,9 +211,9 @@ Windows-only backend in real use.
   shared.
 
 - **`AgentEvent` is matched in two places** — `transcript.rs`'s shared
-  `apply_event` fold and `transcript_log.rs`'s `Record::from_event` projection —
-  but they build different artifacts (live TUI transcript vs serializable
-  record). Not a fork.
+  `apply_event` fold and `transcript_log.rs`'s `from_event` projection — but
+  they build different artifacts (live TUI transcript vs serializable record).
+  Not a fork.
 
 - **`lsp.rs` and `mcp/client.rs` spawn without `proc::spawn_group`.** They hold
   `Option<ProcessGroup>` in long-lived fields, rely on the guard's `Drop` with

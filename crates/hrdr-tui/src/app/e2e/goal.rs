@@ -63,7 +63,8 @@ async fn harness_behind_a_running_turn() -> Harness {
     h.wait_for("the tool call", |msg| {
         matches!(
             msg,
-            TurnMsg::Event(hrdr_agent::AgentEvent::ToolStart { .. })
+            TurnMsg::Event(ev)
+                if matches!(ev.event(), hrdr_agent::AgentEvent::ToolStart { .. })
         )
     })
     .await;

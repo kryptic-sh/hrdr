@@ -231,7 +231,7 @@ async fn the_tool_end_event_the_user_sees_does_not_carry_the_note() {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("run it", |ev| events.push(ev))
+        .run_input("run it", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 

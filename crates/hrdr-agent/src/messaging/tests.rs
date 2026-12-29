@@ -849,7 +849,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
     let mut parent_events = Vec::new();
     parent
         .run(Arc::clone(&parent_mailbox), |event| {
-            parent_events.push(event);
+            parent_events.push(event.into_event());
         })
         .await
         .unwrap();
@@ -909,7 +909,7 @@ async fn a_child_asks_the_parent_and_is_answered_through_the_seam() {
     let mut child_events = Vec::new();
     child
         .run(Arc::clone(&child_mailbox), |event| {
-            child_events.push(event);
+            child_events.push(event.into_event());
         })
         .await
         .unwrap();
@@ -1010,7 +1010,9 @@ async fn local_ipc_peer_and_in_process_subagent_share_the_same_mailbox_path() {
     let mut agent = Agent::new(test_cfg(llm.base_url(), cwd.path())).unwrap();
     let mut events = Vec::new();
     agent
-        .run(Arc::clone(&shared_mailbox), |event| events.push(event))
+        .run(Arc::clone(&shared_mailbox), |event| {
+            events.push(event.into_event())
+        })
         .await
         .unwrap();
 

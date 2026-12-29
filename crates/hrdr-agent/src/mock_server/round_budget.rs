@@ -42,7 +42,7 @@ async fn agent_run_wrap_up_round_never_nudges() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -120,7 +120,7 @@ async fn forced_wrap_up_overflow_compacts_canonical_history() {
     let mut events = Vec::new();
 
     agent
-        .run_input("read the file", |event| events.push(event))
+        .run_input("read the file", |event| events.push(event.into_event()))
         .await
         .expect("wrap-up overflow should compact canonical history and retry");
 
@@ -188,7 +188,7 @@ async fn agent_run_warns_once_at_eighty_percent_of_the_round_budget() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -282,7 +282,7 @@ async fn agent_run_pacing_nudge_fires_once_with_remaining_rounds() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -402,7 +402,7 @@ async fn wrap_up_round_failure_snapshots_the_wrap_up_message() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     let err = agent
-        .run_input("hello", |ev| events.push(ev))
+        .run_input("hello", |ev| events.push(ev.into_event()))
         .await
         .expect_err("the wrap-up round fails: no response is queued for it");
     assert!(
@@ -473,7 +473,7 @@ async fn a_wrap_up_reply_that_calls_tools_is_ignored_and_keeps_history_valid() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("read the file", |ev| events.push(ev))
+        .run_input("read the file", |ev| events.push(ev.into_event()))
         .await
         .expect("the wrap-up turn completes even when the model calls tools on it");
 
