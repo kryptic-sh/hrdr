@@ -31,8 +31,10 @@ a session host and does not mention the retry.
   result or is gone, and a try costs money while nobody looks.
 - **The idle nudge** is the host's from slice 1 on. It has to stay quiet while a
   failed turn waits, as `waits_for_provider` keeps it now.
-- **The hub.** To the hub a session whose failed turn waits is `idle`. The
-  protocol step of slice 5.1 can carry the state as a field.
+- **The hub.** The protocol step of slice 5.1 can carry the state as a field, in
+  place of the text behind `HUB_FAILED_TURN_NOTE_PREFIX`.
+  [hub-tui-parity](../plan/hub-tui-parity.md) owns the page and does not mention
+  that note or its "Don't retry" button.
 
 **What it takes:** a row "Turn retry" in the plan's table and a line in slices
 4.1, 4.2 and 5.1; then the move, with the tests in `e2e/turn_retry.rs`.

@@ -21,6 +21,18 @@ export function nextRetryState(attempt, stable) {
   };
 }
 
+// How the detail of an idle status begins when a failed turn waits for its next
+// try; HUB_FAILED_TURN_NOTE_PREFIX in src/hub/protocol.rs. A stopgap until a
+// protocol version has a field for it.
+export const FAILED_TURN_NOTE_PREFIX = "failed turn:";
+
+export function failedTurnNote(ev) {
+  const detail = ev && ev.kind === "status_update" ? ev.detail : null;
+  return typeof detail === "string" && detail.startsWith(FAILED_TURN_NOTE_PREFIX)
+    ? detail
+    : "";
+}
+
 export function parseStreamCursor(id) {
   if (typeof id !== "string") {
     return null;

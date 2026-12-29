@@ -15,6 +15,7 @@
     clearStreamCursor,
     createSessionRefreshController,
     createSseParser,
+    failedTurnNote,
     isSessionOnline,
     nextRetryState,
     parseAuthMode,
@@ -88,6 +89,7 @@
   const draftRevisions = new Map();
   let sending = $state(false);
   let canceling = $state(false);
+  let failedTurn = $state("");
   let transcriptItems = $state([]);
   let showPlaceholder = $state(true);
   let toastMessage = $state("");
@@ -157,8 +159,12 @@
     !isOffline && selectedSession?.run_state === "waiting_ask",
   );
   let promptDisabled = $derived(!selectedSession || isOffline);
+  let waitingTurn = $derived(
+    !isOffline && selectedSession?.run_state === "idle" ? failedTurn : "",
+  );
   let cancelVisible = $derived(
-    Boolean(selectedSession) && (isRunning || isWaitingAsk),
+    Boolean(selectedSession) &&
+      (isRunning || isWaitingAsk || Boolean(waitingTurn)),
   );
   let sessionGroups = $derived(groupSessions(sessions));
   let sessionListEl = $state(null);
@@ -770,6 +776,7 @@
   }
 
   function resetTranscript() {
+    failedTurn = "";
     clearTranscriptNotice();
     transcriptItems = [];
     showPlaceholder = false;
@@ -1093,6 +1100,7 @@
         clearCommandNoteForTurn(transcriptItems);
         activeAssistantId = null;
         activeReasoningId = null;
+        failedTurn = "";
         turnErrorShown = false;
         addItem({ type: "turn-divider", text: "Turn started" });
         const sess = getSelectedSession();
@@ -1198,7 +1206,8 @@
         if (sess) {
           settleAskCards(transcriptItems, sess.run_state, "stream");
         }
-        if (ev.detail) {
+        failedTurn = failedTurnNote(ev);
+        if (ev.detail && !failedTurn) {
           addItem({
             type: "notice",
             text: "Status (" + String(ev.run_state || "") + "): " + String(ev.detail),
@@ -1270,6 +1279,8 @@
       if (sse.event === "hrdr-control") {
         const control = applyStreamControl(sse.data, streamCursor);
         if (control) {
+          // A hub that starts anew is sent the last status again.
+          if (control.type === "reset") failedTurn = "";
           addItem({ type: "notice", text: control.message });
           scheduleStickToBottom();
           if (onData) {
@@ -1843,6 +1854,7 @@
                 " · " +
                 selectedSession.run_state
               : "No session selected"}</div>
+          <div id="failed-turn" class="failed-turn" hidden={!waitingTurn}>{waitingTurn}</div>
         </div>
       </div>
       <div class="topbar-right">
@@ -1856,7 +1868,7 @@
           hidden={!cancelVisible}
           disabled={canceling}
           onclick={cancelTurn}
-        >Cancel</button>
+        >{waitingTurn ? "Don't retry" : "Cancel"}</button>
       </div>
     </header>
 
