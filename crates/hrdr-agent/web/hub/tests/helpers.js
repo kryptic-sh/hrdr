@@ -146,10 +146,11 @@ const POLL_MS = 4000;
 export function capturePollTimer() {
   let pollFn = null;
   const setInterval = window.setInterval.bind(window);
-  vi.spyOn(window, "setInterval").mockImplementation((fn, ms) => {
-    if (ms !== POLL_MS) return setInterval(fn, ms);
+  vi.spyOn(window, "setInterval").mockImplementation((fn, ms, ...args) => {
+    if (ms !== POLL_MS) return setInterval(fn, ms, ...args);
     pollFn = fn;
-    return 1;
+    // No timer has this number, so the page clears none of the real ones with it.
+    return 0;
   });
   return {
     get pollFn() {
