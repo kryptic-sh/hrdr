@@ -1595,7 +1595,8 @@ describe("a failed turn that waits", () => {
     const page = renderWaiting(failed);
     await waitFor(() => expect(screen.getByText("Turn error: 402")).toBeInTheDocument());
     expect(note()).toHaveTextContent(NOTE);
-    expect(note()).not.toHaveAttribute("hidden");
+    expect(note()).toHaveAttribute("role", "status");
+    expect(note()).not.toHaveTextContent(/^$/);
     expect(cancelButton()).not.toHaveAttribute("hidden");
     expect(cancelButton()).toHaveTextContent("Don't retry");
     expect(screen.queryByText(/Status \(idle\)/)).toBeNull();
@@ -1611,7 +1612,7 @@ describe("a failed turn that waits", () => {
     await waitFor(() => expect(page.cancels).toEqual(["POST"]));
     page.push("status_update", { run_state: "idle" });
     await waitFor(() => expect(cancelButton()).toHaveAttribute("hidden"));
-    expect(note()).toHaveAttribute("hidden");
+    expect(note()).toHaveTextContent(/^$/);
   });
 
   it("has the plain Cancel again once the retry runs, and nothing after it", async () => {
@@ -1621,7 +1622,7 @@ describe("a failed turn that waits", () => {
     page.push("turn_start");
     await waitFor(() => expect(cancelButton()).toHaveTextContent("Cancel"));
     expect(cancelButton()).not.toHaveAttribute("hidden");
-    expect(note()).toHaveAttribute("hidden");
+    expect(note()).toHaveTextContent(/^$/);
     page.setSession({});
     page.push("turn_end", {});
     await waitFor(() => expect(cancelButton()).toHaveAttribute("hidden"));
@@ -1634,17 +1635,17 @@ describe("a failed turn that waits", () => {
     // The list can be ahead of the stream's turn_start.
     page.setSession({ run_state: "running" });
     page.poll();
-    await waitFor(() => expect(note()).toHaveAttribute("hidden"));
+    await waitFor(() => expect(note()).toHaveTextContent(/^$/));
     expect(cancelButton()).toHaveTextContent("Cancel");
     expect(cancelButton()).not.toHaveAttribute("hidden");
 
     page.setSession({});
     page.poll();
-    await waitFor(() => expect(note()).not.toHaveAttribute("hidden"));
+    await waitFor(() => expect(note()).not.toHaveTextContent(/^$/));
 
     page.setSession({ connected: false });
     page.poll();
-    await waitFor(() => expect(note()).toHaveAttribute("hidden"));
+    await waitFor(() => expect(note()).toHaveTextContent(/^$/));
     expect(cancelButton()).toHaveAttribute("hidden");
   });
 
@@ -1654,7 +1655,7 @@ describe("a failed turn that waits", () => {
       expect(screen.getByText("Status (idle): resting")).toBeInTheDocument(),
     );
     expect(cancelButton()).toHaveAttribute("hidden");
-    expect(note()).toHaveAttribute("hidden");
+    expect(note()).toHaveTextContent(/^$/);
   });
 
   it("does not carry it to another session", async () => {
@@ -1665,7 +1666,7 @@ describe("a failed turn that waits", () => {
       expect(document.querySelector("#active-title")).toHaveTextContent("session b"),
     );
     expect(cancelButton()).toHaveAttribute("hidden");
-    expect(note()).toHaveAttribute("hidden");
+    expect(note()).toHaveTextContent(/^$/);
   });
 
   it("forgets it when the hub starts the stream anew", async () => {

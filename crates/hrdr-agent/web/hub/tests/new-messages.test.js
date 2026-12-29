@@ -115,7 +115,7 @@ describe('"↓ New" button', () => {
     const button = document.querySelector(".new-messages-btn");
     expect(button.textContent).toContain("↓ New");
     // The polite status line speaks with the button, for screen readers.
-    const status = document.querySelector('[role="status"]');
+    const status = document.querySelector('.new-messages-status[role="status"]');
     expect(status.textContent.trim()).toBe("New messages below");
 
     // The button brings the reader to the bottom and goes away.
@@ -123,7 +123,7 @@ describe('"↓ New" button', () => {
     await waitFor(() => expect(view.scrollTop).toBe(3000));
     await waitFor(() => expect(document.querySelector(".new-messages-btn")).toBeNull());
     // The same region, emptied: it is there before it has something to say.
-    expect(document.querySelector('[role="status"]')).toBe(status);
+    expect(document.querySelector('.new-messages-status[role="status"]')).toBe(status);
     expect(status.textContent.trim()).toBe("");
   });
 

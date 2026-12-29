@@ -28,6 +28,8 @@ pub(super) enum MockReply {
     /// A non-2xx response with a JSON body: the turn fails with the provider's
     /// own error text instead of streaming a reply.
     Error { status: u16, body: String },
+    /// No answer at all, so the turn runs until something stops it.
+    Silence,
 }
 
 /// A tiny in-process HTTP server speaking just enough of the OpenAI API for the
@@ -97,6 +99,9 @@ impl MockServer {
                             let _ = sock.write_all(resp.as_bytes()).await;
                             let _ = sock.flush().await;
                             return;
+                        }
+                        if matches!(reply, MockReply::Silence) {
+                            std::future::pending::<()>().await;
                         }
                         ("text/event-stream", sse_body(&reply))
                     };
@@ -357,8 +362,8 @@ fn sse_body(reply: &MockReply) -> String {
         }
         // The server answers an error reply with its own non-2xx response
         // before an SSE body is ever built for it.
-        MockReply::Error { .. } => {
-            unreachable!("an error reply is answered without an SSE body")
+        MockReply::Error { .. } | MockReply::Silence => {
+            unreachable!("answered without an SSE body, or not at all")
         }
     };
     format!("{role}{payload}{finish}{usage}{done}")

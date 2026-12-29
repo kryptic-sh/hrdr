@@ -1239,7 +1239,8 @@ async fn the_hub_hears_what_a_turn_off_the_timer_waits_for() {
 
 /// A retry that runs, its status read.
 async fn running_retry_on_a_hub() -> (Harness, TestHub) {
-    let (mut h, mut hub) = after_first_turn_on_a_hub(vec![refused(402)]).await;
+    let replies = vec![refused(402), MockReply::Silence];
+    let (mut h, mut hub) = after_first_turn_on_a_hub(replies).await;
     assert!(next_idle_note(&mut hub).await.is_some());
     h.app
         .maybe_retry_turn_at(h.app.turn_retry_deadline().unwrap());

@@ -202,8 +202,10 @@ sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
   [failed turn waits](providers.md#starting-a-failed-turn-again), the session's
   idle `StatusUpdate` has a `detail` such as
   `failed turn: next try 14:32 (UTC+08:00)`. The page shows it under the title
-  of the open session, with a "Don't retry" button that sends `Cancel`, so it
-  also stops a `!` command that runs meanwhile. It goes by the first words
+  of the open session, with a "Don't retry" button that sends `Cancel`. That
+  lets go of the turn also when the timer has given up or a key is missing, so
+  that a later switch of the model does not start it, and it stops a `!` command
+  that runs meanwhile. It goes by the first words
   (`HUB_FAILED_TURN_NOTE_PREFIX`), a stopgap: hub and node refuse fields and
   states they do not know, so a field of its own has to wait for the next
   protocol version. Hence the session list and `/api/sessions` do not have it. A
