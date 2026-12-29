@@ -21,7 +21,7 @@ Protocol basis: `agentclientprotocol.com/protocol/v1/` and
 
 | ACP message                                                          | Maps to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                                                         | Returns `protocolVersion: 1`, `agentInfo` (`hrdr` + version), capabilities, `authMethods: []`. Shared `acp/protocol.rs` types gain server envelopes; `ACP_LINE_MAX_BYTES` and `write_json_line_shared` move to `acp/stdio.rs`, which reads with hrdr-mcp slice 1's shared reader.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `initialize`                                                         | Returns `protocolVersion: 1`, `agentInfo` (`hrdr` + version), capabilities, `authMethods: []`. Shared `acp/protocol.rs` types gain server envelopes; `ACP_LINE_MAX_BYTES` and `write_json_line_shared` move to `acp/stdio.rs`, which reads with the shared MCP bounded line reader (`crates/hrdr-tools/src/mcp/protocol.rs`; see [mcp-server.md](../mcp-server.md)).                                                                                                                                                                                                                                                                                                                                                                                |
 | `session/new`                                                        | `SessionService::start(SessionSpec { persistence: Save, .. })` after validating absolute `cwd` and applying hrdr's trust/sandbox gate; connects hrdr-configured MCP. Refuses non-empty client `mcpServers`; ignores `systemPrompt` and `additionalDirectories` (capabilities not advertised).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `session/prompt`                                                     | Converts `ContentBlock[]` (text and `resource_link` in the baseline, `image` once `promptCapabilities.image` is enabled) to `Steer` and `SessionCommand::Submit`, streams `session/update` from `SessionHandle::wait`, and returns ACP `stopReason` (`end_turn`, `cancelled`, `max_turn_requests`). `agent_message_chunk`/`agent_thought_chunk` carry display-clean text; raw records stay in persisted data. The turn waits for delegated sub-agent reports the model is awaiting.                                                                                                                                                                                                                                                                 |
 | `session/cancel`                                                     | `SessionCommand::Cancel`; settles open tool calls, sends final updates, returns `stopReason: "cancelled"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -63,18 +63,19 @@ parent/child ACP sessions.
 
 ## Slices in build order
 
-Depends on [agent-seam](agent-seam.md) slice 2, [hrdr-mcp](hrdr-mcp.md) slice 1
-and [transcript-core](transcript-core.md)'s display Slice B; its other
-prerequisites are listed in [agent-seam](agent-seam.md#prerequisites). It may
-run beside [agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands; only
-its cross-load test (slice 4) waits for hrdr-mcp slice 2. Its tool-policy gate
-in `hrdr-agent` should land before or with slice 4.4. A session started by
+Depends on [agent-seam](agent-seam.md) slice 2, the shared MCP protocol module
+from `hrdr mcp` ([mcp-server.md](../mcp-server.md)) and
+[transcript-core](transcript-core.md)'s display Slice B; its other prerequisites
+are listed in [agent-seam](agent-seam.md#prerequisites). It may run beside
+[agent-seam](agent-seam.md)'s slices 4 and 5 once slice 2 lands; only its
+cross-load test (slice 4) waits for `hrdr mcp`'s saved sessions. Its tool-policy
+gate in `hrdr-agent` should land before or with slice 4.4. A session started by
 `hrdr mcp` (with its narrow-only `agent` profile) is closed before `hrdr acp`
 loads it: `SessionSpec.profile` is persisted in `SessionState`
-([agent-seam](agent-seam.md) slice 2 adds the field, [hrdr-mcp](hrdr-mcp.md)
-slice 2 writes it), and `SessionService::resume` re-applies a persisted profile
-only when narrower and keeps a persisted `read_only`, so no load can widen what
-`hrdr mcp` started.
+([agent-seam](agent-seam.md) slice 2 adds the field, `hrdr mcp` writes it; see
+[mcp-server.md](../mcp-server.md)), and `SessionService::resume` re-applies a
+persisted profile only when narrower and keeps a persisted `read_only`, so no
+load can widen what `hrdr mcp` started.
 
 1. **Shared ACP v1 wire and transport (refactor, no behaviour change).**
    `crates/hrdr-agent/src/acp/protocol.rs` (split into `acp/protocol/` if
@@ -82,8 +83,9 @@ only when narrower and keeps a persisted `read_only`, so no load can widen what
    request/response/update/capability types and golden serde tests against the
    schema shapes. **Done:** the golden serde tests pass and the existing client
    tests stay green. **Depends:** nothing from [agent-seam](agent-seam.md)
-   beyond slice 1's types (wire only); [hrdr-mcp](hrdr-mcp.md) slice 1 (the line
-   reader).
+   beyond slice 1's types (wire only); the shared MCP bounded line reader
+   (`crates/hrdr-tools/src/mcp/protocol.rs`; see
+   [mcp-server.md](../mcp-server.md)).
 2. **Minimal `hrdr acp` server on the seam.**
    `apps/hrdr/src/{cli,main,acp_cli}.rs`,
    `acp/server/{mod,rpc,capabilities,session,translate}.rs`,
@@ -115,7 +117,7 @@ only when narrower and keeps a persisted `read_only`, so no load can widen what
    history without re-running tools; `resume` sends no updates; close cancels an
    active turn; corrupt transcript handled. Advertise `loadSession`, `list`,
    `close`, `resume` only here. **Depends:** slice 2; the cross-load test also
-   needs [hrdr-mcp](hrdr-mcp.md) slice 2.
+   needs `hrdr mcp`'s saved sessions ([mcp-server.md](../mcp-server.md)).
 5. **Capability-gated child sessions, notices and typed compaction.**
    `acp/server/translate.rs`, `AskKind::Question` elicitation. **Done:**
    `subagent_update` before child updates with durable `SubagentId` when

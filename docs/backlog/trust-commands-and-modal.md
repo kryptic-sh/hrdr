@@ -23,4 +23,4 @@ Raised 2026-08-02.
 the TUI modal. Trust mode lives on `SessionServiceConfig.trust` and the resume
 re-check in [agent-seam](../plan/agent-seam.md) slices 1–2;
 `hrdr mcp`/`hrdr acp` trust gate decisions are in
-[hrdr-mcp](../plan/hrdr-mcp.md) and [hrdr-acp](../plan/hrdr-acp.md).
+[mcp-server.md](../mcp-server.md) and [hrdr-acp](../plan/hrdr-acp.md).

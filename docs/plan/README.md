@@ -155,11 +155,11 @@ features. The backlog's Next list is the work queue.
   `SessionService`/`SessionHost`/`SessionHandle` seam for `hrdr run`,
   `hrdr mcp`, `hrdr acp`, the TUI and the hub; `hrdr run` is ephemeral,
   `hrdr mcp` and `hrdr acp` save; host owns startup, save, all-agent canonical
-  records and interactive `ask`; slices 1–2 (seam + run, saving),
-  [hrdr-mcp](hrdr-mcp.md), TUI 4.1–4.4, hub 5.1–5.3 and [hrdr-acp](hrdr-acp.md)
-  beside the TUI and hub. Slice 1 uses one submit function over `InputQueue`
-  inside the host and does not depend on [messaging-router](messaging-router.md)
-  slice 1 or the display clean-up.
+  records and interactive `ask`; slices 1–2 (seam + run, saving), `hrdr mcp`
+  ([mcp-server.md](../mcp-server.md)), TUI 4.1–4.4, hub 5.1–5.3 and
+  [hrdr-acp](hrdr-acp.md) beside the TUI and hub. Slice 1 uses one submit
+  function over `InputQueue` inside the host and does not depend on
+  [messaging-router](messaging-router.md) slice 1 or the display clean-up.
 - `/usage` for subscriptions and ACP agents — shipped 2026-12-21 — one
   pools/meters usage model for every provider (`QuotaPool` / `QuotaMeter`),
   ChatGPT OAuth windows from the `x-codex-*` headers and `codex.rate_limits`,
@@ -177,12 +177,11 @@ features. The backlog's Next list is the work queue.
   plan/README.md rename, shipped/retired plan cleanup); slices 2–9 (clippy lint
   tables, one module file style, naming violations, `#[allow]` reasons, stale
   plan/slice citations) remain after the jail work
-- [`hrdr mcp` (MCP server)](hrdr-mcp.md) — in progress — nine session tools over
-  the [agent-seam](agent-seam.md) seam on stdio, classic handshake, 20–30 s
-  bounded calls, detached session owner, trust/policy/cost/two-writer safety,
-  shared MCP protocol module including `hrdr __peer mcp` (slice 1 done
-  2026-12-29), coder/reviewer first-use proof; its open calls are decided
-  (owner, 2026-12-26)
+- `hrdr mcp` (MCP server) — shipped 2026-12-29 — nine session tools over the
+  [agent-seam](agent-seam.md) seam on stdio, classic handshake, 20–30 s bounded
+  calls, detached session owner, trust/policy/cost/two-writer safety, shared MCP
+  protocol module including `hrdr __peer mcp`, and the coder/reviewer first-use
+  proof; details in [mcp-server.md](../mcp-server.md)
 - [`hrdr acp` (ACP server)](hrdr-acp.md) — planned — ACP v1 stable translator
   over the [agent-seam](agent-seam.md) seam, v1 methods/notifications mapped to
   `SessionCommand`/`SessionHandle`, capability-gated updates, `AskQueue`
@@ -211,8 +210,8 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    [agent-seam](agent-seam.md) slice 1's submit function calls
    `MessageRouter::send` once [messaging-router](messaging-router.md) slice 1
    has landed.
-3. [hrdr-mcp](hrdr-mcp.md): `hrdr mcp`, starting with the shared MCP protocol
-   module before slice 2.
+3. `hrdr mcp` — shipped 2026-12-29; details in
+   [mcp-server.md](../mcp-server.md).
 4. [agent-seam](agent-seam.md) slices 4.1–4.4 (TUI), then slices 5.1–5.3 (hub)
    with [hub-tui-parity](hub-tui-parity.md) on that seam. Slice 4.4 also
    requires [input-queue](input-queue.md) slice 1; slice 5.2 requires
@@ -221,6 +220,8 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    [hub-tui-parity](hub-tui-parity.md) Slice 7 keeps hub-only state, retention
    numbers and permissions).
 5. [hrdr-acp](hrdr-acp.md): `hrdr acp` waits for [agent-seam](agent-seam.md)
-   slice 2, [hrdr-mcp](hrdr-mcp.md) slice 1 and
+   slice 2, the shared MCP protocol module from `hrdr mcp`
+   ([mcp-server.md](../mcp-server.md)) and
    [transcript-core](transcript-core.md)'s display Slice B, and can run beside
-   its slices 4 and 5; its cross-load test waits for hrdr-mcp slice 2.
+   its slices 4 and 5; its cross-load test waits for `hrdr mcp`'s saved
+   sessions.

@@ -12,7 +12,7 @@ provider can drive saved hrdr sessions. `hrdr run` (one-shot, `--json` stream)
 stays as is.
 
 **Order (owner, 2026-12-26):** after the shared session seam
-([agent-seam](../plan/agent-seam.md)) and [`hrdr mcp`](hrdr-mcp-server.md), and
+([agent-seam](../plan/agent-seam.md)) and [`hrdr mcp`](../mcp-server.md), and
 beside the TUI and hub steps; a thin translator over that seam, not a second
 session host. A session started through one can be resumed through the other, in
 a later process, with its agent profile, model, sandbox mode and working

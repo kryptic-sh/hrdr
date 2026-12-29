@@ -12,7 +12,6 @@
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)
-- [`hrdr mcp`: hrdr as an MCP server](hrdr-mcp-server.md)
 - [hrdr as an ACP agent: `hrdr acp`](hrdr-as-acp-agent.md)
 - [Shared transcript core across TUI, hub PWA and future renderers](shared-transcript-core.md)
 - [Group thinking and tool calls into transcript sections in TUI and hub PWA](thinking-tool-grouping.md)

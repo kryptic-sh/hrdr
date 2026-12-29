@@ -55,7 +55,7 @@ below).
   wall-clock is clamped; opening entries receive keys from their opening
   sequence; no clock read in the reducer.
 - **Needed by:** [agent-seam](agent-seam.md) slices 1–2, display Slice B,
-  [hrdr-mcp](hrdr-mcp.md) and [hrdr-acp](hrdr-acp.md).
+  `hrdr mcp` ([mcp-server.md](../mcp-server.md)) and [hrdr-acp](hrdr-acp.md).
 
 ### Slice 2c — Per-agent `StampSource` and producers
 

@@ -3,9 +3,9 @@
 Status: **in progress** (owner, 2026-12-26). One `SessionService` /
 `SessionHost` / `SessionHandle` seam serves `hrdr run`, `hrdr mcp`, `hrdr acp`,
 the TUI and the hub. Translators speak their own wire protocols; none of them
-owns an agent, a queue or a save writer. [hrdr-mcp](hrdr-mcp.md) (`hrdr mcp`)
-and [hrdr-acp](hrdr-acp.md) (`hrdr acp`) are the two translators;
-[hrdr-mcp](hrdr-mcp.md) comes first.
+owns an agent, a queue or a save writer. `hrdr mcp`
+([mcp-server.md](../mcp-server.md)) and [hrdr-acp](hrdr-acp.md) (`hrdr acp`) are
+the two translators; `hrdr mcp` comes first.
 
 ## Direction
 
@@ -29,7 +29,8 @@ saves nothing; `hrdr mcp` and `hrdr acp` save theirs (`Persistence::Save`).
 `SessionService::resume` re-applies a persisted profile only when narrower, so
 no resume widens what a previous session narrowed (used by
 [hrdr-acp](hrdr-acp.md) slice 4). `read_only` is persisted beside it from
-hrdr-mcp slice 2: a resume keeps it, and may add it but never lift it.
+`hrdr mcp` ([mcp-server.md](../mcp-server.md)): a resume keeps it, and may add
+it but never lift it.
 
 Two related owner decisions of 2026-12-26 stand elsewhere: the
 [sub-agent limits](../agents.md#what-bounds-a-run) and
@@ -79,13 +80,14 @@ canonical event.
 trust decision reaches the host as a value from the frontend (a plain enum in
 `hrdr-agent`, not the binary's `TrustGateMode`), applied to every session the
 service starts. The client limits `max_sessions`, the total cost cap and
-`linger` enter with [hrdr-mcp](hrdr-mcp.md) as `mcp_max_sessions`,
-`mcp_max_cost_total` and `mcp_linger_secs`. `SessionSpec` carries `cwd`, `model`
-and `Persistence` in slice 1; `name` and the narrow-only `profile` enter with
-slice 2, `Narrowing` (`read_only`, `no_background`, `no_watches`,
-`no_messaging`) with [hrdr-mcp](hrdr-mcp.md). `AskPolicy` is defined in slice 1
-with `FailClosed` only; slice 4.1 adds `Interactive`. `SessionPolicy` appears in
-[hrdr-mcp](hrdr-mcp.md) first; callers only narrow.
+`linger` enter with `hrdr mcp` ([mcp-server.md](../mcp-server.md)) as
+`mcp_max_sessions`, `mcp_max_cost_total` and `mcp_linger_secs`. `SessionSpec`
+carries `cwd`, `model` and `Persistence` in slice 1; `name` and the narrow-only
+`profile` enter with slice 2, `Narrowing` (`read_only`, `no_background`,
+`no_watches`, `no_messaging`) with `hrdr mcp`
+([mcp-server.md](../mcp-server.md)). `AskPolicy` is defined in slice 1 with
+`FailClosed` only; slice 4.1 adds `Interactive`. `SessionPolicy` appears in
+`hrdr mcp` ([mcp-server.md](../mcp-server.md)) first; callers only narrow.
 
 Slice 1's seam has only what `hrdr run` uses:
 
@@ -184,13 +186,12 @@ and modal stay with the caller through `SessionServiceConfig.trust` (a
 
 ## What each frontend needs, and when
 
-Slice numbers below are this plan's own: slice 1, 2, 3 (the whole
-[hrdr-mcp](hrdr-mcp.md) plan), 4.1–4.4 (TUI), 5.1–5.3 (hub), 6
-([hrdr-acp](hrdr-acp.md)). The other plan's slices are written "hrdr-mcp slice
-N". "Today" names one verified symbol that owns the operation in this checkout.
-The seam column names the command, event or snapshot field that replaces it. A
-row may span several slices; the last column gives the one in which the seam row
-first appears.
+Slice numbers below are this plan's own: slice 1, 2, 3 (`hrdr mcp`, shipped; see
+[mcp-server.md](../mcp-server.md)), 4.1–4.4 (TUI), 5.1–5.3 (hub), 6
+([hrdr-acp](hrdr-acp.md)). "Today" names one verified symbol that owns the
+operation in this checkout. The seam column names the command, event or snapshot
+field that replaces it. A row may span several slices; the last column gives the
+one in which the seam row first appears.
 
 | Operation             | Today                                   | Seam command / event / snapshot field                                                                                                  | Slice                                                                                        |
 | --------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -203,8 +204,8 @@ first appears.
 | Model                 | `CommandHost::set_model_ref`            | `SessionCommand::SwitchModel`, `SessionSpec.model`, `SessionSnapshot.model`                                                            | slice 1 (`SessionSpec.model`), slice 4.4 (switch)                                            |
 | Effort and temp       | `TuiHost::set_effort`                   | `SessionCommand::SetEffort` / `SetTemp`, `SessionSnapshot.effort`                                                                      | slice 4.4                                                                                    |
 | Mode                  | `mode_cmd_origin`                       | `SessionCommand::SetMode`, `SessionSnapshot.mode`                                                                                      | slice 4.4 ([hrdr-acp](hrdr-acp.md) later)                                                    |
-| Ask answer            | `AskQueue::channel`                     | `SessionEventBody::Ask` / `AskClosed`, `SessionCommand::Answer`, `SessionSnapshot.pending_asks`; the host fails closed until slice 4.1 | slice 4.1 (interactive), [hrdr-mcp](hrdr-mcp.md) (fail closed)                               |
-| Guardrail approval    | `request_guardrail_approval`            | `SessionEventBody::Ask` (`AskKind::Guardrail`) + `SessionCommand::Answer`                                                              | slice 4.1 (interactive), [hrdr-mcp](hrdr-mcp.md) (fail closed)                               |
+| Ask answer            | `AskQueue::channel`                     | `SessionEventBody::Ask` / `AskClosed`, `SessionCommand::Answer`, `SessionSnapshot.pending_asks`; the host fails closed until slice 4.1 | slice 4.1 (interactive), `hrdr mcp` ([mcp-server.md](../mcp-server.md)) (fail closed)        |
+| Guardrail approval    | `request_guardrail_approval`            | `SessionEventBody::Ask` (`AskKind::Guardrail`) + `SessionCommand::Answer`                                                              | slice 4.1 (interactive), `hrdr mcp` ([mcp-server.md](../mcp-server.md)) (fail closed)        |
 | Compaction            | `spawn_compaction`                      | `SessionCommand::Compact`, `SessionSnapshot.status`, Notice records, `Live` usage                                                      | slice 4.4                                                                                    |
 | Goal                  | `CommandHost::goal`                     | `SessionCommand::Goal`, `SessionSnapshot.goal`                                                                                         | slice 4.4                                                                                    |
 | Todos                 | `todo_list` / `AgentEvent::TodoUpdated` | `SessionSnapshot.todos` (live state event, not transcript)                                                                             | slice 4.4                                                                                    |
@@ -218,7 +219,7 @@ first appears.
 | New and clear         | `clear_all`                             | `SessionCommand::New`, `SessionCommand::SetCwd`, `SessionSnapshot`                                                                     | slice 4.4 (hub slice 5.3)                                                                    |
 | Rename                | `set_session_label`                     | `SessionCommand::Rename`, `SessionSnapshot.name`                                                                                       | slice 4.4 (hub slice 5.3)                                                                    |
 | Export                | `export_conversation`                   | `SessionCommand::Export` (host message read), `strip_for_display`                                                                      | slice 4.4 (hub slice 5.3)                                                                    |
-| Usage                 | `render_usage_page`                     | `SessionSnapshot.usage`, `cost_usd`, `cost_partial`, `max_cost_usd`, `quota`, `SessionReport`                                          | [hrdr-mcp](hrdr-mcp.md) (status and report), slice 4.4 (live state)                          |
+| Usage                 | `render_usage_page`                     | `SessionSnapshot.usage`, `cost_usd`, `cost_partial`, `max_cost_usd`, `quota`, `SessionReport`                                          | `hrdr mcp` ([mcp-server.md](../mcp-server.md)) (status and report), slice 4.4 (live state)   |
 | List and picker       | `list_sessions`                         | `SessionService::list`, `SessionSummary`                                                                                               | slice 2 (TUI picker slice 4.2)                                                               |
 | Shutdown              | `request_quit`                          | `SessionHandle::close`, `SessionService::shutdown`, `SessionEventBody::Closed`; cancel→save→`SessionEnd`→unlock                        | slice 1 (`Cancel`, `close`), slice 2 (save and unlock)                                       |
 | Trust                 | `apps/hrdr/src/trust_gate.rs`           | `SessionServiceConfig.trust` (service config, not `SessionSpec`), resume re-check                                                      | slice 1 (mode), slice 2 (re-check)                                                           |
@@ -278,10 +279,11 @@ slice 2 delivers the local-IPC and network inbound paths through the router;
 `QueuedCommand` variants) is needed by slice 4.4, which moves command execution
 into `hrdr-agent`.
 
-[hrdr-mcp](hrdr-mcp.md) is slice 3 here and depends on slice 2 here.
-[hrdr-acp](hrdr-acp.md) (`hrdr acp`) waits for slice 2 here, hrdr-mcp slice 1
-and [transcript-core](transcript-core.md)'s display Slice B, and may run beside
-slices 4 and 5; its cross-load test also waits for hrdr-mcp slice 2.
+`hrdr mcp` ([mcp-server.md](../mcp-server.md)) was slice 3 here and depends on
+slice 2 here. [hrdr-acp](hrdr-acp.md) (`hrdr acp`) waits for slice 2 here, the
+shared MCP protocol module from `hrdr mcp` and
+[transcript-core](transcript-core.md)'s display Slice B, and may run beside
+slices 4 and 5; its cross-load test also waits for `hrdr mcp`'s saved sessions.
 
 ## Slices in build order
 
@@ -331,9 +333,9 @@ slices 4 and 5; its cross-load test also waits for hrdr-mcp slice 2.
    [transcript-core](transcript-core.md) slice 2d (durable record fields). Not
    [transcript-core](transcript-core.md)'s storage seam.
 
-3. **[hrdr-mcp](hrdr-mcp.md): `hrdr mcp`** (slice 3 here). Nine session tools,
-   stdio protocol, detached owner IPC, safety rules and first-use proof.
-   **Depends:** slice 2.
+3. **`hrdr mcp`** (slice 3 here; shipped 2026-12-29 —
+   [mcp-server.md](../mcp-server.md)). Nine session tools, stdio protocol,
+   detached owner IPC, safety rules and first-use proof. **Depends:** slice 2.
 
 4. **TUI on the seam.**
    - 4.1: attach a host for main prompt, events, cancel and interactive `ask`
@@ -428,19 +430,19 @@ slices 4 and 5; its cross-load test also waits for hrdr-mcp slice 2.
      disconnected. **Depends:** slice 4.4 and slice 5.1.
 
 6. **[hrdr-acp](hrdr-acp.md): `hrdr acp`.** ACP v1 wire and translator over this
-   seam. Waits for slice 2 here, hrdr-mcp slice 1 and transcript-core's display
-   Slice B, and may run beside slices 4 and 5 (its cross-load test also waits
-   for hrdr-mcp slice 2); its tool-policy gate in `hrdr-agent` should land
-   before or with slice 4.4.
+   seam. Waits for slice 2 here, the shared MCP protocol module from `hrdr mcp`
+   and transcript-core's display Slice B, and may run beside slices 4 and 5 (its
+   cross-load test also waits for `hrdr mcp`'s saved sessions); its tool-policy
+   gate in `hrdr-agent` should land before or with slice 4.4.
 
 ## Decided by the owner (2026-12-26)
 
 - A run keeps going after its MCP client closes, until it is told to stop
-  (detached owner, hrdr-mcp slice 3).
+  (detached owner; see [mcp-server.md](../mcp-server.md)).
 - A second session that can write in the same working directory is refused; a
-  read-only one may run beside it (hrdr-mcp slice 4).
+  read-only one may run beside it.
 - An optional cost cap over all sessions, beside the one per session
-  (`mcp_max_cost_total`, hrdr-mcp slice 4).
+  (`mcp_max_cost_total`).
 - `cron` is removed; the repeating watch stays.
 - Switching sessions: running sub-agents stay with their own session — cost,
   report and pane included. Built in slice 4.3.

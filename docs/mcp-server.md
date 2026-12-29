@@ -49,6 +49,84 @@ them: each owner keeps its turn running (or lingers briefly) so a later
 (cancelling a running turn, saving, releasing the open lock) still shuts down
 cleanly.
 
+MCP clients stop stdio servers on disconnect: Claude Code sends `SIGINT`, then
+`SIGTERM` 100 ms later, then `SIGKILL` after a further 400 ms on macOS/Linux; on
+Windows it closes stdin, then ends the server's process tree 300 ms later.
+Codex, opencode, Gemini and Antigravity close or kill stdio children similarly
+(treat as a process-tree kill; not individually documented).
+
+## Driving a coder and a reviewer from Claude Code
+
+Register the server once:
+
+```bash
+claude mcp add hrdr -- hrdr mcp
+```
+
+Claude Code namespaces the tools as `mcp__hrdr__session_start` and so on. Start
+a write-capable coder in the repository:
+
+```json
+{
+  "name": "session_start",
+  "arguments": { "cwd": "/abs/path/to/repo", "name": "coder" }
+}
+```
+
+Keep the returned `session_id`, send the task, then page `session_wait` with the
+returned `next_cursor` until `turn_ended` and read `session_report`:
+
+```json
+{ "name": "session_send", "arguments": { "session_id": "<coder-id>", "text": "Edit src/lib.rs so answer returns 42." } }
+{ "name": "session_wait", "arguments": { "session_id": "<coder-id>", "after_cursor": 0, "timeout_ms": 20000 } }
+{ "name": "session_report", "arguments": { "session_id": "<coder-id>" } }
+```
+
+For a later turn on the same live session, start the wait from the `event_head`
+returned by `session_status` before `session_send` (or from the last
+`next_cursor` of the previous turn), so a fast turn cannot finish before the
+wait starts.
+
+Start a read-only reviewer in the same `cwd` alongside the live writer; its tool
+set excludes `write`, `edit` and `replace`, so an attempted write fails closed
+and leaves the tree unchanged:
+
+```json
+{
+  "name": "session_start",
+  "arguments": {
+    "cwd": "/abs/path/to/repo",
+    "name": "reviewer",
+    "read_only": true
+  }
+}
+```
+
+Send the reviewer the review task, wait for its turn and read its report, then
+send the findings back to the coder with `session_send`. If Claude Code restarts
+`hrdr mcp` (or a later session wants the same conversation), call
+`session_resume` with the `session_id` and `cwd`: a live detached owner is
+reattached, or the saved session resumes from disk, and the next turn carries
+the earlier conversation history. Close both sessions with `session_close` when
+done.
+
+Other MCP clients use the same stdio command (`hrdr`, argument `mcp`). For
+example, Antigravity reads `mcpServers` from `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "hrdr": {
+      "command": "hrdr",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The `cwd` must already be trusted (or pass `--trust`/`--trust-always` to
+`hrdr mcp`); client time and output limits are covered under [Limits](#limits).
+
 ## Detached owner lifecycle
 
 Each session lives in its own detached `hrdr __session serve` owner process,
@@ -143,6 +221,15 @@ All tool argument objects are validated against the advertised schema with
 `hrdr_tools::check_arg_keys` (unknown keys are refused with a suggestion and the
 valid key list) and deserialized with `hrdr_tools::tool_args` (typed errors name
 the offending field).
+
+Protocol roadmap: `hrdr mcp` is a dual-compatible legacy server on the classic
+`initialize` handshake while the latest MCP revision (`2026-07-28`) is a
+stateless major version that removes `initialize` and puts `protocolVersion` in
+`_meta`. Claude Code (v2.1.323+) and opencode probe for `2026-07-28` and fall
+back to the initialize handshake; Codex, Gemini and Antigravity fallback is not
+documented on the pages read. `server/discover` is added only if a client is
+found not to fall back; `2026-07-28` stateless mode is a later change that
+alters request envelopes, not tool semantics.
 
 ## Tools
 
@@ -589,6 +676,24 @@ with `session_resume`.
 | Owner linger window      | 60 s default (`mcp_linger_secs` / `HRDR_MCP_LINGER_SECS` / `--mcp-linger-secs`); owner fallback `--linger-secs` / `HRDR_SESSION_LINGER_SECS` |
 | Live session cap         | unset by default; `mcp_max_sessions` / `HRDR_MCP_MAX_SESSIONS` / `--mcp-max-sessions` (≥ 1)                                                  |
 | Live total cost cap      | unset by default; `mcp_max_cost_total` / `HRDR_MCP_MAX_COST_TOTAL` / `--mcp-max-cost-total` (finite ≥ 0)                                     |
+
+### Client time and output limits
+
+Fetched 2026-12-26:
+
+| Client      | Time limits (source)                                                                                                                                                                                                                                                                | Output limits (source)                                                                                                                                                                                                                              |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | Per-server `timeout` ms (min 1000) caps the whole call and overrides `MCP_TOOL_TIMEOUT`; idle default 30 min stdio / 5 min HTTP/SSE/WS (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`); startup 30 s (`MCP_TIMEOUT`); calls past 2 min background (`docs.claude.com/en/docs/claude-code/mcp`) | 10,000-token warning, 25,000-token default cap (`MAX_MCP_OUTPUT_TOKENS`); text > 50,000 chars persisted to a file unless `_meta["anthropic/maxResultSizeChars"]`; error > ~11,000 chars keeps first/last 5,000; HTTP/SSE > 16 MiB fails (same page) |
+| Codex       | `tool_timeout_sec` default 60 s; `startup_timeout_sec` 10 s (`learn.chatgpt.com/docs/config-file/config-reference.md`)                                                                                                                                                              | `output_token_limit`/`tool_output_token_limit` exist; numeric default not published                                                                                                                                                                 |
+| opencode    | startup 30 s, catalog 30 s, execution 12 hours; per-server `timeout` overrides; probes `2026-07-28` then falls back (`opencode.ai/docs/mcp-servers`)                                                                                                                                | Not found                                                                                                                                                                                                                                           |
+| Gemini CLI  | handshake 60,000 ms, discovery 10,000 ms, tool execution 600,000 ms (`raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/tools/mcp-server.md`; Gemini CLI replaced by Antigravity CLI 2026-06-18 for unpaid/Google One users)                                             | Not found                                                                                                                                                                                                                                           |
+| Antigravity | 5 min to connect/list, 180 s per tool call; `timeoutSeconds` replaces both (`antigravity.google/docs/mcp`)                                                                                                                                                                          | Not found                                                                                                                                                                                                                                           |
+
+Consequences: every tool call returns within 20–30 s (below the shortest
+documented 60 s default); no tool waits for a turn to end — `session_wait`
+returns a bounded page; pages stay under ~16 KiB of text so Claude Code's
+25k-token cap never spills to disk; progress heartbeats every ~10 s when
+`_meta.progressToken` is supplied keep Claude Code's idle timer fed.
 
 Session ids are unique per working directory, not globally. `session_status`,
 `session_send`, `session_wait`, `session_report`, `session_cancel` and
