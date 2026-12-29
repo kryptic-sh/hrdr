@@ -36,10 +36,10 @@ use hrdr_tools::mcp::protocol::{
 };
 
 pub use protocol::{
-    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpBilling, AcpCommandInfo, AcpCost, AcpError,
-    AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage, AgentInfo, ClientInfo,
-    ContentBlock, DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT, InitializeParams,
-    InitializeResult, JsonRpcError, PROVISIONAL_ACP_BILLING, PermissionOption,
+    ACP_LINE_MAX_BYTES, ACP_PROTOCOL_VERSION, AcpBilling, AcpBillingSource, AcpCommandInfo,
+    AcpCost, AcpError, AcpModeInfo, AcpModelInfo, AcpProbeResult, AcpServerSpec, AcpUsage,
+    AgentInfo, ClientInfo, ContentBlock, DEFAULT_ACP_INIT_TIMEOUT, DEFAULT_ACP_PROBE_TIMEOUT,
+    InitializeParams, InitializeResult, JsonRpcError, PROVISIONAL_ACP_BILLING, PermissionOption,
     PermissionOptionKind, PermissionOutcome, PermissionRequestParams, PermissionResponse,
     SessionCancelParams, SessionLoadParams, SessionLoadResult, SessionModeState, SessionModelState,
     SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
@@ -89,11 +89,32 @@ struct PendingState {
     /// stores in the quota slot itself, so replies and `quota/status_update`
     /// pushes replace the snapshot in the order they arrive.
     quota_requests: HashSet<u64>,
+    /// Ids of in-flight `auth/status` requests, whose replies the reader
+    /// stores in the detected-billing slot itself, so replies and later
+    /// auth-status notifications replace it in the order they arrive.
+    auth_status_requests: HashSet<u64>,
+}
+
+/// Which reply slot the reader fills when a tracked request's response
+/// arrives, in wire order with the connection's update notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplySlot {
+    /// Only the awaiting caller's channel.
+    None,
+    /// The connection's quota snapshot.
+    Quota,
+    /// The connection's detected billing.
+    AuthStatus,
 }
 
 type SharedPending = Arc<Mutex<PendingState>>;
 type SharedQuota = Arc<Mutex<Option<AcpQuotaStatus>>>;
+type SharedDetectedBilling = Arc<Mutex<Option<AcpBilling>>>;
 type SharedEventSink = Arc<Mutex<Option<mpsc::UnboundedSender<IncomingEvent>>>>;
+
+/// How long the one `auth/status` call on session connect may take before
+/// hrdr falls back to the preset default.
+pub const ACP_AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Guard that clears the active prompt event sink on drop (including early
 /// returns or task cancellation).
@@ -136,6 +157,12 @@ pub struct AcpClient {
     quota_advertised: AtomicBool,
     /// The connection's quota snapshot (one per connection, per the RFD).
     quota: SharedQuota,
+    /// Whether `initialize` advertised the `auth.status` capability.
+    auth_status_advertised: AtomicBool,
+    /// The billing the agent's auth status reports: the last mapped
+    /// `_auth/status_update` / `auth/status_update` notification or the
+    /// `auth/status` reply. `None` when nothing usable has been reported.
+    detected_billing: SharedDetectedBilling,
 }
 
 impl AcpClient {
@@ -212,6 +239,7 @@ impl AcpClient {
         let pending: SharedPending = Arc::new(Mutex::new(PendingState::default()));
         let event_sink: SharedEventSink = Arc::new(Mutex::new(None));
         let quota: SharedQuota = Arc::new(Mutex::new(None));
+        let detected_billing: SharedDetectedBilling = Arc::new(Mutex::new(None));
 
         let reader_handle = tokio::spawn(reader_loop(
             reader,
@@ -219,6 +247,7 @@ impl AcpClient {
             Arc::clone(&pending),
             Arc::clone(&event_sink),
             Arc::clone(&quota),
+            Arc::clone(&detected_billing),
         ));
 
         Self {
@@ -231,6 +260,8 @@ impl AcpClient {
             process: Mutex::new(process),
             quota_advertised: AtomicBool::new(false),
             quota,
+            auth_status_advertised: AtomicBool::new(false),
+            detected_billing,
         }
     }
 
@@ -253,12 +284,51 @@ impl AcpClient {
                 })??;
         self.quota_advertised
             .store(init.supports_quota(), Ordering::Relaxed);
+        self.auth_status_advertised
+            .store(init.supports_auth_status(), Ordering::Relaxed);
         Ok(init)
     }
 
     /// Whether the agent advertised the `quota` capability in `initialize`.
     pub fn supports_quota(&self) -> bool {
         self.quota_advertised.load(Ordering::Relaxed)
+    }
+
+    /// Whether the agent advertised the `auth.status` capability in
+    /// `initialize`.
+    pub fn supports_auth_status(&self) -> bool {
+        self.auth_status_advertised.load(Ordering::Relaxed)
+    }
+
+    /// The billing the agent's auth status currently reports, if any.
+    pub fn detected_billing(&self) -> Option<AcpBilling> {
+        *self
+            .detected_billing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Ask the agent for its auth status with one `auth/status` call and record
+    /// the billing it reports. Nothing is sent unless the agent advertised
+    /// `agentCapabilities.auth.status`. The call is best-effort: a method not
+    /// found (`-32601`), another refusal, a timeout or an auth kind hrdr does
+    /// not map leaves the detected billing as it was (usually none).
+    pub async fn request_auth_status(&self) -> Option<AcpBilling> {
+        if !self.supports_auth_status() {
+            return self.detected_billing();
+        }
+        // The reader stores a successful reply in wire order before this
+        // wakes; a refusal, a malformed reply or a timeout leaves the slot as
+        // it was.
+        let _ = timeout(ACP_AUTH_STATUS_TIMEOUT, async {
+            let rx = self
+                .start_request_tracked("auth/status", &json!({}), ReplySlot::AuthStatus)
+                .await?;
+            rx.await
+                .map_err(|_| AcpError::TransportClosed("ACP reader task exited".to_string()))?
+        })
+        .await;
+        self.detected_billing()
     }
 
     /// The connection's last quota snapshot: the latest `quota/status` reply or
@@ -314,7 +384,7 @@ impl AcpClient {
     async fn start_quota_request(
         &self,
     ) -> Result<oneshot::Receiver<Result<Value, AcpError>>, AcpError> {
-        self.start_request_tracked("quota/status", &json!({}), true)
+        self.start_request_tracked("quota/status", &json!({}), ReplySlot::Quota)
             .await
     }
 
@@ -534,6 +604,7 @@ impl AcpClient {
                 .get_or_insert_with(|| ClosedReason::Io("the ACP agent was stopped".to_string()))
                 .clone();
             state.quota_requests.clear();
+            state.auth_status_requests.clear();
             for (_, waiter) in state.waiters.drain() {
                 let _ = waiter.send(Err(reason.to_error()));
             }
@@ -604,16 +675,17 @@ impl AcpClient {
         method: &str,
         params: &P,
     ) -> Result<oneshot::Receiver<Result<Value, AcpError>>, AcpError> {
-        self.start_request_tracked(method, params, false).await
+        self.start_request_tracked(method, params, ReplySlot::None)
+            .await
     }
 
-    /// [`Self::start_request`], marking the request as a `quota/status` whose
-    /// reply the reader stores in the quota slot when `quota` is set.
+    /// [`Self::start_request`], marking the reply for a slot the reader fills
+    /// in wire order with the connection's notifications.
     async fn start_request_tracked<P: Serialize>(
         &self,
         method: &str,
         params: &P,
-        quota: bool,
+        slot: ReplySlot,
     ) -> Result<oneshot::Receiver<Result<Value, AcpError>>, AcpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -626,8 +698,14 @@ impl AcpClient {
                 return Err(reason.to_error());
             }
             state.waiters.insert(id, tx);
-            if quota {
-                state.quota_requests.insert(id);
+            match slot {
+                ReplySlot::None => {}
+                ReplySlot::Quota => {
+                    state.quota_requests.insert(id);
+                }
+                ReplySlot::AuthStatus => {
+                    state.auth_status_requests.insert(id);
+                }
             }
         }
 
@@ -644,6 +722,7 @@ impl AcpClient {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.waiters.remove(&id);
             state.quota_requests.remove(&id);
+            state.auth_status_requests.remove(&id);
             return Err(err);
         }
         Ok(rx)
@@ -663,6 +742,7 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
     pending: SharedPending,
     event_sink: SharedEventSink,
     quota: SharedQuota,
+    detected_billing: SharedDetectedBilling,
 ) {
     let close_reason = loop {
         let line = match read_bounded_line(&mut reader, ACP_LINE_MAX_BYTES).await {
@@ -709,13 +789,14 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                         ))
                     };
 
-                    let (waiter, is_quota) = {
+                    let (waiter, is_quota, is_auth_status) = {
                         let mut state = pending
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         (
                             state.waiters.remove(&req_id),
                             state.quota_requests.remove(&req_id),
+                            state.auth_status_requests.remove(&req_id),
                         )
                     };
                     if is_quota {
@@ -725,6 +806,13 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                             .ok()
                             .and_then(|v| AcpQuotaStatus::received(v.clone()));
                         store_quota(&quota, status);
+                    }
+                    if is_auth_status && let Ok(value) = outcome.as_ref() {
+                        // A failed or malformed reply leaves detected billing as it was.
+                        store_detected_billing(
+                            &detected_billing,
+                            AcpBilling::from_auth_status(value),
+                        );
                     }
                     if let Some(tx) = waiter {
                         let _ = tx.send(outcome);
@@ -796,6 +884,15 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
                     .and_then(AcpQuotaStatus::received);
                 store_quota(&quota, status);
             }
+            // The agent's auth status changed: the snapshot replaces the last
+            // detected billing, so a switch between a plan account and an API
+            // key re-applies the mapping at once. `_auth/status_update` is the
+            // agent extension (`authStatus.kind`); `auth/status_update` is the
+            // ACP RFD's (`accounts[]._meta.claudeCode.kind`).
+            (None, Some("_auth/status_update" | "auth/status_update")) => {
+                let detected = obj.get("params").and_then(AcpBilling::from_auth_status);
+                store_detected_billing(&detected_billing, detected);
+            }
             // Incoming agent -> client notification (no `id`).
             (None, Some("session/update")) => {
                 if let Some(params_val) = obj.get("params").cloned()
@@ -836,6 +933,10 @@ async fn reader_loop<R: AsyncBufRead + Unpin>(
 
 fn store_quota(slot: &SharedQuota, status: Option<AcpQuotaStatus>) {
     *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = status;
+}
+
+fn store_detected_billing(slot: &SharedDetectedBilling, billing: Option<AcpBilling>) {
+    *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = billing;
 }
 
 async fn drain_trailing_updates<F>(
@@ -879,6 +980,7 @@ pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
         args: args.iter().map(|a| (*a).to_string()).collect(),
         env: BTreeMap::new(),
         billing: AcpBilling::default_for(Some(name)),
+        billing_configured: false,
     };
     vec![
         preset("agy", "agy", &["acp"]),
@@ -1016,6 +1118,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             billing: AcpBilling::Metered,
+            billing_configured: true,
         };
         let err = match AcpClient::spawn(&spec, Path::new("."), SandboxMode::Jail) {
             Ok(_) => panic!("a jailed spawn must be refused"),
@@ -1091,6 +1194,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]),
             billing: AcpBilling::Metered,
+            billing_configured: true,
         };
         let client = AcpClient::spawn(&spec, dir.path(), SandboxMode::Write)
             .expect("the launcher is found on the env PATH");
@@ -1147,6 +1251,7 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             billing: AcpBilling::Metered,
+            billing_configured: true,
         };
         let err = probe_acp_models(
             &spec,
@@ -2693,6 +2798,7 @@ mod tests {
             Some("Max".to_string()),
             Arc::clone(&client),
             AcpBilling::Subscription,
+            true,
             Arc::new(Mutex::new(cost::AcpCostTracker::default())),
         );
         let live = quota.refresh().await;
@@ -2781,6 +2887,7 @@ mod tests {
                     None,
                     Arc::clone(&a),
                     AcpBilling::Metered,
+                    true,
                     Arc::new(Mutex::new(cost::AcpCostTracker::default())),
                 ),
             ),
@@ -2790,6 +2897,7 @@ mod tests {
                     None,
                     Arc::clone(&b),
                     AcpBilling::Metered,
+                    true,
                     Arc::new(Mutex::new(cost::AcpCostTracker::default())),
                 ),
             ),
@@ -2828,5 +2936,269 @@ mod tests {
         assert_eq!(snapshots[1].source, crate::UsageSource::Acp);
         a_server.await.expect("server a");
         b_server.await.expect("server b");
+    }
+
+    async fn wait_for_billing(client: &AcpClient, want: Option<AcpBilling>) {
+        timeout(Duration::from_secs(5), async {
+            while client.detected_billing() != want {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the detected billing changes");
+    }
+
+    /// `_auth/status_update` maps `account` to subscription and `api_key`,
+    /// `external` and `gateway` to metered, and every later update re-applies
+    /// the mapping (including clearing it for `none`). The ACP RFD's
+    /// `auth/status_update` reads the active account's kind too.
+    #[tokio::test]
+    async fn auth_status_updates_map_and_reapply_detected_billing() {
+        let (client, _server_in, mut server_out) = make_duplex_pair();
+        let (step_tx, mut step_rx) = mpsc::unbounded_channel::<()>();
+        let server = tokio::spawn(async move {
+            for kind in ["account", "api_key", "external", "gateway", "none"] {
+                step_rx.recv().await.expect("step");
+                send_json_line(
+                    &mut server_out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "_auth/status_update",
+                        "params": { "authStatus": { "kind": kind } }
+                    }),
+                )
+                .await;
+            }
+            step_rx.recv().await.expect("step");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "auth/status_update",
+                    "params": {
+                        "state": "authenticated",
+                        "accounts": [{
+                            "label": "Claude Max",
+                            "active": true,
+                            "_meta": { "claudeCode": { "kind": "account" } }
+                        }]
+                    }
+                }),
+            )
+            .await;
+        });
+        for (kind, want) in [
+            ("account", Some(AcpBilling::Subscription)),
+            ("api_key", Some(AcpBilling::Metered)),
+            ("external", Some(AcpBilling::Metered)),
+            ("gateway", Some(AcpBilling::Metered)),
+            ("none", None),
+            ("rfd account", Some(AcpBilling::Subscription)),
+        ] {
+            step_tx.send(()).unwrap();
+            wait_for_billing(&client, want).await;
+            assert_eq!(client.detected_billing(), want, "{kind}");
+        }
+        drop(step_tx);
+        server.await.expect("server task");
+    }
+
+    /// When the agent advertises `agentCapabilities.auth.status`, one
+    /// `auth/status` request reads the active account's `_meta.claudeCode.kind`
+    /// into the detected-billing slot.
+    #[tokio::test]
+    async fn auth_status_reply_reads_the_active_accounts_claude_code_kind() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(
+                &mut server_in,
+                &mut server_out,
+                json!({ "auth": { "status": {} } }),
+            )
+            .await;
+            let req = read_json_line(&mut server_in).await.expect("auth/status");
+            assert_eq!(req["method"], "auth/status");
+            assert_eq!(req["params"], json!({}));
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "result": {
+                        "state": "authenticated",
+                        "accounts": [{
+                            "label": "Claude Max",
+                            "active": true,
+                            "_meta": { "claudeCode": { "kind": "account" } }
+                        }]
+                    }
+                }),
+            )
+            .await;
+        });
+        client.initialize().await.expect("initialize");
+        assert!(client.supports_auth_status());
+        assert_eq!(
+            client.request_auth_status().await,
+            Some(AcpBilling::Subscription)
+        );
+        assert_eq!(client.detected_billing(), Some(AcpBilling::Subscription));
+        server.await.expect("server task");
+    }
+
+    /// A reply and a newer `_auth/status_update` arriving back to back leave
+    /// the notification's billing in place: the reader stores both in wire
+    /// order before the awaiting request returns.
+    #[tokio::test]
+    async fn a_back_to_back_auth_status_update_wins_over_the_older_reply() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(
+                &mut server_in,
+                &mut server_out,
+                json!({ "auth": { "status": {} } }),
+            )
+            .await;
+            let req = read_json_line(&mut server_in).await.expect("auth/status");
+            assert_eq!(req["method"], "auth/status");
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": {
+                    "state": "authenticated",
+                    "accounts": [{
+                        "label": "Claude Max",
+                        "active": true,
+                        "_meta": { "claudeCode": { "kind": "account" } }
+                    }]
+                }
+            });
+            let update = json!({
+                "jsonrpc": "2.0",
+                "method": "_auth/status_update",
+                "params": { "authStatus": { "kind": "api_key" } }
+            });
+            let mut bytes = serde_json::to_vec(&reply).expect("reply");
+            bytes.push(b'\n');
+            bytes.extend(serde_json::to_vec(&update).expect("update"));
+            bytes.push(b'\n');
+            server_out.write_all(&bytes).await.expect("write frames");
+            server_out.flush().await.expect("flush frames");
+        });
+        client.initialize().await.expect("initialize");
+        let billing = client.request_auth_status().await;
+        wait_for_billing(&client, Some(AcpBilling::Metered)).await;
+        assert_eq!(
+            client.detected_billing(),
+            Some(AcpBilling::Metered),
+            "the newer update wins over the older reply"
+        );
+        assert_eq!(
+            billing,
+            Some(AcpBilling::Metered),
+            "the reply task reads the billing the reader already updated"
+        );
+        server.await.expect("server task");
+    }
+
+    /// A `-32601` reply to `auth/status` is not an error: detection just finds
+    /// nothing and the preset default applies.
+    #[tokio::test]
+    async fn auth_status_method_not_found_is_no_detected_billing() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(
+                &mut server_in,
+                &mut server_out,
+                json!({ "auth": { "status": {} } }),
+            )
+            .await;
+            let req = read_json_line(&mut server_in).await.expect("auth/status");
+            assert_eq!(req["method"], "auth/status");
+            send_json_line(
+                &mut server_out,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": req["id"],
+                    "error": { "code": -32601, "message": "method not found: auth/status" }
+                }),
+            )
+            .await;
+        });
+        client.initialize().await.expect("initialize");
+        assert_eq!(client.request_auth_status().await, None);
+        assert_eq!(client.detected_billing(), None);
+        server.await.expect("server task");
+    }
+
+    /// Without `agentCapabilities.auth.status`, `auth/status` is never sent:
+    /// the next frame the agent sees is the `session/new` that follows.
+    #[tokio::test]
+    async fn auth_status_is_never_sent_to_an_agent_without_the_capability() {
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        let server = tokio::spawn(async move {
+            answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+            let next = read_json_line(&mut server_in).await.expect("next frame");
+            assert_eq!(next["method"], "session/new", "{next}");
+            send_json_line(
+                &mut server_out,
+                &json!({ "jsonrpc": "2.0", "id": next["id"], "result": { "sessionId": "s" } }),
+            )
+            .await;
+        });
+        client.initialize().await.expect("initialize");
+        assert!(!client.supports_auth_status());
+        assert_eq!(client.request_auth_status().await, None);
+        client
+            .session_new(Path::new("/tmp"))
+            .await
+            .expect("session/new");
+        assert_eq!(client.detected_billing(), None);
+        server.await.expect("server task");
+    }
+
+    /// `AcpQuota::cached` reports the effective billing and its provenance: a
+    /// configured billing always wins over the agent's detected kind, an unset
+    /// one takes the detected kind, and otherwise the preset default.
+    #[tokio::test]
+    async fn cached_quota_reports_effective_billing_and_where_it_came_from() {
+        let (client, _server_in, _server_out) = make_duplex_pair();
+        let client = Arc::new(client);
+        let empty_cost = || Arc::new(Mutex::new(cost::AcpCostTracker::default()));
+        let configured = AcpQuota::new(
+            None,
+            Arc::clone(&client),
+            AcpBilling::Subscription,
+            true,
+            empty_cost(),
+        );
+        let unset = AcpQuota::new(
+            None,
+            Arc::clone(&client),
+            AcpBilling::Subscription,
+            false,
+            empty_cost(),
+        );
+        assert_eq!(unset.cached().billing, Some(AcpBilling::Subscription));
+        assert_eq!(
+            unset.cached().billing_source,
+            Some(AcpBillingSource::Default),
+            "no detected auth kind: the preset default applies"
+        );
+        store_detected_billing(&client.detected_billing, Some(AcpBilling::Metered));
+        assert_eq!(unset.cached().billing, Some(AcpBilling::Metered));
+        assert_eq!(
+            unset.cached().billing_source,
+            Some(AcpBillingSource::Detected)
+        );
+        assert_eq!(
+            configured.cached().billing,
+            Some(AcpBilling::Subscription),
+            "configured billing wins over the detected kind"
+        );
+        assert_eq!(
+            configured.cached().billing_source,
+            Some(AcpBillingSource::Configured)
+        );
     }
 }

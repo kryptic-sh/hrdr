@@ -151,11 +151,17 @@ pub enum ProviderBilling {
         tier: Option<String>,
         #[serde(default)]
         pools: Vec<QuotaPool>,
-        /// How the provider bills (its `billing` config key), which says
-        /// whether [`session_cost`](ProviderBilling::Acp::session_cost) is
-        /// real spend or "API-equivalent".
+        /// How the provider bills (its `billing` config key, or the auth kind
+        /// the agent reported when `billing` was unset), which says whether
+        /// [`session_cost`](ProviderBilling::Acp::session_cost) is real spend
+        /// or "API-equivalent".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         billing: Option<crate::acp::AcpBilling>,
+        /// Where [`billing`](ProviderBilling::Acp::billing) came from: configured
+        /// in config, detected from the agent's auth status, or the preset
+        /// default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing_source: Option<crate::acp::AcpBillingSource>,
         /// The live ACP session's cost as its agent reported it, per currency
         /// (`usage_update.cost`); empty when it reported none.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -233,6 +239,8 @@ pub struct AcpLiveQuota {
     pub error: Option<String>,
     /// How the provider bills: the live session's, else its config's.
     pub billing: Option<crate::acp::AcpBilling>,
+    /// Where `billing` came from (configured, detected or default).
+    pub billing_source: Option<crate::acp::AcpBillingSource>,
     /// The live session's reported cost per currency.
     pub session_cost: BTreeMap<String, f64>,
 }
@@ -248,6 +256,7 @@ impl ProviderUsageSnapshot {
             received_at,
             error,
             billing,
+            billing_source,
             session_cost,
         } = live;
         self.source = if pools.is_some() || error.is_some() {
@@ -263,6 +272,7 @@ impl ProviderUsageSnapshot {
                 .map(str::to_string),
             pools: pools.unwrap_or_default(),
             billing,
+            billing_source,
             session_cost,
         };
         self.fetched_at = received_at;
@@ -695,6 +705,7 @@ struct ProviderCollectCandidate {
     acp: Option<AcpLiveQuota>,
     usage_facts: BuiltinUsageFacts,
     acp_billing: Option<crate::acp::AcpBilling>,
+    acp_billing_source: Option<crate::acp::AcpBillingSource>,
 }
 
 async fn collect_connected_provider_usage_with(
@@ -780,10 +791,18 @@ async fn collect_connected_provider_usage_with(
                 .filter(|r| r.kind == ResolvedProviderKind::BuiltIn)
                 .map(|_| builtin_usage_facts(&provider))
                 .unwrap_or_default();
-            let acp_billing = resolved
-                .as_ref()
-                .and_then(|r| r.acp.as_ref())
-                .map(|s| s.billing);
+            let (acp_billing, acp_billing_source) =
+                match resolved.as_ref().and_then(|r| r.acp.as_ref()) {
+                    Some(spec) => {
+                        let source = if spec.billing_configured {
+                            crate::acp::AcpBillingSource::Configured
+                        } else {
+                            crate::acp::AcpBillingSource::Default
+                        };
+                        (Some(spec.billing), Some(source))
+                    }
+                    None => (None, None),
+                };
             let base_url = resolved
                 .map(|r| r.base_url)
                 .filter(|u| !u.trim().is_empty());
@@ -799,6 +818,7 @@ async fn collect_connected_provider_usage_with(
                 acp,
                 usage_facts,
                 acp_billing,
+                acp_billing_source,
             }
         })
         .collect();
@@ -815,6 +835,7 @@ async fn collect_connected_provider_usage_with(
                 acp,
                 usage_facts,
                 acp_billing,
+                acp_billing_source,
             } = cand;
             // Why a provider with a usage API was not asked, when it was not.
             let unfetched_error = if api_key.is_none() {
@@ -840,6 +861,7 @@ async fn collect_connected_provider_usage_with(
                     };
                     let mut live = acp.unwrap_or_default();
                     live.billing = live.billing.or(acp_billing);
+                    live.billing_source = live.billing_source.or(acp_billing_source);
                     acp_snapshot.apply_acp_live(live);
                     acp_snapshot
                 }
@@ -1468,6 +1490,7 @@ mod tests {
                         }],
                     }],
                     billing: Some(crate::acp::AcpBilling::Subscription),
+                    billing_source: Some(crate::acp::AcpBillingSource::Detected),
                     session_cost: BTreeMap::from([("USD".to_string(), 1.25)]),
                 },
                 weekly: PeriodTotals::default(),
@@ -2305,6 +2328,7 @@ mod tests {
                 // `[providers.agy]` sets a `command`: a custom provider, which
                 // takes the custom default rather than the preset's.
                 billing: Some(crate::acp::PROVISIONAL_ACP_BILLING),
+                billing_source: Some(crate::acp::AcpBillingSource::Default),
                 session_cost: BTreeMap::new(),
             }
         );
@@ -2409,6 +2433,7 @@ mod tests {
                 received_at: Some(1_000),
                 error: None,
                 billing: None,
+                billing_source: None,
                 session_cost: BTreeMap::from([("USD".to_string(), 0.5)]),
             },
         );
@@ -2445,6 +2470,7 @@ mod tests {
                 pools: vec![pool],
                 // No live billing: the preset's default from the config.
                 billing: Some(crate::acp::AcpBilling::Subscription),
+                billing_source: Some(crate::acp::AcpBillingSource::Default),
                 session_cost: BTreeMap::from([("USD".to_string(), 0.5)]),
             }
         );
@@ -2458,6 +2484,7 @@ mod tests {
                 tier: None,
                 pools: Vec::new(),
                 billing: Some(crate::acp::AcpBilling::Subscription),
+                billing_source: Some(crate::acp::AcpBillingSource::Default),
                 session_cost: BTreeMap::new(),
             }
         );

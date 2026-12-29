@@ -136,6 +136,7 @@ async fn an_acp_agent_without_quota_says_tier_and_ledger_only() {
             tier: Some("Ultra".to_string()),
             pools: Vec::new(),
             billing: None,
+            billing_source: None,
             session_cost: std::collections::BTreeMap::new(),
         },
         ..card("agy", hrdr_app::ProviderAuthKind::Acp)
@@ -162,6 +163,7 @@ async fn an_acp_agent_reporting_cost_but_no_quota_says_both() {
             tier: None,
             pools: Vec::new(),
             billing: Some(hrdr_agent::acp::AcpBilling::Subscription),
+            billing_source: None,
             session_cost: std::collections::BTreeMap::from([("USD".to_string(), 2.0)]),
         },
         ..card("claude-acp", hrdr_app::ProviderAuthKind::Acp)
@@ -220,12 +222,14 @@ async fn every_card_says_where_its_remote_usage_comes_from() {
             tier: None,
             pools: Vec::new(),
             billing: None,
+            billing_source: None,
             session_cost: std::collections::BTreeMap::new(),
         },
         hrdr_app::ProviderBilling::Acp {
             tier: None,
             pools: Vec::new(),
             billing: Some(hrdr_agent::acp::AcpBilling::Metered),
+            billing_source: None,
             session_cost: std::collections::BTreeMap::from([("USD".to_string(), 0.5)]),
         },
     ];

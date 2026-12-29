@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::acp::AcpBilling;
+use crate::acp::{AcpBilling, AcpBillingSource};
 use crate::{
     PaneSet, PeriodTotals, PrepaidBalance, ProviderAuthKind, ProviderBilling,
     ProviderUsageSnapshot, QuotaMeter, QuotaMeterStatus, QuotaPool, QuotaPoolState, SessionUsage,
@@ -259,10 +259,16 @@ fn push_provider_cards(
                 ProviderBilling::Acp {
                     pools,
                     billing,
+                    billing_source,
                     session_cost,
                     ..
                 } => {
-                    lines.extend(format_acp_cost_lines(*billing, session_cost));
+                    lines.extend(format_acp_cost_lines(
+                        &snap.provider,
+                        *billing,
+                        *billing_source,
+                        session_cost,
+                    ));
                     if pools.is_empty() && snap.error.is_none() && snap.source == UsageSource::Acp {
                         lines.push("    no quota pools reported".to_string());
                     }
@@ -517,14 +523,23 @@ fn format_currency_amount(amount: f64, currency: &str) -> String {
 /// An ACP card's billing and the cost its live session reported. A
 /// subscription's cost is "API-equivalent" and counts toward nothing; a
 /// metered one's USD is the session's spend, and another currency is shown but
-/// never summed with it.
+/// never summed with it. The billing row says when the billing was detected
+/// from the agent's auth status or is only the preset default; Command Code's
+/// figure is a list-price estimate, as its own `estimateSessionCostUsd` is.
 fn format_acp_cost_lines(
+    provider: &str,
     billing: Option<AcpBilling>,
+    billing_source: Option<AcpBillingSource>,
     session_cost: &BTreeMap<String, f64>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(billing) = billing {
-        lines.push(format!("    billing: {}", billing.as_str()));
+        let provenance = match billing_source {
+            Some(AcpBillingSource::Detected) => " (detected)",
+            Some(AcpBillingSource::Default) => " (default)",
+            Some(AcpBillingSource::Configured) | None => "",
+        };
+        lines.push(format!("    billing: {}{provenance}", billing.as_str()));
     }
     if session_cost.is_empty() {
         return lines;
@@ -534,16 +549,16 @@ fn format_acp_cost_lines(
         .map(|(currency, amount)| format_currency_amount(*amount, currency))
         .collect::<Vec<_>>()
         .join(" · ");
-    let note = match billing {
-        Some(AcpBilling::Subscription) => "API-equivalent, not counted as spend".to_string(),
-        Some(AcpBilling::Metered) => {
-            if session_cost.keys().all(|c| c == "USD") {
-                "counted as spend".to_string()
-            } else {
-                "only USD is counted as spend".to_string()
-            }
-        }
-        None => "not counted as spend".to_string(),
+    let counted = match billing {
+        Some(AcpBilling::Subscription) => "API-equivalent, not counted as spend",
+        Some(AcpBilling::Metered) if session_cost.keys().all(|c| c == "USD") => "counted as spend",
+        Some(AcpBilling::Metered) => "only USD is counted as spend",
+        None => "not counted as spend",
+    };
+    let note = if crate::ProviderName::new(provider).as_str() == "command-code-acp" {
+        format!("list-price estimate, {counted}")
+    } else {
+        counted.to_string()
     };
     lines.push(format!("    agent session cost: {amounts} ({note})"));
     lines
@@ -712,6 +727,115 @@ mod tests {
         assert_eq!(
             fmt_cost_maybe_partial(1.237, true),
             "≥ $1.24 (excludes unpriced usage)"
+        );
+    }
+
+    /// A billing row names when billing was detected from the agent's auth
+    /// status or is only the preset default, and stays plain when configured.
+    #[test]
+    fn acp_card_says_when_billing_was_detected_or_defaulted() {
+        let no_cost = BTreeMap::new();
+        assert_eq!(
+            format_acp_cost_lines(
+                "claude-acp",
+                Some(AcpBilling::Subscription),
+                Some(AcpBillingSource::Detected),
+                &no_cost,
+            ),
+            ["    billing: subscription (detected)"]
+        );
+        assert_eq!(
+            format_acp_cost_lines(
+                "claude-acp",
+                Some(AcpBilling::Subscription),
+                Some(AcpBillingSource::Default),
+                &no_cost,
+            ),
+            ["    billing: subscription (default)"]
+        );
+        assert_eq!(
+            format_acp_cost_lines(
+                "claude-acp",
+                Some(AcpBilling::Metered),
+                Some(AcpBillingSource::Configured),
+                &no_cost,
+            ),
+            ["    billing: metered"]
+        );
+        let card = ProviderUsageSnapshot {
+            provider: "claude-acp".to_string(),
+            auth_kind: ProviderAuthKind::Acp,
+            billing: ProviderBilling::Acp {
+                tier: None,
+                pools: Vec::new(),
+                billing: Some(AcpBilling::Subscription),
+                billing_source: Some(AcpBillingSource::Detected),
+                session_cost: BTreeMap::from([("USD".to_string(), 2.0)]),
+            },
+            weekly: PeriodTotals::default(),
+            monthly: PeriodTotals::default(),
+            source: UsageSource::None,
+            fetched_at: None,
+            error: None,
+            today_cost_usd: None,
+            console_url: None,
+            usage_route: None,
+        };
+        let out = render_provider_cards(&[card], false, true, 0);
+        assert!(
+            out.lines()
+                .any(|line| line == "    billing: subscription (detected)"),
+            "{out}"
+        );
+        assert!(
+            out.lines().any(|line| {
+                line == "    agent session cost: $2.00 (API-equivalent, not counted as spend)"
+            }),
+            "{out}"
+        );
+    }
+
+    /// Command Code reports a list-price estimate: its cost row says so, for
+    /// USD-only and mixed-currency totals alike; another agent's is plain spend.
+    #[test]
+    fn command_code_acp_cost_is_labelled_a_list_price_estimate() {
+        let usd = BTreeMap::from([("USD".to_string(), 1.0)]);
+        assert_eq!(
+            format_acp_cost_lines(
+                "command-code-acp",
+                Some(AcpBilling::Metered),
+                Some(AcpBillingSource::Configured),
+                &usd,
+            ),
+            [
+                "    billing: metered",
+                "    agent session cost: $1.00 (list-price estimate, counted as spend)",
+            ]
+        );
+        let mixed = BTreeMap::from([("USD".to_string(), 1.0), ("EUR".to_string(), 0.5)]);
+        let lines = format_acp_cost_lines(
+            "command-code-acp",
+            Some(AcpBilling::Metered),
+            Some(AcpBillingSource::Configured),
+            &mixed,
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("(list-price estimate, only USD is counted as spend)")),
+            "{lines:?}"
+        );
+        let other = format_acp_cost_lines(
+            "opencode-acp",
+            Some(AcpBilling::Metered),
+            Some(AcpBillingSource::Default),
+            &usd,
+        );
+        assert!(
+            other
+                .iter()
+                .any(|line| line.ends_with("(counted as spend)")),
+            "{other:?}"
         );
     }
 

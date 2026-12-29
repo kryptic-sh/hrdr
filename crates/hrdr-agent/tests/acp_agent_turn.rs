@@ -2900,3 +2900,368 @@ async fn a_metered_acp_turn_that_fails_before_any_work_leaves_the_total_exact() 
     server.await.expect("server");
     assert!(!agent.session_cost_partial(), "nothing ran uncounted");
 }
+
+/// A custom ACP provider with no `billing` in config, and an optional cap.
+fn unconfigured_acp_agent(provider: &str, max_cost: Option<f64>) -> Agent {
+    let mut cfg = acp_agent_config(&format!("{provider}://model-a"), SandboxMode::Write);
+    cfg.max_cost = max_cost;
+    cfg.providers.insert(
+        provider.to_string(),
+        hrdr_agent::ProviderConfig {
+            kind: Some(hrdr_agent::ProviderProtocol::Acp),
+            command: Some("never-spawned".to_string()),
+            ..Default::default()
+        },
+    );
+    Agent::new(cfg).expect("construct ACP agent")
+}
+
+/// Initialize the fake agent advertising `agentCapabilities.auth.status`.
+async fn init_with_auth_status_capability<R, W>(server_in: &mut R, server_out: &mut W)
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let init = read_json_line(server_in).await.expect("initialize request");
+    assert_eq!(init["method"], "initialize");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": init["id"],
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": { "auth": { "status": {} } },
+                "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+            }
+        }),
+    )
+    .await;
+}
+
+/// Answer `session/new` on the next request and return its session id.
+async fn answer_session_new<R, W>(server_in: &mut R, server_out: &mut W, session_id: &str)
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let created = read_json_line(server_in)
+        .await
+        .expect("session/new request");
+    assert_eq!(created["method"], "session/new");
+    send_json_line(
+        server_out,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": created["id"],
+            "result": {
+                "sessionId": session_id,
+                "models": {
+                    "currentModelId": "model-a",
+                    "availableModels": [{ "modelId": "model-a", "name": "model-a" }]
+                }
+            }
+        }),
+    )
+    .await;
+}
+
+/// With no configured `billing`, the agent's `auth/status` active account
+/// (`_meta.claudeCode.kind: "account"`) detects a subscription: the turn runs
+/// under a zero cost cap and its reported cost is not counted as spend.
+#[tokio::test]
+async fn an_unconfigured_acp_agents_auth_status_detects_a_subscription() {
+    let mut agent = unconfigured_acp_agent("s5-detect-subscription", Some(0.0));
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        init_with_auth_status_capability(&mut server_in, &mut server_out).await;
+        let request = read_json_line(&mut server_in).await.expect("auth/status");
+        assert_eq!(request["method"], "auth/status");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {
+                    "state": "authenticated",
+                    "accounts": [{
+                        "label": "Claude Max",
+                        "active": true,
+                        "_meta": { "claudeCode": { "kind": "account" } }
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_session_new(&mut server_in, &mut server_out, "sess-detect").await;
+        answer_prompt_with_costs(
+            &mut server_in,
+            &mut server_out,
+            "sess-detect",
+            &[(1.0, "USD")],
+        )
+        .await;
+    });
+    let mut usage = hrdr_agent::AgentUsage::default();
+    run_turn(&mut agent, &mut usage)
+        .await
+        .expect("the detected subscription is not capped as metered");
+    server.await.expect("server");
+    assert_eq!(agent.session_cost(), 0.0);
+    assert_eq!(usage.cost_usd, 0.0);
+    let quota = agent.acp_quota().expect("live session").cached();
+    assert_eq!(
+        quota.billing,
+        Some(hrdr_agent::acp::AcpBilling::Subscription)
+    );
+    assert_eq!(
+        quota.billing_source,
+        Some(hrdr_agent::acp::AcpBillingSource::Detected)
+    );
+}
+
+/// A later `_auth/status_update` re-applies the mapping: a session detected as
+/// a subscription starts uncharged, a mid-turn switch to `api_key` makes the
+/// cost reported after it metered spend, and the next turn stays metered.
+#[tokio::test]
+async fn an_auth_status_update_reapplies_detected_billing_between_turns() {
+    const PROVIDER: &str = "s5-detect-reapply";
+    let mut agent = unconfigured_acp_agent(PROVIDER, None);
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        init_with_auth_status_capability(&mut server_in, &mut server_out).await;
+        let request = read_json_line(&mut server_in).await.expect("auth/status");
+        assert_eq!(request["method"], "auth/status");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {
+                    "state": "authenticated",
+                    "accounts": [{
+                        "label": "Claude Max",
+                        "active": true,
+                        "_meta": { "claudeCode": { "kind": "account" } }
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_session_new(&mut server_in, &mut server_out, "sess-reapply").await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt 1");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "_auth/status_update",
+                "params": { "authStatus": { "kind": "api_key" } }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "sess-reapply",
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 1000,
+                        "size": 200000,
+                        "cost": { "amount": 1.0, "currency": "USD" }
+                    }
+                }
+            }),
+        )
+        .await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+        answer_prompt_with_costs(
+            &mut server_in,
+            &mut server_out,
+            "sess-reapply",
+            &[(2.0, "USD")],
+        )
+        .await;
+    });
+    let mut usage = hrdr_agent::AgentUsage::default();
+    run_turn(&mut agent, &mut usage).await.expect("turn 1");
+    assert!(
+        close(agent.session_cost(), 1.0),
+        "turn 1's cost after the switch to api_key is metered spend: {}",
+        agent.session_cost()
+    );
+    run_turn(&mut agent, &mut usage).await.expect("turn 2");
+    server.await.expect("server");
+    assert!(
+        close(agent.session_cost(), 2.0),
+        "turn 2's delta is metered spend too: {}",
+        agent.session_cost()
+    );
+    assert!(close(ledger_cost(PROVIDER), 2.0));
+    let quota = agent.acp_quota().expect("live session").cached();
+    assert_eq!(quota.billing, Some(hrdr_agent::acp::AcpBilling::Metered));
+    assert_eq!(
+        quota.billing_source,
+        Some(hrdr_agent::acp::AcpBillingSource::Detected)
+    );
+}
+
+/// A mid-turn `_auth/status_update` switches the billing for the rest of the
+/// same prompt: an early `usage_update` on a subscription is not charged and a
+/// later one after the switch to `api_key` is metered spend.
+#[tokio::test]
+async fn a_mid_turn_auth_status_update_applies_to_later_cost_reports() {
+    const PROVIDER: &str = "s5-detect-mid-turn";
+    let mut agent = unconfigured_acp_agent(PROVIDER, None);
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let (marker_tx, marker_rx) = tokio::sync::oneshot::channel::<()>();
+    let marker_tx = Arc::new(std::sync::Mutex::new(Some(marker_tx)));
+    let server = tokio::spawn(async move {
+        init_with_auth_status_capability(&mut server_in, &mut server_out).await;
+        let request = read_json_line(&mut server_in).await.expect("auth/status");
+        assert_eq!(request["method"], "auth/status");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {
+                    "state": "authenticated",
+                    "accounts": [{
+                        "label": "Claude Max",
+                        "active": true,
+                        "_meta": { "claudeCode": { "kind": "account" } }
+                    }]
+                }
+            }),
+        )
+        .await;
+        answer_session_new(&mut server_in, &mut server_out, "sess-mid-turn").await;
+
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_update(&mut server_out, "sess-mid-turn", cost_update(1.0)).await;
+        send_update(
+            &mut server_out,
+            "sess-mid-turn",
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "first cost folded" }
+            }),
+        )
+        .await;
+        marker_rx.await.expect("the first cost was folded");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "_auth/status_update",
+                "params": { "authStatus": { "kind": "api_key" } }
+            }),
+        )
+        .await;
+        send_update(&mut server_out, "sess-mid-turn", cost_update(2.0)).await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "end_turn" }
+            }),
+        )
+        .await;
+    });
+
+    let mailbox = Mailbox::new();
+    mailbox.send(Envelope::user(Steer::plain("go")));
+    let mut usage = hrdr_agent::AgentUsage::default();
+    agent
+        .run(Arc::clone(&mailbox), |ev| {
+            usage.record_event(ev.event());
+            if matches!(ev.event(), AgentEvent::Text(t) if t == "first cost folded")
+                && let Some(tx) = marker_tx.lock().unwrap().take()
+            {
+                let _ = tx.send(());
+            }
+        })
+        .await
+        .expect("turn");
+    server.await.expect("server");
+    assert!(
+        close(agent.session_cost(), 1.0),
+        "only the delta after the switch is metered spend: {}",
+        agent.session_cost()
+    );
+    assert!(close(usage.own_cost_usd, 1.0), "{}", usage.own_cost_usd);
+    assert!(
+        close(ledger_cost(PROVIDER), 1.0),
+        "{}",
+        ledger_cost(PROVIDER)
+    );
+    assert!(
+        !usage.own_cost_partial,
+        "the turn reported USD under metered billing"
+    );
+}
+
+/// A configured `billing` always wins: no `auth/status` call is sent, and an
+/// agent reporting `api_key` over `_auth/status_update` does not flip a
+/// configured subscription into metered.
+#[tokio::test]
+async fn configured_billing_wins_over_a_reported_auth_kind() {
+    let mut agent = billed_acp_agent(
+        "s5-config-wins",
+        hrdr_agent::acp::AcpBilling::Subscription,
+        10.0,
+    );
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        init_with_auth_status_capability(&mut server_in, &mut server_out).await;
+        answer_session_new(&mut server_in, &mut server_out, "sess-config").await;
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "_auth/status_update",
+                "params": { "authStatus": { "kind": "api_key" } }
+            }),
+        )
+        .await;
+        answer_prompt_with_costs(
+            &mut server_in,
+            &mut server_out,
+            "sess-config",
+            &[(1.0, "USD")],
+        )
+        .await;
+    });
+    let mut usage = hrdr_agent::AgentUsage::default();
+    run_turn(&mut agent, &mut usage).await.expect("turn");
+    server.await.expect("server");
+    assert_eq!(agent.session_cost(), 0.0, "configured subscription wins");
+    let quota = agent.acp_quota().expect("live session").cached();
+    assert_eq!(
+        quota.billing,
+        Some(hrdr_agent::acp::AcpBilling::Subscription)
+    );
+    assert_eq!(
+        quota.billing_source,
+        Some(hrdr_agent::acp::AcpBillingSource::Configured)
+    );
+}

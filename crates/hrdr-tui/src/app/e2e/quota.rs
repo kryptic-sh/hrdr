@@ -121,6 +121,7 @@ async fn usage_command_and_cost_alias_open_unified_usage_page_and_refresh_provid
                 tier: Some("Ultra".to_string()),
                 pools: Vec::new(),
                 billing: Some(hrdr_agent::acp::AcpBilling::Subscription),
+                billing_source: None,
                 session_cost: std::collections::BTreeMap::from([("USD".to_string(), 1.5)]),
             },
             weekly: hrdr_app::PeriodTotals {
@@ -443,6 +444,7 @@ async fn status_bar_switches_provider_quota_when_focusing_a_subagent_on_another_
                 tier: Some("Ultra".to_string()),
                 pools: Vec::new(),
                 billing: None,
+                billing_source: None,
                 session_cost: std::collections::BTreeMap::new(),
             },
             weekly: hrdr_app::PeriodTotals::default(),
@@ -647,6 +649,7 @@ async fn usage_page_and_status_bar_show_every_quota_pool_and_meter() {
                 tier: Some("Max".to_string()),
                 pools,
                 billing: None,
+                billing_source: None,
                 session_cost: std::collections::BTreeMap::new(),
             },
             weekly: hrdr_app::PeriodTotals::default(),

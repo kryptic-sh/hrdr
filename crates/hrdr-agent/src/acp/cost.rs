@@ -10,7 +10,37 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{AcpBilling, AcpCost};
+use super::{AcpBilling, AcpClient, AcpCost, AcpServerSpec};
+
+/// The billing in effect for one ACP connection, read live so an auth-status
+/// change mid-turn applies to the very next reported cost.
+#[derive(Clone)]
+pub(crate) struct AcpBillingResolver {
+    client: Arc<AcpClient>,
+    default_billing: AcpBilling,
+    configured_billing: Option<AcpBilling>,
+}
+
+impl AcpBillingResolver {
+    pub(crate) fn new(client: Arc<AcpClient>, spec: &AcpServerSpec) -> Self {
+        Self {
+            client,
+            default_billing: spec.billing,
+            configured_billing: spec.billing_configured.then_some(spec.billing),
+        }
+    }
+
+    /// The billing in effect now: configured wins, else the agent's detected
+    /// auth kind, else the preset default.
+    pub(crate) fn effective(&self) -> AcpBilling {
+        AcpBilling::resolve(
+            self.configured_billing,
+            self.default_billing,
+            self.client.detected_billing(),
+        )
+        .0
+    }
+}
 
 /// One ACP session's last reported cumulative cost per currency.
 ///
@@ -73,7 +103,7 @@ impl AcpCostTracker {
 pub(crate) struct AcpTurnCost {
     tracker: Arc<Mutex<AcpCostTracker>>,
     cost_total: Arc<Mutex<f64>>,
-    billing: AcpBilling,
+    billing: AcpBillingResolver,
     usd: Option<f64>,
     provider: String,
     model: String,
@@ -84,7 +114,7 @@ impl AcpTurnCost {
     pub(crate) fn new(
         tracker: Arc<Mutex<AcpCostTracker>>,
         cost_total: Arc<Mutex<f64>>,
-        billing: AcpBilling,
+        billing: AcpBillingResolver,
         provider: String,
         model: String,
     ) -> Self {
@@ -106,7 +136,7 @@ impl AcpTurnCost {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .record(std::slice::from_ref(cost));
-        if self.billing != AcpBilling::Metered {
+        if self.billing.effective() != AcpBilling::Metered {
             return;
         }
         if let Some(delta) = deltas.get("USD") {
@@ -120,7 +150,11 @@ impl AcpTurnCost {
     /// owns recording it.
     pub(crate) fn settle(&mut self) -> Option<f64> {
         self.settled = true;
-        self.usd
+        if self.billing.effective() == AcpBilling::Metered {
+            self.usd
+        } else {
+            None
+        }
     }
 }
 

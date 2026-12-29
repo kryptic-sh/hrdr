@@ -177,6 +177,7 @@ impl super::App {
                 tier: live.tier,
                 pools,
                 billing: live.billing,
+                billing_source: live.billing_source,
                 session_cost: live.session_cost,
             }));
         }

@@ -104,6 +104,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   error, the time, how many turns failed in a row and when the next try is due.
   A watcher outside could not tell such a session from an idle one
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
+- **ACP billing detection and Command Code's estimate.** With no `billing` in
+  config, an ACP provider takes the agent's reported auth kind (`account` →
+  subscription, `api_key`/`external`/`gateway` → metered) from
+  `_auth/status_update` or the `auth/status` active account's
+  `_meta.claudeCode.kind`, re-applied on every update, and falls back to
+  `AcpBilling::default_for`; a configured `billing` always wins. `/usage` marks
+  detected or default billing on the card and labels `command-code-acp`'s
+  reported cost a list-price estimate (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
 ### Changed
 

@@ -130,6 +130,7 @@ impl ProviderConfig {
             billing: self
                 .billing
                 .unwrap_or_else(|| crate::acp::AcpBilling::default_for(None)),
+            billing_configured: self.billing.is_some(),
         }
     }
 
@@ -140,6 +141,7 @@ impl ProviderConfig {
     ) -> crate::acp::AcpServerSpec {
         if let Some(billing) = self.billing {
             preset.billing = billing;
+            preset.billing_configured = true;
         }
         preset
     }

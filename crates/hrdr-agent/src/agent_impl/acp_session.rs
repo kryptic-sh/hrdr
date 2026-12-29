@@ -27,6 +27,7 @@ impl Agent {
                 s.tier.clone(),
                 Arc::clone(&s.client),
                 s.spec.billing,
+                s.spec.billing_configured,
                 Arc::clone(&s.cost),
             )
         }));

@@ -67,6 +67,69 @@ impl AcpBilling {
             Self::Metered => "metered",
         }
     }
+
+    /// Map an ACP auth kind (`authStatus.kind`, or Claude's
+    /// `_meta.claudeCode.kind`) onto how the agent bills. `account` is a plan
+    /// login (`subscription`); `api_key`, `external` and `gateway` are paid per
+    /// use (`metered`). `none` and anything unknown report no billing.
+    pub fn from_auth_kind(kind: &str) -> Option<Self> {
+        match kind.trim() {
+            "account" => Some(Self::Subscription),
+            "api_key" | "external" | "gateway" => Some(Self::Metered),
+            _ => None,
+        }
+    }
+
+    /// Read the billing from a `_auth/status_update` notification's params
+    /// (`authStatus.kind`) or an `auth/status` reply / `auth/status_update`
+    /// notification (the active account's `_meta.claudeCode.kind`). `None` when
+    /// no kind hrdr maps is reported.
+    pub fn from_auth_status(payload: &Value) -> Option<Self> {
+        let legacy_kind = payload.pointer("/authStatus/kind").and_then(Value::as_str);
+        if let Some(kind) = legacy_kind
+            && let Some(billing) = Self::from_auth_kind(kind)
+        {
+            return Some(billing);
+        }
+        let active_accounts = payload
+            .get("accounts")
+            .or_else(|| payload.pointer("/authStatus/accounts"))
+            .and_then(Value::as_array)?;
+        active_accounts
+            .iter()
+            .filter(|account| account.get("active").and_then(Value::as_bool) == Some(true))
+            .filter_map(|account| account.pointer("/_meta/claudeCode/kind"))
+            .filter_map(Value::as_str)
+            .find_map(Self::from_auth_kind)
+    }
+
+    /// The billing in effect and where it came from: a configured `billing`
+    /// always wins, else the auth kind the agent reported, else `default`.
+    pub fn resolve(
+        configured: Option<Self>,
+        default: Self,
+        detected: Option<Self>,
+    ) -> (Self, AcpBillingSource) {
+        if let Some(billing) = configured {
+            (billing, AcpBillingSource::Configured)
+        } else if let Some(billing) = detected {
+            (billing, AcpBillingSource::Detected)
+        } else {
+            (default, AcpBillingSource::Default)
+        }
+    }
+}
+
+/// Where the billing in effect for an ACP provider came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpBillingSource {
+    /// Set by the provider's `billing` config key.
+    Configured,
+    /// Read from the agent's ACP auth status because `billing` was unset.
+    Detected,
+    /// The preset's default, with `billing` unset and no auth kind reported.
+    Default,
 }
 
 /// Configuration describing how to spawn an ACP stdio server.
@@ -84,6 +147,26 @@ pub struct AcpServerSpec {
     pub env: BTreeMap<String, String>,
     /// How the provider bills, which decides where its reported cost goes.
     pub billing: AcpBilling,
+    /// Whether `billing` was set in config, which decides whether the agent's
+    /// reported auth kind may replace it when `billing` is unset.
+    #[serde(default)]
+    pub billing_configured: bool,
+}
+
+impl AcpServerSpec {
+    /// The billing in effect for this server and connection, and where it came
+    /// from: a configured `billing` always wins, else `detected` (the auth kind
+    /// the agent reported), else this spec's preset default.
+    pub fn effective_billing(
+        &self,
+        detected: Option<AcpBilling>,
+    ) -> (AcpBilling, AcpBillingSource) {
+        AcpBilling::resolve(
+            self.billing_configured.then_some(self.billing),
+            self.billing,
+            detected,
+        )
+    }
 }
 
 /// Structured JSON-RPC 2.0 error object returned by an ACP server.
@@ -262,6 +345,15 @@ impl InitializeResult {
             .pointer("/mcpCapabilities/sse")
             .and_then(Value::as_bool)
             .unwrap_or(false)
+    }
+
+    /// Whether the server advertised the ACP auth-status capability
+    /// (`agentCapabilities.auth.status`; absent, null or false means it did
+    /// not). The `auth/status` request may only be sent when it did.
+    pub fn supports_auth_status(&self) -> bool {
+        self.agent_capabilities
+            .pointer("/auth/status")
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
     }
 
     /// Whether the server advertised Antigravity's
@@ -809,5 +901,117 @@ mod tests {
         }))
         .expect("deserialize blank tier");
         assert_eq!(blank.acp_tier(), None);
+    }
+
+    #[test]
+    fn an_auth_kind_maps_to_how_the_agent_bills() {
+        assert_eq!(
+            AcpBilling::from_auth_kind(" account "),
+            Some(AcpBilling::Subscription)
+        );
+        for kind in ["api_key", "external", "gateway"] {
+            assert_eq!(
+                AcpBilling::from_auth_kind(kind),
+                Some(AcpBilling::Metered),
+                "{kind}"
+            );
+        }
+        for kind in ["none", "", "  ", "_vendor_kind"] {
+            assert_eq!(AcpBilling::from_auth_kind(kind), None, "{kind}");
+        }
+    }
+
+    #[test]
+    fn auth_status_payloads_report_billing_from_the_extension_or_active_account() {
+        assert_eq!(
+            AcpBilling::from_auth_status(&json!({ "authStatus": { "kind": "account" } })),
+            Some(AcpBilling::Subscription)
+        );
+        for kind in ["api_key", "external", "gateway"] {
+            assert_eq!(
+                AcpBilling::from_auth_status(&json!({ "authStatus": { "kind": kind } })),
+                Some(AcpBilling::Metered),
+                "{kind}"
+            );
+        }
+        let claude_reply = |kind: &str, active: bool| {
+            json!({
+                "state": "authenticated",
+                "accounts": [{
+                    "label": "Claude Max",
+                    "active": active,
+                    "_meta": { "claudeCode": { "kind": kind } }
+                }]
+            })
+        };
+        assert_eq!(
+            AcpBilling::from_auth_status(&claude_reply("account", true)),
+            Some(AcpBilling::Subscription)
+        );
+        assert_eq!(
+            AcpBilling::from_auth_status(&claude_reply("api_key", true)),
+            Some(AcpBilling::Metered)
+        );
+        assert_eq!(
+            AcpBilling::from_auth_status(&claude_reply("account", false)),
+            None,
+            "an inactive account is not in effect"
+        );
+        assert_eq!(
+            AcpBilling::from_auth_status(&json!({ "state": "unauthenticated" })),
+            None
+        );
+        assert_eq!(
+            AcpBilling::from_auth_status(&json!({ "authStatus": { "kind": "none" } })),
+            None
+        );
+        assert_eq!(
+            AcpBilling::from_auth_status(&json!({
+                "state": "authenticated",
+                "accounts": [{ "label": "OpenAI API key", "active": true }]
+            })),
+            None,
+            "an account without a vendor kind reports no billing"
+        );
+    }
+
+    #[test]
+    fn effective_billing_prefers_configured_then_detected_then_default() {
+        let spec = |billing, billing_configured| AcpServerSpec {
+            name: "probe".to_string(),
+            command: "probe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            billing,
+            billing_configured,
+        };
+        assert_eq!(
+            spec(AcpBilling::Metered, true).effective_billing(Some(AcpBilling::Subscription)),
+            (AcpBilling::Metered, AcpBillingSource::Configured),
+            "config billing always wins"
+        );
+        assert_eq!(
+            spec(AcpBilling::Subscription, false).effective_billing(Some(AcpBilling::Metered)),
+            (AcpBilling::Metered, AcpBillingSource::Detected),
+            "the agent's auth kind replaces an unset billing"
+        );
+        assert_eq!(
+            spec(AcpBilling::Subscription, false).effective_billing(None),
+            (AcpBilling::Subscription, AcpBillingSource::Default),
+            "the preset default applies when nothing is detected"
+        );
+    }
+
+    #[test]
+    fn initialize_result_detects_the_auth_status_capability() {
+        let caps = |v: Value| InitializeResult {
+            agent_capabilities: v,
+            ..Default::default()
+        };
+        assert!(!InitializeResult::default().supports_auth_status());
+        assert!(!caps(json!({ "auth": {} })).supports_auth_status());
+        assert!(!caps(json!({ "auth": { "status": null } })).supports_auth_status());
+        assert!(!caps(json!({ "auth": { "status": false } })).supports_auth_status());
+        assert!(caps(json!({ "auth": { "status": {} } })).supports_auth_status());
     }
 }

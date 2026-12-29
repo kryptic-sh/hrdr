@@ -59,23 +59,25 @@ Verified against the tree on 2026-12-21.
   `Acp { tier, pools }` from its live session (`AcpLiveQuota`: the tier, the
   pools, when they arrived and any error; see ACP agents below, and
   `ProviderUsageSnapshot::apply_acp_live`), with source `acp` when the agent
-  reports quota or the request for it failed, and its billing from the live
-  session, else from the provider's config; the ChatGPT OAuth login becomes
-  `Subscription` with the tier and pools of the live Codex `QuotaReport` passed
-  in, if any, its `source` and `fetched_at` the report's own (`response_headers`
-  or `stream_event`, and when it arrived), nothing fetched (before the first
-  response, source `response_headers` and no `fetched_at`); `deepseek` calls
-  `fetch_deepseek_balance` (`/user/balance`); `openrouter` calls
-  `fetch_openrouter_key_usage` (`/api/v1/key`, `Prepaid` when `limit_remaining`
-  is set, else `Metered`, with remote weekly/monthly USD used when larger than
-  the ledger's and `usage_daily` as `today_cost_usd`); either without an API key
-  keeps source `http_fetch` with the error `USAGE_NO_API_KEY_ERROR`, or with a
-  key and no `base_url`, `USAGE_NO_BASE_URL_ERROR`; everything else is `Metered`
-  with source `none`. A built-in preset's `console_url` and `usage_route` come
-  from the table behind `builtin_provider` (`BuiltinUsageFacts`, read with
-  `builtin_usage_facts` in `config/providers.rs`), only for the preset itself,
-  not a `[providers.<name>]` entry that replaces it. Fetches run at most
-  `PROVIDER_USAGE_MAX_CONCURRENCY` at once under `PROVIDER_USAGE_HTTP_TIMEOUT`.
+  reports quota or the request for it failed, and its billing and where it was
+  resolved from the live session (the detected auth kind included), else the
+  provider's config (configured or preset default); the ChatGPT OAuth login
+  becomes `Subscription` with the tier and pools of the live Codex `QuotaReport`
+  passed in, if any, its `source` and `fetched_at` the report's own
+  (`response_headers` or `stream_event`, and when it arrived), nothing fetched
+  (before the first response, source `response_headers` and no `fetched_at`);
+  `deepseek` calls `fetch_deepseek_balance` (`/user/balance`); `openrouter`
+  calls `fetch_openrouter_key_usage` (`/api/v1/key`, `Prepaid` when
+  `limit_remaining` is set, else `Metered`, with remote weekly/monthly USD used
+  when larger than the ledger's and `usage_daily` as `today_cost_usd`); either
+  without an API key keeps source `http_fetch` with the error
+  `USAGE_NO_API_KEY_ERROR`, or with a key and no `base_url`,
+  `USAGE_NO_BASE_URL_ERROR`; everything else is `Metered` with source `none`. A
+  built-in preset's `console_url` and `usage_route` come from the table behind
+  `builtin_provider` (`BuiltinUsageFacts`, read with `builtin_usage_facts` in
+  `config/providers.rs`), only for the preset itself, not a `[providers.<name>]`
+  entry that replaces it. Fetches run at most `PROVIDER_USAGE_MAX_CONCURRENCY`
+  at once under `PROVIDER_USAGE_HTTP_TIMEOUT`.
 - **Live rate limits** come only from `RateLimits::from_headers`
   (`crates/hrdr-llm/src/ratelimit.rs`), which reads Anthropic's
   `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-*` headers
@@ -192,8 +194,9 @@ Verified against the tree on 2026-12-21.
 - **An ACP turn's cost is counted only when the agent reports one** and the
   provider is `metered`; otherwise its `Usage` event carries no `cost_usd`, so
   the agent's own cost reads as unknown. ACP turns carry no `rate_limits`. The
-  ACP reader loop in `acp/mod.rs` handles `session/update` and
-  `quota/status_update` and drops every other notification.
+  ACP reader loop in `acp/mod.rs` handles `session/update`,
+  `quota/status_update`, `_auth/status_update` and `auth/status_update` and
+  drops every other notification.
 - **The ACP tier** is read from `_meta.antigravity.tier` only (`acp_tier()` on
   `SessionNewResult` / `SessionLoadResult`).
 - **A refused Codex call reports no quota.** The `x-codex-*` headers are read
@@ -204,19 +207,19 @@ Verified against the tree on 2026-12-21.
 
 ## Sources by provider
 
-| Provider                          | Billing                            | Source that exists                                                                                                              | hrdr reads it                                    |
-| --------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `claude` (API key)                | metered                            | `anthropic-ratelimit-*` headers (API rate limits, not plan windows); an organization usage and cost API that needs an admin key | headers yes; usage API no, card neutral          |
-| Claude Pro/Max                    | subscription                       | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
-| `openai` (API key)                | metered                            | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
-| `openai` on ChatGPT OAuth (Codex) | subscription                       | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                                                      | yes                                              |
-| `go` (OpenCode Go)                | subscription (5h, weekly, monthly) | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | the 429; route not yet, route and console shown  |
-| `zen` (OpenCode Zen)              | prepaid credits (console)          | workspace CSV usage export (below)                                                                                              | not yet; route and console shown                 |
-| `command-code`                    | credits, 5h and weekly caps        | none documented (below)                                                                                                         | ledger only; "none documented", console linked   |
-| `deepseek`                        | prepaid                            | `GET /user/balance`                                                                                                             | yes                                              |
-| `openrouter`                      | prepaid or metered                 | `GET /api/v1/key`                                                                                                               | yes, `usage_daily` as today's spend (this key's) |
-| `local`                           | none                               | none                                                                                                                            | ledger only                                      |
-| ACP presets and `kind = "acp"`    | per agent (`billing`)              | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, cost, tokens and quota             |
+| Provider                          | Billing                                     | Source that exists                                                                                                              | hrdr reads it                                    |
+| --------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `claude` (API key)                | metered                                     | `anthropic-ratelimit-*` headers (API rate limits, not plan windows); an organization usage and cost API that needs an admin key | headers yes; usage API no, card neutral          |
+| Claude Pro/Max                    | subscription                                | `claude-acp` over ACP `quota/status` (below)                                                                                    | yes                                              |
+| `openai` (API key)                | metered                                     | no plan windows; an organization usage API that needs an admin key                                                              | ledger only, card neutral                        |
+| `openai` on ChatGPT OAuth (Codex) | subscription                                | `x-codex-*` response headers and the `codex.rate_limits` SSE event (below)                                                      | yes                                              |
+| `go` (OpenCode Go)                | subscription (5h, weekly, monthly)          | `GET /inference/go/v1/usage` (below); a 429 `GoUsageLimitError`                                                                 | the 429; route not yet, route and console shown  |
+| `zen` (OpenCode Zen)              | prepaid credits (console)                   | workspace CSV usage export (below)                                                                                              | not yet; route and console shown                 |
+| `command-code`                    | credits, 5h and weekly caps                 | none documented (below)                                                                                                         | ledger only; "none documented", console linked   |
+| `deepseek`                        | prepaid                                     | `GET /user/balance`                                                                                                             | yes                                              |
+| `openrouter`                      | prepaid or metered                          | `GET /api/v1/key`                                                                                                               | yes, `usage_daily` as today's spend (this key's) |
+| `local`                           | none                                        | none                                                                                                                            | ledger only                                      |
+| ACP presets and `kind = "acp"`    | per agent (`billing` or detected auth kind) | ACP `usage_update` (context size, cost) and, where the agent advertises it, ACP `quota/status`                                  | context size, cost, tokens and quota             |
 
 ### ChatGPT OAuth (Codex)
 
@@ -439,9 +442,13 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
       its open tool calls settled as failed, and the session and its snapshot
       stay for the next turn. hrdr speaks ACP v1, where the RFD has the error
       arrive only as the prompt's error response.
-- **Nothing an agent sends tells hrdr how it bills.** ACP pool ids are
-  agent-chosen and not to be interpreted, so a `plan` pool is no evidence of a
-  subscription; the provider's `billing` config key says it instead (below).
+- **An agent's auth status can say how it bills.** ACP pool ids are agent-chosen
+  and not to be interpreted, so a `plan` pool is no evidence of a subscription;
+  the provider's `billing` config key or, when it is unset, the agent's reported
+  auth kind says it instead (see [ACP cost and billing](#acp-cost-and-billing)).
+  `_auth/status_update` carries `authStatus.kind`; the ACP `auth/status` reply
+  and `auth/status_update` notification carry the active account's
+  `_meta.claudeCode.kind`.
 - Whether `agy`, `gemini-acp`, `codex-acp`, `opencode-acp` or `command-code-acp`
   advertise `quota` was not checked. The RFD's own survey lists OpenCode as
   having no structured quota, and its plan names Claude Code, Codex and Gemini
@@ -450,13 +457,24 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
 ### ACP cost and billing
 
 - **Billing** is `AcpBilling` (`subscription` or `metered`), carried on the
-  provider's `AcpServerSpec`. A provider's config sets it with `billing`;
-  absent, it is `AcpBilling::default_for`: `claude-acp` and `agy`
+  provider's `AcpServerSpec`, with an `AcpBillingSource` saying where it came
+  from. A provider's config sets it with `billing` (source `configured`), which
+  always wins. When `billing` is unset, hrdr reads the agent's ACP auth kind
+  (source `detected`): `_auth/status_update`'s `authStatus.kind`, or the
+  `auth/status` reply / `auth/status_update` notification's active account
+  `_meta.claudeCode.kind`. `account` maps to `subscription`; `api_key`,
+  `external` and `gateway` map to `metered` (`gateway` → `metered` is a guess,
+  not verified against a gateway login); `none` and unknown kinds report no
+  billing. The mapping is re-applied on every update. On session connect hrdr
+  sends one `auth/status` when `billing` is unset and the agent advertised
+  `agentCapabilities.auth.status`; a `-32601` refusal, another error or a
+  timeout is treated as no detected kind. There is no environment-variable or
+  credential-file heuristic. With nothing detected, it is the preset default
+  (source `default`): `AcpBilling::default_for` gives `claude-acp` and `agy`
   `subscription`, `opencode-acp` and `command-code-acp` `metered`, and
   `gemini-acp`, `codex-acp` and a custom `kind = "acp"` provider
   `PROVISIONAL_ACP_BILLING`, which is `metered`. That last default is decided
-  (owner, 2026-12-21; [decisions](#decisions-owner-2026-12-21)), with detection
-  to replace it when `billing` is unset (not built yet).
+  (owner, 2026-12-21; [decisions](#decisions-owner-2026-12-21)).
 - **A preset override.** A `[providers.<name>]` entry under a built-in preset's
   canonical name with no `command`, and no `kind` other than `acp`, is a preset
   override (`ProviderConfig::is_preset_override`): `FileConfig::validate` lets
@@ -501,14 +519,14 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   - **Claude** (`claude-acp`) reports a USD estimate on every turn, subscription
     turns included. So the `subscription` default under-counts when
     `ANTHROPIC_API_KEY` is set and the agent bills the key; reading the auth
-    kind fixes that.
+    kind (`api_key` → `metered`) fixes that.
   - **codex-acp, `gemini --acp` and `agy`** report no cost, so their billing
     setting changes nothing they charge.
   - **OpenCode's** reported cost is already net of subscriptions (zero for
     subscription-covered models), so `metered` is correct for `opencode-acp`.
   - **Command Code** reports a list-price estimate (`estimateSessionCostUsd`)
-    whatever the lane, so `command-code-acp` stays `metered` and its figure is
-    an estimate, which `/usage` should say.
+    whatever the lane, so `command-code-acp` stays `metered` and `/usage` labels
+    its figure a list-price estimate.
   - **The ACP spec's `auth/status`** (the Completed RFD `get-auth-state`)
     deliberately leaves out the credential kind and the plan, leaving them to
     `_meta`, which is why detection reads agent-specific `_meta` fields.
@@ -516,9 +534,13 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   `agent session cost:` per currency, labelled "API-equivalent, not counted as
   spend" on a subscription and "counted as spend" (or "only USD is counted as
   spend") on metered billing (`format_acp_cost_lines` in
-  `crates/hrdr-agent/src/usage_report.rs`). An agent with no quota but a
-  reported cost says so on its `remote usage:` row ("the agent's reported cost;
-  tier and ledger otherwise"); with neither, "tier and ledger only".
+  `crates/hrdr-agent/src/usage_report.rs`). The billing row says
+  `billing: subscription` when configured, appends `(detected)` when the auth
+  kind set it, and `(default)` when only the preset default applies. Command
+  Code's cost row prefixes "list-price estimate, " to the spend label. An agent
+  with no quota but a reported cost says so on its `remote usage:` row ("the
+  agent's reported cost; tier and ledger otherwise"); with neither, "tier and
+  ledger only".
 
 ## Decisions (owner, 2026-12-21)
 
@@ -570,11 +592,12 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   metered — a wrong `metered` stops a subscription run at the cap, while a wrong
   `subscription` lets real spend skip `max_cost`.
 - **When `billing` is unset, hrdr reads it from the agent's reported auth kind**
-  (2026-12-21, revised after research the same day; not built yet). The order:
+  (2026-12-21, revised after research the same day; built). The order:
   1. `billing` set in config wins.
   2. Otherwise the agent's ACP auth kind, where it reports one: the
-     `_auth/status_update` notification's `authStatus.kind`, or for Claude the
-     `auth/status` active account's `_meta.claudeCode.kind`. `account` maps to
+     `_auth/status_update` notification's `authStatus.kind`, or the
+     `auth/status` active account's `_meta.claudeCode.kind` (and the ACP
+     `auth/status_update` notification's active account). `account` maps to
      `subscription`; `api_key`, `external` and `gateway` map to `metered`
      (`gateway` → `metered` is a guess, not verified against a gateway login).
      It is re-applied on every update. claude-agent-acp
@@ -583,11 +606,11 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
      `src/AuthStatusMeta.ts`) both report it.
   3. Otherwise the preset default (`AcpBilling::default_for`).
 
-  `/usage` says when billing was detected rather than configured. There is no
-  environment-variable heuristic and no reading of credential files: only Claude
-  reliably uses an API key from the environment, Codex ignores one unless
-  explicitly authenticated with it, and forcing Gemini's key method clears its
-  cached Google login.
+  `/usage` says when billing was detected rather than configured (`(detected)`,
+  with `(default)` for the fallback). There is no environment-variable heuristic
+  and no reading of credential files: only Claude reliably uses an API key from
+  the environment, Codex ignores one unless explicitly authenticated with it,
+  and forcing Gemini's key method clears its cached Google login.
 
 - **A metered ACP agent that reports no cost is refused under `max_cost`**
   without `allow_unpriced` (2026-12-21; not built yet), as a native unpriced

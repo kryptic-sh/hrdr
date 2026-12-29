@@ -73,6 +73,11 @@ impl Agent {
         // The reply lands in the connection's quota snapshot; the session does
         // not wait for it. Sent only when the agent advertised `quota`.
         client.request_quota_status().await?;
+        // With no configured `billing`, read the auth kind once now that the
+        // agent has advertised (or not) the `auth.status` capability.
+        if !spec.billing_configured {
+            client.request_auth_status().await;
+        }
 
         let mut mcp_servers = Vec::new();
         self.ensure_not_retired()?;
@@ -310,12 +315,18 @@ impl Agent {
 
         // A metered agent's cost is real spend on the shared counter, so the
         // session's cap stops it like any priced call. A subscription's cost
-        // is never counted, so the cap does not apply to it.
-        if spec.billing == acp::AcpBilling::Metered {
+        // is never counted, so the cap does not apply to it. A configured
+        // `metered` is checked before any session opens; with `billing` unset
+        // the effective billing is known only once the connection reports it.
+        if spec.billing_configured && spec.billing == acp::AcpBilling::Metered {
             self.budget_cap_check()?;
         }
 
         let (client, session_id, new_session) = self.ensure_acp_session(spec, on_event).await?;
+        let billing = acp::cost::AcpBillingResolver::new(Arc::clone(&client), spec);
+        if billing.effective() == acp::AcpBilling::Metered && !spec.billing_configured {
+            self.budget_cap_check()?;
+        }
         let prompt_blocks = self.acp_prompt(prompt_start, new_session);
         // Marked before the prompt is awaited, so one stopped there (Esc) is not
         // sent twice.
@@ -343,7 +354,7 @@ impl Agent {
                 .map(|session| Arc::clone(&session.cost))
                 .unwrap_or_default(),
             Arc::clone(&self.cost_total),
-            spec.billing,
+            billing.clone(),
             self.provider_name().to_string(),
             self.model_ref().model().to_string(),
         );
@@ -555,7 +566,7 @@ impl Agent {
         // that failed before streaming anything spent nothing.
         let cost_usd = turn_cost.settle();
         let did_work = prompt_result.is_ok() || first_payload.is_some();
-        if spec.billing == acp::AcpBilling::Metered && cost_usd.is_none() && did_work {
+        if billing.effective() == acp::AcpBilling::Metered && cost_usd.is_none() && did_work {
             self.cost_partial
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }

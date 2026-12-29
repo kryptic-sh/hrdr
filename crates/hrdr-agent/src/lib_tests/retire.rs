@@ -320,6 +320,7 @@ async fn a_closed_acp_client_leaves_no_process_behind() {
         args: wrapped_args(&held, "hold"),
         env: Default::default(),
         billing: crate::acp::PROVISIONAL_ACP_BILLING,
+        billing_configured: false,
     };
     let spawn = || {
         crate::acp::AcpClient::spawn(&spec, held.dir.path(), hrdr_tools::SandboxMode::Write)

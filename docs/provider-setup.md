@@ -290,9 +290,11 @@ sandbox, so it cannot run in `jail`: a jailed session (effective mode `jail`)
 refuses an ACP model with an error saying the provider runs outside hrdr's jail
 and to pick another model.
 
-\* Provisional: `gemini-acp` and `codex-acp` run on an API key or a subscription
-login, and a custom ACP provider says nothing about how it bills; all three
-default to `metered` (the safe choice, since it keeps `max_cost` protecting real
-spend) until detection replaces it
-([backlog item](backlog/acp-billing-detection.md)). Set
-`billing = "subscription"` for a plan login.
+\* Provisional default: `gemini-acp` and `codex-acp` run on an API key or a
+subscription login, and a custom ACP provider says nothing about how it bills;
+all three default to `metered` (the safe choice, since it keeps `max_cost`
+protecting real spend). With `billing` unset, hrdr reads the agent's ACP auth
+kind when it reports one — `account` as a subscription, `api_key`, `external`
+and `gateway` as metered (`docs/usage.md#acp-cost-and-billing`) — so the
+reported account decides before the default does. Set `billing` explicitly for a
+plan login the agent does not report.

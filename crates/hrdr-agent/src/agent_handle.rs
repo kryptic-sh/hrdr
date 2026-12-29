@@ -663,6 +663,7 @@ mod tests {
                 args: Vec::new(),
                 env: Default::default(),
                 billing: crate::acp::AcpBilling::Subscription,
+                billing_configured: true,
             },
             cwd: std::env::current_dir().expect("cwd"),
             client,

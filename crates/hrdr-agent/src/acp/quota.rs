@@ -125,6 +125,7 @@ pub struct AcpQuota {
     tier: Option<String>,
     client: Arc<AcpClient>,
     billing: super::AcpBilling,
+    billing_configured: bool,
     cost: Arc<Mutex<super::cost::AcpCostTracker>>,
 }
 
@@ -133,26 +134,34 @@ impl AcpQuota {
         tier: Option<String>,
         client: Arc<AcpClient>,
         billing: super::AcpBilling,
+        billing_configured: bool,
         cost: Arc<Mutex<super::cost::AcpCostTracker>>,
     ) -> Self {
         Self {
             tier,
             client,
             billing,
+            billing_configured,
             cost,
         }
     }
 
     /// What the connection holds now: the tier, the last snapshot, if any,
-    /// and the session's billing and reported cost.
+    /// and the session's billing (with where it came from) and reported cost.
     pub fn cached(&self) -> AcpLiveQuota {
         let status = self.client.quota_snapshot();
+        let (billing, billing_source) = super::AcpBilling::resolve(
+            self.billing_configured.then_some(self.billing),
+            self.billing,
+            self.client.detected_billing(),
+        );
         AcpLiveQuota {
             tier: self.tier.clone(),
             received_at: status.as_ref().map(|s| s.received_at),
             pools: status.map(|s| s.pools),
             error: None,
-            billing: Some(self.billing),
+            billing: Some(billing),
+            billing_source: Some(billing_source),
             session_cost: self
                 .cost
                 .lock()
