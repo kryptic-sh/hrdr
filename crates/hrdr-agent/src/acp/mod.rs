@@ -11,6 +11,8 @@ pub mod quota;
 pub(crate) mod session;
 pub(crate) mod tools;
 
+pub use mcp_bridge::{ACP_BRIDGE_TOKEN_ENV, ACP_BRIDGE_URL_ENV};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::future::Future;

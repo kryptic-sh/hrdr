@@ -510,15 +510,16 @@ nit.
   (`HRDR_GOAL_NUDGE_TIMEOUT_SECS`, `HRDR_IDLE_NUDGE_TIMEOUT_SECS`,
   `HRDR_STREAM_TTFB_TIMEOUT_SECS`, `HRDR_STREAM_IDLE_TIMEOUT_SECS`,
   `HRDR_STATUSLINE_INTERVAL_SECS`) and its config-less knobs
-  (`HRDR_MODELS_PATH`, `HRDR_LOG_REQUESTS`), plus `SEARXNG_URL`, the one
-  exception whose meaning hrdr owns. A name another tool owns keeps its own,
-  whether hrdr reads it or scrubs it from a child's environment: the platform's
-  (`HOME`, `USERPROFILE`, `PATH`, `LOGNAME`, `USER`, `HOSTNAME`
-  (`crates/hrdr-tui/src/app/hub.rs`), `XDG_*`, `TERM`, `NO_COLOR`, `COLORTERM`,
-  `WT_SESSION`, `SystemRoot`, `TMPDIR`, `TMP`, `TEMP`), the editor's (`VISUAL`,
-  `EDITOR`), the locale's (`LC_ALL`, `LC_CTYPE`, `LANG`), CI's (`CI`), Cargo's
-  (`CARGO_*`, and the `OUT_DIR` / `TARGET` a build script is given —
-  `apps/hrdr/build.rs`), `RUST_LOG` (`apps/hrdr/src/logging.rs`), `CLICOLOR`
+  (`HRDR_MODELS_PATH`, `HRDR_LOG_REQUESTS`, `HRDR_ACP_BRIDGE_URL`,
+  `HRDR_ACP_BRIDGE_TOKEN`), plus `SEARXNG_URL`, the one exception whose meaning
+  hrdr owns. A name another tool owns keeps its own, whether hrdr reads it or
+  scrubs it from a child's environment: the platform's (`HOME`, `USERPROFILE`,
+  `PATH`, `LOGNAME`, `USER`, `HOSTNAME` (`crates/hrdr-tui/src/app/hub.rs`),
+  `XDG_*`, `TERM`, `NO_COLOR`, `COLORTERM`, `WT_SESSION`, `SystemRoot`,
+  `TMPDIR`, `TMP`, `TEMP`), the editor's (`VISUAL`, `EDITOR`), the locale's
+  (`LC_ALL`, `LC_CTYPE`, `LANG`), CI's (`CI`), Cargo's (`CARGO_*`, and the
+  `OUT_DIR` / `TARGET` a build script is given — `apps/hrdr/build.rs`),
+  `RUST_LOG` (`apps/hrdr/src/logging.rs`), `CLICOLOR`
   (`crates/hrdr-tools/src/tools/shell/run.rs`), codex's `CODEX_HOME`
   (`crates/hrdr-agent/src/skills.rs`), `GH_TOKEN`
   (`crates/hrdr-tools/src/proc.rs`), rustup's `RUSTUP_HOME`

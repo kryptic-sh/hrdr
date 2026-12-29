@@ -29,6 +29,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AcpClient::session_set_config_option`, with fallbacks from
   `session/set_model` and `session/set_mode` (`-32601`) to
   `session/set_config_option` (`crates/hrdr-agent`).
+- **ACP client bridge:** when an ACP agent does not advertise
+  `mcpCapabilities.http`, bridged hrdr tools now fall back to a stdio MCP entry
+  running the hidden `hrdr __acp-mcp-proxy` subcommand, which forwards
+  newline-delimited JSON-RPC frames to the loopback bridge over HTTP at an
+  env-provided `http://127.0.0.1:<port>/mcp` URL with its bearer token
+  (`crates/hrdr-agent`, `apps/hrdr`).
 
 ## [0.39.0] - 2026-12-30
 

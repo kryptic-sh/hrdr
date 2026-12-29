@@ -135,29 +135,46 @@ impl Agent {
 
         let mut mcp_servers = Vec::new();
         self.ensure_not_retired()?;
-        let mcp_bridge = if init.supports_http_mcp() {
-            match acp::mcp_bridge::AcpMcpBridge::start(
-                &self.tools,
-                self.ctx.clone(),
-                self.servers.clone(),
-            )
-            .await
-            {
-                Ok(Some(bridge)) => {
-                    mcp_servers.push(bridge.acp_server_entry());
-                    Some(bridge)
-                }
-                Ok(None) => None,
+        // The bridge backs whichever transport the agent supports: direct HTTP
+        // when it advertises `mcpCapabilities.http`, else the stdio
+        // `hrdr __acp-mcp-proxy` fallback (stdio MCP is mandatory in ACP).
+        let mut mcp_bridge = match acp::mcp_bridge::AcpMcpBridge::start(
+            &self.tools,
+            self.ctx.clone(),
+            self.servers.clone(),
+        )
+        .await
+        {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                on_event(AgentEvent::Notice(format!(
+                    "ACP hrdr MCP bridge failed to start ({err}); continuing without bridged hrdr tools"
+                )));
+                None
+            }
+        };
+        let stdio_program = if mcp_bridge.is_some() && !init.supports_http_mcp() {
+            match hrdr_tools::resolve_current_exe() {
+                Ok(program) => Some(program),
                 Err(err) => {
                     on_event(AgentEvent::Notice(format!(
-                        "ACP hrdr MCP bridge failed to start ({err}); continuing without bridged hrdr tools"
+                        "ACP agent does not support HTTP MCP and hrdr could not resolve its own \
+                         executable ({err}); continuing without bridged hrdr tools"
                     )));
+                    mcp_bridge = None;
                     None
                 }
             }
         } else {
             None
         };
+        if let Some(bridge) = &mcp_bridge {
+            if init.supports_http_mcp() {
+                mcp_servers.push(bridge.acp_server_entry());
+            } else if let Some(program) = &stdio_program {
+                mcp_servers.push(bridge.acp_stdio_server_entry(program));
+            }
+        }
         if let Some(bridge) = &mcp_bridge {
             self.servers.hold_bridge(bridge.accept_handle());
         }

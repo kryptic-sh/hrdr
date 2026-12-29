@@ -499,6 +499,9 @@ pub(super) enum Command {
     /// Detached session owner (internal).
     #[command(name = "__session", hide = true)]
     Session(session_cli::SessionArgs),
+    /// Stdio MCP proxy forwarding to the loopback ACP MCP bridge (internal).
+    #[command(name = "__acp-mcp-proxy", hide = true)]
+    AcpMcpProxy,
 }
 
 impl Cli {

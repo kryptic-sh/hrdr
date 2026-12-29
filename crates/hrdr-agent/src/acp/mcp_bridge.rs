@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
 use hrdr_tools::mcp::protocol::{
@@ -34,6 +35,14 @@ pub(crate) const BRIDGED_HRDR_TOOLS: &[&str] = &[
     "agent_peer_access",
     "agent_release",
 ];
+
+/// Environment variable carrying the loopback bridge URL to the
+/// `hrdr __acp-mcp-proxy` stdio MCP fallback.
+pub const ACP_BRIDGE_URL_ENV: &str = "HRDR_ACP_BRIDGE_URL";
+
+/// Environment variable carrying the per-session bearer token to the
+/// `hrdr __acp-mcp-proxy` stdio MCP fallback.
+pub const ACP_BRIDGE_TOKEN_ENV: &str = "HRDR_ACP_BRIDGE_TOKEN";
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_BRIDGE_HEADER_MAX_BYTES: usize = 16 * 1024;
@@ -116,6 +125,27 @@ impl AcpMcpBridge {
                     "name": "Authorization",
                     "value": format!("Bearer {}", self.token),
                 }
+            ],
+        })
+    }
+
+    /// ACP stdio `mcpServers` entry running `hrdr_program __acp-mcp-proxy`,
+    /// which forwards newline-delimited MCP frames to this bridge over HTTP.
+    /// Used when the ACP server does not advertise `mcpCapabilities.http`.
+    pub(crate) fn acp_stdio_server_entry(&self, hrdr_program: &Path) -> Value {
+        json!({
+            "name": "hrdr",
+            "command": hrdr_program.to_string_lossy(),
+            "args": ["__acp-mcp-proxy"],
+            "env": [
+                {
+                    "name": ACP_BRIDGE_URL_ENV,
+                    "value": format!("http://{}/mcp", self.addr),
+                },
+                {
+                    "name": ACP_BRIDGE_TOKEN_ENV,
+                    "value": self.token,
+                },
             ],
         })
     }
@@ -886,6 +916,47 @@ mod tests {
         assert_eq!(blocked_resp.status().as_u16(), 200);
         let blocked_json: Value = blocked_resp.json().await.expect("blocked json");
         assert_eq!(blocked_json["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn acp_stdio_server_entry_runs_the_proxy_with_bridge_env() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(FakeTool {
+            name: "session_list",
+            description: "List sessions",
+            response: "sessions",
+        }));
+        let bridge =
+            AcpMcpBridge::start(&registry, ToolContext::new(dir.path()), Default::default())
+                .await
+                .expect("start bridge")
+                .expect("bridge created");
+
+        let entry = bridge.acp_stdio_server_entry(Path::new("/usr/local/bin/hrdr"));
+
+        assert_eq!(
+            entry,
+            json!({
+                "name": "hrdr",
+                "command": "/usr/local/bin/hrdr",
+                "args": ["__acp-mcp-proxy"],
+                "env": [
+                    {
+                        "name": ACP_BRIDGE_URL_ENV,
+                        "value": format!("http://{}/mcp", bridge.addr),
+                    },
+                    {
+                        "name": ACP_BRIDGE_TOKEN_ENV,
+                        "value": bridge.token,
+                    },
+                ],
+            })
+        );
+        assert!(
+            entry.get("type").is_none(),
+            "a stdio MCP entry carries no transport type field: {entry}"
+        );
     }
 
     #[test]

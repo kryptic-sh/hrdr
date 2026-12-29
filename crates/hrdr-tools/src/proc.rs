@@ -43,6 +43,55 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+/// The suffix the Linux kernel appends to `/proc/self/exe` once the binary is
+/// unlinked or replaced while this process keeps mapping it.
+#[cfg(target_os = "linux")]
+const DELETED_EXE_SUFFIX: &[u8] = b" (deleted)";
+
+/// Resolve this process's executable, unwrapping the Linux ` (deleted)` suffix.
+///
+/// On Linux, replacing the binary in place while a long-lived process runs (a
+/// `cargo install`, a package upgrade) leaves [`std::env::current_exe`]
+/// returning `/path/to/hrdr (deleted)`, and spawning that path fails with
+/// `ENOENT`. When the literal path does not exist and the path with the suffix
+/// stripped does, the stripped path is returned so a child starts from the
+/// replaced binary at its install location. A real file whose name ends in
+/// ` (deleted)` is left alone.
+///
+/// # Errors
+///
+/// Returns whatever [`std::env::current_exe`] returns when it cannot resolve
+/// this process's executable.
+pub fn resolve_current_exe() -> io::Result<PathBuf> {
+    std::env::current_exe().map(resolve_deleted_exe)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_deleted_exe(program: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let bytes = program.as_os_str().as_bytes();
+    let Some(stripped) = bytes.strip_suffix(DELETED_EXE_SUFFIX) else {
+        return program;
+    };
+    // Only trust the suffix when the literal path is gone: a binary whose own
+    // name ends in " (deleted)" must not be redirected to another file.
+    if program.exists() {
+        return program;
+    }
+    let candidate = PathBuf::from(OsString::from_vec(stripped.to_vec()));
+    if candidate.is_file() {
+        candidate
+    } else {
+        program
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve_deleted_exe(program: PathBuf) -> PathBuf {
+    program
+}
+
 /// The program to hand `Command::new` for a configured program name: a bare name
 /// resolved through the **absolute** entries of `PATH` (the child's own `PATH`
 /// when `path` overrides it), a path with a separator passed through as given,
@@ -1483,9 +1532,78 @@ mod windows_job {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
+    use std::path::Path;
+    #[cfg(target_os = "linux")]
+    use std::path::PathBuf;
     use std::time::Instant;
 
+    use super::resolve_deleted_exe;
     use crate::test_env;
+
+    fn touch(path: &Path) {
+        std::fs::write(path, b"binary").expect("write test file");
+    }
+
+    #[test]
+    fn an_existing_path_is_returned_unchanged() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let program = dir.path().join("hrdr");
+        touch(&program);
+        assert_eq!(resolve_deleted_exe(program.clone()), program);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_deleted_suffix_resolves_to_the_replaced_binary() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = dir.path().join("hrdr");
+        touch(&real);
+        let mut deleted = OsString::from_vec(real.as_os_str().as_bytes().to_vec());
+        deleted.push(" (deleted)");
+        let deleted = PathBuf::from(deleted);
+
+        assert_eq!(resolve_deleted_exe(deleted), real);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_literal_deleted_file_is_kept() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let literal = dir.path().join("hrdr (deleted)");
+        touch(&literal);
+        let real = dir.path().join("hrdr");
+        touch(&real);
+
+        assert_eq!(resolve_deleted_exe(literal.clone()), literal);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_deleted_suffix_without_the_stripped_file_falls_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let deleted = dir.path().join("hrdr (deleted)");
+
+        assert_eq!(resolve_deleted_exe(deleted.clone()), deleted);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_non_utf8_deleted_suffix_resolves_to_the_replaced_binary() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = dir.path().join(OsString::from_vec(b"h\xFFrdr".to_vec()));
+        touch(&real);
+        let mut deleted = OsString::from_vec(real.as_os_str().as_bytes().to_vec());
+        deleted.push(" (deleted)");
+        let deleted = PathBuf::from(deleted);
+
+        assert_eq!(resolve_deleted_exe(deleted), real);
+    }
 
     /// A grandchild started by a `configure`d command is reachable through
     /// its group: the kill reaches it, not just the leader.

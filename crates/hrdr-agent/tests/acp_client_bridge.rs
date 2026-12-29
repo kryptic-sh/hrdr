@@ -10,7 +10,10 @@ mod common;
 use common::{
     acp_agent_config, handle_init_and_session_new, make_duplex_pair, read_json_line, send_json_line,
 };
-use hrdr_agent::acp::{ACP_AUTH_REQUIRED_CODE, AcpAuthMethod, AcpBilling, AcpError};
+use hrdr_agent::acp::{
+    ACP_AUTH_REQUIRED_CODE, ACP_BRIDGE_TOKEN_ENV, ACP_BRIDGE_URL_ENV, AcpAuthMethod, AcpBilling,
+    AcpError,
+};
 use hrdr_agent::{Agent, AgentEvent, Envelope, Mailbox, PersistedAcpSession, Steer};
 use hrdr_llm::{Attachment, MediaType};
 use hrdr_tools::SandboxMode;
@@ -201,6 +204,77 @@ async fn session_load_forwards_the_antigravity_prompt_append_meta() {
         "_meta": { "antigravity": { "systemPrompt": { "append": true } } }
     });
     assert_attach_forwards_prompt_append(caps, "session/load").await;
+}
+
+#[tokio::test]
+async fn acp_agent_falls_back_to_stdio_mcp_proxy_when_http_mcp_is_not_advertised() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut cfg = acp_agent_config("agy://model-a", SandboxMode::Write);
+    // `subagents = true` registers bridged hrdr tools (`agent`), so the
+    // loopback MCP bridge starts for this session.
+    cfg.subagents = true;
+    let mut agent = Agent::new(cfg).expect("construct agent");
+    agent.set_acp_client(client);
+
+    let expected_program = hrdr_tools::resolve_current_exe()
+        .expect("resolve current exe")
+        .to_string_lossy()
+        .into_owned();
+
+    let server = tokio::spawn(async move {
+        answer_initialize(&mut server_in, &mut server_out, json!({})).await;
+        let created = read_json_line(&mut server_in).await.expect("session/new");
+        assert_eq!(created["method"], "session/new");
+        let servers = created["params"]["mcpServers"]
+            .as_array()
+            .expect("mcpServers array");
+        assert_eq!(servers.len(), 1, "one stdio hrdr entry: {servers:?}");
+        let entry = &servers[0];
+        assert_eq!(entry["name"], "hrdr");
+        assert_eq!(entry["command"], expected_program.as_str());
+        assert_eq!(entry["args"], json!(["__acp-mcp-proxy"]));
+        assert!(
+            entry.get("type").is_none(),
+            "a stdio MCP entry carries no transport type: {entry}"
+        );
+        let env = entry["env"].as_array().expect("env array");
+        assert_eq!(env.len(), 2, "{env:?}");
+        let env_value = |name: &str| -> String {
+            env.iter()
+                .find(|entry| entry["name"] == name)
+                .and_then(|entry| entry["value"].as_str())
+                .unwrap_or_else(|| panic!("missing env {name}: {env:?}"))
+                .to_string()
+        };
+        let url = env_value(ACP_BRIDGE_URL_ENV);
+        assert!(
+            url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp"),
+            "{url}"
+        );
+        assert!(!env_value(ACP_BRIDGE_TOKEN_ENV).is_empty());
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": created["id"],
+                "result": {
+                    "sessionId": "sess-stdio-mcp",
+                    "models": {
+                        "currentModelId": "model-a",
+                        "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
+                    }
+                }
+            }),
+        )
+        .await;
+        answer_prompt_end_turn(&mut server_in, &mut server_out).await;
+    });
+
+    let mut events = Vec::new();
+    run_one_turn(&mut agent, Steer::plain("go"), &mut events)
+        .await
+        .expect("turn succeeds");
+    server.await.expect("server task");
 }
 
 #[tokio::test]

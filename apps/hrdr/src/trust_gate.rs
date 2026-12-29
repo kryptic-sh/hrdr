@@ -57,7 +57,7 @@ pub(crate) fn trust_gate_mode<'a>(
         Some(Command::Models) => TrustGateMode::Models,
         Some(Command::Mcp { .. }) => TrustGateMode::Mcp,
         Some(Command::Session(_)) => TrustGateMode::Session,
-        Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
+        Some(Command::Hub(_)) | Some(Command::Peer(_)) | Some(Command::AcpMcpProxy) => {
             unreachable!("handled before provider setup")
         }
         None => TrustGateMode::Tui {
@@ -98,9 +98,9 @@ pub(crate) enum TrustFlag {
 
 /// Refuse `--trust`/`--trust-always` uses clap's per-level conflict check cannot
 /// see: both flags at different subcommand levels (clap checks each level, then
-/// propagates globals), and either flag on `hrdr hub` / `hrdr __peer`, which run
-/// no session and would ignore it. Returns a clap usage error so the caller
-/// exits 2 with clap's own rendering.
+/// propagates globals), and either flag on `hrdr hub` / `hrdr __peer` /
+/// `hrdr __acp-mcp-proxy`, which run no session and would ignore it. Returns a
+/// clap usage error so the caller exits 2 with clap's own rendering.
 pub(crate) fn trust_flag_usage_error(cli: &Cli) -> Option<clap::Error> {
     use clap::CommandFactory;
 
@@ -118,6 +118,9 @@ pub(crate) fn trust_flag_usage_error(cli: &Cli) -> Option<clap::Error> {
             }
             Some(Command::Peer(_)) => {
                 format!("the argument '{flag}' cannot be used with 'hrdr __peer'")
+            }
+            Some(Command::AcpMcpProxy) => {
+                format!("the argument '{flag}' cannot be used with 'hrdr __acp-mcp-proxy'")
             }
             _ => return None,
         }
@@ -990,6 +993,14 @@ mod tests {
             (
                 vec!["hrdr", "__peer", "list", "--trust-always"],
                 "hrdr __peer",
+            ),
+            (
+                vec!["hrdr", "__acp-mcp-proxy", "--trust"],
+                "hrdr __acp-mcp-proxy",
+            ),
+            (
+                vec!["hrdr", "__acp-mcp-proxy", "--trust-always"],
+                "hrdr __acp-mcp-proxy",
             ),
         ] {
             let cli = Cli::parse_from(&argv);

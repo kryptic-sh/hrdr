@@ -19,6 +19,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod acp_mcp_proxy;
 mod chrome;
 mod cli;
 mod headless;
@@ -134,6 +135,15 @@ async fn run_main() -> u8 {
     }
     if let Some(Command::Peer(args)) = cli.command {
         return match peer_cli::run(args).await {
+            Ok(()) => 0,
+            Err(error) => {
+                print_error(&error);
+                run_exit::OTHER
+            }
+        };
+    }
+    if let Some(Command::AcpMcpProxy) = cli.command {
+        return match acp_mcp_proxy::run().await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
@@ -719,7 +729,7 @@ async fn run_main() -> u8 {
                 run_exit::OTHER
             }
         },
-        Some(Command::Hub(_)) | Some(Command::Peer(_)) => {
+        Some(Command::Hub(_)) | Some(Command::Peer(_)) | Some(Command::AcpMcpProxy) => {
             unreachable!("handled before provider setup")
         }
         // Trailing words are a command for the TUI to run at startup — the same

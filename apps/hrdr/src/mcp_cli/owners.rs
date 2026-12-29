@@ -1,7 +1,7 @@
 //! Spawning detached session owners and attaching to them from `hrdr mcp`.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hrdr_agent::session_host::{
@@ -22,55 +22,6 @@ pub(crate) enum DetachedOutcome {
     FallbackInProcess,
 }
 
-/// The suffix the Linux kernel appends to `/proc/self/exe` once the binary is
-/// unlinked or replaced while this process keeps mapping it.
-#[cfg(target_os = "linux")]
-const DELETED_EXE_SUFFIX: &[u8] = b" (deleted)";
-
-/// Resolve the executable that `spawn_owner` spawns.
-///
-/// On Linux, replacing the binary in place while a long-lived `hrdr mcp`
-/// server runs (a `cargo install`, a package upgrade) leaves
-/// [`std::env::current_exe`] returning `/path/to/hrdr (deleted)`, and spawning
-/// that path fails with `ENOENT`. When the literal path does not exist and the
-/// path with the suffix stripped does, the stripped path is returned so the
-/// owner starts from the replaced binary at its install location. A real file
-/// whose name ends in ` (deleted)` is left alone.
-///
-/// # Errors
-///
-/// Returns whatever [`std::env::current_exe`] returns when it cannot resolve
-/// this process's executable.
-fn resolve_owner_program() -> std::io::Result<PathBuf> {
-    std::env::current_exe().map(resolve_deleted_exe)
-}
-
-#[cfg(target_os = "linux")]
-fn resolve_deleted_exe(program: PathBuf) -> PathBuf {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-    let bytes = program.as_os_str().as_bytes();
-    let Some(stripped) = bytes.strip_suffix(DELETED_EXE_SUFFIX) else {
-        return program;
-    };
-    // Only trust the suffix when the literal path is gone: a binary whose own
-    // name ends in " (deleted)" must not be redirected to another file.
-    if program.exists() {
-        return program;
-    }
-    let candidate = PathBuf::from(OsString::from_vec(stripped.to_vec()));
-    if candidate.is_file() {
-        candidate
-    } else {
-        program
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn resolve_deleted_exe(program: PathBuf) -> PathBuf {
-    program
-}
-
 /// Spawn `hrdr __session serve`, hand it `request` on stdin, wait for its
 /// owner metadata record and attach.
 ///
@@ -85,7 +36,7 @@ pub(crate) async fn spawn_owner(
     expected_id: Option<&SessionId>,
     linger_secs: u64,
 ) -> Result<DetachedOutcome, SessionError> {
-    let program = resolve_owner_program()
+    let program = hrdr_tools::resolve_current_exe()
         .map_err(|error| SessionError::Io(format!("resolve hrdr executable: {error}")))?;
     let mut args: Vec<OsString> = global_args.to_vec();
     args.push(OsString::from("__session"));
@@ -154,75 +105,5 @@ pub(crate) async fn spawn_owner(
             }));
         }
         tokio::time::sleep(OWNER_READY_POLL).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn touch(path: &Path) {
-        std::fs::write(path, b"binary").expect("write test file");
-    }
-
-    #[test]
-    fn an_existing_path_is_returned_unchanged() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let program = dir.path().join("hrdr");
-        touch(&program);
-        assert_eq!(resolve_deleted_exe(program.clone()), program);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_deleted_suffix_resolves_to_the_replaced_binary() {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-        let dir = tempfile::tempdir().expect("temp dir");
-        let real = dir.path().join("hrdr");
-        touch(&real);
-        let mut deleted = OsString::from_vec(real.as_os_str().as_bytes().to_vec());
-        deleted.push(" (deleted)");
-        let deleted = PathBuf::from(deleted);
-
-        assert_eq!(resolve_deleted_exe(deleted), real);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_literal_deleted_file_is_kept() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let literal = dir.path().join("hrdr (deleted)");
-        touch(&literal);
-        let real = dir.path().join("hrdr");
-        touch(&real);
-
-        assert_eq!(resolve_deleted_exe(literal.clone()), literal);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_deleted_suffix_without_the_stripped_file_falls_back() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let deleted = dir.path().join("hrdr (deleted)");
-
-        assert_eq!(resolve_deleted_exe(deleted.clone()), deleted);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_non_utf8_deleted_suffix_resolves_to_the_replaced_binary() {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-        let dir = tempfile::tempdir().expect("temp dir");
-        let real = dir.path().join(OsString::from_vec(b"h\xFFrdr".to_vec()));
-        touch(&real);
-        let mut deleted = OsString::from_vec(real.as_os_str().as_bytes().to_vec());
-        deleted.push(" (deleted)");
-        let deleted = PathBuf::from(deleted);
-
-        assert_eq!(resolve_deleted_exe(deleted), real);
     }
 }

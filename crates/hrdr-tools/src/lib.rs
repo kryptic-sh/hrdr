@@ -97,8 +97,8 @@ pub use proc::{
     CommandRunKind as CommandProbeRunKind, CommandRunner, CommandRunner as CommandProbeRunner,
     GroupKill, ProcessLease, ProcessLiveness, current_process_lease, end_all_process_groups,
     env_path, find_program, find_program_in_path, process_alive, process_groups_ended,
-    process_lease_liveness, program_from_path, program_path, same_live_process, spawn_group,
-    spawn_group_best_effort, spawn_program,
+    process_lease_liveness, program_from_path, program_path, resolve_current_exe,
+    same_live_process, spawn_group, spawn_group_best_effort, spawn_program,
 };
 pub(crate) use registry::json_type;
 pub use registry::{
