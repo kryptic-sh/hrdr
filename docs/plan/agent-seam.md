@@ -1,10 +1,10 @@
 # One session seam
 
-Status: **planned** (owner, 2026-12-26). One `SessionService` / `SessionHost` /
-`SessionHandle` seam serves `hrdr run`, `hrdr mcp`, `hrdr acp`, the TUI and the
-hub. Translators speak their own wire protocols; none of them owns an agent, a
-queue or a save writer. [hrdr-mcp](hrdr-mcp.md) (`hrdr mcp`) and
-[hrdr-acp](hrdr-acp.md) (`hrdr acp`) are the two translators;
+Status: **in progress** (owner, 2026-12-26). One `SessionService` /
+`SessionHost` / `SessionHandle` seam serves `hrdr run`, `hrdr mcp`, `hrdr acp`,
+the TUI and the hub. Translators speak their own wire protocols; none of them
+owns an agent, a queue or a save writer. [hrdr-mcp](hrdr-mcp.md) (`hrdr mcp`)
+and [hrdr-acp](hrdr-acp.md) (`hrdr acp`) are the two translators;
 [hrdr-mcp](hrdr-mcp.md) comes first.
 
 ## Direction
@@ -285,24 +285,25 @@ slices 4 and 5; its cross-load test also waits for hrdr-mcp slice 2.
 
 ## Slices in build order
 
-1. **Seam V1 and `hrdr run` on it.** New `crates/hrdr-agent/src/session_host/*`;
-   `apps/hrdr/src/headless.rs` becomes rendering only. The types are exactly the
-   code block above (identity, `SessionSpec`, commands, events, snapshot,
-   `WaitOutcome`, `SessionError`). The host owns startup, the one `AskQueue`
-   (asks refused inside the host), per-agent turn tasks, atomic turn reservation
-   and all-agent `Record` streaming. Host notices (MCP connect, `SessionStart`,
-   idle nudge) are main-agent `Record::Notice` events stamped from its
-   `StampSource`. It also owns the wait for background work and sub-agents, the
-   idle nudge and the delivery turns, carried over from `hrdr run`, which lands
-   that behaviour before this slice: a run waits for every running row that
-   reports by itself (the host sets `AfterTurnEnd::WaitedFor` for an `Ephemeral`
-   session), and reports owed get a turn. The client prints its 30 s heartbeat
-   from `Waiting`, closes local-IPC admission at the first `TurnEnded`, and
-   calls `close` and exits at a `Failed` turn or at `Idle`, acting on `Idle`
-   only from a snapshot taken after admission is closed; its exit class comes
-   from the `TurnOutcome`s (`Hook` is `other`, and any `MaxSteps` turn makes the
-   run `max_steps`). `Submit` calls the one submit function over `InputQueue`
-   inside the host, which calls `MessageRouter::send` when
+1. **Seam V1 and `hrdr run` on it.** — **done** (2026-12-29). New
+   `crates/hrdr-agent/src/session_host/*`; `apps/hrdr/src/headless.rs` becomes
+   rendering only. The types are exactly the code block above (identity,
+   `SessionSpec`, commands, events, snapshot, `WaitOutcome`, `SessionError`).
+   The host owns startup, the one `AskQueue` (asks refused inside the host),
+   per-agent turn tasks, atomic turn reservation and all-agent `Record`
+   streaming. Host notices (MCP connect, `SessionStart`, idle nudge) are
+   main-agent `Record::Notice` events stamped from its `StampSource`. It also
+   owns the wait for background work and sub-agents, the idle nudge and the
+   delivery turns, carried over from `hrdr run`, which lands that behaviour
+   before this slice: a run waits for every running row that reports by itself
+   (the host sets `AfterTurnEnd::WaitedFor` for an `Ephemeral` session), and
+   reports owed get a turn. The client prints its 30 s heartbeat from `Waiting`,
+   closes local-IPC admission at the first `TurnEnded`, and calls `close` and
+   exits at a `Failed` turn or at `Idle`, acting on `Idle` only from a snapshot
+   taken after admission is closed; its exit class comes from the `TurnOutcome`s
+   (`Hook` is `other`, and any `MaxSteps` turn makes the run `max_steps`).
+   `Submit` calls the one submit function over `InputQueue` inside the host,
+   which calls `MessageRouter::send` when
    [messaging-router](messaging-router.md) slice 1 has landed. **Done:**
    `hrdr run` drives a turn through `start`/`Submit`/`wait` with no session file
    and the same exit classes; two concurrent `Submit`s yield one `Started`; an

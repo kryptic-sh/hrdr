@@ -31,12 +31,14 @@
 //!     `tool_output`, `tool_end`, `history`, `notice`, `steer` (later queued
 //!     input), `todo`, `usage`, `peer`, `peer_relayed`, `done`. Canonical
 //!     event lines (`prompt`, `steer`, `text`, `reasoning`, `tool_start`,
-//!     `tool_output`, `tool_end`, agent `notice`, `peer`, `peer_relayed`)
-//!     carry the producer's per-agent `seq` and `at_ms`, strictly increasing
-//!     within the turn stream; `peer_relayed` carries its acceptance-time
-//!     stamp and is drained later, so it is not in global stdout `seq` order.
-//!     `history`, `todo`, `usage`, `done`, `error` and startup/heartbeat
-//!     `notice` lines carry neither. A turn ends with exactly one
+//!     `tool_output`, `tool_end`, `notice`, `peer`, `peer_relayed`) carry the
+//!     producer's per-agent `seq` and `at_ms`, strictly increasing within the
+//!     turn stream; `peer_relayed` carries its acceptance-time stamp and is
+//!     drained later, so it is not in global stdout `seq` order. Host startup
+//!     `notice`s (MCP status, jail notices, `session_start` hook notes) are
+//!     canonical records stamped the same way; `history`, `todo`, `usage`,
+//!     `done`, `error`, and prompt-preparation and heartbeat `notice` lines
+//!     carry neither. A turn ends with exactly one
 //!     `{"type":"done","reason":…}` as its final line (`completed` or
 //!     `max_steps`). `usage` carries `prompt_tokens`, `completion_tokens`,
 //!     `cached_prompt_tokens`, `reasoning_tokens`, `cost_usd`, `session_cost_usd`,
@@ -2205,9 +2207,11 @@ fn run_completes_a_tool_round_trip() {
 /// bookkeeping type (`usage`, `history`, `todo`, `done`, `error`) carrying
 /// neither.
 ///
-/// Its callers emit no startup or wait notices, so every `"notice"` here is a
-/// canonical turn notice; startup/wait notices are verified unstamped in
-/// `a_json_run_reports_a_session_start_hook_note_as_a_notice_event`.
+/// Its callers emit no host startup, prompt-preparation or heartbeat notices,
+/// so every `"notice"` here is a canonical turn notice; the stamped host
+/// startup notice is verified in
+/// `a_json_run_reports_a_session_start_hook_note_as_a_notice_event`, and
+/// prompt-preparation and heartbeat notices are unstamped.
 fn assert_turn_stream_stamps(events: &[serde_json::Value]) {
     let canonical = [
         "prompt",
@@ -3919,8 +3923,9 @@ fn a_json_run_reports_a_session_start_hook_note_as_a_notice_event() {
         "one notice event carries the session_start hook note: {events:?}"
     );
     assert!(
-        notes[0].get("seq").is_none() && notes[0].get("at_ms").is_none(),
-        "a startup notice carries neither seq nor at_ms: {}",
+        notes[0].get("seq").is_some_and(serde_json::Value::is_u64)
+            && notes[0].get("at_ms").is_some_and(serde_json::Value::is_i64),
+        "a startup notice is a stamped canonical record: {}",
         notes[0]
     );
     assert!(

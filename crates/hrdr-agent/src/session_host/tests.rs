@@ -749,7 +749,7 @@ async fn cancel_settles_tools_before_turn_ended_and_restores_only_user_steers() 
 }
 
 #[test]
-fn ephemeral_session_keeps_no_child_transcript_dir_and_writes_no_session_files() {
+fn ephemeral_session_keeps_a_configured_child_transcript_dir_and_writes_no_session_files() {
     hrdr_test_support::with_test_env(|tmp| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -770,8 +770,19 @@ fn ephemeral_session_keeps_no_child_transcript_dir_and_writes_no_session_files()
                 &SessionId::new("run-check"),
             );
             assert!(
-                ephemeral.child_transcript_dir.is_none(),
-                "ephemeral sessions must clear child_transcript_dir"
+                ephemeral.child_transcript_dir.is_some(),
+                "ephemeral sessions keep a caller-configured child transcript dir"
+            );
+            let mut unset = config_for(server.base_url(), dir.path());
+            unset.child_transcript_dir = None;
+            super::startup::apply_persistence(
+                &mut unset,
+                Persistence::Ephemeral,
+                &SessionId::new("run-unset"),
+            );
+            assert!(
+                unset.child_transcript_dir.is_none(),
+                "ephemeral sessions leave an unset child transcript dir unset"
             );
             let mut saved = cfg.clone();
             super::startup::apply_persistence(
@@ -1247,6 +1258,52 @@ async fn background_wait_reports_waiting_and_runs_a_delivery_turn_for_an_owed_re
             && matches!(snapshot.last_turn, Some(TurnOutcome::Ended(_)))
     })
     .await;
+    handle.close().await.expect("close succeeds");
+}
+
+#[tokio::test]
+async fn wait_wakes_when_the_wait_task_returns_to_idle() {
+    let server = empty_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(config_for(server.base_url(), dir.path()));
+    let handle = service
+        .start(ephemeral_spec(dir.path()))
+        .await
+        .expect("session starts");
+    let tasks = handle
+        .inner
+        .registry
+        .with(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.key == MAIN_KEY)
+                .map(|entry| Arc::clone(&entry.background_tasks))
+        })
+        .expect("main entry is registered");
+    tasks.lock().unwrap().push(hrdr_tools::BackgroundTask {
+        id: 9,
+        kind: hrdr_tools::BackgroundKind::Command,
+        label: "cargo test".to_string(),
+        ..Default::default()
+    });
+    super::wait::start(&handle.inner);
+    wait_for_snapshot(&handle, |snapshot| {
+        matches!(snapshot.status, SessionStatus::Waiting { .. })
+    })
+    .await;
+
+    let cursor = handle.snapshot().event_head;
+    let (page, ()) = tokio::join!(handle.wait(cursor, Duration::from_secs(5)), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut tasks = tasks.lock().unwrap();
+        tasks[0].done = true;
+        tasks[0].finished_at = Some(std::time::SystemTime::now());
+    });
+    let page = page.expect("wait succeeds");
+    assert!(!page.timed_out, "the wake returned before the wait timeout");
+    assert!(page.events.is_empty());
+    assert_eq!(page.next, cursor);
+    assert_eq!(page.snapshot.status, SessionStatus::Idle);
     handle.close().await.expect("close succeeds");
 }
 

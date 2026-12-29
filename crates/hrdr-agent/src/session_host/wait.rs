@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::AgentRef;
-use super::host::{RunningTurn, SessionHost};
+use super::host::{HostState, RunningTurn, SessionHost};
 use super::types::SessionStatus;
 use crate::{AgentRegistry, MAIN_KEY, Mailbox};
 
@@ -14,14 +14,57 @@ use crate::{AgentRegistry, MAIN_KEY, Mailbox};
 /// same wake, so a short poll backs up [`AgentRegistry::main_wake`].
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// Start the host's background wait unless one is already running or a main
-/// turn is in flight.
-pub(super) fn start(host: &Arc<SessionHost>) {
-    if !host.begin_wait_task() {
-        return;
+/// Claim the wait slot and publish the initial status synchronously: returns
+/// whether a wait task should be spawned. Runs under the host state lock so the
+/// caller can push the `TurnEnded` event in the same critical section and a
+/// client's snapshot after it never sees a stale `Idle`.
+pub(super) fn prepare_locked(host: &SessionHost, state: &mut HostState) -> bool {
+    if state.closed || state.turns.contains_key(&AgentRef::Main) || state.wait_task {
+        return false;
     }
+    state.wait_task = true;
+    let (report_owed, running_tasks) = background_wait_state(host);
+    let has_deliverable = mailbox_has_deliverable(&host.mailbox) || report_owed;
+    let has_work = has_active_subagent_work(&host.registry) || running_tasks;
+    if !has_deliverable && !has_work {
+        state.wait_task = false;
+        return false;
+    }
+    let labels = if has_work {
+        active_work_labels(
+            &host.registry,
+            main_background_tasks(&host.registry).as_deref(),
+        )
+    } else {
+        Vec::new()
+    };
+    let waiting = SessionStatus::Waiting { on: labels };
+    if state.status != waiting {
+        state.status = waiting;
+        state.updated_at_ms = crate::transcript::now_ms();
+    }
+    true
+}
+
+/// Claim the wait slot and publish the initial status synchronously: returns
+/// whether a wait task should be spawned.
+#[cfg(test)]
+pub(super) fn prepare(host: &Arc<SessionHost>) -> bool {
+    let mut state = host.state.lock().unwrap_or_else(PoisonError::into_inner);
+    prepare_locked(host, &mut state)
+}
+
+/// Spawn the wait task prepared by [`prepare_locked`].
+pub(super) fn spawn(host: &Arc<SessionHost>) {
     let weak = Arc::downgrade(host);
     tokio::spawn(run(weak));
+}
+
+#[cfg(test)]
+pub(super) fn start(host: &Arc<SessionHost>) {
+    if prepare(host) {
+        spawn(host);
+    }
 }
 
 /// Whether the main mailbox holds an envelope a turn would actually drain.
@@ -44,10 +87,17 @@ fn main_background_tasks(
     })
 }
 
-/// Whether the main agent has something to process right now: a deliverable
-/// mailbox message or a finished background report owed to the model.
-fn main_has_deliverable_work(host: &SessionHost) -> bool {
-    mailbox_has_deliverable(&host.mailbox) || main_report_owed(&host.registry)
+/// The background rows' deliverable and still-running state, read under one
+/// lock: a row finishing between two separate checks could otherwise hide the
+/// report it just published and let the wait end with it still owed.
+fn background_wait_state(host: &SessionHost) -> (bool, bool) {
+    main_background_tasks(&host.registry).map_or((false, false), |tasks| {
+        let tasks = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        (
+            tasks.iter().any(hrdr_tools::report_owed_to_model),
+            tasks.iter().any(is_running_reporting_row),
+        )
+    })
 }
 
 fn main_report_owed(registry: &AgentRegistry) -> bool {
@@ -79,14 +129,6 @@ fn has_active_subagent_work(registry: &AgentRegistry) -> bool {
 /// as long as it is allowed to listen rather than once.
 fn is_running_reporting_row(task: &hrdr_tools::BackgroundTask) -> bool {
     task.status() == hrdr_tools::BackgroundStatus::Running && task.repeating_command.is_none()
-}
-
-fn has_running_reporting_work(tasks: &Mutex<Vec<hrdr_tools::BackgroundTask>>) -> bool {
-    tasks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .any(is_running_reporting_row)
 }
 
 fn collapse_ws(text: &str) -> String {
@@ -153,7 +195,8 @@ async fn run(weak: Weak<SessionHost>) {
             host.end_wait_task();
             return;
         }
-        if main_has_deliverable_work(&host) {
+        let (report_owed, running_tasks) = background_wait_state(&host);
+        if mailbox_has_deliverable(&host.mailbox) || report_owed {
             idle.reset();
             if start_delivery_turn(&host).await {
                 return;
@@ -161,8 +204,7 @@ async fn run(weak: Weak<SessionHost>) {
             continue;
         }
         let tasks = main_background_tasks(&host.registry);
-        let has_work = has_active_subagent_work(&host.registry)
-            || tasks.as_deref().is_some_and(has_running_reporting_work);
+        let has_work = has_active_subagent_work(&host.registry) || running_tasks;
         if !has_work {
             host.end_wait_task();
             return;
@@ -246,23 +288,19 @@ async fn start_delivery_turn(host: &Arc<SessionHost>) -> bool {
 }
 
 impl SessionHost {
-    /// Claim the wait slot for a new background-wait task.
-    fn begin_wait_task(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.closed || state.turns.contains_key(&AgentRef::Main) || state.wait_task {
-            return false;
-        }
-        state.wait_task = true;
-        true
-    }
-
     /// Release the wait slot and return an idle Waiting status to `Idle`.
     fn end_wait_task(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.wait_task = false;
-        if state.turns.is_empty() && matches!(state.status, SessionStatus::Waiting { .. }) {
+        let went_idle =
+            state.turns.is_empty() && matches!(state.status, SessionStatus::Waiting { .. });
+        if went_idle {
             state.status = SessionStatus::Idle;
             state.updated_at_ms = crate::transcript::now_ms();
+        }
+        drop(state);
+        if went_idle {
+            self.events.wake();
         }
     }
 

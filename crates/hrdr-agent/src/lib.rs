@@ -80,10 +80,10 @@ pub use registry::{
 };
 pub mod session_host;
 pub use session_host::{
-    AgentRef, AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, SessionClient,
-    SessionCommand, SessionError, SessionEvent, SessionEventBody, SessionHandle, SessionId,
-    SessionService, SessionServiceConfig, SessionSnapshot, SessionSpec, SessionStatus, SubagentId,
-    SubmitOutcome, TrustMode, WaitOutcome,
+    AgentRef, AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, PromptContext,
+    SessionClient, SessionCommand, SessionError, SessionEvent, SessionEventBody, SessionHandle,
+    SessionId, SessionService, SessionServiceConfig, SessionSnapshot, SessionSpec, SessionStatus,
+    SubagentId, SubmitOutcome, TrustMode, WaitOutcome,
 };
 mod stamp;
 pub use stamp::{EventStamp, StampSource, StampedEvent};

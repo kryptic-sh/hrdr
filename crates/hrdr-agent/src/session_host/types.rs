@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +102,24 @@ pub enum TrustMode {
 pub enum AskPolicy {
     /// There is no interactive client, so every ask fails closed immediately.
     FailClosed,
+}
+
+/// Read-only inputs a frontend needs to prepare an outgoing prompt for the
+/// session's main agent.
+#[derive(Clone)]
+pub struct PromptContext {
+    /// The agent's resolved confinement policy.
+    pub sandbox_policy: Arc<hrdr_tools::SandboxPolicy>,
+    /// Names of the sub-agents the agent can delegate to.
+    pub agent_names: Vec<String>,
+    /// The agent's working directory.
+    pub cwd: PathBuf,
+    /// Whether project-scoped instructions may be read from the working tree.
+    pub project_instructions: crate::ProjectInstructions,
+    /// The agent's current TODO list.
+    pub todos: Vec<hrdr_tools::TodoItem>,
+    /// Whether tool-result path labels use Unix-style separators.
+    pub unix_style_paths: bool,
 }
 
 /// What a frontend asks the service to start.

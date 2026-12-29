@@ -18,9 +18,9 @@ pub use host::SessionHandle;
 pub use hrdr_transcript::{AgentRef, SubagentId};
 pub use service::SessionService;
 pub use types::{
-    AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, SessionCommand, SessionError,
-    SessionEvent, SessionEventBody, SessionId, SessionServiceConfig, SessionSnapshot, SessionSpec,
-    SessionStatus, SubmitOutcome, TrustMode, TurnOutcome, WaitOutcome,
+    AskPolicy, CommandAck, EventCursor, FailureKind, Persistence, PromptContext, SessionCommand,
+    SessionError, SessionEvent, SessionEventBody, SessionId, SessionServiceConfig, SessionSnapshot,
+    SessionSpec, SessionStatus, SubmitOutcome, TrustMode, TurnOutcome, WaitOutcome,
 };
 
 use std::time::Duration;

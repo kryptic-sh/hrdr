@@ -14,7 +14,7 @@ use super::events::HostEvents;
 use super::stream;
 use super::turns;
 use super::types::{
-    CommandAck, EventCursor, FailureKind, Persistence, SessionCommand, SessionError,
+    CommandAck, EventCursor, FailureKind, Persistence, PromptContext, SessionCommand, SessionError,
     SessionEventBody, SessionId, SessionSnapshot, SessionStatus, SubmitOutcome, TurnOutcome,
     WaitOutcome,
 };
@@ -370,6 +370,7 @@ impl SessionHost {
         self.registry.end_turn(key);
         let mut follow: Option<(u64, u64)> = None;
         let mut start_wait = false;
+        let mut waiting = false;
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             if matches!(agent, AgentRef::Main) {
@@ -402,15 +403,18 @@ impl SessionHost {
                     && matches!(agent, AgentRef::Main)
                     && matches!(self.persistence, Persistence::Ephemeral);
             }
+            if start_wait {
+                waiting = wait::prepare_locked(self, &mut state);
+            }
+            self.events.push(SessionEventBody::TurnEnded {
+                agent: agent.clone(),
+                outcome,
+            });
         }
-        self.events.push(SessionEventBody::TurnEnded {
-            agent: agent.clone(),
-            outcome,
-        });
         if let Some((next_id, generation)) = follow {
             let _ = self.arm_turn(agent.clone(), key, generation, next_id);
-        } else if start_wait {
-            wait::start(self);
+        } else if waiting {
+            wait::spawn(self);
         }
     }
 
@@ -423,11 +427,11 @@ impl SessionHost {
             }
             state.status = status_for(&state);
             state.updated_at_ms = now_ms();
+            self.events.push(SessionEventBody::TurnEnded {
+                agent: agent.clone(),
+                outcome,
+            });
         }
-        self.events.push(SessionEventBody::TurnEnded {
-            agent: agent.clone(),
-            outcome,
-        });
     }
 
     /// The session's current snapshot.
@@ -626,6 +630,19 @@ impl SessionHandle {
     /// The main agent's mailbox, for a local IPC peer to send into.
     pub fn peer_inbox(&self) -> Arc<Mailbox> {
         self.inner.peer_inbox()
+    }
+
+    /// The session agent's inputs to outgoing-prompt preparation.
+    pub async fn prompt_context(&self) -> PromptContext {
+        let guard = self.inner.agent.lock().await;
+        PromptContext {
+            sandbox_policy: guard.sandbox_policy(),
+            agent_names: guard.agent_names().to_vec(),
+            cwd: guard.cwd(),
+            project_instructions: guard.project_instructions(),
+            todos: guard.todos_owned(),
+            unix_style_paths: guard.unix_style_paths(),
+        }
     }
 
     /// Attach the cross-session messaging view the session tools read.

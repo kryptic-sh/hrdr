@@ -57,27 +57,30 @@ impl HostEvents {
     }
 
     /// Wait for events after `from`, returning at most [`EVENT_PAGE_SIZE`] of
-    /// them. Times out with the requested cursor unchanged when nothing lands.
+    /// them. Times out with the requested cursor unchanged when nothing lands;
+    /// returns an empty page early when [`HostEvents::wake`] fires.
     pub(super) async fn wait(&self, from: EventCursor, timeout: Duration) -> EventPage {
         let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let page = self.page(from, false);
-            if !page.events.is_empty() {
-                return page;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return self.page(from, true);
-            }
-            tokio::select! {
-                _ = &mut notified => {}
-                () = tokio::time::sleep_until(deadline) => {
-                    return self.page(from, true);
-                }
-            }
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let page = self.page(from, false);
+        if !page.events.is_empty() {
+            return page;
         }
+        if tokio::time::Instant::now() >= deadline {
+            return self.page(from, true);
+        }
+        tokio::select! {
+            _ = &mut notified => self.page(from, false),
+            () = tokio::time::sleep_until(deadline) => self.page(from, true),
+        }
+    }
+
+    /// Wake a waiter parked in [`HostEvents::wait`] even when no event landed,
+    /// so a snapshot change reaches the client without a new log entry.
+    pub(super) fn wake(&self) {
+        self.notify.notify_waiters();
     }
 
     fn page(&self, from: EventCursor, timed_out: bool) -> EventPage {

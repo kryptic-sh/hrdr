@@ -78,9 +78,10 @@ pub(super) fn mint_session_id(
     }
 }
 
-/// Apply the session's persistence policy to its agent config: ephemeral
-/// sessions keep no child transcript directory, so they write no session or
-/// sub-agent files; persisted sessions nest sub-agent transcripts under the
+/// Apply the session's persistence policy to its agent config: an ephemeral
+/// session writes no session files, but keeps a child transcript directory the
+/// caller configured (so `hrdr run` still persists delegated sub-agent
+/// transcripts); persisted sessions nest sub-agent transcripts under the
 /// session's directory.
 pub(super) fn apply_persistence(
     config: &mut AgentConfig,
@@ -88,7 +89,7 @@ pub(super) fn apply_persistence(
     id: &SessionId,
 ) {
     match persistence {
-        Persistence::Ephemeral => config.child_transcript_dir = None,
+        Persistence::Ephemeral => {}
         Persistence::Save => {
             let child_dir =
                 crate::child_transcript_dir(&config.cwd.display().to_string(), id.as_str());

@@ -1,11 +1,17 @@
 use std::io::Write;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use hrdr_agent::{Agent, AgentConfig, AgentEvent, TurnEndReason};
+use hrdr_agent::session_host::TurnOutcome as SessionTurnOutcome;
+use hrdr_agent::{
+    AgentConfig, AgentEvent, AgentRef, CommandAck, EventBody, EventCursor, FailureKind,
+    Persistence, SessionCommand, SessionError, SessionEventBody, SessionService,
+    SessionServiceConfig, SessionSpec, SessionStatus, TrustMode, TurnEndReason,
+};
 
 use crate::{
     chrome_line, colour_stderr, emit_run_json_error, headless_messaging,
-    run_exit::{HeadlessFailure, RunExitClass, classify_run_error},
+    run_exit::{HeadlessFailure, RunExitClass},
 };
 
 /// Emit the `--json` `done` event carrying why the turn ended.
@@ -15,23 +21,6 @@ fn emit_done_json(reason: TurnEndReason) {
         serde_json::json!({"type": "done", "reason": reason.as_str()})
     );
     let _ = std::io::stdout().flush();
-}
-
-/// Account for one `agent.run` in `run_headless`: remember a step-limited end
-/// and emit the `done` event the turn's `TurnDone` deferred.
-fn note_headless_turn_end(
-    agent: &Agent,
-    json: bool,
-    saw_turn_done: &std::cell::Cell<bool>,
-    hit_max_steps: &mut bool,
-) {
-    if agent.last_turn_end() == TurnEndReason::MaxSteps {
-        *hit_max_steps = true;
-    }
-    if json && saw_turn_done.get() {
-        emit_done_json(agent.last_turn_end());
-        saw_turn_done.set(false);
-    }
 }
 
 /// Strip control characters that could act on the user's terminal — an OSC
@@ -108,315 +97,263 @@ pub(crate) async fn run_headless(
         let error = anyhow::Error::new(error).context("installing the signal handlers");
         return Err(headless_failure(json, RunExitClass::Provider, error));
     }
-    // The endpoint's advertised context window (drives the auto-compaction
-    // threshold) is probed here, before the turn — but ONLY when the catalog
-    // couldn't answer, and `context_window_for` is a network-free cache read.
-    // A catalogued model (the usual `hrdr run`) thus never touches the network
-    // at startup, exactly like the TUI; the one case that probes is an
-    // uncatalogued model on a local server (llama.cpp/vLLM), whose endpoint is
-    // on the same machine and answers in milliseconds.
-    let mut config = config;
-    if config.context_window.is_none()
-        && config
-            .resolve_acp_provider(config.model.provider().as_str())
-            .is_none()
-        && config.base_url != hrdr_agent::CHATGPT_CODEX_BASE_URL
-        && hrdr_agent::context_window_for(
-            Some(config.model.provider().as_str()),
-            &config.base_url,
-            config.model.model(),
-        )
-        .is_none()
-    {
-        let probe = hrdr_llm::Client::new(
-            config.base_url.clone(),
-            config.api_key.clone(),
-            config.model.model().to_string(),
-        );
-        // Same 3s budget as the startup probe that used to sit in `main` — a
-        // firewall-DROPped endpoint must not hold the run open, and a timeout is
-        // simply "we cannot know".
-        config.context_window =
-            tokio::time::timeout(Duration::from_secs(3), probe.context_window())
-                .await
-                .ok()
-                .flatten();
-    }
     let session_messaging = config.session_messaging;
-    let headless_model = config.model.model().to_string();
-    let headless_provider = Some(config.model.provider().to_string());
-    let headless_base_url = config.base_url.clone();
     let session_id = headless_messaging::session_id();
+    let cwd = config.cwd.clone();
+    let mut config = config;
     // Point sub-agent transcripts at this run's session directory (matching the
     // TUI layout) regardless of whether IPC session messaging is enabled.
-    let subagent_dir =
-        hrdr_agent::child_transcript_dir(&config.cwd.display().to_string(), &session_id);
-    config.child_transcript_dir = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(
-        subagent_dir,
-    ))));
-    // The idle-wait timer's config read once here: a live config reload is the
-    // interactive TUI's, not this run's.
-    let idle_nudge_timeout_secs = config.idle_nudge_timeout_secs;
-    let mut idle_nudge = hrdr_agent::IdleNudgeTracker::default();
-    let mut agent = match Agent::new(config) {
-        Ok(mut agent) => {
-            agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::WaitedFor);
-            agent
-        }
-        Err(error) => return Err(headless_failure(json, RunExitClass::Config, error)),
+    let subagent_dir = hrdr_agent::child_transcript_dir(&cwd.display().to_string(), &session_id);
+    config.child_transcript_dir = Some(Arc::new(std::sync::Mutex::new(Some(subagent_dir))));
+    let trust = if config.project_trusted {
+        TrustMode::Trusted
+    } else {
+        TrustMode::Untrusted
     };
+    let service = SessionService::new(SessionServiceConfig {
+        config,
+        trust,
+        ask_policy: hrdr_agent::AskPolicy::FailClosed,
+    });
+    let handle = match service
+        .start(SessionSpec {
+            cwd: cwd.clone(),
+            model: None,
+            persistence: Persistence::Ephemeral,
+        })
+        .await
+    {
+        Ok(handle) => handle,
+        Err(error) => {
+            let class = match error {
+                SessionError::Provider(_) => RunExitClass::Provider,
+                _ => RunExitClass::Config,
+            };
+            return Err(headless_failure(json, class, anyhow::anyhow!("{error}")));
+        }
+    };
+    leave_the_end_to_the_signal().await;
+
+    let mut cursor = EventCursor::new(0);
+    let mut first_input = true;
+    let mut messaging_closed = false;
+    let wait_timeout = Duration::from_secs(headless_messaging::HEADLESS_WAIT_HEARTBEAT_SECS);
+    let inbox = handle.peer_inbox();
+
+    // Startup notices (MCP connect, `SessionStart` hooks) are host records
+    // recorded before the turn; render them before the prompt's own notices.
+    match handle.wait(cursor, Duration::ZERO).await {
+        Ok(page) => {
+            leave_the_end_to_the_signal().await;
+            cursor = page.next;
+            for event in page.events {
+                match event.body {
+                    SessionEventBody::Record {
+                        agent: AgentRef::Main,
+                        record,
+                    } => render_record(&record, json, quiet, &mut first_input),
+                    SessionEventBody::Live {
+                        agent: AgentRef::Main,
+                        event,
+                    } => render_live(&event, json, quiet),
+                    _ => {}
+                }
+            }
+        }
+        Err(error) => {
+            let _ = handle.close().await;
+            return Err(headless_failure(
+                json,
+                RunExitClass::Provider,
+                anyhow::anyhow!("{error}"),
+            ));
+        }
+    }
+
     // Prepare the outgoing prompt: expand `@file` mentions and route any
     // `@agent` mention to the matching sub-agent (parity with the TUI), and
     // expand `todo#N` / `task#N` references against this agent's own list.
-    let todos = agent.todos_owned();
-    let policy = agent.sandbox_policy();
+    let context = handle.prompt_context().await;
     let outgoing = hrdr_app::prepare_outgoing_tracked(
-        &policy,
+        &context.sandbox_policy,
         &prompt,
-        agent.agent_names(),
-        &agent.cwd(),
-        agent.project_instructions(),
-        &todos,
-        agent.unix_style_paths(),
+        &context.agent_names,
+        &context.cwd,
+        context.project_instructions,
+        &context.todos,
+        context.unix_style_paths,
     );
-    // Connect any configured MCP servers before the turn (their tools join the
-    // set); surface the per-server status (and the jail notices with it) as
-    // `notice` events under `--json`, or on stderr otherwise unless quiet.
-    let connected = agent.connect_mcp().await;
-    leave_the_end_to_the_signal().await;
-    for notice in connected {
-        emit_startup_notice(&notice, json, quiet);
-    }
-    // A headless run is a one-turn session: session hooks bracket the turn.
-    let started = agent
-        .run_session_hooks(hrdr_tools::HookEvent::SessionStart)
-        .await;
-    leave_the_end_to_the_signal().await;
-    for note in started {
-        emit_startup_notice(&note, json, quiet);
-    }
-    // Headless runs have no interactive steering: enqueue the prompt as the
-    // turn's opener (the same queue an interactive steer would use) and run.
-    let mailbox = hrdr_agent::Mailbox::new();
-    // Sent and displayed forms are the same here (nothing echoes a headless
-    // prompt back), so the expanded text is both — plus any `@image.png` /
-    // `@doc.pdf` attachments, which ride on the message rather than in it.
     let display = outgoing.text().to_string();
     let notices = outgoing.notices().to_vec();
-    // The mailbox is bounded, unlike the queue this replaced: a prompt whose own
-    // text (attachments are not counted) overflows it cannot be handed to the
-    // turn at all, and saying so is better than running a turn that never sees
-    // the question.
-    if mailbox.send(hrdr_agent::Envelope::user(outgoing.into_steer(display)))
-        != hrdr_agent::messaging::SendStatus::Accepted
-    {
-        let error = anyhow::anyhow!(
-            "the prompt is too large for the agent's message queue ({} bytes of queued text)",
-            hrdr_agent::seam::MAX_INBOX_BYTES
-        );
-        return Err(headless_failure(json, RunExitClass::Config, error));
-    }
     for notice in &notices {
         emit_startup_notice(notice, json, quiet);
     }
+
     let messaging = headless_messaging::HeadlessMessaging::start(
         session_messaging,
         session_id,
-        &agent.cwd(),
+        &cwd,
         &prompt,
-        &mailbox,
+        &inbox,
         quiet,
     )
     .await;
-    let registry = agent.registry();
-    let sandbox_mode = agent.sandbox_policy().mode;
-    registry.register_headless_main(
-        mailbox.clone(),
-        headless_model,
-        headless_provider,
-        headless_base_url,
-        sandbox_mode,
-        agent.stamp_source(),
-    );
     if let Some(messaging) = &messaging {
         // Headless runs wire local IPC session messaging only; `[[peers]]`
         // remote discovery/outbox is set up by the interactive frontend.
-        registry.set_cross_session_messaging(Some(hrdr_agent::CrossSessionPeerContext {
-            messaging: messaging.view(),
-            peer_discovery: None,
-            remote: None,
-        }));
+        handle.set_messaging(messaging.view());
     }
-    let main_wake = registry.main_wake();
-    let background_tasks = agent.background_tasks();
-    let main_notices = std::sync::Arc::new(std::sync::Mutex::new(
-        headless_messaging::MainNoticeSink::new(registry.clone()),
-    ));
-    let event_notices = std::sync::Arc::clone(&main_notices);
-    let recorder = registry.clone();
-    // The first queued input is this run's prompt; later queued input is a
-    // steer. `TurnDone` is emitted after `agent.run` returns so it can carry
-    // the turn's end reason.
-    let mut first_input = true;
-    let saw_turn_done = std::cell::Cell::new(false);
-    let mut on_event = |ev: hrdr_agent::StampedEvent| {
-        // Nothing is reported once a signal is ending the run: what the killed
-        // commands would answer is not part of it.
-        if hrdr_tools::process_groups_ended() {
-            return;
-        }
-        if matches!(ev.event(), AgentEvent::PeerDelivered { .. }) {
-            // An accepted message's `PeerRelayed` notice is recorded before the
-            // turn delivers it, so emit it before the `PeerDelivered` event
-            // reaches the output (and before the turn ends).
-            drain_headless_notices(&event_notices, json, quiet);
-            recorder.record(hrdr_agent::MAIN_KEY, &ev);
-        }
-        if json {
-            if matches!(ev.event(), AgentEvent::TurnDone) {
-                saw_turn_done.set(true);
-                return;
-            }
-            if let Some(line) = event_json(&ev, first_input) {
-                println!("{line}");
-                let _ = std::io::stdout().flush();
-            }
-            if matches!(ev.event(), AgentEvent::Steered(_)) {
-                first_input = false;
-            }
-            return;
-        }
-        match ev.into_event() {
-            AgentEvent::Text(t) => {
-                print!("{}", sanitize_terminal_text(&t));
-                let _ = std::io::stdout().flush();
-            }
-            AgentEvent::Reasoning(_) => {}
-            AgentEvent::ToolStart { name, args, .. } if !quiet => {
-                chrome_line(
-                    crossterm::style::Color::DarkYellow,
-                    &format!("⚙ {name}"),
-                    &format!(" {}", hrdr_tools::truncate_inline(&args, 120)),
-                );
-            }
-            AgentEvent::ToolOutput { chunk, .. } if !quiet => {
-                chrome_fragment(
-                    crossterm::style::Color::DarkGrey,
-                    &sanitize_terminal_text(&chunk),
-                );
-                let _ = std::io::stderr().flush();
-            }
-            AgentEvent::Notice(text) if !quiet => {
-                chrome_line(crossterm::style::Color::DarkGrey, &format!("[{text}]"), "")
-            }
-            AgentEvent::PeerRelayed { from, to, text } if !quiet => chrome_line(
-                crossterm::style::Color::DarkGrey,
-                &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
-                "",
-            ),
-            AgentEvent::ToolEnd { name, ok, .. } if !quiet => {
-                let (mark, colour) = if ok {
-                    ("✓", crossterm::style::Color::DarkGreen)
-                } else {
-                    ("✗", crossterm::style::Color::DarkRed)
-                };
-                chrome_line(colour, mark, &format!(" {name}"));
-            }
-            AgentEvent::Usage {
-                prompt_tokens,
-                completion_tokens,
-                cached_prompt_tokens,
-                reasoning_tokens,
-                session_cost_usd,
-                cost_partial,
-                ..
-            } if !quiet => {
-                let cached = cached_prompt_tokens
-                    .map(|c| format!(" ({c} cached)"))
-                    .unwrap_or_default();
-                let reasoning = reasoning_tokens
-                    .map(|r| format!(" · reasoning {r}"))
-                    .unwrap_or_default();
-                let cost = session_cost_usd
-                    .map(|c| {
-                        format!(
-                            " · est. {}",
-                            hrdr_app::fmt_cost_maybe_partial(c, cost_partial)
-                        )
-                    })
-                    .unwrap_or_default();
-                chrome_line(
-                    crossterm::style::Color::DarkGrey,
-                    &format!(
-                        "[usage] ctx {prompt_tokens}{cached} · out {completion_tokens}{reasoning}{cost}"
-                    ),
-                    "",
-                );
-            }
-            AgentEvent::TurnDone => println!(),
-            _ => {}
-        }
-    };
-    // The prompt's turn, then any queued accepted peer or sub-agent message
-    // and owed background reports: the command ends once that bounded work
-    // drains. Cross-session admission closes after the prompt's turn;
-    // same-session sub-agent ingress keeps the main mailbox (and `main_wake`)
-    // live while background work runs.
-    let mut hit_max_steps = false;
-    let mut result = agent.run(mailbox.clone(), &mut on_event).await;
-    leave_the_end_to_the_signal().await;
-    note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
-    idle_nudge.reset();
-    let mut messaging_closed = false;
-    loop {
-        drain_headless_notices(&main_notices, json, quiet);
-        if result.is_err() {
-            break;
-        }
-        if !messaging_closed {
-            if let Some(messaging) = &messaging {
-                let _ = messaging.next_turn(&mailbox).await;
-                leave_the_end_to_the_signal().await;
-            }
-            messaging_closed = true;
-        }
-        if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
-            let snapshot = || agent.idle_nudge_snapshot();
-            let notice = headless_messaging::wait_for_main_work(
-                &mailbox,
-                &registry,
-                &background_tasks,
-                &main_wake,
-                snapshot,
-                &mut idle_nudge,
-                idle_nudge_timeout_secs,
-                Duration::from_secs(headless_messaging::HEADLESS_WAIT_HEARTBEAT_SECS),
-                |line| {
-                    // A run that a signal is ending says no more.
-                    if !hrdr_tools::process_groups_ended() {
-                        emit_headless_heartbeat(line, json, quiet);
-                    }
-                },
+
+    let steer = outgoing.into_steer(display);
+    match handle
+        .command(SessionCommand::Submit {
+            to: AgentRef::Main,
+            steer,
+        })
+        .await
+    {
+        Ok(CommandAck::Accepted { .. }) => {}
+        Ok(CommandAck::Refused(SessionError::TooLarge { .. })) => {
+            let _ = handle.close().await;
+            let error = anyhow::anyhow!(
+                "the prompt is too large for the agent's message queue ({} bytes of queued text)",
+                hrdr_agent::seam::MAX_INBOX_BYTES
             );
-            let notice = notice.await;
-            // A command the signal killed reports too, which ends the wait.
-            leave_the_end_to_the_signal().await;
-            if let Some(notice) = notice {
-                emit_startup_notice(&notice, json, quiet);
-            }
-            drain_headless_notices(&main_notices, json, quiet);
+            return Err(headless_failure(json, RunExitClass::Config, error));
         }
-        if !headless_messaging::main_has_deliverable_work(&mailbox, &background_tasks) {
+        Ok(CommandAck::Refused(error)) => {
+            let _ = handle.close().await;
+            let error = anyhow::anyhow!("could not submit the prompt: {error}");
+            return Err(headless_failure(json, RunExitClass::Config, error));
+        }
+        Ok(CommandAck::Cancelled { .. }) => {
+            let _ = handle.close().await;
+            let error = anyhow::anyhow!("could not submit the prompt");
+            return Err(headless_failure(json, RunExitClass::Config, error));
+        }
+        Err(error) => {
+            let _ = handle.close().await;
+            let error = anyhow::anyhow!("could not submit the prompt: {error}");
+            return Err(headless_failure(json, RunExitClass::Config, error));
+        }
+    }
+    leave_the_end_to_the_signal().await;
+
+    let mut hit_max_steps = false;
+    let mut failure: Option<HeadlessFailure> = None;
+    let mut waiting_since: Option<Instant> = None;
+    let mut next_heartbeat: Option<Instant> = None;
+    loop {
+        let timeout = next_heartbeat.map_or(wait_timeout, |deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(wait_timeout)
+        });
+        let page = match handle.wait(cursor, timeout).await {
+            Ok(page) => page,
+            Err(error) => {
+                failure = Some(headless_failure(
+                    json,
+                    RunExitClass::Provider,
+                    anyhow::anyhow!("{error}"),
+                ));
+                break;
+            }
+        };
+        leave_the_end_to_the_signal().await;
+        cursor = page.next;
+        for event in page.events {
+            match event.body {
+                SessionEventBody::Record {
+                    agent: AgentRef::Main,
+                    record,
+                } => render_record(&record, json, quiet, &mut first_input),
+                SessionEventBody::Live {
+                    agent: AgentRef::Main,
+                    event,
+                } => render_live(&event, json, quiet),
+                SessionEventBody::TurnEnded {
+                    agent: AgentRef::Main,
+                    outcome,
+                } => {
+                    // Local-IPC admission closes at the first `TurnEnded`; the
+                    // snapshot this exits on is taken after that closes.
+                    if !messaging_closed {
+                        if let Some(messaging) = &messaging {
+                            messaging.next_turn().await;
+                            leave_the_end_to_the_signal().await;
+                        }
+                        messaging_closed = true;
+                    }
+                    match outcome {
+                        SessionTurnOutcome::Ended(reason) => {
+                            if reason == TurnEndReason::MaxSteps {
+                                hit_max_steps = true;
+                            }
+                            if json {
+                                emit_done_json(reason);
+                            } else {
+                                println!();
+                            }
+                        }
+                        SessionTurnOutcome::Cancelled => {
+                            failure = Some(headless_failure(
+                                json,
+                                RunExitClass::Other,
+                                anyhow::anyhow!("the turn was cancelled"),
+                            ));
+                        }
+                        SessionTurnOutcome::Failed { kind, message } => {
+                            let class = match kind {
+                                FailureKind::MaxCost => RunExitClass::MaxCost,
+                                FailureKind::Config => RunExitClass::Config,
+                                FailureKind::Provider => RunExitClass::Provider,
+                                FailureKind::Hook => RunExitClass::Other,
+                            };
+                            failure =
+                                Some(headless_failure(json, class, anyhow::anyhow!("{message}")));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if failure.is_some() {
             break;
         }
-        result = agent.run(mailbox.clone(), &mut on_event).await;
-        leave_the_end_to_the_signal().await;
-        note_headless_turn_end(&agent, json, &saw_turn_done, &mut hit_max_steps);
-        idle_nudge.reset();
+        let snapshot = handle.snapshot();
+        // `Idle` is terminal only once every event up to the snapshot's head
+        // has been read: a delivery turn that failed after delivering its
+        // report leaves its error notice and `TurnEnded` behind the cursor.
+        if messaging_closed
+            && snapshot.status == SessionStatus::Idle
+            && snapshot.event_head <= cursor
+        {
+            break;
+        }
+        match &snapshot.status {
+            SessionStatus::Waiting { on } => {
+                let since = *waiting_since.get_or_insert_with(Instant::now);
+                let beat = *next_heartbeat.get_or_insert(since + wait_timeout);
+                if Instant::now() >= beat {
+                    if !hrdr_tools::process_groups_ended() {
+                        emit_headless_heartbeat(
+                            &headless_messaging::format_heartbeat_line(since.elapsed(), on),
+                            json,
+                            quiet,
+                        );
+                    }
+                    next_heartbeat = Some(Instant::now() + wait_timeout);
+                }
+            }
+            _ => {
+                waiting_since = None;
+                next_heartbeat = None;
+            }
+        }
     }
     // Also a signal that landed while the run waited for background work.
     leave_the_end_to_the_signal().await;
-    drain_headless_notices(&main_notices, json, quiet);
     if let Some(messaging) = messaging {
         let undelivered = messaging.finish().await;
         leave_the_end_to_the_signal().await;
@@ -428,24 +365,223 @@ pub(crate) async fn run_headless(
             );
         }
     }
-    let ended = agent
-        .run_session_hooks(hrdr_tools::HookEvent::SessionEnd)
-        .await;
-    leave_the_end_to_the_signal().await;
-    for note in ended {
-        if !quiet {
-            chrome_line(crossterm::style::Color::DarkGrey, &format!("[{note}]"), "");
+    match handle.close().await {
+        Ok(notes) => {
+            leave_the_end_to_the_signal().await;
+            for note in notes {
+                if !quiet {
+                    chrome_line(crossterm::style::Color::DarkGrey, &format!("[{note}]"), "");
+                }
+            }
+        }
+        Err(error) => {
+            leave_the_end_to_the_signal().await;
+            if failure.is_none() {
+                failure = Some(headless_failure(
+                    json,
+                    RunExitClass::Provider,
+                    anyhow::anyhow!("{error}"),
+                ));
+            }
         }
     }
-    if let Err(error) = result {
-        let class = classify_run_error(&error);
-        return Err(headless_failure(json, class, error));
+    leave_the_end_to_the_signal().await;
+    if let Some(failure) = failure {
+        return Err(failure);
     }
     Ok(if hit_max_steps {
         RunExitClass::MaxSteps
     } else {
         RunExitClass::Completed
     })
+}
+
+/// Render one main-agent canonical record: `--json` event or default chrome.
+fn render_record(record: &hrdr_agent::Event, json: bool, quiet: bool, first_input: &mut bool) {
+    // The host records a turn failure as an `[error]` notice before its
+    // `TurnEnded` outcome, and nothing else on the headless main stream emits
+    // that marker: `SessionStart` hook notes are plain text and `SessionHost`
+    // never goes through `registry::start_turn`. Headless already reports the
+    // failure once (the `--json` `error` event or stderr `Error:`), so
+    // suppressing the record avoids printing the same message twice.
+    if matches!(
+        &record.body,
+        EventBody::Notice(text) if text.starts_with(hrdr_agent::ERROR_NOTICE_MARKER)
+    ) {
+        return;
+    }
+    if json {
+        if let Some(line) = record_json(record, *first_input) {
+            println!("{line}");
+            let _ = std::io::stdout().flush();
+        }
+    } else {
+        match &record.body {
+            EventBody::Text(t) => {
+                print!("{}", sanitize_terminal_text(t));
+                let _ = std::io::stdout().flush();
+            }
+            EventBody::Reasoning(_) | EventBody::PeerDelivered { .. } | EventBody::Steered(_) => {}
+            EventBody::ToolStart { name, args, .. } if !quiet => {
+                chrome_line(
+                    crossterm::style::Color::DarkYellow,
+                    &format!("⚙ {name}"),
+                    &format!(" {}", hrdr_tools::truncate_inline(args, 120)),
+                );
+            }
+            EventBody::ToolOutput { chunk, .. } if !quiet => {
+                chrome_fragment(
+                    crossterm::style::Color::DarkGrey,
+                    &sanitize_terminal_text(chunk),
+                );
+                let _ = std::io::stderr().flush();
+            }
+            EventBody::Notice(text) if !quiet => {
+                chrome_line(crossterm::style::Color::DarkGrey, &format!("[{text}]"), "");
+            }
+            EventBody::PeerRelayed { from, to, text } if !quiet => chrome_line(
+                crossterm::style::Color::DarkGrey,
+                &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
+                "",
+            ),
+            EventBody::ToolEnd { name, ok, .. } if !quiet => {
+                let (mark, colour) = if *ok {
+                    ("✓", crossterm::style::Color::DarkGreen)
+                } else {
+                    ("✗", crossterm::style::Color::DarkRed)
+                };
+                chrome_line(colour, mark, &format!(" {name}"));
+            }
+            _ => {}
+        }
+    }
+    if matches!(&record.body, EventBody::Steered(_)) {
+        *first_input = false;
+    }
+}
+
+/// Render one main-agent live (bookkeeping) event.
+fn render_live(event: &AgentEvent, json: bool, quiet: bool) {
+    if json {
+        if let Some(line) = live_json(event) {
+            println!("{line}");
+            let _ = std::io::stdout().flush();
+        }
+        return;
+    }
+    if quiet {
+        return;
+    }
+    if let AgentEvent::Usage {
+        prompt_tokens,
+        completion_tokens,
+        cached_prompt_tokens,
+        reasoning_tokens,
+        session_cost_usd,
+        cost_partial,
+        ..
+    } = event
+    {
+        let cached = cached_prompt_tokens
+            .map(|c| format!(" ({c} cached)"))
+            .unwrap_or_default();
+        let reasoning = reasoning_tokens
+            .map(|r| format!(" · reasoning {r}"))
+            .unwrap_or_default();
+        let cost = session_cost_usd
+            .map(|c| {
+                format!(
+                    " · est. {}",
+                    hrdr_app::fmt_cost_maybe_partial(c, *cost_partial)
+                )
+            })
+            .unwrap_or_default();
+        chrome_line(
+            crossterm::style::Color::DarkGrey,
+            &format!(
+                "[usage] ctx {prompt_tokens}{cached} · out {completion_tokens}{reasoning}{cost}"
+            ),
+            "",
+        );
+    }
+}
+
+/// A canonical record as one single-line JSON object, carrying its `seq` and
+/// `at_ms` stamp.
+fn record_json(record: &hrdr_agent::Event, first_input: bool) -> Option<String> {
+    let mut v = event_body_json(&record.body, first_input);
+    v["seq"] = serde_json::json!(record.seq);
+    v["at_ms"] = serde_json::json!(record.at_ms);
+    Some(v.to_string())
+}
+
+/// One canonical [`EventBody`] as a JSON object without its stamp.
+fn event_body_json(body: &EventBody, first_input: bool) -> serde_json::Value {
+    use serde_json::json;
+    match body {
+        EventBody::Text(t) => json!({"type": "text", "text": t}),
+        EventBody::Reasoning(t) => json!({"type": "reasoning", "text": t}),
+        EventBody::ToolStart { id, name, args } => {
+            json!({"type": "tool_start", "id": id, "name": name, "args": args})
+        }
+        EventBody::ToolOutput { id, chunk } => {
+            json!({"type": "tool_output", "id": id, "chunk": chunk})
+        }
+        EventBody::ToolEnd {
+            id,
+            name,
+            result,
+            ok,
+        } => {
+            json!({"type": "tool_end", "id": id, "name": name, "ok": ok, "result": result})
+        }
+        EventBody::Notice(text) => json!({"type": "notice", "text": text}),
+        EventBody::Steered(text) => {
+            let kind = if first_input { "prompt" } else { "steer" };
+            json!({"type": kind, "text": text})
+        }
+        EventBody::PeerDelivered { sender, text } => {
+            json!({"type": "peer", "sender": sender, "text": text})
+        }
+        EventBody::PeerRelayed { from, to, text } => {
+            json!({"type": "peer_relayed", "from": from, "to": to, "text": text})
+        }
+    }
+}
+
+/// One bookkeeping live event as a JSON line, without stamps; `None` for one
+/// the headless stream does not carry.
+fn live_json(event: &AgentEvent) -> Option<String> {
+    use serde_json::json;
+    let v = match event {
+        AgentEvent::History(msgs) => json!({"type": "history", "messages": msgs.len()}),
+        AgentEvent::TodoUpdated(todos) => json!({"type": "todo", "todos": todos}),
+        AgentEvent::Usage {
+            prompt_tokens,
+            completion_tokens,
+            decode_ms,
+            cached_prompt_tokens,
+            cache_creation_tokens,
+            reasoning_tokens,
+            cost_usd,
+            session_cost_usd,
+            cost_partial,
+            ..
+        } => json!({
+            "type": "usage",
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "decode_ms": decode_ms,
+            "cached_prompt_tokens": cached_prompt_tokens,
+            "cache_creation_tokens": cache_creation_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "cost_usd": cost_usd,
+            "session_cost_usd": session_cost_usd,
+            "cost_partial": cost_partial,
+        }),
+        _ => return None,
+    };
+    Some(v.to_string())
 }
 
 /// Surface one startup notice (the MCP/hooks notes `connect_mcp` returns and
@@ -509,42 +645,6 @@ fn headless_failure(json: bool, class: RunExitClass, error: anyhow::Error) -> He
         emit_run_json_error(class, &format!("{error:#}"));
     }
     HeadlessFailure { class, error }
-}
-
-fn drain_headless_notices(
-    sink: &std::sync::Mutex<headless_messaging::MainNoticeSink>,
-    json: bool,
-    quiet: bool,
-) {
-    let notices = sink
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .drain_notices();
-    emit_headless_main_notices(notices, json, quiet);
-}
-
-/// Print accepted-message notices for a headless run. `PeerRelayed` is
-/// recorded outside the turn's event stream on `MAIN_KEY` (so the turn never
-/// printed it); `PeerDelivered` already travelled through the turn's `on_event`
-/// sink (and was recorded there), so it is not printed twice.
-fn emit_headless_main_notices(notices: Vec<hrdr_agent::StampedEvent>, json: bool, quiet: bool) {
-    for event in notices {
-        if !matches!(event.event(), AgentEvent::PeerRelayed { .. }) {
-            continue;
-        }
-        if json {
-            if let Some(line) = event_json(&event, false) {
-                println!("{line}");
-                let _ = std::io::stdout().flush();
-            }
-        } else if !quiet && let AgentEvent::PeerRelayed { from, to, text } = event.event() {
-            chrome_line(
-                crossterm::style::Color::DarkGrey,
-                &sanitize_terminal_text(&format!("[peer DM {from} → {to}] {text}")),
-                "",
-            );
-        }
-    }
 }
 
 #[test]
@@ -717,75 +817,17 @@ fn unstamped_canonical_events_encode_without_a_stamp() {
 /// `at_ms` when stamped; bookkeeping events carry neither.
 /// [`AgentEvent::TurnDone`] is emitted by [`emit_done_json`] so it can carry
 /// the turn's end reason.
+#[cfg(test)]
 fn event_json(ev: &hrdr_agent::StampedEvent, first_input: bool) -> Option<String> {
-    use serde_json::json;
-    let mut v = match ev.event() {
-        AgentEvent::Text(t) => json!({"type": "text", "text": t}),
-        AgentEvent::Reasoning(t) => json!({"type": "reasoning", "text": t}),
-        AgentEvent::ToolStart { id, name, args } => {
-            json!({"type": "tool_start", "id": id, "name": name, "args": args})
-        }
-        AgentEvent::ToolOutput { id, chunk } => {
-            json!({"type": "tool_output", "id": id, "chunk": chunk})
-        }
-        AgentEvent::ToolEnd {
-            id,
-            name,
-            result,
-            ok,
-        } => {
-            json!({"type": "tool_end", "id": id, "name": name, "ok": ok, "result": result})
-        }
-        AgentEvent::History(msgs) => json!({"type": "history", "messages": msgs.len()}),
-        AgentEvent::Notice(text) => json!({"type": "notice", "text": text}),
-        AgentEvent::Steered(text) => {
-            let kind = if first_input { "prompt" } else { "steer" };
-            json!({"type": kind, "text": text})
-        }
-        AgentEvent::PeerDelivered { sender, text } => {
-            json!({"type": "peer", "sender": sender, "text": text})
-        }
-        AgentEvent::PeerRelayed { from, to, text } => {
-            json!({"type": "peer_relayed", "from": from, "to": to, "text": text})
-        }
-        AgentEvent::TodoUpdated(todos) => json!({"type": "todo", "todos": todos}),
-        AgentEvent::Usage {
-            prompt_tokens,
-            completion_tokens,
-            decode_ms,
-            cached_prompt_tokens,
-            cache_creation_tokens,
-            reasoning_tokens,
-            cost_usd,
-            session_cost_usd,
-            cost_partial,
-            // The provider's quota report is the status line's business, not
-            // this event stream's.
-            ..
-        } => {
-            json!({
-                "type": "usage",
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "decode_ms": decode_ms,
-                "cached_prompt_tokens": cached_prompt_tokens,
-                "cache_creation_tokens": cache_creation_tokens,
-                "reasoning_tokens": reasoning_tokens,
-                "cost_usd": cost_usd,
-                "session_cost_usd": session_cost_usd,
-                "cost_partial": cost_partial,
-            })
-        }
-        AgentEvent::TurnDone => return None,
-        // The provider's quota report is the status line's business, as on
-        // `Usage` above.
-        AgentEvent::Quota(_) => return None,
+    let mut v = match ev.event().as_transcript() {
+        Some(body) => event_body_json(&body, first_input),
+        None => return live_json(ev.event()),
     };
     if ev.is_canonical()
         && let Some(stamp) = ev.stamp()
     {
-        v["seq"] = json!(stamp.seq);
-        v["at_ms"] = json!(stamp.at_ms);
+        v["seq"] = serde_json::json!(stamp.seq);
+        v["at_ms"] = serde_json::json!(stamp.at_ms);
     }
     Some(v.to_string())
 }

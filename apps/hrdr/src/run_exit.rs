@@ -108,30 +108,6 @@ pub(crate) struct HeadlessFailure {
     pub(crate) error: anyhow::Error,
 }
 
-/// Classify a failed turn from its typed signals, never from message text.
-/// A `user_prompt` hook block is `Other`; anything that is not one of the typed
-/// signals is a provider/model failure (covering every unclassified run error).
-pub(crate) fn classify_run_error(error: &anyhow::Error) -> RunExitClass {
-    if error
-        .downcast_ref::<hrdr_agent::BudgetCapReached>()
-        .is_some()
-    {
-        RunExitClass::MaxCost
-    } else if error
-        .downcast_ref::<hrdr_agent::UnpricedBudgetRefusal>()
-        .is_some()
-    {
-        RunExitClass::Config
-    } else if error
-        .downcast_ref::<hrdr_agent::UserPromptHookBlocked>()
-        .is_some()
-    {
-        RunExitClass::Other
-    } else {
-        RunExitClass::Provider
-    }
-}
-
 /// `hrdr run --help`'s exit-code table, generated from [`run_exit::TABLE`].
 pub(super) fn run_exit_help() -> String {
     use std::fmt::Write as _;
