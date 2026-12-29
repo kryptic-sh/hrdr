@@ -188,8 +188,10 @@ impl super::App {
 
     /// Probe any uncached ACP providers asynchronously without blocking the UI.
     /// Discovered models are cached in memory per [`hrdr_agent::acp::AcpServerSpec`]
-    /// for the session so reopening `/model` is instant. Concurrent probe
-    /// subprocesses are bounded to avoid spawning too many ACP binaries at once.
+    /// for the session so reopening `/model` is instant. A failed probe is
+    /// reported but not cached, leaving the provider eligible for a retry when
+    /// `/model` reopens. Concurrent probe subprocesses are bounded to avoid
+    /// spawning too many ACP binaries at once.
     pub(super) fn spawn_acp_model_probe(&mut self) {
         const ACP_PROBE_CONCURRENCY: usize = 4;
 
@@ -224,38 +226,45 @@ impl super::App {
                 let semaphore = std::sync::Arc::clone(&semaphore);
                 set.spawn(async move {
                     let _permit = semaphore.acquire_owned().await.ok();
-                    let models = match hrdr_agent::acp::probe_acp_models(
+                    let outcome = hrdr_agent::acp::probe_acp_models(
                         &spec,
                         &cwd,
                         pane_sandbox,
                         hrdr_agent::acp::DEFAULT_ACP_PROBE_TIMEOUT,
                     )
-                    .await
-                    {
-                        Ok(result) => result.available_models,
-                        Err(_) => Vec::new(),
-                    };
-                    (spec, models)
+                    .await;
+                    (spec, outcome.map(|result| result.available_models))
                 });
             }
             let mut discovered = Vec::new();
+            let mut failures = Vec::new();
             while let Some(joined) = set.join_next().await {
-                if let Ok(entry) = joined {
-                    discovered.push(entry);
+                match joined {
+                    Ok((spec, Ok(models))) => discovered.push((spec, models)),
+                    Ok((spec, Err(err))) => failures.push(format!("{}: {err}", spec.name)),
+                    Err(err) => failures.push(format!("probe task failed: {err}")),
                 }
             }
+            let warning = (!failures.is_empty()).then(|| {
+                format!(
+                    "⚠ ACP model probe failed for {} — reopen /model to retry.",
+                    failures.join("; ")
+                )
+            });
             let _ = tx
                 .send(TurnMsg::AcpModelCatalog {
                     generation,
                     discovered,
+                    warning,
                 })
                 .await;
         });
     }
 
-    /// Apply a finished ACP model probe: cache all results per spec for the
-    /// session, and if the picker generation still matches, merge the
-    /// discovered rows into the open selector.
+    /// Apply a finished ACP model probe: cache the successful results per spec
+    /// for the session, and if the picker generation still matches, surface any
+    /// failure warning and merge the discovered rows into the open selector.
+    /// Failed probes are never cached, so the provider is retried on reopen.
     pub(in crate::app) fn apply_acp_catalog_result(
         &mut self,
         generation: u64,
@@ -263,6 +272,7 @@ impl super::App {
             hrdr_agent::acp::AcpServerSpec,
             Vec<hrdr_agent::acp::AcpModelInfo>,
         )>,
+        warning: Option<String>,
     ) {
         for (spec, models) in discovered {
             self.acp_model_cache.insert(spec, models);
@@ -271,6 +281,9 @@ impl super::App {
             return;
         }
         self.acp_model_loading = false;
+        if let Some(w) = warning {
+            self.system(w);
+        }
         self.rebuild_model_selector_choices();
     }
 }
@@ -281,6 +294,65 @@ mod acp_picker_tests {
     use hrdr_app::CommandHost;
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+
+    /// Fake ACP server that fails its first start (exits non-zero after writing
+    /// `sys.argv[1]`) and answers `initialize` + `session/new` with one model on
+    /// every later start.
+    const ACP_RETRY_PROBE: &str = r#"
+import json, pathlib, sys
+state = pathlib.Path(sys.argv[1])
+if not state.exists():
+    state.write_text("failed")
+    sys.exit(1)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    i = m.get("id")
+    method = m.get("method")
+    if method == "initialize":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+            "agentInfo": {"name": "retry-acp", "version": "0"},
+        }}
+    elif method == "session/new":
+        r = {"jsonrpc": "2.0", "id": i, "result": {
+            "sessionId": "sess-retry",
+            "models": {
+                "currentModelId": "retry-model",
+                "availableModels": [
+                    {"modelId": "retry-model", "name": "Retry Model"}
+                ],
+            },
+        }}
+    elif i is None:
+        continue
+    else:
+        r = {"jsonrpc": "2.0", "id": i, "error": {"code": -32601, "message": "not found"}}
+    sys.stdout.write(json.dumps(r) + "\n")
+    sys.stdout.flush()
+"#;
+
+    async fn await_acp_probe_message(app: &mut App) -> TurnMsg {
+        let rx = app
+            .rx
+            .as_mut()
+            .expect("the test app owns the event receiver");
+        let msg = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match rx.recv().await {
+                    Some(msg @ TurnMsg::AcpModelCatalog { .. }) => return Some(msg),
+                    Some(_) => continue,
+                    None => return None,
+                }
+            }
+        })
+        .await
+        .expect("the ACP probe message arrives within 15s");
+        msg.expect("the event channel stayed open")
+    }
 
     /// Dynamic ACP model discovery populates the `/model` picker from a fake
     /// in-memory ACP server (`probe_acp_client` over `tokio::io::duplex`, no
@@ -386,7 +458,11 @@ mod acp_picker_tests {
         app.model_selector = Some(super::model_selector(app.build_model_choices()));
         app.acp_model_loading = true;
 
-        app.apply_acp_catalog_result(generation, vec![(spec.clone(), probe.available_models)]);
+        app.apply_acp_catalog_result(
+            generation,
+            vec![(spec.clone(), probe.available_models)],
+            None,
+        );
         assert!(!app.acp_model_loading);
 
         let sel = app.model_selector.as_ref().expect("model selector open");
@@ -470,7 +546,11 @@ mod acp_picker_tests {
             app.model_selector = Some(super::model_selector(app.build_model_choices()));
 
             if acp_first {
-                app.apply_acp_catalog_result(generation, vec![(spec.clone(), acp_models.clone())]);
+                app.apply_acp_catalog_result(
+                    generation,
+                    vec![(spec.clone(), acp_models.clone())],
+                    None,
+                );
                 app.apply_catalog_result(
                     generation,
                     chatgpt_models.clone(),
@@ -484,7 +564,11 @@ mod acp_picker_tests {
                     hrdr_agent::CatalogSource::Fresh,
                     None,
                 );
-                app.apply_acp_catalog_result(generation, vec![(spec.clone(), acp_models.clone())]);
+                app.apply_acp_catalog_result(
+                    generation,
+                    vec![(spec.clone(), acp_models.clone())],
+                    None,
+                );
             }
 
             let sel = app.model_selector.as_ref().expect("selector stays open");
@@ -543,6 +627,96 @@ mod acp_picker_tests {
         assert!(
             app.picker_acp_specs().is_empty(),
             "picker_acp_specs returns nothing when filtered to a non-ACP provider"
+        );
+    }
+
+    /// A failed ACP probe is reported but not cached as an empty list, so
+    /// reopening `/model` probes the provider again and its models appear.
+    #[tokio::test]
+    async fn a_failed_acp_model_probe_is_not_cached_and_reopen_retries() {
+        let Some(py) = hrdr_test_support::probe_python() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("retry_probe.py");
+        std::fs::write(&script, ACP_RETRY_PROBE).unwrap();
+        let state = dir.path().join("state");
+        let mut config = hrdr_agent::AgentConfig {
+            cwd: dir.path().to_path_buf(),
+            ..Default::default()
+        };
+        config.providers.insert(
+            "agy".to_string(),
+            hrdr_agent::ProviderConfig {
+                kind: Some(hrdr_agent::ProviderProtocol::Acp),
+                command: Some(py.to_string()),
+                args: vec![
+                    "-u".to_string(),
+                    script.display().to_string(),
+                    state.display().to_string(),
+                ],
+                ..Default::default()
+            },
+        );
+        let spec = config
+            .resolve_acp_provider("agy")
+            .expect("configured agy ACP spec resolves");
+        let ui = hrdr_app::UiConfig {
+            auto_resume: false,
+            ..Default::default()
+        };
+        let mut app = App::new(config, ui, "").expect("App::new succeeds");
+
+        {
+            let mut host = TuiHost {
+                app: &mut app,
+                from_hub: false,
+                hub_error: None,
+            };
+            host.begin_model_selector_for("agy");
+        }
+        let msg = await_acp_probe_message(&mut app).await;
+        app.on_turn_msg(msg);
+        assert!(
+            !app.acp_model_cache.contains_key(&spec),
+            "a failed probe must not be cached as an empty model list"
+        );
+        assert!(
+            !app.acp_model_loading,
+            "the in-flight state clears after a failed probe"
+        );
+        let toast = app.toasts.last_body().unwrap_or_default();
+        assert!(
+            toast.contains("ACP model probe failed"),
+            "the failed probe is surfaced: {toast}"
+        );
+
+        app.close_model_selector();
+        {
+            let mut host = TuiHost {
+                app: &mut app,
+                from_hub: false,
+                hub_error: None,
+            };
+            host.begin_model_selector_for("agy");
+        }
+        let msg = await_acp_probe_message(&mut app).await;
+        app.on_turn_msg(msg);
+        let models = app
+            .acp_model_cache
+            .get(&spec)
+            .expect("the retried probe caches its models");
+        assert_eq!(
+            models.len(),
+            1,
+            "retried probe caches one model: {models:?}"
+        );
+        assert_eq!(models[0].model_id, "retry-model");
+        let sel = app.model_selector.as_ref().expect("picker stays open");
+        assert!(
+            sel.rows()
+                .any(|c| c.provider == "agy" && c.model == "retry-model"),
+            "the retried probe populates the picker rows"
         );
     }
 }

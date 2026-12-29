@@ -127,15 +127,17 @@ pub(crate) enum TurnMsg {
         warning: Option<String>,
     },
     /// An async ACP model probe finished for one or more ACP providers.
-    /// Successful/completed probes populate the session cache even if the
-    /// picker closed in the meantime; the open picker is updated only when
-    /// `generation` still matches.
+    /// Successful probes populate the session cache even if the picker closed in
+    /// the meantime; failed probes are left uncached so they can be retried, and
+    /// only surface their `warning` when `generation` still matches the open
+    /// picker.
     AcpModelCatalog {
         generation: u64,
         discovered: Vec<(
             hrdr_agent::acp::AcpServerSpec,
             Vec<hrdr_agent::acp::AcpModelInfo>,
         )>,
+        warning: Option<String>,
     },
     /// A background provider model-list refresh finished (stale caches on
     /// `/model` open, or a forced refresh after login/key replacement). The open

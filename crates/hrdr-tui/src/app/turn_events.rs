@@ -395,7 +395,8 @@ impl App {
             TurnMsg::AcpModelCatalog {
                 generation,
                 discovered,
-            } => self.apply_acp_catalog_result(generation, discovered),
+                warning,
+            } => self.apply_acp_catalog_result(generation, discovered, warning),
             TurnMsg::ProviderModelsRefreshed => self.rebuild_model_selector_choices(),
             TurnMsg::ConfigChanged => {
                 // One ping for hrdr's own config and hudr's files alike:

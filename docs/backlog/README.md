@@ -91,7 +91,6 @@
 - [Enforce `max_cost` on a metered ACP agent: refuse one that reports no cost, and stop a turn at the cap](acp-metered-cap.md)
 - [An ACP quota push that arrives mid-turn shows only after the turn](acp-quota-push-delayed-mid-turn.md)
 - [Command Code cache-auto](command-code-cache-auto.md)
-- [A failed ACP model probe is cached as “no models”](failed-acp-model-probe-cached-empty.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
 - [Grok (xAI) provider and `grok-acp` preset](grok-xai-provider-and-grok-acp.md)
 - [Live-provider smoke tests: image/PDF and head-only summarization left](live-provider-smoke-tests.md)

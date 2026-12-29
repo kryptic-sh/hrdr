@@ -145,6 +145,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A failed ACP model probe no longer caches an empty model list**, so an ACP
+  provider whose probe failed is probed again when `/model` reopens and its
+  models appear (`crates/hrdr-tui`).
 - **An ACP agent gets the messages nobody has answered yet** when a turn without
   a message of its own, such as `/init`, is the first one after a switch to it.
   It was sent only the last message, or only the notes since then
