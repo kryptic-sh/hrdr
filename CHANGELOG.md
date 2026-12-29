@@ -153,6 +153,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`hrdr mcp` can spawn its detached session owner after the binary is replaced
+  in place.** On Linux `/proc/self/exe` then ends in ` (deleted)`, whose spawn
+  failed with `ENOENT`. The owner now starts from the stripped install path when
+  the literal path is gone and the stripped one exists (`apps/hrdr`).
 - **A mid-turn ACP `quota/status_update` reaches the status bar at once**, and a
   busy pane still contributes its live ACP connection to a `/usage` refresh. The
   live `AcpQuota` handle is now kept beside the agent's lock on `AgentHandle`
