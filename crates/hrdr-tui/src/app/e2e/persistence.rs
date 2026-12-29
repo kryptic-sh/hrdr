@@ -975,3 +975,89 @@ async fn quitting_mid_turn_autosaves_the_in_progress_transcript() {
         "the partial reply survives the quit"
     );
 }
+
+/// A session with one save being written and a newer one, under the name "renamed",
+/// waiting for it. Returns its id and file.
+async fn a_session_with_a_queued_save(h: &mut Harness) -> (String, std::path::PathBuf) {
+    h.save_drain().await;
+    let id = h.app.state().id.clone().expect("saved");
+    let path = hrdr_app::session_file_path(&h.app.state().cwd, &id);
+    h.app.enqueue_save();
+    h.app.state_mut().name = "renamed".to_string();
+    h.app.enqueue_save();
+    assert!(h.app.save_in_flight);
+    (id, path)
+}
+
+/// The newer save waits for the one being written, and by then `/new` has left the
+/// session.
+#[tokio::test]
+async fn a_new_session_during_a_save_keeps_the_newer_one_of_the_old_session() {
+    let _data_home = isolated_data_home();
+    let mut h = late_ends::after_first_turn(vec![MockReply::Text("hi".to_string())]).await;
+    let (_, left) = a_session_with_a_queued_save(&mut h).await;
+
+    h.app.clear_all();
+    assert!(
+        matches!(
+            hrdr_app::Session::open_path(&left, false),
+            Err(hrdr_app::OpenError::Busy { .. })
+        ),
+        "nobody else opens it before that save is written"
+    );
+    h.app.await_saves().await.expect("both saves land");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&left).unwrap()).unwrap();
+    assert_eq!(file["name"], "renamed");
+    assert!(h.app.state().id.is_none(), "the new session has no file");
+    assert!(
+        hrdr_app::Session::open_path(&left, false).is_ok(),
+        "and the old one is free again"
+    );
+}
+
+/// Our own lock is no other window.
+#[tokio::test]
+async fn resuming_the_session_just_left_says_that_it_is_still_being_saved() {
+    let _data_home = isolated_data_home();
+    let mut h = late_ends::after_first_turn(vec![MockReply::Text("hi".to_string())]).await;
+    let (id, path) = a_session_with_a_queued_save(&mut h).await;
+    h.app.clear_all();
+    h.app.resume_locked_path(id.clone(), &path);
+    let said = h.app.toasts.last_body().unwrap_or_default();
+    assert!(said.contains("is still being saved"), "{said}");
+    assert!(h.app.pending_fork.is_none(), "no copy is offered");
+    let refused = h
+        .app
+        .resume_locked_path_origin(id.clone(), &path, true)
+        .expect_err("the hub is told");
+    assert!(refused.contains("is still being saved"), "{refused}");
+
+    h.app.await_saves().await.expect("both saves land");
+    h.app.resume_locked_path(id.clone(), &path);
+    assert_eq!(h.app.state().id, Some(id));
+}
+
+/// The first save of a session holds the name for it. It can be the one that waits
+/// when `/new` leaves the session.
+#[tokio::test]
+async fn a_new_session_during_a_save_keeps_the_first_one_of_a_session_with_its_name() {
+    let _data_home = isolated_data_home();
+    let mut h = late_ends::after_first_turn(vec![MockReply::Text("hi".to_string())]).await;
+    h.save_drain().await;
+    h.app.enqueue_save();
+    h.app.clear_all();
+    h.app.reserve_session_id("a short one");
+    let id = h.app.state().id.clone().expect("named");
+    let path = hrdr_app::session_file_path(&h.app.state().cwd, &id);
+    assert!(h.app.pending_reservation.is_some(), "its save waits");
+
+    h.app.clear_all();
+    assert!(h.app.pending_reservation.is_none());
+    assert!(
+        h.app.left_saves.last().unwrap().reserved(),
+        "the name is held until the file is there"
+    );
+    h.app.await_saves().await.expect("both saves land");
+    assert!(path.exists());
+}
