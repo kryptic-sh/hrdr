@@ -17,12 +17,13 @@ impl Agent {
     /// `session/set_model` on the existing session instead of recreating it.
     /// When a persisted ACP session binding is pending for `spec.name`, tries
     /// `session/resume` (preferred) or `session/load` before falling back to
-    /// `session/new`.
+    /// `session/new`. The last of what it returns is whether the session is new, so
+    /// that the agent has seen nothing of the conversation.
     async fn ensure_acp_session<F>(
         &mut self,
         spec: &acp::AcpServerSpec,
         on_event: &mut F,
-    ) -> Result<(Arc<acp::AcpClient>, String)>
+    ) -> Result<(Arc<acp::AcpClient>, String, bool)>
     where
         F: FnMut(AgentEvent),
     {
@@ -49,7 +50,11 @@ impl Agent {
                 }
                 session.model_id = Some(requested_model);
             }
-            return Ok((Arc::clone(&session.client), session.session_id.clone()));
+            return Ok((
+                Arc::clone(&session.client),
+                session.session_id.clone(),
+                false,
+            ));
         }
 
         // Different provider spec or cwd: tear down any prior session before
@@ -196,6 +201,7 @@ impl Agent {
         };
 
         self.ensure_not_retired()?;
+        let is_new = resumed.is_none();
         // A reattached session counts on from the cost saved with its binding.
         let (session_id, models, modes, tier, reported_cost) = match resumed {
             Some(resumed) => resumed,
@@ -238,7 +244,38 @@ impl Agent {
             ))),
             _mcp_bridge: mcp_bridge,
         });
-        Ok((client, session_id))
+        Ok((client, session_id, is_new))
+    }
+
+    /// What a turn sends to an ACP agent, which keeps its own history: the turn's
+    /// message (`prompt_start` on), with the unsent notes pushed between turns ahead
+    /// of it. A turn that brings no message answers the last one, if that is a user
+    /// message. A `new_session` has seen none, so it is sent all that came after the
+    /// last reply; one that goes on, or is resumed, has the earlier ones.
+    fn acp_prompt(&self, prompt_start: usize, new_session: bool) -> Vec<acp::ContentBlock> {
+        let prompt_start = if prompt_start < self.messages.len() {
+            prompt_start
+        } else {
+            let unanswered = self
+                .messages
+                .iter()
+                .rev()
+                .take_while(|m| m.role == Role::User)
+                .count();
+            prompt_start
+                - if new_session {
+                    unanswered
+                } else {
+                    unanswered.min(1)
+                }
+        };
+        let fresh: Vec<ChatMessage> = self.messages[..prompt_start]
+            .iter()
+            .filter(|m| m.origin == MessageOrigin::Note)
+            .chain(&self.messages[prompt_start..])
+            .cloned()
+            .collect();
+        acp::session::messages_to_acp_blocks(&fresh)
     }
 
     /// Execute one turn against an ACP-backed provider, mapping streaming
@@ -260,36 +297,8 @@ impl Agent {
             ended: bool,
         }
 
-        // A turn that brings no message answers the last one, if that is a user
-        // message. A new session has seen none, so it is sent all that came after
-        // the last reply; one that goes on, or is resumed, has the earlier ones.
-        let prompt_start = if prompt_start < self.messages.len() {
-            prompt_start
-        } else {
-            let new_session = self.acp_session.is_none() && self.pending_acp_resume.is_none();
-            let unanswered = self
-                .messages
-                .iter()
-                .rev()
-                .take_while(|m| m.role == Role::User)
-                .count();
-            prompt_start
-                - if new_session {
-                    unanswered
-                } else {
-                    unanswered.min(1)
-                }
-        };
-        // The ACP agent keeps its own history, so a note pushed between turns
-        // reaches it only as part of a prompt: unsent ones go ahead of this one.
-        let fresh: Vec<ChatMessage> = self.messages[..prompt_start]
-            .iter()
-            .filter(|m| m.origin == MessageOrigin::Note)
-            .chain(&self.messages[prompt_start..])
-            .cloned()
-            .collect();
-        let prompt_blocks = acp::session::messages_to_acp_blocks(&fresh);
-        if prompt_blocks.is_empty() {
+        // Looked at first, so that a turn with nothing to send opens no session.
+        if self.acp_prompt(prompt_start, false).is_empty() {
             self.fire_turn_end_hooks(on_event).await;
             self.release_finished_subagents();
             self.age_todos();
@@ -305,7 +314,8 @@ impl Agent {
             self.budget_cap_check()?;
         }
 
-        let (client, session_id) = self.ensure_acp_session(spec, on_event).await?;
+        let (client, session_id, new_session) = self.ensure_acp_session(spec, on_event).await?;
+        let prompt_blocks = self.acp_prompt(prompt_start, new_session);
         // Marked before the prompt is awaited, so one stopped there (Esc) is not
         // sent twice.
         let carried = self.mark_notes_carried();

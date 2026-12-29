@@ -638,6 +638,11 @@ async fn a_turn_without_a_message_sends_a_new_session_all_that_is_unanswered() {
         note.origin = hrdr_llm::MessageOrigin::Note;
         note
     };
+    let report = |text: &str| {
+        let mut report = user(text);
+        report.origin = hrdr_llm::MessageOrigin::Tool;
+        report
+    };
     // A request that has carried a note marks it as the user's: "a carried note".
     for (history, sent) in [
         (vec![note("a note"), user("q")], vec!["a note", "q"]),
@@ -646,7 +651,7 @@ async fn a_turn_without_a_message_sends_a_new_session_all_that_is_unanswered() {
             vec![user("q"), user("a carried note")],
             vec!["q", "a carried note"],
         ),
-        (vec![user("q"), user("a report")], vec!["q", "a report"]),
+        (vec![user("q"), report("a report")], vec!["q", "a report"]),
     ] {
         let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
             .expect("construct ACP agent");
@@ -684,59 +689,85 @@ async fn a_turn_without_a_message_sends_a_new_session_all_that_is_unanswered() {
     }
 }
 
-/// A session that is resumed has seen the earlier messages: a turn that brings none
-/// sends it only the last one.
+/// A session that is resumed has seen the earlier messages, so a turn that brings none
+/// sends it only the last one. The new one that takes its place has seen nothing,
+/// whatever kept the saved one from being resumed.
 #[tokio::test]
-async fn a_turn_without_a_message_sends_a_resumed_session_only_the_last_one() {
-    let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
-        .expect("construct ACP agent");
-    agent.set_acp_session_binding(Some(PersistedAcpSession {
-        provider: "agy".to_string(),
-        session_id: "sess-persisted".to_string(),
-        reported_cost: Default::default(),
-    }));
-    let (client, mut server_in, mut server_out) = make_duplex_pair();
-    agent.set_acp_client(client);
-    let server = tokio::spawn(async move {
-        for (method, result) in [
-            (
-                "initialize",
-                json!({
-                    "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": true },
-                    "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
-                }),
-            ),
-            (
-                "session/load",
-                json!({
-                    "models": {
-                        "currentModelId": "model-a",
-                        "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
-                    }
-                }),
-            ),
-        ] {
-            let request = read_json_line(&mut server_in).await.expect(method);
-            assert_eq!(request["method"], method);
-            let reply = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
-            send_json_line(&mut server_out, &reply).await;
+async fn a_turn_without_a_message_knows_a_resumed_session_from_its_replacement() {
+    let load = json!({ "loadSession": true });
+    let resume = json!({ "sessionCapabilities": { "resume": {} } });
+    for (provider, capabilities, reattach, resumed) in [
+        ("agy", &load, Some("session/load"), true),
+        ("agy", &resume, Some("session/resume"), true),
+        ("agy", &load, Some("session/load"), false),
+        ("agy", &resume, Some("session/resume"), false),
+        ("agy", &json!({}), None, false),
+        ("claude-acp", &load, None, false),
+    ] {
+        let case = format!("{provider} {capabilities} resumed={resumed}");
+        let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+            .expect("construct ACP agent");
+        agent.set_acp_session_binding(Some(PersistedAcpSession {
+            provider: provider.to_string(),
+            session_id: "sess-persisted".to_string(),
+            reported_cost: Default::default(),
+        }));
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        agent.set_acp_client(client);
+
+        let mut replies = vec![(
+            "initialize",
+            json!({ "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": capabilities,
+                "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+            }}),
+        )];
+        let session = json!({ "result": {
+            "sessionId": "sess-fresh",
+            "models": {
+                "currentModelId": "model-a",
+                "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
+            }
+        }});
+        if let Some(method) = reattach {
+            let refused = json!({ "error": { "code": -32001, "message": "session expired" } });
+            replies.push((method, if resumed { session.clone() } else { refused }));
         }
-        let prompt = read_json_line(&mut server_in).await.expect("prompt");
-        answer_end_turn(&mut server_out, &prompt).await;
-        block_texts(&prompt)
-    });
+        if !resumed {
+            replies.push(("session/new", session));
+        }
+        let server = tokio::spawn(async move {
+            for (method, mut reply) in replies {
+                let request = read_json_line(&mut server_in).await.expect(method);
+                assert_eq!(request["method"], method);
+                reply["jsonrpc"] = json!("2.0");
+                reply["id"] = request["id"].clone();
+                send_json_line(&mut server_out, &reply).await;
+            }
+            let prompt = read_json_line(&mut server_in).await.expect("prompt");
+            answer_end_turn(&mut server_out, &prompt).await;
+            block_texts(&prompt)
+        });
 
-    let mut messages = agent.messages().to_vec();
-    messages.extend(["q", "a report"].map(hrdr_llm::ChatMessage::user));
-    agent.set_messages(messages);
-    agent.run(Mailbox::new(), |_| {}).await.expect("turn");
-    // Without a prompt the server would wait for ever.
-    drop(agent);
+        let mut messages = agent.messages().to_vec();
+        messages.extend(["q", "a report"].map(hrdr_llm::ChatMessage::user));
+        agent.set_messages(messages);
+        agent.run(Mailbox::new(), |_| {}).await.expect(&case);
+        // Without a prompt the server would wait for ever.
+        drop(agent);
 
-    let texts = server.await.expect("server");
-    assert_eq!(texts.len(), 1, "{texts:?}");
-    assert!(texts[0].ends_with("a report"), "{texts:?}");
+        let texts = server.await.expect("server");
+        let sent: &[&str] = if resumed {
+            &["a report"]
+        } else {
+            &["q", "a report"]
+        };
+        assert_eq!(texts.len(), sent.len(), "{case}: {texts:?}");
+        for (text, end) in texts.iter().zip(sent) {
+            assert!(text.ends_with(end), "{case}: {texts:?}");
+        }
+    }
 }
 
 /// A session that goes on after a refused prompt has seen it, so a turn that brings no
