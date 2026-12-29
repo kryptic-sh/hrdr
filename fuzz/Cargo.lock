@@ -1484,7 +1484,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-agent"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1514,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-app"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "capr",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-editor"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "crossterm",
  "hjkl-buffer",
@@ -1562,7 +1562,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-llm"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1580,7 +1580,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-tools"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1608,7 +1608,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-transcript"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "jiff",
  "serde",
@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "hrdr-tui"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "anyhow",
  "async-trait",
