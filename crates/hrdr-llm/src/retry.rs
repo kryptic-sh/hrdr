@@ -206,6 +206,43 @@ pub(crate) fn is_usage_limit_text(text: &str) -> bool {
     USAGE_LIMIT_PHRASES.iter().any(|n| lower.contains(n))
 }
 
+/// Error codes that name a spent balance or a spend cap whatever the status.
+const SPENT_ACCOUNT_CODES: &[&str] = &["insufficient_quota", "billing_hard_limit_reached"];
+
+/// How a provider's message starts when it refuses a request with a 400 over the
+/// account's money: Anthropic's empty balance and its two spend limits, OpenAI's
+/// budget, and Command Code's credits not covering the request.
+const SPENT_ACCOUNT_OPENINGS: &[&str] = &[
+    "your credit balance is too low",
+    "you have reached your specified api usage limits",
+    "you have reached your specified workspace api usage limits",
+    "billing hard limit has been reached",
+    "you have insufficient credits",
+];
+
+/// Whether the error object of a 400 says that the account's balance or spend limit is used
+/// up. A 400 mostly refuses what the request holds and can quote it, a tool named
+/// `billing` for one, so [`is_usage_limit_text`] would be too wide: only the code or
+/// the start of the message counts.
+pub(crate) fn is_spent_account_error(error: &serde_json::Value) -> bool {
+    let field = |key: &str| error.get(key).and_then(serde_json::Value::as_str);
+    let named = ["code", "type"]
+        .into_iter()
+        .filter_map(field)
+        .any(|code| SPENT_ACCOUNT_CODES.contains(&code));
+    let message = field("message").unwrap_or_default().to_ascii_lowercase();
+    named
+        || SPENT_ACCOUNT_OPENINGS
+            .iter()
+            .any(|opening| message.starts_with(opening))
+}
+
+/// [`is_spent_account_error`] for the body of a refused request.
+pub(crate) fn is_spent_account_refusal(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|body| is_spent_account_error(body.get("error").unwrap_or(&body)))
+}
+
 /// Whether an error is a usage/quota limit — the [`ChatErrorKind::UsageLimit`]
 /// class, or the phrase scan for errors that never went through the typed
 /// classifier. The third classifier alongside [`is_transient`] and
@@ -762,6 +799,32 @@ mod tests {
             // all nine retries.
             let left = spend(&mut budget, &chat_err(ChatErrorKind::Transient, None)).await;
             assert_eq!(left.len(), 9, "{kind:?} must not consume the budget");
+        }
+    }
+
+    #[test]
+    fn a_400_is_a_spent_account_only_when_the_error_itself_says_so() {
+        for body in [
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}"#,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."}}"#,
+            r#"{"error":{"code":"billing_hard_limit_reached","message":"Billing hard limit has been reached","type":"invalid_request_error"}}"#,
+            r#"{"error":{"code":"insufficient_quota","message":"no"}}"#,
+            r#"{"error":{"message":"You have insufficient credits to make this request while your other requests are still running. Please wait for them to finish or purchase more credits to continue using the service.","type":"invalid_request_error","code":"BAD_REQUEST"}}"#,
+            r#"{"message":"Billing hard limit has been reached"}"#,
+        ] {
+            assert!(is_spent_account_refusal(body), "{body}");
+        }
+        for body in [
+            r#"{"error":{"message":"Invalid schema for function 'billing_report'","code":"invalid_function_parameters"}}"#,
+            r#"{"error":{"message":"messages.3: unexpected text 'Your credit balance is too low'"}}"#,
+            r#"{"error":{"message":"tools.0.name: 'insufficient_quota' is not allowed","param":"insufficient_quota"}}"#,
+            r#"{"error":{"message":"messages.3: unexpected text 'You have insufficient credits'","code":"BAD_REQUEST"}}"#,
+            r#"{"error":"Your spend limit is not a number"}"#,
+            "billing hard limit has been reached",
+            "",
+        ] {
+            assert!(!is_spent_account_refusal(body), "{body}");
         }
     }
 
