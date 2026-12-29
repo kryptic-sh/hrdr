@@ -738,6 +738,75 @@ async fn rebuild_restored_agent_refuses_an_uncanonical_record_once_the_stored_fo
     );
 }
 
+/// A persisted run's durable transcript stamps its events; restoring the run
+/// seeds the sub-agent's stamp source above the highest persisted sequence so
+/// its new events never reuse a key.
+#[tokio::test]
+async fn a_restored_subagent_continues_above_its_persisted_sequence() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let sub = work.path().join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let base_url = "http://127.0.0.1:9/v1";
+    let here = hrdr_tools::canonical_cwd_or_nearest(work.path());
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: here,
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let canonical_sub = hrdr_tools::canonical_cwd_or_nearest(&sub);
+    let (record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        &canonical_sub,
+        base_url,
+        17,
+        "inspect auth",
+        "done",
+    );
+    let start = transcript_log::Record::Start {
+        model: "m".into(),
+        label: "explorer".into(),
+        prompt: "inspect auth".into(),
+        ts: 1,
+    };
+    let text = transcript_log::Record::Text {
+        chunk: "prior".into(),
+    };
+    let end = transcript_log::Record::End {
+        status: transcript_log::EndStatus::Ok,
+        bytes: 5,
+        ts: 2,
+    };
+    std::fs::write(
+        sub_dir.join("000-explore.jsonl"),
+        format!(
+            "{}\n{}\n{}\n",
+            serde_json::to_string(&transcript_log::Line::framing(&start)).unwrap(),
+            serde_json::to_string(&transcript_log::Line::stamped(&text, 37, 1_000)).unwrap(),
+            serde_json::to_string(&transcript_log::Line::framing(&end)).unwrap(),
+        ),
+    )
+    .unwrap();
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let (live_key, _) = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("restore succeeds")
+        .expect("restored run registers");
+    let source = parent
+        .registry
+        .stamp_source(live_key)
+        .expect("restored entry registered");
+    let next = source.stamp(crate::AgentEvent::Text("after restore".into()));
+    assert_eq!(
+        next.stamp().expect("stamped").seq,
+        38,
+        "the restored sub-agent continues above persisted sequence 37"
+    );
+}
+
 /// A session resumed in another folder still restores a canonical recorded
 /// folder, even when hrdr was started somewhere else.
 #[tokio::test]

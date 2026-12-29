@@ -101,7 +101,7 @@ pub(crate) fn flush_transcript_events(ts: &TranscriptWriter, to_write: &[Stamped
                 Some(stamp) => w.write_stamped(&rec, stamp),
                 None => {
                     debug_assert!(false, "canonical event reached the log unstamped");
-                    w.write(&rec);
+                    w.write_unstamped_fallback(&rec);
                 }
             },
             None => w.flush(),
@@ -157,7 +157,7 @@ impl AgentRegistry {
             // line in the file is the total.
             let mut w = ts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (usd, partial) = self.session_spend_now();
-            w.write(&crate::transcript_log::Record::Cost(
+            w.write_framing(&crate::transcript_log::Record::Cost(
                 crate::transcript_log::TranscriptCost::from_usd(usd, partial),
             ));
         }
@@ -364,10 +364,16 @@ impl AgentRegistry {
         let Ok(writer) = crate::transcript_log::TranscriptLog::append(path) else {
             return;
         };
+        let highest = writer.highest_seq();
         let writer = Arc::new(Mutex::new(writer));
         self.update(key, |e| {
             if e.transcript.is_none() {
                 e.transcript = Some(writer);
+                // A continued agent's fresh events must not reuse a sequence
+                // already persisted in the log it just attached to.
+                if let Some(h) = highest {
+                    e.stamp.seed_above(h);
+                }
             }
         });
     }

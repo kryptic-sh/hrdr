@@ -2047,6 +2047,65 @@ fn attach_transcript_never_leaves_two_writers_on_one_file() {
     }
 }
 
+/// Attaching a transcript seeds the agent's stamp source above the log's
+/// highest persisted sequence, and a counter already ahead is never lowered.
+#[test]
+fn attach_transcript_seeds_the_stamp_source_above_the_persisted_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("continue.jsonl");
+    {
+        let mut w = crate::transcript_log::TranscriptLog::create(dir.path(), "continue").unwrap();
+        for seq in [5u64, 41, 17] {
+            w.write_stamped(
+                &crate::transcript_log::Record::Text {
+                    chunk: format!("old {seq}"),
+                },
+                crate::EventStamp {
+                    seq,
+                    at_ms: 1_000 + seq as i64,
+                },
+            );
+            w.flush();
+        }
+    }
+
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    live.attach_transcript(1, &path);
+    let source = live.stamp_source(1).expect("registered entry");
+    let next = source.stamp(crate::AgentEvent::Text("new".into()));
+    assert_eq!(
+        next.stamp().expect("stamped").seq,
+        42,
+        "the next event lands above 41, not 1"
+    );
+
+    // A log below an already-ahead counter must not lower it.
+    let lower_path = dir.path().join("lower.jsonl");
+    {
+        let mut w = crate::transcript_log::TranscriptLog::create(dir.path(), "lower").unwrap();
+        w.write_stamped(
+            &crate::transcript_log::Record::Text {
+                chunk: "old".into(),
+            },
+            crate::EventStamp { seq: 3, at_ms: 10 },
+        );
+        w.flush();
+    }
+    let ahead = AgentRegistry::new();
+    ahead.register(entry(2));
+    ahead
+        .stamp_source(2)
+        .expect("registered entry")
+        .seed_above(100);
+    ahead.attach_transcript(2, &lower_path);
+    let next = ahead
+        .stamp_source(2)
+        .expect("registered entry")
+        .stamp(crate::AgentEvent::Text("next".into()));
+    assert_eq!(next.stamp().expect("stamped").seq, 101);
+}
+
 /// `continue_or_finish` is the delegation loop's turn-boundary decision. With
 /// an EMPTY queue it SETTLES: the agent is marked idle, its clock stopped, its
 /// finish time stamped, and a retention marker handed back for the wait.

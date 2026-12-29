@@ -112,15 +112,13 @@ refactors already weighed and declined.
   projection of those raw records, not a rewrite of stored data
   ([transcript-core](plan/transcript-core.md) display slices).
 
-- **Thinking time is moving from display-only to persisted** (owner, 2026-12-21;
-  planned in [transcript-core](plan/transcript-core.md)'s stamped slices, not
-  built). Today `Reasoning.took_ms` is measured by the frontend and never
-  persisted, so a restored thought settles at zero; log lines carry a time
-  (`at_ms`), but nothing computes thinking time from it. Decided: every
-  transcript record carries a per-agent sequence and a unix-millisecond time,
-  and thinking time is computed from event times, live and restored alike; a
-  file written before the change shows no thinking time
-  ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
+- **Thinking time is persisted from event stamps** (2026-12-29):
+  `Reasoning.took_ms` is computed from the canonical `(seq, at_ms)` stamps on
+  durable transcript event lines (the next event's `at_ms` minus the thought's
+  opening `first_at_ms`), live and restored alike; framing lines carry no
+  canonical stamp, and a legacy file written before the change folds with
+  `took_ms` `None` (settled to `Some(0)` on restore, so restored thoughts do not
+  spin) ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
 
 - **`AgentEvent::Notice` never reaches the model.** The channel that reaches the
   model is a note appended to the round's last tool result — the shape the

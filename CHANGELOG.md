@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Durable transcript event lines carry canonical `seq` and `at_ms`.** Event
+  records serialize their agent's per-agent sequence and unix-millisecond time
+  (a coalesced line keeps its first delta's); `Start`/`Error`/`End`/`Cost`
+  framing lines carry neither and keep their own `ts`, while legacy lines with
+  `at_ms` alone fold unstamped. Reopening a log scans its highest persisted
+  sequence, and reopened, forked and restored transcripts seed the agent's
+  `StampSource` above it so new events never collide (`crates/hrdr-transcript`,
+  `crates/hrdr-agent`).
 - **`hrdr run --json` canonical event lines carry `seq` and `at_ms`.** `prompt`,
   `steer`, `text`, `reasoning`, `tool_start`, `tool_output`, `tool_end`, agent
   `notice`, `peer` and `peer_relayed` lines carry the producer's per-agent `seq`

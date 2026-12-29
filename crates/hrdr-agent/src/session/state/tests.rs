@@ -727,23 +727,47 @@ mod roundtrip_audit {
             // reply, and a tool call with args + result.
             let path = session_transcript_path(&cwd, "jsonl-rebuild");
             let mut w = TranscriptLog::append(&path).unwrap();
-            w.write(&Record::Steered {
-                text: "audit the config".into(),
-            });
-            w.write(&Record::Text {
-                chunk: "on it".into(),
-            });
-            w.write(&Record::ToolStart {
-                id: "c1".into(),
-                name: "read".into(),
-                args: r#"{"path":"config.toml"}"#.into(),
-            });
-            w.write(&Record::ToolEnd {
-                id: "c1".into(),
-                name: "read".into(),
-                result: "port = 8080".into(),
-                ok: true,
-            });
+            w.write_stamped(
+                &Record::Steered {
+                    text: "audit the config".into(),
+                },
+                crate::EventStamp {
+                    seq: 1,
+                    at_ms: 1_000,
+                },
+            );
+            w.write_stamped(
+                &Record::Text {
+                    chunk: "on it".into(),
+                },
+                crate::EventStamp {
+                    seq: 2,
+                    at_ms: 1_100,
+                },
+            );
+            w.write_stamped(
+                &Record::ToolStart {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    args: r#"{"path":"config.toml"}"#.into(),
+                },
+                crate::EventStamp {
+                    seq: 3,
+                    at_ms: 1_200,
+                },
+            );
+            w.write_stamped(
+                &Record::ToolEnd {
+                    id: "c1".into(),
+                    name: "read".into(),
+                    result: "port = 8080".into(),
+                    ok: true,
+                },
+                crate::EventStamp {
+                    seq: 4,
+                    at_ms: 1_300,
+                },
+            );
             drop(w);
 
             // Load rebuilds the transcript from that jsonl.

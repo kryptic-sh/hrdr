@@ -145,39 +145,46 @@ The durable contract every writer of session files has to match
   write-capable record faces a read-only or jailed parent. The mode a restored
   run gets follows [precedence](sandbox.md#precedence).
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
-  `transcript_log::Record` per line, tagged by `t` in snake case. Written by
-  `TranscriptLog`: owner-only (`owner_only_options`, directory through
-  `create_dir_owner_only`); a line lands whole or is rolled back with `set_len`,
-  and a file that already ends mid-line (`ends_mid_line`) gets a leading newline
-  so the fragment stays one bad line; streamed deltas coalesce per kind (and per
-  tool id for output) up to `COALESCE_BYTES`, flushed at boundaries, at a turn
-  end and on `Drop`. A line already `COALESCE_AGE` old takes no more: the next
-  record flushes it, so a delta after a silence has a line of its own. There is
-  no timer: the last deltas before a silence reach the disk with the next record
-  or flush, or on `Drop`. Readers split on bytes, decode lossily and skip lines
-  that do not parse (`fold_lines`), so one torn line never truncates a resume.
-  The main agent's log is opened with `TranscriptLog::append` (stable across
-  resumes); a sub-agent's with `TranscriptLog::create` (exclusive: a taken id is
-  `AlreadyExists`, also when only its `.zst` exists).
-- **Every line carries `at_ms`**, the unix-millisecond time at which
-  `TranscriptLog::write` was handed the record; a coalesced line has its first
-  delta's. It is wall-clock time, so it can step back when the clock is set. An
-  event the registry holds back has the time it was released to the log, not the
-  time it happened: a notice that arrives mid-thought, or a parked call's
-  `ToolEnd` that waits for a later call with its id
-  (`AgentRegistry::record_parked_tool_end`), possibly much later. Lines written
-  before the field was added have none. No reader uses it yet: it is there for
-  whoever reads the file, and `Record` ignores it.
+  `transcript_log::Record` per line, tagged by `t` in snake case, plus the
+  optional canonical line stamp (`seq`, `at_ms`). Written by `TranscriptLog`:
+  owner-only (`owner_only_options`, directory through `create_dir_owner_only`);
+  a line lands whole or is rolled back with `set_len`, and a file that already
+  ends mid-line (`ends_mid_line`) gets a leading newline so the fragment stays
+  one bad line; streamed deltas coalesce per kind (and per tool id for output)
+  up to `COALESCE_BYTES`, flushed at boundaries, at a turn end and on `Drop`. A
+  line already `COALESCE_AGE` old takes no more: the next record flushes it, so
+  a delta after a silence has a line of its own. There is no timer: the last
+  deltas before a silence reach the disk with the next record or flush, or on
+  `Drop`. Readers split on bytes, decode lossily and skip lines that do not
+  parse (`fold_lines`), so one torn line never truncates a resume. The main
+  agent's log is opened with `TranscriptLog::append` (stable across resumes); a
+  sub-agent's with `TranscriptLog::create` (exclusive: a taken id is
+  `AlreadyExists`, also when only its `.zst` exists). `append` scans the
+  existing lines (`max_line_seq`) for the highest persisted `seq`, exposed by
+  `TranscriptLog::highest_seq`, so a reopened log seeds its agent's
+  `StampSource` above it.
+- **Event lines carry canonical `(seq, at_ms)`** (`Line::stamped`), the stamp
+  the agent's `StampSource` gave the event when it was produced; a coalesced
+  line carries its first delta's stamp. It is wall-clock time, so it can step
+  back when the clock is set. `TranscriptLog::write_framing` writes framing
+  lines (`Start`, `Error`, `End`, `Cost`) with neither `seq` nor `at_ms`; their
+  own `ts` says when the agent acted. Legacy lines may carry `at_ms` alone or
+  neither; `fold_lines` stamps a line only when both `seq` and `at_ms` are
+  present (epoch `0` and negative pre-epoch values included), so legacy files
+  fold unstamped with no thinking duration. A continued agent (resumed,
+  attached, restored sub-agent, or a forked session's reopened log) seeds its
+  `StampSource` above the log's highest persisted `seq`
+  (`StampSource::seed_above`), so new events never reuse a persisted key;
+  `Session::fork` copies the stamped transcript.
 - **`Start`, `Error` and `End` also carry `ts`** (unix seconds; `0` means
   absent), the agent's own activity. The sub-agent sweep takes a run's age from
-  it (`inspect_transcript_retention`), for old and new files alike.
-- **Records carry no entry ids or sequence number**, and `Record::Cost` carries
-  the session total. A fold rebuilds entries with the time of the fold, which is
-  why restored thoughts settle as `took_ms: Some(0)`
-  (`settle_restored_entries`). Decided to change (owner, 2026-12-21; not built):
-  every record also gets a per-agent sequence, and thinking time is computed
-  from event times
-  ([transcript-core.md](transcript-core.md#stable-identity-and-time)).
+  it (`inspect_transcript_retention`), for old and new files alike, and a
+  restored sub-agent seeds its stamp source above the log's highest `seq`.
+- **Records carry no entry ids or sequence field**, and `Record::Cost` carries
+  the session total. The sequence and time live on the line beside the record:
+  entries opened by stamped lines carry their `seq`, `first_at_ms` and wire
+  `time`, and a thought's `took_ms` comes from the next stamped event's `at_ms`;
+  legacy lines without a stamp fold with neither.
 - **Tail-first reads** (`read_transcript_tail`) scan backward in
   `REVERSE_READ_CHUNK_BYTES` chunks for `Start` lines, fold the newest
   `DEFAULT_TAIL_RESUME_TURNS` turns, and hand the skipped prefix back as a byte

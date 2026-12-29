@@ -643,12 +643,24 @@ fn sweep_compresses_loads_and_purges_main_session_jsonl() {
         let jsonl_zst = jsonl_path.with_extension("jsonl.zst");
         {
             let mut w = TranscriptLog::append(&jsonl_path).unwrap();
-            w.write(&Record::Steered {
-                text: "hello from jsonl".into(),
-            });
-            w.write(&Record::Text {
-                chunk: "reply from jsonl".into(),
-            });
+            w.write_stamped(
+                &Record::Steered {
+                    text: "hello from jsonl".into(),
+                },
+                crate::EventStamp {
+                    seq: 1,
+                    at_ms: 1_000,
+                },
+            );
+            w.write_stamped(
+                &Record::Text {
+                    chunk: "reply from jsonl".into(),
+                },
+                crate::EventStamp {
+                    seq: 2,
+                    at_ms: 1_100,
+                },
+            );
         }
 
         // 2. Pre-compressed .json.zst with an uncompressed sibling .jsonl:
@@ -661,9 +673,15 @@ fn sweep_compresses_loads_and_purges_main_session_jsonl() {
         let pre_jsonl_zst = pre_jsonl.with_extension("jsonl.zst");
         {
             let mut w = TranscriptLog::append(&pre_jsonl).unwrap();
-            w.write(&Record::Steered {
-                text: "pre-compressed session".into(),
-            });
+            w.write_stamped(
+                &Record::Steered {
+                    text: "pre-compressed session".into(),
+                },
+                crate::EventStamp {
+                    seq: 1,
+                    at_ms: 1_000,
+                },
+            );
         }
 
         sweep_sessions(Some(week), Some(month));
@@ -727,13 +745,13 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
         // Ended 2 days ago: past 24h compress, under 7d purge.
         {
             let mut t = TranscriptLog::create(&sub_dir, "000-compress-me").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(2 * day),
@@ -744,13 +762,13 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
         // Ended 10 days ago (plaintext): past 7d purge, with sibling .json snapshot.
         {
             let mut t = TranscriptLog::create(&sub_dir, "001-purge-plain").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "p".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(10 * day),
@@ -763,13 +781,13 @@ fn ended_subagent_transcripts_wait_for_parent_open_lock_before_sweep() {
         let old_zst_plain = sub_dir.join("002-purge-zst.jsonl");
         {
             let mut t = TranscriptLog::create(&sub_dir, "002-purge-zst").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "z".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(10 * day),
@@ -878,13 +896,13 @@ fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session(
         // Ended 2 days ago: past compress threshold, under purge threshold.
         {
             let mut t = TranscriptLog::create(&sub_dir, "000-retained-compress").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(2 * day),
@@ -898,13 +916,13 @@ fn a_peer_sweep_with_empty_keep_set_spares_ended_transcripts_of_an_open_session(
         // Ended 10 days ago: past purge threshold.
         {
             let mut t = TranscriptLog::create(&sub_dir, "001-retained-purge").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "p".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(10 * day),
@@ -972,7 +990,7 @@ fn sweep_subagents_respects_parent_open_lock_for_interrupted_transcripts() {
         // Interrupted (no End), 2 days old.
         {
             let mut t = TranscriptLog::create(&sub_dir, "000-inflight").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "i".into(),
                 prompt: "p".into(),
@@ -1050,13 +1068,13 @@ fn a_retained_runs_transcript_is_not_compressed() {
         // Settled two days ago: past the 24 h compress threshold.
         {
             let mut t = TranscriptLog::create(&sub_dir, "000-held").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(2 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(2 * day),
@@ -1109,13 +1127,13 @@ fn a_retained_runs_transcript_is_not_purged() {
         // Settled ten days ago: past the 7 d purge threshold.
         {
             let mut t = TranscriptLog::create(&sub_dir, "000-held").unwrap();
-            t.write(&Record::Start {
+            t.write_framing(&Record::Start {
                 model: "m".into(),
                 label: "c".into(),
                 prompt: "p".into(),
                 ts: now.saturating_sub(10 * day + 100),
             });
-            t.write(&Record::End {
+            t.write_framing(&Record::End {
                 status: EndStatus::Ok,
                 bytes: 0,
                 ts: now.saturating_sub(10 * day),
