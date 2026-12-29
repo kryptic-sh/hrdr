@@ -489,7 +489,8 @@ pub struct FailedTurn {
     /// When the turn is started again by itself, in unix milliseconds; absent when
     /// nothing will start it. A time that has passed means that the process died,
     /// that it went on to another session, that the machine slept, or that a
-    /// compaction, a queued command or a question that waits for a key holds the turn back.
+    /// compaction, a queued command or a choice that the user has open holds the turn
+    /// back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_try_at_ms: Option<u64>,
 }

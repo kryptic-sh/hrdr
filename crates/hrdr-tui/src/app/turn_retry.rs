@@ -351,10 +351,20 @@ impl App {
             || !self.mailbox.is_empty()
             || self.queued_commands() > 0
             || self.held_startup_input.is_some()
-            // Both ask for a key, and what it does is refused while a turn runs.
-            || self.pending_jailed_resume.is_some()
-            || self.pending_fork.is_some()
+            || self.choice_open()
             || self.switch_in_flight()
+    }
+
+    /// Whether the user is asked for something that is refused while a turn runs, or
+    /// comes too late for it: a session, a model, an effort or a login, or how to
+    /// resume.
+    fn choice_open(&self) -> bool {
+        self.pending_jailed_resume.is_some()
+            || self.pending_fork.is_some()
+            || self.session_selector.is_some()
+            || self.model_selector.is_some()
+            || self.effort_selector.is_some()
+            || self.login_modal.is_some()
     }
 
     /// Start the failed turn again once it is due.

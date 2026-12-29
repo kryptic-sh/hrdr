@@ -183,9 +183,14 @@ said twice and no tool of the failed turn runs again.
   key, so a later switch does not start it. An event still starts a turn, and if
   that fails because of the provider the retries begin again. Stopping a running
   compaction or `!command` with `Esc` or `Ctrl+C` leaves the failed turn
-  waiting. If its time passed during the compaction, it gets a new pause as long
-  as the last one, since a stop must not start a turn. The hub's cancel request
-  stops everything and says so.
+  waiting. If its time passed during the compaction, it gets a new pause, since
+  a stop must not start a turn: as long as the last one, or 5 minutes if the
+  model answered the compaction before. The hub's cancel request stops
+  everything and says so.
+- **What the user is choosing comes first.** A try that is due waits while a
+  session, a model, an effort or a login is being picked, or a question about a
+  resume is open, since the choice would be refused while a turn runs, or come
+  too late for it. Some logins end with the model picker.
 - **A running `!command` does not hold a try back**, since its end starts no
   turn. What a command that has ended printed goes with the next try.
 - **Meanwhile hrdr asks the model nothing on its own**: no idle nudge, which

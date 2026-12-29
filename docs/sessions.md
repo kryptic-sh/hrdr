@@ -148,8 +148,8 @@ The durable contract every writer of session files has to match
   in a fork and on a clean exit. A `next_try_at_ms` that has passed means that
   the process died, that it went on to another session, that the machine slept
   (the timer does not run during a suspend, so the retry comes late), or that a
-  compaction, a queued `/compact`, or an open question (about a jailed resume,
-  or whether to open a copy of a busy session) holds the retry back.
+  compaction, a queued `/compact`, or a choice that the user has open, such as a
+  session or a model, holds the retry back.
 - **`read_only` is informational on disk, never authority on resume**
   (2026-12-25). The snapshot's `read_only` describes what a main session had;
   `/resume` re-derives its capability from the active profile/config and

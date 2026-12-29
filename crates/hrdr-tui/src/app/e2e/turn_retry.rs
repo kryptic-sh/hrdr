@@ -831,7 +831,42 @@ async fn a_due_retry_that_cannot_start_does_not_wake_the_loop() {
     assert_held(&mut h, "the offer to open a copy");
     h.press(KeyCode::Esc);
     assert!(h.app.pending_fork.is_none(), "declined");
+    assert!(!h.app.cancel_armed, "and nothing else is asked to stop");
+    h.app.pending_fork = Some(("busy".to_string(), h._tmp.path().join("busy.json")));
+    h.app
+        .on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(h.app.pending_fork.is_none(), "declined");
+    assert!(h.app.turn_retry_armed(), "a Ctrl+C is for the offer only");
+    h.press(KeyCode::Esc);
+    assert!(h.app.turn_retry_armed(), "the first of two");
     h.press(KeyCode::Left);
+
+    // What is picked in these is refused while a turn runs, or too late for it. Esc
+    // closes each.
+    for (picker, why) in [
+        (0, "the session picker"),
+        (1, "the model picker"),
+        (2, "the effort picker"),
+        (3, "the login"),
+    ] {
+        match picker {
+            0 => h.app.session_selector = Some(crate::app::session_selector(vec![])),
+            1 => h.app.model_selector = Some(crate::app::model_selector(vec![])),
+            2 => h.app.effort_selector = Some(crate::app::effort_selector(vec![])),
+            _ => {
+                h.app.login_modal = Some(LoginModal::Key {
+                    name: "mock".to_string(),
+                    label: "Mock".to_string(),
+                    warning: String::new(),
+                    input: String::new(),
+                });
+            }
+        }
+        assert_held(&mut h, why);
+        h.press(KeyCode::Esc);
+        assert_eq!(h.app.next_event_wake(None), Some(due), "{why} is closed");
+        assert!(!h.app.cancel_armed, "{why}");
+    }
 
     h.app.should_quit = true;
     assert_held(&mut h, "quitting");

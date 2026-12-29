@@ -31,8 +31,9 @@ impl App {
 
         // A `/resume` refused a session held open elsewhere and armed an offer to
         // open a forked copy: `f`/`y` forks, any other key cancels (and is then
-        // handled normally — we don't swallow unrelated input). Mirrors the
-        // `quit_armed` armed-flag pattern.
+        // handled normally — we don't swallow unrelated input). Only Esc and Ctrl+C end
+        // here: they answer the offer, and must not go on to stop a failed turn that
+        // waits. Mirrors the `quit_armed` armed-flag pattern.
         if self.pending_fork.is_some() {
             let confirm = key.modifiers.is_empty()
                 && matches!(key.code, KeyCode::Char('f') | KeyCode::Char('y'));
@@ -42,6 +43,9 @@ impl App {
                 return Action::None;
             }
             self.pending_fork = None;
+            if key.code == KeyCode::Esc || is_ctrl_c {
+                return Action::None;
+            }
         }
 
         // The `ask` question page outranks every other modal and owns every key
