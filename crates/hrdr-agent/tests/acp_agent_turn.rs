@@ -625,6 +625,193 @@ async fn a_note_an_http_request_carried_is_not_sent_to_acp() {
     }
 }
 
+/// The first turn after a switch to an ACP agent can bring no message of its own, such
+/// as `/init`. It is sent all that no reply has followed; a session that goes on is
+/// sent only what is new to it.
+#[tokio::test]
+async fn a_turn_without_a_message_sends_a_new_session_all_that_is_unanswered() {
+    fn user(text: &str) -> hrdr_llm::ChatMessage {
+        hrdr_llm::ChatMessage::user(text)
+    }
+    let note = |text: &str| {
+        let mut note = user(text);
+        note.origin = hrdr_llm::MessageOrigin::Note;
+        note
+    };
+    let report = |text: &str| {
+        let mut report = user(text);
+        report.origin = hrdr_llm::MessageOrigin::Tool;
+        report
+    };
+    // A request that has carried a note marks it as the user's: "a carried note".
+    for (history, sent) in [
+        (vec![note("a note"), user("q")], vec!["a note", "q"]),
+        (vec![user("q"), note("a note")], vec!["q", "a note"]),
+        (
+            vec![user("q"), user("a carried note")],
+            vec!["q", "a carried note"],
+        ),
+        (vec![user("q"), report("a report")], vec!["q", "a report"]),
+    ] {
+        let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+            .expect("construct ACP agent");
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        agent.set_acp_client(client);
+        let server = tokio::spawn(async move {
+            handle_init_and_session_new(&mut server_in, &mut server_out, "sess-1", "model-a").await;
+            let mut prompts = Vec::new();
+            for _ in 0..2 {
+                let prompt = read_json_line(&mut server_in).await.expect("prompt");
+                answer_end_turn(&mut server_out, &prompt).await;
+                prompts.push(block_texts(&prompt));
+            }
+            prompts
+        });
+
+        let mut messages = agent.messages().to_vec();
+        messages.extend([
+            user("answered before"),
+            hrdr_llm::ChatMessage::assistant("a"),
+        ]);
+        messages.extend(history);
+        agent.set_messages(messages);
+        agent.run(Mailbox::new(), |_| {}).await.expect("turn");
+        agent.push_user_note("a later note");
+        agent.run(Mailbox::new(), |_| {}).await.expect("turn");
+
+        let prompts = server.await.expect("server");
+        for (prompt, expected) in prompts.iter().zip([sent, vec!["a later note"]]) {
+            assert_eq!(prompt.len(), expected.len(), "{expected:?}: {prompts:?}");
+            for (text, end) in prompt.iter().zip(&expected) {
+                assert!(text.ends_with(end), "{expected:?}: {prompts:?}");
+            }
+        }
+    }
+}
+
+/// A session that is resumed has seen the earlier messages, so a turn that brings none
+/// sends it only the last one. The new one that takes its place has seen nothing,
+/// whatever kept the saved one from being resumed.
+#[tokio::test]
+async fn a_turn_without_a_message_knows_a_resumed_session_from_its_replacement() {
+    let load = json!({ "loadSession": true });
+    let resume = json!({ "sessionCapabilities": { "resume": {} } });
+    for (provider, capabilities, reattach, resumed) in [
+        ("agy", &load, Some("session/load"), true),
+        ("agy", &resume, Some("session/resume"), true),
+        ("agy", &load, Some("session/load"), false),
+        ("agy", &resume, Some("session/resume"), false),
+        ("agy", &json!({}), None, false),
+        ("claude-acp", &load, None, false),
+    ] {
+        let case = format!("{provider} {capabilities} resumed={resumed}");
+        let mut agent = Agent::new(acp_agent_config("agy://model-a", SandboxMode::Write))
+            .expect("construct ACP agent");
+        agent.set_acp_session_binding(Some(PersistedAcpSession {
+            provider: provider.to_string(),
+            session_id: "sess-persisted".to_string(),
+            reported_cost: Default::default(),
+        }));
+        let (client, mut server_in, mut server_out) = make_duplex_pair();
+        agent.set_acp_client(client);
+
+        let mut replies = vec![(
+            "initialize",
+            json!({ "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": capabilities,
+                "agentInfo": { "name": "fake-acp", "version": "1.0.0" }
+            }}),
+        )];
+        let session = json!({ "result": {
+            "sessionId": "sess-fresh",
+            "models": {
+                "currentModelId": "model-a",
+                "availableModels": [{ "modelId": "model-a", "name": "Model A" }]
+            }
+        }});
+        if let Some(method) = reattach {
+            let refused = json!({ "error": { "code": -32001, "message": "session expired" } });
+            replies.push((method, if resumed { session.clone() } else { refused }));
+        }
+        if !resumed {
+            replies.push(("session/new", session));
+        }
+        let server = tokio::spawn(async move {
+            for (method, mut reply) in replies {
+                let request = read_json_line(&mut server_in).await.expect(method);
+                assert_eq!(request["method"], method);
+                reply["jsonrpc"] = json!("2.0");
+                reply["id"] = request["id"].clone();
+                send_json_line(&mut server_out, &reply).await;
+            }
+            let prompt = read_json_line(&mut server_in).await.expect("prompt");
+            answer_end_turn(&mut server_out, &prompt).await;
+            block_texts(&prompt)
+        });
+
+        let mut messages = agent.messages().to_vec();
+        messages.extend(["q", "a report"].map(hrdr_llm::ChatMessage::user));
+        agent.set_messages(messages);
+        agent.run(Mailbox::new(), |_| {}).await.expect(&case);
+        // Without a prompt the server would wait for ever.
+        drop(agent);
+
+        let texts = server.await.expect("server");
+        let sent: &[&str] = if resumed {
+            &["a report"]
+        } else {
+            &["q", "a report"]
+        };
+        assert_eq!(texts.len(), sent.len(), "{case}: {texts:?}");
+        for (text, end) in texts.iter().zip(sent) {
+            assert!(text.ends_with(end), "{case}: {texts:?}");
+        }
+    }
+}
+
+/// A session that goes on after a refused prompt has seen it, so a turn that brings no
+/// message sends only the note that is new.
+#[tokio::test]
+async fn a_turn_without_a_message_does_not_repeat_a_refused_prompt() {
+    let (client, mut server_in, mut server_out) = make_duplex_pair();
+    let mut agent = Agent::new(acp_agent_config("claude-acp://opus", SandboxMode::Write))
+        .expect("construct ACP agent");
+    agent.set_acp_client(client);
+    let server = tokio::spawn(async move {
+        handle_init_quota_and_session_new(
+            &mut server_in,
+            &mut server_out,
+            "sess-1",
+            rfd_example_quota(),
+        )
+        .await;
+        let refused = read_json_line(&mut server_in).await.expect("prompt 1");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": refused["id"],
+                "error": { "code": -32003, "message": "spent", "data": { "poolId": "plan" } }
+            }),
+        )
+        .await;
+        let next = read_json_line(&mut server_in).await.expect("prompt 2");
+        answer_end_turn(&mut server_out, &next).await;
+        block_texts(&next)
+    });
+
+    run_message(&mut agent, "one")
+        .await
+        .expect_err("the quota is spent");
+    agent.push_user_note("a later note");
+    agent.run(Mailbox::new(), |_| {}).await.expect("turn");
+
+    let texts = server.await.expect("server");
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].ends_with("a later note"), "{texts:?}");
+}
+
 /// A note goes out again when the prompt that carried it failed.
 #[tokio::test]
 async fn a_failed_acp_prompt_leaves_its_notes_unsent() {

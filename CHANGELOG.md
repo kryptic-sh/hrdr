@@ -34,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **An ACP agent gets the messages nobody has answered yet** when a turn without
+  a message of its own, such as `/init`, is the first one after a switch to it.
+  It was sent only the last message, or only the notes since then
+  (`crates/hrdr-agent`).
 - **An error object inside a Chat Completions stream counts by its HTTP code.**
   A 400 there that names an optional parameter as unsupported now drops the
   parameter and sends the request again, as a refused request always did
