@@ -229,13 +229,16 @@ impl Client {
                             // overload conditions as mid-stream error objects. Classify
                             // them Transient by code/type so the retry loop catches
                             // them, matching the native Anthropic path.
-                            let code = err_obj
-                                .get("code")
-                                .and_then(|c| c.as_u64())
-                                .map(|c| c as u16)
-                                .or_else(|| {
-                                    err_obj.get("status").and_then(|c| c.as_u64()).map(|c| c as u16)
-                                });
+                            // Each field by itself: a vendor's own number in one
+                            // says nothing about HTTP and must not hide the other.
+                            let http = |key: &str| {
+                                err_obj
+                                    .get(key)
+                                    .and_then(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()))
+                                    .and_then(|n| u16::try_from(n).ok())
+                                    .filter(|n| (400..=599).contains(n))
+                            };
+                            let code = http("code").or_else(|| http("status"));
                             let type_str = err_obj
                                 .get("type")
                                 .or_else(|| err_obj.get("code"))
@@ -249,7 +252,18 @@ impl Client {
                             // A spent quota/billing cap is terminal, whatever the
                             // embedded code says — `insufficient_quota` or a quota
                             // message must not ride the `code == 429` transient path.
-                            let kind = if crate::retry::is_usage_limit_text(&format!("{type_str} {msg}")) {
+                            // Any other refusal can quote the request, a tool named
+                            // `billing` for one, so there the error itself has to say so.
+                            let search_text = code.map_or_else(
+                                || !type_str.contains("invalid_request"),
+                                |code| classify_status(code) == ChatErrorKind::Transient,
+                            );
+                            let spent = if search_text {
+                                crate::retry::is_usage_limit_text(&format!("{type_str} {msg}"))
+                            } else {
+                                crate::retry::is_spent_account_error(err_obj)
+                            };
+                            let kind = if spent {
                                 ChatErrorKind::UsageLimit
                             } else if transient {
                                 ChatErrorKind::Transient
@@ -257,7 +271,7 @@ impl Client {
                                 ChatErrorKind::Other
                             };
                             Err(ChatError {
-                                status: None,
+                                status: code,
                                 retry_after,
                                 kind,
                                 message: format!(
