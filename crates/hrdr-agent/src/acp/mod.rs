@@ -975,21 +975,22 @@ pub fn builtin_acp_presets() -> Vec<AcpServerSpec> {
     #[cfg(not(windows))]
     let command_code_bin = "cmd";
 
-    let preset = |name: &str, command: &str, args: &[&str]| AcpServerSpec {
+    let preset = |name: &str, command: &str, args: &[&str], reports_cost: bool| AcpServerSpec {
         name: name.to_string(),
         command: command.to_string(),
         args: args.iter().map(|a| (*a).to_string()).collect(),
         env: BTreeMap::new(),
         billing: AcpBilling::default_for(Some(name)),
         billing_configured: false,
+        reports_cost,
     };
     vec![
-        preset("agy", "agy", &["acp"]),
-        preset("opencode-acp", "opencode", &["acp"]),
-        preset("gemini-acp", "gemini", &["--acp"]),
-        preset("claude-acp", "claude-agent-acp", &[]),
-        preset("codex-acp", "codex-acp", &[]),
-        preset("command-code-acp", command_code_bin, &["acp"]),
+        preset("agy", "agy", &["acp"], false),
+        preset("opencode-acp", "opencode", &["acp"], true),
+        preset("gemini-acp", "gemini", &["--acp"], false),
+        preset("claude-acp", "claude-agent-acp", &[], true),
+        preset("codex-acp", "codex-acp", &[], false),
+        preset("command-code-acp", command_code_bin, &["acp"], true),
     ]
 }
 
@@ -1120,6 +1121,7 @@ mod tests {
             env: BTreeMap::new(),
             billing: AcpBilling::Metered,
             billing_configured: true,
+            reports_cost: true,
         };
         let err = match AcpClient::spawn(&spec, Path::new("."), SandboxMode::Jail) {
             Ok(_) => panic!("a jailed spawn must be refused"),
@@ -1196,6 +1198,7 @@ mod tests {
             env: BTreeMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]),
             billing: AcpBilling::Metered,
             billing_configured: true,
+            reports_cost: true,
         };
         let client = AcpClient::spawn(&spec, dir.path(), SandboxMode::Write)
             .expect("the launcher is found on the env PATH");
@@ -1253,6 +1256,7 @@ mod tests {
             env: BTreeMap::new(),
             billing: AcpBilling::Metered,
             billing_configured: true,
+            reports_cost: true,
         };
         let err = probe_acp_models(
             &spec,
@@ -1813,6 +1817,25 @@ mod tests {
 
         client.shutdown().await;
         server.await.expect("server task");
+    }
+
+    #[test]
+    fn builtin_presets_record_which_agents_report_no_cost() {
+        for spec in builtin_acp_presets() {
+            let expected = !matches!(spec.name.as_str(), "gemini-acp" | "codex-acp" | "agy");
+            assert_eq!(spec.reports_cost, expected, "{}", spec.name);
+        }
+    }
+
+    #[test]
+    fn a_spec_without_reports_cost_defaults_to_true() {
+        let spec: AcpServerSpec = serde_json::from_value(json!({
+            "name": "custom",
+            "command": "custom-acp",
+            "billing": "metered"
+        }))
+        .expect("a spec without reports_cost deserializes");
+        assert!(spec.reports_cost);
     }
 
     #[test]

@@ -86,7 +86,6 @@
 
 - [Provider error hints: a 401, a MediaError and a spend limit that do not say what to do](provider-error-hints.md)
 - [`infr serve` API: context-full end, prompt_cache_key, capabilities, branch testing](infr-serve-api.md)
-- [Enforce `max_cost` on a metered ACP agent: refuse one that reports no cost, and stop a turn at the cap](acp-metered-cap.md)
 - [Command Code cache-auto](command-code-cache-auto.md)
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
 - [Grok (xAI) provider and `grok-acp` preset](grok-xai-provider-and-grok-acp.md)

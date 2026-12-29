@@ -74,10 +74,19 @@ fn rates_are_zero(rates: &hrdr_llm::catalog::ModelCost) -> bool {
 /// The one-line notice a capped run owes when `max_cost` cannot bound the
 /// model: it is unpriced and `allow_unpriced` lets its calls run uncounted, or
 /// its catalog price is zero so the cap can never trigger.
-fn budget_unenforceable_notice(model: &str) -> String {
+pub(crate) fn budget_unenforceable_notice(model: &str) -> String {
     format!(
         "cost budget: max_cost cannot be applied to this model ({model}) — its catalog price is \
          $0 or unknown"
+    )
+}
+
+/// The one-line notice a capped metered ACP run owes when `max_cost` cannot
+/// bound it: the agent does not report USD cost, so the cap is unenforceable.
+pub(crate) fn acp_budget_unenforceable_notice(model: &str) -> String {
+    format!(
+        "cost budget: max_cost cannot be applied to this ACP model ({model}) — the agent does \
+         not report USD cost"
     )
 }
 

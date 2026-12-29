@@ -33,6 +33,9 @@ pub(crate) struct AcpSession {
     /// The session's reported cost so far, per currency, shared with the
     /// running turn's [`super::cost::AcpTurnCost`].
     pub(crate) cost: Arc<std::sync::Mutex<super::cost::AcpCostTracker>>,
+    /// An earlier metered turn did work but reported no USD cost, so this
+    /// session's agent is known not to price its turns.
+    pub(crate) reported_no_cost: bool,
     pub(crate) _mcp_bridge: Option<super::mcp_bridge::AcpMcpBridge>,
 }
 

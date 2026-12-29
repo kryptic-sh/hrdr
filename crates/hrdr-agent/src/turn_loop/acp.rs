@@ -2,12 +2,40 @@
 
 use super::*;
 use crate::acp;
+use crate::budget::acp_budget_unenforceable_notice;
 
 impl Agent {
     /// Refuse to start anything more for a retired agent.
     fn ensure_not_retired(&self) -> Result<()> {
         if self.servers.is_retired() {
             anyhow::bail!("the agent was replaced: no ACP session is started for it");
+        }
+        Ok(())
+    }
+
+    /// Under `max_cost` on metered billing: refuse (or, under `allow_unpriced`,
+    /// warn once and allow) an ACP agent known to report no cost. The
+    /// cap-exhausted check runs first.
+    fn acp_metered_budget_preflight<F>(
+        &mut self,
+        spec: &acp::AcpServerSpec,
+        reported_no_cost: bool,
+        on_event: &mut F,
+    ) -> Result<()>
+    where
+        F: FnMut(AgentEvent),
+    {
+        self.budget_cap_check()?;
+        if spec.reports_cost && !reported_no_cost {
+            return Ok(());
+        }
+        let model = self.resolved.reference().to_string();
+        if !self.allow_unpriced {
+            return Err(UnpricedBudgetRefusal { model }.into());
+        }
+        self.announce(acp_budget_unenforceable_notice(&model));
+        for notice in self.take_pending_notices() {
+            on_event(AgentEvent::Notice(notice));
         }
         Ok(())
     }
@@ -247,6 +275,7 @@ impl Agent {
             cost: Arc::new(std::sync::Mutex::new(acp::cost::AcpCostTracker::seeded(
                 reported_cost,
             ))),
+            reported_no_cost: false,
             _mcp_bridge: mcp_bridge,
         }));
         Ok((client, session_id, is_new))
@@ -313,19 +342,37 @@ impl Agent {
             return Ok(());
         }
 
+        // A retired agent answers this before any budget check, so a
+        // replaced metered agent never reports a cost error for a turn it will
+        // not run.
+        self.ensure_not_retired()?;
+
         // A metered agent's cost is real spend on the shared counter, so the
         // session's cap stops it like any priced call. A subscription's cost
         // is never counted, so the cap does not apply to it. A configured
         // `metered` is checked before any session opens; with `billing` unset
         // the effective billing is known only once the connection reports it.
-        if spec.billing_configured && spec.billing == acp::AcpBilling::Metered {
-            self.budget_cap_check()?;
+        if self.max_cost.is_some()
+            && spec.billing_configured
+            && spec.billing == acp::AcpBilling::Metered
+        {
+            let reported_no_cost = self.acp_session.as_ref().is_some_and(|session| {
+                session.spec == *spec && session.cwd == self.ctx.cwd && session.reported_no_cost
+            });
+            self.acp_metered_budget_preflight(spec, reported_no_cost, on_event)?;
         }
 
         let (client, session_id, new_session) = self.ensure_acp_session(spec, on_event).await?;
         let billing = acp::cost::AcpBillingResolver::new(Arc::clone(&client), spec);
-        if billing.effective() == acp::AcpBilling::Metered && !spec.billing_configured {
-            self.budget_cap_check()?;
+        if self.max_cost.is_some()
+            && !spec.billing_configured
+            && billing.effective() == acp::AcpBilling::Metered
+        {
+            let reported_no_cost = self
+                .acp_session
+                .as_ref()
+                .is_some_and(|session| session.reported_no_cost);
+            self.acp_metered_budget_preflight(spec, reported_no_cost, on_event)?;
         }
         let prompt_blocks = self.acp_prompt(prompt_start, new_session);
         // Marked before the prompt is awaited, so one stopped there (Esc) is not
@@ -361,6 +408,11 @@ impl Agent {
         );
         let mut latest_mode_id: Option<String> = None;
         let mut latest_available_commands: Option<Vec<acp::AcpCommandInfo>> = None;
+        let max_cost = self.max_cost;
+        let cost_total = Arc::clone(&self.cost_total);
+        let cancel_client = Arc::clone(&client);
+        let cancel_session_id = session_id.clone();
+        let mut mid_turn_cap_hit: Option<BudgetCapReached> = None;
 
         let prompt_result = client
             .session_prompt(
@@ -520,6 +572,25 @@ impl Agent {
                         } = update
                         {
                             turn_cost.report(&cost);
+                            if let Some(cap) = max_cost
+                                && billing.effective() == acp::AcpBilling::Metered
+                                && mid_turn_cap_hit.is_none()
+                            {
+                                let spent = *cost_total.lock().unwrap_or_else(|p| p.into_inner());
+                                if spent >= cap {
+                                    mid_turn_cap_hit = Some(BudgetCapReached {
+                                        spent_usd: spent,
+                                        cap_usd: cap,
+                                    });
+                                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                                        let client = Arc::clone(&cancel_client);
+                                        let session_id = cancel_session_id.clone();
+                                        handle.spawn(async move {
+                                            let _ = client.session_cancel(&session_id).await;
+                                        });
+                                    }
+                                }
+                            }
                         }
                     }
                     acp::SessionUpdate::Plan { entries } => {
@@ -557,7 +628,8 @@ impl Agent {
             .await;
 
         cancel_guard.completed = true;
-        if prompt_result.is_err() {
+        // A budget-cancelled turn ran, so its carried notes were delivered.
+        if prompt_result.is_err() && mid_turn_cap_hit.is_none() {
             self.unmark_notes(&carried);
         }
         // The turn's cost was charged as it was reported; whatever the outcome,
@@ -570,6 +642,9 @@ impl Agent {
         if billing.effective() == acp::AcpBilling::Metered && cost_usd.is_none() && did_work {
             self.cost_partial
                 .store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(session) = self.acp_session.as_mut() {
+                session.reported_no_cost = true;
+            }
         }
         // A spent quota (`-32003`) is the agent's answer, not a broken
         // transport: the session and its quota snapshot stay for the next turn,
@@ -582,10 +657,10 @@ impl Agent {
             }),
             _ => None,
         };
-        let result = match (prompt_result, quota_exceeded) {
-            (Ok(res), _) => Ok(res),
-            (Err(_), Some(message)) => Err(message),
-            (Err(err), None) => {
+        let prompt_result = match prompt_result {
+            Ok(result) => Ok(result),
+            Err(err) if mid_turn_cap_hit.is_some() || quota_exceeded.is_some() => Err(err),
+            Err(err) => {
                 // Drop a broken ACP transport/subprocess so the next turn
                 // starts fresh instead of reusing a dead handle.
                 self.set_acp_session(None);
@@ -612,14 +687,16 @@ impl Agent {
         }
 
         // Ensure every started tool call is settled so UIs never leave a
-        // spinner running after the turn completes (or fails on its quota).
+        // spinner running after the turn completes (or fails on its quota or
+        // the mid-turn budget cap).
+        let turn_ok = prompt_result.is_ok() && mid_turn_cap_hit.is_none();
         for state in tool_states {
             if state.started && !state.ended {
                 on_event(AgentEvent::ToolEnd {
                     id: state.id,
                     name: state.name,
                     result: String::new(),
-                    ok: result.is_ok(),
+                    ok: turn_ok,
                 });
             }
         }
@@ -628,15 +705,18 @@ impl Agent {
             self.set_context_window(Some(window));
         }
 
-        let result = match result {
-            Ok(result) => result,
-            Err(quota_exceeded) => {
-                self.record_failed_acp_turn_cost(cost_usd, on_event);
-                bail!(quota_exceeded)
-            }
-        };
+        if let Some(quota_exceeded) = quota_exceeded
+            && mid_turn_cap_hit.is_none()
+        {
+            self.record_failed_acp_turn_cost(cost_usd, on_event);
+            bail!(quota_exceeded)
+        }
 
-        let usage = result.usage.or(latest_turn_usage);
+        let usage = match &prompt_result {
+            Ok(result) => result.usage.clone(),
+            Err(_) => None,
+        }
+        .or(latest_turn_usage);
         let prompt_tokens = usage
             .as_ref()
             .filter(|u| u.input_tokens > 0)
@@ -687,11 +767,19 @@ impl Agent {
             quota: None,
         });
 
+        let has_partial = !assistant_text.is_empty() || !assistant_reasoning.is_empty();
         let mut assistant = ChatMessage::assistant(assistant_text);
         if !assistant_reasoning.is_empty() {
             assistant.reasoning_content = Some(assistant_reasoning);
         }
         ensure_assistant_has_content(&mut assistant);
+        if let Some(cap_err) = mid_turn_cap_hit {
+            if has_partial {
+                Arc::make_mut(&mut self.messages).push(assistant);
+                on_event(AgentEvent::History(Arc::clone(&self.messages)));
+            }
+            return Err(cap_err.into());
+        }
         Arc::make_mut(&mut self.messages).push(assistant);
         on_event(AgentEvent::History(Arc::clone(&self.messages)));
 

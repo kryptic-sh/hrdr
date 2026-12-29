@@ -151,6 +151,15 @@ pub struct AcpServerSpec {
     /// reported auth kind may replace it when `billing` is unset.
     #[serde(default)]
     pub billing_configured: bool,
+    /// Whether the agent reports a USD cost in `usage_update`; false for the
+    /// built-in presets known to report none (`gemini-acp`, `codex-acp`, `agy`)
+    /// and true for every other provider.
+    #[serde(default = "reports_cost_default")]
+    pub reports_cost: bool,
+}
+
+fn reports_cost_default() -> bool {
+    true
 }
 
 impl AcpServerSpec {
@@ -988,6 +997,7 @@ mod tests {
             env: BTreeMap::new(),
             billing,
             billing_configured,
+            reports_cost: true,
         };
         assert_eq!(
             spec(AcpBilling::Metered, true).effective_billing(Some(AcpBilling::Subscription)),

@@ -131,6 +131,7 @@ impl ProviderConfig {
                 .billing
                 .unwrap_or_else(|| crate::acp::AcpBilling::default_for(None)),
             billing_configured: self.billing.is_some(),
+            reports_cost: true,
         }
     }
 

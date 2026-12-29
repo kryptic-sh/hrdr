@@ -153,6 +153,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`max_cost` now refuses an unpriced metered ACP agent and stops a metered ACP
+  turn mid-turn at the cap.** A built-in preset that reports no cost
+  (`gemini-acp`, `codex-acp`, `agy`), or a session whose earlier metered turn
+  did work without reporting a USD cost, is refused with `UnpricedBudgetRefusal`
+  under `max_cost` unless `allow_unpriced` is set (then it runs with a
+  once-per-session notice); a subscription is not refused. When a metered turn's
+  reported cost crosses `max_cost`, hrdr sends `session/cancel` once, keeps the
+  partial streamed assistant output in history, still settles the cost (ledger
+  and `Usage` event), and ends with `BudgetCapReached` (`crates/hrdr-agent`).
 - **ACP tool calls use canonical tool categories and ACP plans keep stable todo
   ids.** An ACP `ToolCall`/`ToolCallUpdate` `kind` maps to hrdr's tool name
   (`read`, `edit`, `grep`, `shell`, `fetch`, `think`, `switch_mode`, `tool`, or

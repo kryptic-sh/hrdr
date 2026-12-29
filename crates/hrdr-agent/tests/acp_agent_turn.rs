@@ -2479,16 +2479,41 @@ async fn a_metered_acp_agents_cost_is_session_spend_ledger_cost_and_capped() {
         ledger_cost(PROVIDER)
     );
 
-    // A new session: its cumulative 1.20 is all new cost, not 0.20 more.
+    // A new session: its cumulative 1.20 is all new cost, not 0.20 more. It
+    // crosses the cap mid-turn, so hrdr cancels it and charges the reported
+    // cost; the next turn is refused before any prompt.
     let (client, mut server_in, mut server_out) = make_duplex_pair();
     agent.set_acp_client(client);
     let server = tokio::spawn(async move {
         handle_init_and_session_new(&mut server_in, &mut server_out, "sess-b", "model-a").await;
-        answer_prompt_with_costs(&mut server_in, &mut server_out, "sess-b", &[(1.2, "USD")]).await;
+        let prompt = read_json_line(&mut server_in).await.expect("prompt");
+        assert_eq!(prompt["method"], "session/prompt");
+        send_update(&mut server_out, "sess-b", cost_update(1.2)).await;
+        let cancel = read_json_line(&mut server_in)
+            .await
+            .expect("session/cancel");
+        assert_eq!(cancel["method"], "session/cancel");
+        send_json_line(
+            &mut server_out,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": prompt["id"],
+                "result": { "stopReason": "cancelled" }
+            }),
+        )
+        .await;
         // The capped turn sends no prompt.
         assert!(read_json_line(&mut server_in).await.is_none());
     });
-    run_turn(&mut agent, &mut usage).await.expect("turn 3");
+    let error = run_turn(&mut agent, &mut usage)
+        .await
+        .expect_err("crossing the cap stops turn 3");
+    assert!(
+        error
+            .downcast_ref::<hrdr_agent::BudgetCapReached>()
+            .is_some_and(|cap| close(cap.spent_usd, 2.2) && close(cap.cap_usd, 2.0)),
+        "{error:#}"
+    );
     assert!(close(agent.session_cost(), 2.2), "{}", agent.session_cost());
     assert!(
         close(ledger_cost(PROVIDER), 2.2),
@@ -2498,7 +2523,7 @@ async fn a_metered_acp_agents_cost_is_session_spend_ledger_cost_and_capped() {
 
     let error = run_turn(&mut agent, &mut usage)
         .await
-        .expect_err("the cap stops a metered agent");
+        .expect_err("the cap stops the next metered turn");
     assert!(
         error.to_string().contains("cost budget exhausted"),
         "{error}"

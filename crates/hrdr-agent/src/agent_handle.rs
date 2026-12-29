@@ -664,6 +664,7 @@ mod tests {
                 env: Default::default(),
                 billing: crate::acp::AcpBilling::Subscription,
                 billing_configured: true,
+                reports_cost: true,
             },
             cwd: std::env::current_dir().expect("cwd"),
             client,
@@ -673,6 +674,7 @@ mod tests {
             tier: Some("Max".to_string()),
             available_commands: Vec::new(),
             cost: Arc::new(Mutex::new(crate::acp::cost::AcpCostTracker::default())),
+            reported_no_cost: false,
             _mcp_bridge: None,
         }
     }

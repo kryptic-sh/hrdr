@@ -503,17 +503,30 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   session counter and writes the ledger entry as it is dropped; its `Usage`
   event, and with it the agent's own cost, is lost. A metered turn whose agent
   reported no USD cost ran uncounted, so it marks the session total a floor
-  (`cost_partial`, `≥ $X`), unless it failed before streaming anything; Gemini
-  CLI never reports one. On `subscription` nothing is charged and the cap is not
-  checked. A cost in another currency is never summed with USD, on either
-  billing.
-- **The cap is checked once per ACP turn**, before its prompt
-  (`Agent::budget_cap_check`), not before each model call as on the native path:
-  hrdr does not see an agent's own calls, so a metered ACP turn that starts
-  under `max_cost` runs to its end however far its reported cost goes past the
-  cap, and the next turn is refused. Unlike a native unpriced model, a metered
-  ACP agent is not refused under `max_cost` for reporting no cost yet; the owner
-  decided it will be ([decisions](#decisions-owner-2026-12-21)).
+  (`cost_partial`, `≥ $X`), unless it failed before streaming anything, and
+  records `reported_no_cost` on the session so the next preflight knows this
+  agent reports none; Gemini CLI never reports one. On `subscription` nothing is
+  charged and the cap is neither checked nor enforced. A cost in another
+  currency is never summed with USD, on either billing.
+- **The cap is enforced on a metered ACP turn before it starts and as its cost
+  arrives.** Under `max_cost` on metered billing the preflight runs
+  `Agent::budget_cap_check` (an exhausted cap wins, whatever the agent reports)
+  and then checks whether the agent is known to report no cost: a built-in
+  preset that reports none (`gemini-acp`, `codex-acp`, `agy` —
+  `reports_cost: false` on `AcpServerSpec`; a custom provider or a preset
+  replaced by a custom `command` is assumed to report one), or a session whose
+  earlier metered turn did work without reporting a USD cost
+  (`AcpSession::reported_no_cost`). Such an agent is refused with
+  `UnpricedBudgetRefusal` unless `allow_unpriced` is set, which lets the turn
+  run and emits the once-per-session `acp_budget_unenforceable_notice`. An unset
+  `billing` resolves through the agent's auth status first, so a subscription
+  detected there is not refused. On `subscription` neither the cap check nor the
+  unpriced refusal applies. Once a metered turn is running, each `usage_update`
+  cost is charged as it arrives; when the session total reaches `max_cost`, hrdr
+  sends `session/cancel` once, keeps the partial streamed assistant output in
+  history, settles the cost (ledger entry and `Usage` event) and ends the turn
+  with `BudgetCapReached`. A cancelled turn's carried notes stay marked as
+  delivered.
 - **What each agent's reported cost means** (read 2026-12-21; the sources are
   the versions named under the billing decision):
   - **Claude** (`claude-acp`) reports a USD estimate on every turn, subscription
@@ -521,7 +534,8 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
     `ANTHROPIC_API_KEY` is set and the agent bills the key; reading the auth
     kind (`api_key` → `metered`) fixes that.
   - **codex-acp, `gemini --acp` and `agy`** report no cost, so their billing
-    setting changes nothing they charge.
+    setting changes nothing they charge, and `reports_cost: false` marks their
+    presets as known not to report.
   - **OpenCode's** reported cost is already net of subscriptions (zero for
     subscription-covered models), so `metered` is correct for `opencode-acp`.
   - **Command Code** reports a list-price estimate (`estimateSessionCostUsd`)
@@ -613,9 +627,13 @@ only and links the Studio usage page, `https://commandcode.ai/settings/usage`
   and forcing Gemini's key method clears its cached Google login.
 
 - **A metered ACP agent that reports no cost is refused under `max_cost`**
-  without `allow_unpriced` (2026-12-21; not built yet), as a native unpriced
-  model is in `budget_preflight`. Today it runs uncounted and only marks the
-  session total a floor.
+  without `allow_unpriced` (2026-12-21; built), as a native unpriced model is in
+  `budget_preflight`: known from the preset (`gemini-acp`, `codex-acp`, `agy`)
+  or from an earlier metered turn that did work without a USD cost;
+  `allow_unpriced` runs it with a once-per-session notice. A metered turn that
+  reaches `max_cost` mid-turn is stopped with `session/cancel`, keeps its
+  partial streamed output, settles the cost and ends with `BudgetCapReached`.
+  Neither applies on subscription billing.
 - **`/usage` rows show no cost when nothing in the session was priced**
   (2026-12-21; not built yet): a local-only session shows no cost anywhere.
   `cost unknown` stays for an unpriced agent beside priced ones.

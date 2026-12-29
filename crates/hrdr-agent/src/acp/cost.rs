@@ -130,19 +130,21 @@ impl AcpTurnCost {
     }
 
     /// Fold one reported cost and charge the USD it adds, on metered billing.
-    pub(crate) fn report(&mut self, cost: &AcpCost) {
+    /// Returns the charged USD delta; `None` when nothing was charged (another
+    /// currency, or subscription billing).
+    pub(crate) fn report(&mut self, cost: &AcpCost) -> Option<f64> {
         let deltas = self
             .tracker
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .record(std::slice::from_ref(cost));
         if self.billing.effective() != AcpBilling::Metered {
-            return;
+            return None;
         }
-        if let Some(delta) = deltas.get("USD") {
-            *self.cost_total.lock().unwrap_or_else(|p| p.into_inner()) += delta;
-            *self.usd.get_or_insert(0.0) += delta;
-        }
+        let delta = *deltas.get("USD")?;
+        *self.cost_total.lock().unwrap_or_else(|p| p.into_inner()) += delta;
+        *self.usd.get_or_insert(0.0) += delta;
+        Some(delta)
     }
 
     /// The turn's charged USD cost: `None` on a subscription, and on metered
@@ -262,5 +264,62 @@ mod tests {
             tracker.record(&[cost(0.25, "USD")]),
             BTreeMap::from([("USD".to_string(), 0.25)])
         );
+    }
+
+    fn probe_spec(billing: AcpBilling, billing_configured: bool) -> AcpServerSpec {
+        AcpServerSpec {
+            name: "probe".to_string(),
+            command: "probe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            billing,
+            billing_configured,
+            reports_cost: true,
+        }
+    }
+
+    fn test_client() -> Arc<AcpClient> {
+        let (c2s_client, _c2s_server) = tokio::io::duplex(1024);
+        let (_s2c_server, s2c_client) = tokio::io::duplex(1024);
+        Arc::new(AcpClient::from_io(
+            tokio::io::BufReader::new(s2c_client),
+            c2s_client,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_metered_report_charges_the_session_and_returns_the_usd_delta() {
+        let spec = probe_spec(AcpBilling::Metered, true);
+        let billing = AcpBillingResolver::new(test_client(), &spec);
+        let cost_total = Arc::new(Mutex::new(0.0));
+        let mut turn = AcpTurnCost::new(
+            Arc::new(Mutex::new(AcpCostTracker::default())),
+            Arc::clone(&cost_total),
+            billing,
+            "probe".to_string(),
+            "model".to_string(),
+        );
+        assert_eq!(turn.report(&cost(0.4, "USD")), Some(0.4));
+        assert_eq!(turn.report(&cost(0.9, "USD")), Some(0.5));
+        assert_eq!(turn.report(&cost(0.5, "EUR")), None);
+        assert_eq!(*cost_total.lock().unwrap(), 0.9);
+        assert_eq!(turn.settle(), Some(0.9));
+    }
+
+    #[tokio::test]
+    async fn a_subscription_report_charges_nothing() {
+        let spec = probe_spec(AcpBilling::Subscription, true);
+        let billing = AcpBillingResolver::new(test_client(), &spec);
+        let cost_total = Arc::new(Mutex::new(0.0));
+        let mut turn = AcpTurnCost::new(
+            Arc::new(Mutex::new(AcpCostTracker::default())),
+            Arc::clone(&cost_total),
+            billing,
+            "probe".to_string(),
+            "model".to_string(),
+        );
+        assert_eq!(turn.report(&cost(1.0, "USD")), None);
+        assert_eq!(*cost_total.lock().unwrap(), 0.0);
+        assert_eq!(turn.settle(), None);
     }
 }
