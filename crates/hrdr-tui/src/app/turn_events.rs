@@ -453,12 +453,13 @@ impl App {
     ///
     /// What is left here is what is genuinely the terminal's: writing the session
     /// file, and the wall-clock it holds for a reasoning block's duration.
-    pub(super) fn apply_event(&mut self, ev: AgentEvent) {
-        self.forward_agent_event_to_hub(&ev);
+    pub(super) fn apply_event(&mut self, ev: impl Into<hrdr_agent::StampedEvent>) {
+        let ev = ev.into();
+        self.forward_agent_event_to_hub(ev.event());
         // The agent already emits a steered message in the form the user typed it:
         // the queue carries both, so nothing here has to pair them up.
         // Mid-turn durability: the agent committed a round and sent its history.
-        if let AgentEvent::History(messages) = &ev {
+        if let AgentEvent::History(messages) = ev.event() {
             self.persist_mid_turn(messages);
         }
         // The event is already recorded on the agent's own entry — its transcript,
@@ -466,19 +467,15 @@ impl App {
         // (`AgentRegistry::start_turn`), for every agent alike. Nothing is folded
         // here; this wake-up only brings the panes up to date with that record.
         self.sync_panes();
-        if matches!(ev, AgentEvent::Quota(_)) {
+        if matches!(ev.event(), AgentEvent::Quota(_)) {
             self.on_refusal_quota();
         }
-        // The event reaches here on its own, without the stamp its record
-        // holds, so it is stamped now. The turn sends each event as it
-        // happens, so now trails it only by the channel: a `ToolStart` is
-        // queued before its call writes anything and still reaches the watcher
-        // before the events of its own writes. The skew can only make the call
-        // look a little younger beside a sub-agent's.
+        // The event's own wall-clock `at_ms` stamp is separate from the
+        // monotonic `Instant` the file watcher takes here from the UI loop.
         let changes = track_watched_tool_event(
             &mut self.file_watch,
             hrdr_app::PaneId::MAIN,
-            &ev,
+            ev.event(),
             Instant::now(),
         );
         self.emit_watched_file_changes(changes);

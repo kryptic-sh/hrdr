@@ -164,7 +164,11 @@ impl Router<'_> {
             // can never land ahead of the `PeerRelayed` it answers.
             let status = mailbox.send_with_before(envelope, || {
                 if let (Some(event), Some(main)) = (&relayed, main) {
-                    transcript = record_event_on_entry(&mut entries[main], event);
+                    transcript = record_event_on_entry(
+                        &mut entries[main],
+                        crate::StampedEvent::from(event.clone()),
+                    )
+                    .1;
                 }
             });
             // Fired under the entries lock, which the waiting turn also reads

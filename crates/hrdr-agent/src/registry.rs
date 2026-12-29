@@ -316,6 +316,7 @@ impl AgentRegistry {
             .try_lock()
             .map(|a| a.sandbox_policy().mode)
             .unwrap_or(hrdr_tools::SandboxMode::None);
+        let stamp = agent.stamp_source();
         self.with(|v| {
             if v.iter().any(|e| e.key == MAIN_KEY) {
                 return;
@@ -340,6 +341,7 @@ impl AgentRegistry {
                 background_tasks: Default::default(),
                 usage,
                 events: event_log(),
+                stamp,
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
@@ -386,6 +388,7 @@ impl AgentRegistry {
         provider: Option<String>,
         base_url: String,
         sandbox: hrdr_tools::SandboxMode,
+        stamp: Arc<crate::StampSource>,
     ) {
         self.with(|v| {
             if v.iter().any(|e| e.key == MAIN_KEY) {
@@ -409,6 +412,7 @@ impl AgentRegistry {
                 background_tasks: Default::default(),
                 usage: crate::AgentUsage::default(),
                 events: event_log(),
+                stamp,
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),
@@ -512,5 +516,7 @@ pub fn age_completed_todos(
     });
 }
 
+#[cfg(test)]
+mod stamp_tests;
 #[cfg(test)]
 pub(crate) mod tests;

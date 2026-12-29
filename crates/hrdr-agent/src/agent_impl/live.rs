@@ -95,4 +95,10 @@ impl Agent {
     pub fn registry(&self) -> AgentRegistry {
         self.registry.clone()
     }
+
+    /// This agent's canonical-event counter, shared with its registry entry so
+    /// turn events and out-of-band records count in one sequence.
+    pub fn stamp_source(&self) -> Arc<StampSource> {
+        Arc::clone(&self.stamp)
+    }
 }

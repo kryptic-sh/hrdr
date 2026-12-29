@@ -6,12 +6,13 @@ TUI is [hub-tui-parity](hub-tui-parity.md) Slice 9b. Slice 1 and 2a-1
 (2026-12-21) created `hrdr-transcript` and moved the entry model, reducer and
 transcript queries into it with a wasm32 check in CI; 2a-2 (2026-12-29) moved
 `Record` and its fold; 2b (2026-12-29) added the stamped core `Event` and
-clock-free reducer. Slice 2c (per-agent `StampSource` and producers) is next.
-Remaining slices and their order are below; Display Slice A (one wrapper
-definition with one cleaner) is being written now and is not a prerequisite for
-[agent-seam](agent-seam.md) slice 1. [agent-seam](agent-seam.md)'s slice 1
-depends on 2a-2, slices 2b, 2c and 2e; its slice 2 adds the durable record
-fields (2d); its hub slices need the storage seam (Slice 2 below).
+clock-free reducer; 2c (per-agent `StampSource` and producers) is done
+(2026-12-29). Slices 2d and 2e are next. Remaining slices and their order are
+below; Display Slice A (one wrapper definition with one cleaner) is being
+written now and is not a prerequisite for [agent-seam](agent-seam.md) slice 1.
+[agent-seam](agent-seam.md)'s slice 1 depends on 2a-2, slices 2b, 2c and 2e; its
+slice 2 adds the durable record fields (2d); its hub slices need the storage
+seam (Slice 2 below).
 
 ## Slice order
 

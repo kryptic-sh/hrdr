@@ -15,7 +15,8 @@
 //! coalesces, reasoning coalesces, tool calls open and close.
 
 use crate::{
-    AgentEntry, AgentEvent, AgentRegistry, Entry, SessionState, TranscriptMutation, apply_event,
+    AgentEntry, AgentEvent, AgentRegistry, Entry, SessionState, StampedEvent, TranscriptMutation,
+    apply_event,
 };
 
 /// Which conversation a pane is: the [`crate::AgentEntry::key`] of the agent it
@@ -144,10 +145,10 @@ pub struct PaneView {
 impl Pane {
     /// Fold one of this pane's agent events into its transcript *and* its
     /// counters — the two things an event says about the agent it came from.
-    pub fn apply(&mut self, ev: &AgentEvent) {
+    pub fn apply(&mut self, ev: &StampedEvent) {
         let mutation = apply_event(&mut self.state.transcript, ev);
         self.record_mutation(mutation);
-        self.state.usage.record_event(ev);
+        self.state.usage.record_event(ev.event());
     }
 
     fn record_mutation(&mut self, mutation: TranscriptMutation) {
@@ -546,7 +547,7 @@ impl PaneSet {
                 for (ev, recorded_at) in &events {
                     let mutation = apply_replayed(&mut pane.state.transcript, ev, &delegations);
                     pane.record_mutation(mutation);
-                    observe(PaneId(key), ev, *recorded_at);
+                    observe(PaneId(key), ev.event(), *recorded_at);
                 }
                 pane.consumed = next;
                 // Folded in — the agent may release them.
@@ -718,31 +719,33 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
 /// only what is *shown*.
 fn apply_replayed(
     transcript: &mut Vec<Entry>,
-    ev: &AgentEvent,
+    ev: impl Into<StampedEvent>,
     delegations: &[(String, String)],
 ) -> TranscriptMutation {
+    let ev = ev.into();
+    let ev = &ev;
     let delegated = |tid: &str| {
         delegations
             .iter()
             .find(|(id, _)| id == tid)
             .map(|(_, d)| d.clone())
     };
-    match ev {
+    match ev.event() {
         AgentEvent::ToolOutput { id, .. } if delegated(id).is_some() => TranscriptMutation {
             earliest_dirty: crate::transcript::finish_open_reasoning_at(
                 transcript,
-                Some(crate::transcript::now_ms()),
+                Some(crate::transcript::event_at_ms(ev)),
             ),
         },
-        AgentEvent::ToolEnd { id, name, ok, .. } if delegated(id).is_some() => apply_event(
-            transcript,
-            &AgentEvent::ToolEnd {
+        AgentEvent::ToolEnd { id, name, ok, .. } if delegated(id).is_some() => {
+            let rewritten = ev.clone().with_event(AgentEvent::ToolEnd {
                 id: id.clone(),
                 name: name.clone(),
                 result: format!("↳ delegated to {}", delegated(id).unwrap_or_default()),
                 ok: *ok,
-            },
-        ),
+            });
+            apply_event(transcript, &rewritten)
+        }
         _ => apply_event(transcript, ev),
     }
 }
@@ -930,7 +933,7 @@ mod tests {
         assert_eq!(pane.transcript_dirty_since(0), None);
         pane.append_transcript(Entry::assistant("one"));
         assert_eq!(pane.transcript_dirty_since(0), Some((1, 0)));
-        pane.apply(&AgentEvent::Text(" two".into()));
+        pane.apply(&StampedEvent::from(AgentEvent::Text(" two".into())));
         assert_eq!(pane.transcript_dirty_since(0), Some((2, 0)));
         pane.acknowledge_transcript_revision(1);
         assert_eq!(pane.transcript_dirty_since(0), Some((2, 0)));
@@ -945,7 +948,7 @@ mod tests {
         let mut panes = PaneSet::new();
         apply_event(
             panes.main_mut().transcript_mut(),
-            &AgentEvent::Text("hi".into()),
+            &StampedEvent::from(AgentEvent::Text("hi".into())),
         );
         assert_eq!(
             panes.active_transcript().len(),
@@ -964,7 +967,7 @@ mod tests {
         );
         apply_event(
             panes.active_transcript_mut(),
-            &AgentEvent::Text("sub".into()),
+            &StampedEvent::from(AgentEvent::Text("sub".into())),
         );
         assert_eq!(panes.active_transcript().len(), 1);
 
@@ -988,8 +991,8 @@ mod tests {
     fn a_sub_agents_transcript_is_replayed_from_its_own_record() {
         let live = live_with(&[1]);
         // It works away with nobody watching — no pane exists yet.
-        live.record(1, &AgentEvent::Steered("audit the auth module".into()));
-        live.record(1, &tool_start("t1", "grep"));
+        live.record(1, AgentEvent::Steered("audit the auth module".into()));
+        live.record(1, tool_start("t1", "grep"));
         live.record(
             1,
             &AgentEvent::ToolEnd {
@@ -999,7 +1002,7 @@ mod tests {
                 ok: true,
             },
         );
-        live.record(1, &AgentEvent::Text("found it".into()));
+        live.record(1, AgentEvent::Text("found it".into()));
 
         // The pane is adopted now, and the whole run is there.
         let mut panes = PaneSet::new();
@@ -1024,7 +1027,7 @@ mod tests {
         assert_eq!(panes.subs()[0].transcript().len(), before);
 
         // New work appends.
-        live.record(1, &AgentEvent::Text(" — auth.rs:42".into()));
+        live.record(1, AgentEvent::Text(" — auth.rs:42".into()));
         panes.sync(&live);
         let t = panes.subs()[0].transcript();
         assert_eq!(
@@ -1063,7 +1066,7 @@ mod tests {
         );
 
         let mut panes = PaneSet::new();
-        live.record(crate::MAIN_KEY, &AgentEvent::Text("hello".into()));
+        live.record(crate::MAIN_KEY, AgentEvent::Text("hello".into()));
         panes.sync(&live);
 
         assert!(
@@ -1276,6 +1279,7 @@ mod tests {
             background_tasks: Default::default(),
             usage: crate::AgentUsage::default(),
             events: crate::event_log(),
+            stamp: std::sync::Arc::new(crate::StampSource::new()),
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),
@@ -1337,6 +1341,7 @@ mod tests {
                 background_tasks: Default::default(),
                 usage: crate::AgentUsage::default(),
                 events: crate::event_log(),
+                stamp: std::sync::Arc::new(crate::StampSource::new()),
                 reasoning_open: false,
                 pending_notices: Vec::new(),
                 turn: crate::TurnStats::default(),

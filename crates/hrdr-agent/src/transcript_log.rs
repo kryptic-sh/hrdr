@@ -150,11 +150,30 @@ struct Pending {
     /// Held as a `Record` rather than a loose string so the flush cannot
     /// mislabel it.
     record: Record,
-    /// The first delta's [`Line::at_ms`].
-    at_ms: u64,
+    /// The first delta's time; coalesced deltas keep it.
+    time: PendingTime,
     /// When the first delta arrived, for the [`COALESCE_AGE`] cap: monotonic,
-    /// which `at_ms` is not.
+    /// which `time` is not.
     opened_at: Instant,
+}
+
+/// Where an open line's wall-clock time comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingTime {
+    /// The canonical stamp of the first delta.
+    Stamped(crate::EventStamp),
+    /// Log-arrival unix milliseconds, for a record with no canonical stamp.
+    Arrived(u64),
+}
+
+impl PendingTime {
+    /// The line's `at_ms`, clamped to non-negative.
+    fn at_ms(self) -> u64 {
+        match self {
+            Self::Stamped(stamp) => stamp.at_ms.max(0) as u64,
+            Self::Arrived(at_ms) => at_ms,
+        }
+    }
 }
 
 impl TranscriptLog {
@@ -277,12 +296,27 @@ impl TranscriptLog {
     /// restates the whole result that the `ToolOutput` deltas were
     /// progressively building.
     pub fn write(&mut self, rec: &Record) {
-        self.write_at(rec, crate::unix_millis(), Instant::now());
+        self.write_timed(
+            rec,
+            PendingTime::Arrived(crate::unix_millis()),
+            Instant::now(),
+        );
     }
 
-    /// [`Self::write`] for a record that reached the log at `at_ms` on the wall
-    /// clock and `now` on the monotonic one.
+    /// Record a canonical event with its stamp: a coalesced line keeps the first
+    /// delta's stamp, and the line's `at_ms` comes from that stamp.
+    pub fn write_stamped(&mut self, rec: &Record, stamp: crate::EventStamp) {
+        self.write_timed(rec, PendingTime::Stamped(stamp), Instant::now());
+    }
+
+    /// [`Self::write`] with the monotonic time supplied for unit tests.
+    #[cfg(test)]
     fn write_at(&mut self, rec: &Record, at_ms: u64, now: Instant) {
+        self.write_timed(rec, PendingTime::Arrived(at_ms), now);
+    }
+
+    /// Land a record with its time at `now` on the monotonic clock.
+    fn write_timed(&mut self, rec: &Record, time: PendingTime, now: Instant) {
         // Too old to take more: checked before the merge, so that a delta after
         // a silence gets a line, and a time, of its own.
         if self
@@ -311,12 +345,12 @@ impl TranscriptLog {
         if delta_len(rec).is_some_and(|n| n < COALESCE_BYTES) {
             self.pending = Some(Pending {
                 record: rec.clone(),
-                at_ms,
+                time,
                 opened_at: now,
             });
             return;
         }
-        self.append_line(rec, at_ms);
+        self.append_line(rec, time.at_ms());
     }
 
     /// Land the buffered deltas, if any. Idempotent, and the boundary an owner
@@ -324,7 +358,7 @@ impl TranscriptLog {
     /// away and the on-disk transcript is what a resume folds back.
     pub fn flush(&mut self) {
         if let Some(open) = self.pending.take() {
-            self.append_line(&open.record, open.at_ms);
+            self.append_line(&open.record, open.time.at_ms());
         }
     }
 
@@ -1489,6 +1523,83 @@ mod tests {
         );
     }
 
+    /// A coalesced line keeps its first delta's canonical stamp: the open
+    /// buffer's stamp is the first one, and the `at_ms` written to disk is the
+    /// stamp's own time rather than the wall clock at flush. A delta after
+    /// `COALESCE_AGE` opens a line with its own stamp instead.
+    #[test]
+    fn a_coalesced_line_keeps_the_first_stamp_and_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("017-stamps.jsonl");
+        let mut t = TranscriptLog::append(&path).unwrap();
+        let start = Instant::now();
+        let first = crate::EventStamp {
+            seq: 7,
+            at_ms: 1_000,
+        };
+        let second = crate::EventStamp {
+            seq: 8,
+            at_ms: 1_200,
+        };
+        let text = |chunk: &str| Record::Text {
+            chunk: chunk.into(),
+        };
+        t.write_timed(&text("Hello"), PendingTime::Stamped(first), start);
+        t.write_timed(
+            &text(" world"),
+            PendingTime::Stamped(second),
+            start + Duration::from_millis(100),
+        );
+        {
+            let pending = t.pending.as_ref().expect("two small deltas stay buffered");
+            assert_eq!(
+                pending.time,
+                PendingTime::Stamped(first),
+                "the open line keeps the first delta's stamp"
+            );
+            assert_eq!(pending.record, text("Hello world"));
+        }
+
+        // Advance the monotonic clock past the cap: the buffered line lands
+        // with its first stamp, and this delta opens a new line with its own.
+        let aged = start + COALESCE_AGE;
+        let third = crate::EventStamp {
+            seq: 9,
+            at_ms: 2_300,
+        };
+        t.write_timed(&text("Again"), PendingTime::Stamped(third), aged);
+        assert_eq!(records(&path), [text("Hello world")]);
+        assert_eq!(
+            line_times(&path),
+            [Some(1_000)],
+            "at_ms comes from the stamp, not the wall clock"
+        );
+        let pending = t.pending.as_ref().expect("the aged delta buffered anew");
+        assert_eq!(
+            pending.time,
+            PendingTime::Stamped(third),
+            "a delta after COALESCE_AGE opens a line with the new stamp"
+        );
+
+        let fourth = crate::EventStamp {
+            seq: 10,
+            at_ms: 2_400,
+        };
+        t.write_timed(
+            &text("!"),
+            PendingTime::Stamped(fourth),
+            aged + Duration::from_millis(100),
+        );
+        assert_eq!(
+            t.pending.as_ref().expect("still buffered").time,
+            PendingTime::Stamped(third),
+            "coalescing keeps the new line's first stamp too"
+        );
+        t.flush();
+        assert_eq!(records(&path), [text("Hello world"), text("Again!")]);
+        assert_eq!(line_times(&path), [Some(1_000), Some(2_300)]);
+    }
+
     /// The time changes nothing a reader sees: the same log with the times taken
     /// out, which is what an older build wrote, reads the same everywhere.
     #[test]
@@ -1718,7 +1829,7 @@ mod tests {
 
         let mut want = Vec::new();
         for ev in &events {
-            crate::apply_event(&mut want, ev);
+            crate::apply_event(&mut want, &crate::StampedEvent::from(ev));
         }
         let got = read_transcript(&path);
         assert_eq!(

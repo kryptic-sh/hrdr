@@ -39,6 +39,7 @@ async fn steering_lands_after_the_tool_result() {
         let q = mailbox.clone();
         agent
             .run(mailbox.clone(), |ev| {
+                let ev = ev.into_event();
                 if matches!(&ev, AgentEvent::ToolStart { .. }) {
                     q.send(Envelope::user(crate::Steer::plain("use ripgrep")));
                 }
@@ -145,6 +146,7 @@ async fn two_peer_messages_queued_while_tools_run_both_reach_the_next_request() 
     let mut peer_deliveries = 0;
     agent
         .run(mailbox.clone(), |event| {
+            let event = event.into_event();
             if matches!(event, AgentEvent::PeerDelivered { .. }) {
                 peer_deliveries += 1;
             }
@@ -236,6 +238,7 @@ async fn a_steer_resets_the_tool_round_budget() {
         let q = mailbox.clone();
         agent
             .run(mailbox.clone(), |ev| {
+                let ev = ev.into_event();
                 // Submitted *while the first tool runs* — after round
                 // 1's drain, so the reset applies to the rounds after.
                 if matches!(&ev, AgentEvent::ToolStart { .. }) && !pushed.replace(true) {
@@ -299,6 +302,7 @@ async fn a_text_only_answer_ends_the_turn_with_steering_pending() {
         let mut submitted = false;
         agent
             .run(mailbox.clone(), |ev| {
+                let ev = ev.into_event();
                 // Once, on the first streamed chunk — the answer may
                 // arrive as several.
                 if matches!(&ev, AgentEvent::Text(_)) && !submitted {

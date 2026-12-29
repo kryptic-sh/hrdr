@@ -468,7 +468,7 @@ impl Agent {
     /// directly instead.
     async fn run_input<F>(&mut self, input: &str, on_event: F) -> anyhow::Result<()>
     where
-        F: FnMut(AgentEvent),
+        F: FnMut(crate::StampedEvent),
     {
         let mailbox = Mailbox::new();
         mailbox.send(Envelope::user(crate::Steer::plain(input)));

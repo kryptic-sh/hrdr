@@ -486,6 +486,17 @@ pub(crate) fn apply_stored_event(
     apply_body(transcript, body, stamp, fallback_time)
 }
 
+/// Fold a canonical event that carries no stamp into a transcript. Any entry
+/// it opens keeps `seq` and `first_at_ms` unset, and `fallback_time` is its
+/// wire timestamp.
+pub fn apply_unstamped_event(
+    transcript: &mut Vec<Entry>,
+    body: &EventBody,
+    fallback_time: Timestamp,
+) -> TranscriptMutation {
+    apply_stored_event(transcript, body, StoredStamp::default(), fallback_time)
+}
+
 fn apply_body(
     transcript: &mut Vec<Entry>,
     body: &EventBody,

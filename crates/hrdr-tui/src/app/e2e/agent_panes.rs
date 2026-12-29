@@ -27,6 +27,7 @@ async fn switching_agents_keeps_each_ones_place_and_draft() {
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -107,6 +108,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -149,7 +151,7 @@ async fn the_input_box_routes_to_the_focused_agent() {
     // that is the agent's own record; replay it as `run` would on its next round.
     h.app.registry.record(
         1,
-        &hrdr_agent::AgentEvent::Steered("check the auth module too".to_string()),
+        hrdr_agent::AgentEvent::Steered("check the auth module too".to_string()),
     );
     h.app.sync_panes();
     let sub_pane = h
@@ -214,6 +216,7 @@ async fn the_agent_list_switches_the_focused_agent() {
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -238,7 +241,7 @@ async fn the_agent_list_switches_the_focused_agent() {
     // watching (or even whether the pane existed) while it ran.
     h.app.registry.record(
         1,
-        &hrdr_agent::AgentEvent::Text("reading the codebase".to_string()),
+        hrdr_agent::AgentEvent::Text("reading the codebase".to_string()),
     );
     // The parent also sees the blocking call's flattened output. It must be
     // dropped, not folded in twice.
@@ -372,6 +375,7 @@ async fn the_status_bar_and_model_command_follow_the_agent_on_screen() {
             ..Default::default()
         },
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -495,6 +499,7 @@ async fn an_image_typed_into_a_sub_agent_pane_goes_to_that_sub_agent() {
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -565,6 +570,7 @@ fn finished_subagent_entry(key: u64, retention: hrdr_agent::Retention) -> hrdr_a
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),
@@ -1334,7 +1340,7 @@ async fn releasing_a_finished_subagent_while_viewing_its_pane_falls_back_to_view
     h.app.registry.register(entry);
     h.app
         .registry
-        .record(sub_key, &hrdr_agent::AgentEvent::Text(finding.to_string()));
+        .record(sub_key, hrdr_agent::AgentEvent::Text(finding.to_string()));
     h.app
         .registry
         .record(sub_key, &hrdr_agent::AgentEvent::TurnDone);

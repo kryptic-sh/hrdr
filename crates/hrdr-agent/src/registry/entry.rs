@@ -91,6 +91,9 @@ pub struct AgentEntry {
     /// prose. Recording the events themselves fixes both, and means a frontend
     /// that attaches late still sees the whole run.
     pub events: EventLog,
+    /// This agent's canonical-event counter, shared with the agent itself and
+    /// every out-of-band producer, so one sequence covers the agent's whole log.
+    pub stamp: Arc<crate::StampSource>,
     /// Whether the model's thinking stream is open — the last recorded event
     /// was a `Reasoning` delta. A notice (or another aside, such as a parked
     /// call's `ToolEnd`) arriving while it is open is deferred (see
@@ -103,7 +106,7 @@ pub struct AgentEntry {
     /// before whatever event closes the stream, so the record reads
     /// `[reasoning][notice][closing]` and the fold shows one complete thought
     /// with the notice below it.
-    pub pending_notices: Vec<crate::AgentEvent>,
+    pub pending_notices: Vec<crate::StampedEvent>,
     /// The clock on its current turn: how long the model has worked, its
     /// throughput, whether it is inferring or waiting on a tool. Every agent has
     /// turns, so every agent has one — a frontend showing this agent shows *its*

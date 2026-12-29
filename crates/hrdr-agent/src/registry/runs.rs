@@ -95,6 +95,7 @@ impl AgentRegistry {
             background_tasks: Default::default(),
             usage,
             events: event_log(),
+            stamp: Arc::new(crate::StampSource::new()),
             reasoning_open: false,
             pending_notices: Vec::new(),
             turn: crate::TurnStats::default(),

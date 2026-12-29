@@ -186,8 +186,12 @@ impl Agent {
     /// steering.
     pub async fn run<F>(&mut self, mailbox: Arc<Mailbox>, mut on_event: F) -> Result<()>
     where
-        F: FnMut(AgentEvent),
+        F: FnMut(crate::StampedEvent),
     {
+        // Stamp every canonical event once, where the turn produces it, so the
+        // record, durable transcript and frontends all see the same sequence.
+        let stamp = Arc::clone(&self.stamp);
+        let mut emit = move |ev: AgentEvent| on_event(stamp.stamp(ev));
         self.last_turn_end = TurnEndReason::Completed;
         // Every turn restarts the shell-failure reminder count, so each turn's
         // first failing `shell` results get the note.
@@ -199,7 +203,7 @@ impl Agent {
         // Anything raised when there was no turn to carry it — the model pre-flight,
         // at construction or on a switch — is said before the turn it might explain.
         for notice in self.take_pending_notices() {
-            on_event(AgentEvent::Notice(notice));
+            emit(AgentEvent::Notice(notice));
         }
         // A previous turn interrupted mid tool-call can leave the history ending
         // with an assistant `tool_calls` message whose results are missing —
@@ -218,11 +222,11 @@ impl Agent {
         let prompt_start = self.messages.len();
         let opening = mailbox.take_oldest(|envelope| !envelope.is_peer_control());
         if let Some(opening) = opening {
-            self.deliver_user_message(opening, /*opening*/ true, &mut on_event)
+            self.deliver_user_message(opening, /*opening*/ true, &mut emit)
                 .await?;
         }
         if let Some(spec) = self.resolved.acp().cloned() {
-            return self.run_acp_turn(&spec, prompt_start, &mut on_event).await;
+            return self.run_acp_turn(&spec, prompt_start, &mut emit).await;
         }
         let defs = self.tools.defs();
         // The tool surface is part of the prompt on every round, so the no-usage
@@ -257,12 +261,12 @@ impl Agent {
             // instead of running out mid-way. `step` counts 1-based from here,
             // so the round that follows a reset reads as round 1 of the fresh
             // budget.
-            if self.drain_steering(&mailbox, &mut on_event).await {
+            if self.drain_steering(&mailbox, &mut emit).await {
                 step = 0;
             }
             step += 1;
             // Fold in any detached background sub-agent results that have landed.
-            self.drain_background(&mut on_event).await;
+            self.drain_background(&mut emit).await;
             // A long tool-calling turn never reaches the turn-end goal nudge, so
             // remind the model on a wall-clock cadence instead: same delivery
             // channel, but the round budget is left alone. Skipped in the
@@ -275,7 +279,7 @@ impl Agent {
                     && goal_nudge_due(last_goal_nudge, std::time::Instant::now(), timeout)
                 {
                     last_goal_nudge = std::time::Instant::now();
-                    on_event(AgentEvent::Notice(
+                    emit(AgentEvent::Notice(
                         "mid-turn goal reminder sent — the goal is still active".to_string(),
                     ));
                     self.push_user_message(
@@ -298,7 +302,7 @@ impl Agent {
             // tool-output pruning used to get first shot at it and was removed,
             // because it invalidated the prompt cache each time it fired, could
             // fire repeatedly, and still ended here.
-            self.maybe_self_compact(tool_tokens, &mut on_event).await;
+            self.maybe_self_compact(tool_tokens, &mut emit).await;
             // Cost budget: stop before issuing another model call once the
             // session's estimated spend (incl. sub-agents) reaches the cap.
             self.budget_preflight().await?;
@@ -311,11 +315,11 @@ impl Agent {
                     &defs,
                     RequestHistory::Canonical,
                     &mut overflow_compacted,
-                    &mut on_event,
+                    &mut emit,
                 )
                 .await?;
             if let Some(warning) = hrdr_llm::take_client_warning() {
-                on_event(AgentEvent::Notice(warning.render(|path| {
+                emit(AgentEvent::Notice(warning.render(|path| {
                     hrdr_tools::display_path(path, self.ctx.unix_style_paths)
                 })));
             }
@@ -326,7 +330,7 @@ impl Agent {
             // is a sibling's news, and draining a shared queue told whichever
             // session got here first.
             while let Some(warning) = self.ctx.sandbox_notices.take() {
-                on_event(AgentEvent::Notice(warning));
+                emit(AgentEvent::Notice(warning));
             }
 
             // Emit usage for the status bar + auto-compaction. Prefer the
@@ -346,7 +350,7 @@ impl Agent {
                 reasoning_tokens,
                 spend.cost_usd,
             );
-            on_event(AgentEvent::Usage {
+            emit(AgentEvent::Usage {
                 prompt_tokens: spend.prompt_tokens,
                 completion_tokens: spend.completion_tokens,
                 decode_ms: decode.as_millis().min(u32::MAX as u128) as u32,
@@ -367,7 +371,7 @@ impl Agent {
             // resumes believing it emitted everything it meant to.
             let truncated = acc.truncated();
             if truncated {
-                on_event(AgentEvent::Notice(
+                emit(AgentEvent::Notice(
                     "⚠ response truncated at the output limit — it may be incomplete \
                      (raise max_tokens if this recurs)"
                         .to_string(),
@@ -388,7 +392,7 @@ impl Agent {
                 && looks_like_unparsed_tool_call(text)
             {
                 self.tool_syntax_warned = true;
-                on_event(AgentEvent::Notice(UNPARSED_TOOL_CALL_NOTICE.to_string()));
+                emit(AgentEvent::Notice(UNPARSED_TOOL_CALL_NOTICE.to_string()));
             }
             Arc::make_mut(&mut self.messages).push(assistant);
 
@@ -432,7 +436,7 @@ impl Agent {
                         .collect();
                     if !unfinished.is_empty() {
                         nudged_this_turn = true;
-                        on_event(AgentEvent::Notice(format!(
+                        emit(AgentEvent::Notice(format!(
                             "turn ended with {} unfinished TODOs — nudging the model to \
                              finish or defer explicitly",
                             unfinished.len()
@@ -486,7 +490,7 @@ impl Agent {
                     && let Some(pending) = self.active_goal()
                 {
                     nudged_this_turn = true;
-                    on_event(AgentEvent::Notice(
+                    emit(AgentEvent::Notice(
                         "turn ended with the goal pending — nudging the model to \
                          continue, pause, or clear it explicitly"
                             .to_string(),
@@ -510,11 +514,11 @@ impl Agent {
                 // ride in on, so the frontend sends it as a turn of its own —
                 // steering redirects work in progress, it doesn't extend a turn
                 // the model already finished.
-                self.fire_turn_end_hooks(&mut on_event).await;
+                self.fire_turn_end_hooks(&mut emit).await;
                 self.release_finished_subagents();
                 self.age_todos();
                 self.reset_park_intent();
-                on_event(AgentEvent::TurnDone);
+                emit(AgentEvent::TurnDone);
                 return Ok(());
             }
 
@@ -540,7 +544,7 @@ impl Agent {
                 // lone mutating call is a one-element batch. The refusal check,
                 // arg parse, streamed output, and in-order results all live in
                 // `run_tool_batch`.
-                self.run_tool_batch(batch, &mut repeat, &mut on_event).await;
+                self.run_tool_batch(batch, &mut repeat, &mut emit).await;
             }
 
             // A truncated reply is the one thing the model cannot notice itself:
@@ -568,7 +572,7 @@ impl Agent {
             // Mid-turn durability: every result of this round is committed, so
             // hand the frontend a history snapshot to persist. A crash from
             // here on loses at most the next round.
-            on_event(AgentEvent::History(Arc::clone(&self.messages)));
+            emit(AgentEvent::History(Arc::clone(&self.messages)));
 
             // 80% of the budget: one soft warning, early enough that the model
             // can still commit what's done and sequence what's left. Rides the
@@ -612,7 +616,7 @@ impl Agent {
             {
                 pacing_nudged = true;
                 let remaining = self.max_steps - used;
-                on_event(AgentEvent::Notice(format!(
+                emit(AgentEvent::Notice(format!(
                     "pacing reminder sent — {remaining} of {} tool rounds remain",
                     self.max_steps
                 )));
@@ -623,14 +627,14 @@ impl Agent {
                 // The round's snapshot above predates this push; persist it now
                 // so a failing next request still leaves the nudge in the
                 // transcript.
-                on_event(AgentEvent::History(Arc::clone(&self.messages)));
+                emit(AgentEvent::History(Arc::clone(&self.messages)));
             }
         }
 
         // Budget exhausted: instead of failing the turn, run one final round
         // with no tools so the model must answer in text.
         self.last_turn_end = TurnEndReason::MaxSteps;
-        on_event(AgentEvent::Notice(format!(
+        emit(AgentEvent::Notice(format!(
             "tool-round limit reached ({}) — asking the model to wrap up",
             self.max_steps
         )));
@@ -644,7 +648,7 @@ impl Agent {
         // the loop) does not cover — snapshot it now so a failure in the
         // wrap-up round below cannot leave agent history and the persisted
         // transcript diverging. Idempotent when the round succeeds.
-        on_event(AgentEvent::History(Arc::clone(&self.messages)));
+        emit(AgentEvent::History(Arc::clone(&self.messages)));
         // No `tools` are sent for this round (the model must answer in text),
         // but the turn's history is full of tool_use/tool_result blocks from
         // the rounds that already ran — the native Anthropic backend 400s any
@@ -658,7 +662,7 @@ impl Agent {
                 &[],
                 RequestHistory::ProtocolFree,
                 &mut overflow_compacted,
-                &mut on_event,
+                &mut emit,
             )
             .await?;
         // No `tools` went out on this round (see above), so none are in the
@@ -676,7 +680,7 @@ impl Agent {
             reasoning_tokens,
             spend.cost_usd,
         );
-        on_event(AgentEvent::Usage {
+        emit(AgentEvent::Usage {
             prompt_tokens: spend.prompt_tokens,
             completion_tokens: spend.completion_tokens,
             decode_ms: decode.as_millis().min(u32::MAX as u128) as u32,
@@ -700,18 +704,18 @@ impl Agent {
             && !calls.is_empty()
         {
             let names: Vec<&str> = calls.iter().map(|c| c.function.name.as_str()).collect();
-            on_event(AgentEvent::Notice(format!(
+            emit(AgentEvent::Notice(format!(
                 "model tried to call tools during the wrap-up round ({}) — ignored",
                 names.join(", ")
             )));
         }
         ensure_assistant_has_content(&mut wrap_up_reply);
         Arc::make_mut(&mut self.messages).push(wrap_up_reply);
-        self.fire_turn_end_hooks(&mut on_event).await;
+        self.fire_turn_end_hooks(&mut emit).await;
         self.release_finished_subagents();
         self.age_todos();
         self.reset_park_intent();
-        on_event(AgentEvent::TurnDone);
+        emit(AgentEvent::TurnDone);
         Ok(())
     }
 

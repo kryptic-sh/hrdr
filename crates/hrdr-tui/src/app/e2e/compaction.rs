@@ -303,7 +303,8 @@ async fn messages_before_a_queued_compact_run_first_and_those_after_it_last() {
     h.wait_for("the tool call", |msg| {
         matches!(
             msg,
-            TurnMsg::Event(hrdr_agent::AgentEvent::ToolStart { .. })
+            TurnMsg::Event(ev)
+                if matches!(ev.event(), hrdr_agent::AgentEvent::ToolStart { .. })
         )
     })
     .await;

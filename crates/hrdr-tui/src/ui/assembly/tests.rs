@@ -218,9 +218,9 @@ mod cache_tests {
         }
         let _ = test_transcript_chunks!(&mut app, 80);
 
-        app.panes
-            .main_mut()
-            .apply(&hrdr_agent::AgentEvent::Text(" coalesced".to_string()));
+        app.panes.main_mut().apply(&hrdr_agent::StampedEvent::from(
+            hrdr_agent::AgentEvent::Text(" coalesced".to_string()),
+        ));
         reset_assembly_entry_visits();
         let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
         let warm = (chunk_snapshot(chunks), msg_at, panel_above);

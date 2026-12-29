@@ -395,14 +395,20 @@ and identity types — `Event { seq, at_ms, body }`, `AgentRef`, `EntryKey` and
 `SubagentId` — and a clock-free reducer: `apply_event` fills an entry's `seq`,
 `first_at_ms` and wire `time` from the event's own stamps, and
 `finish_open_reasoning_at` measures a thought's `took_ms` from its opening
-`first_at_ms` to the next event's `at_ms`. Every line of the JSONL log carries
-`at_ms`, a unix-millisecond time, and a coalesced line has its first delta's; it
-is stamped by `TranscriptLog::write` when the record reaches the log, not where
-the event is produced, and it is a field of the line (`Line`), not of `Record`.
-That `at_ms` is a log-arrival time without a sequence, so it is not a canonical
-stamp: a legacy or pre-seq log file folds with `took_ms` `None`. **Not built:**
-the sequence number on the log lines, stamping at the source, the time in the
-hub and the panes, and wiring `EntryKey` into panes to replace `EntryId`.
+`first_at_ms` to the next event's `at_ms`. `hrdr-agent` stamps canonical events
+with a per-agent `StampSource` and carries `StampedEvent` (`AgentEvent` plus an
+optional stamp, none for bookkeeping) through turns and every out-of-band
+producer (`record_live_notice`, `record_parked_tool_end`,
+`open_tool_ends`/`end_open_tools`, `Router::deliver`'s `PeerRelayed`,
+`record_outside_turn` and `record`); coalescing keeps the first stamp and held
+asides keep their production stamps. A stamped canonical record's log line takes
+its `at_ms` from that stamp; framing records and an unstamped legacy write use
+the log-arrival time, a field of the line (`Line`), not of `Record`. That
+`at_ms` without a sequence is not a canonical stamp, so a legacy or pre-seq log
+file folds with `took_ms` `None`. **Not built:** serializing `seq` onto event
+log lines and seeding a continued agent's counter from the log's highest
+sequence, `hrdr run --json` stamps, the time in the hub and the panes, and
+wiring `EntryKey` into panes to replace `EntryId`.
 
 Decided for the extraction (owner, 2026-12-21): every canonical event gets a
 per-agent sequence number and a unix-millisecond time where it is produced,

@@ -2,7 +2,7 @@
 //! re-exports it under its `hrdr_agent` paths, folds an [`AgentEvent`] through
 //! its reducer, and classifies tool calls for display.
 
-use crate::AgentEvent;
+use crate::{AgentEvent, StampedEvent};
 pub use hrdr_transcript::Event;
 pub(crate) use hrdr_transcript::finish_open_reasoning_at;
 pub use hrdr_transcript::{
@@ -15,6 +15,11 @@ pub use hrdr_transcript::{
 /// Current wall-clock time in unix milliseconds.
 pub(crate) fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
+}
+
+/// An event's own time when it carries a stamp, else the current wall clock.
+pub(crate) fn event_at_ms(ev: &StampedEvent) -> i64 {
+    ev.stamp().map_or_else(now_ms, |s| s.at_ms)
 }
 
 impl AgentEvent {
@@ -65,26 +70,28 @@ impl AgentEvent {
     }
 }
 
-/// Fold an agent event into a transcript through the shared reducer
-/// ([`hrdr_transcript::apply_event`]), stamping transcript-bearing events with
-/// the current wall-clock time and a sequence derived by scanning the
-/// transcript for its highest `seq` plus one. Scanning for `max + 1` is a
-/// transitional stopgap until the per-agent stamp source replaces it; an event
-/// that adds no row still settles an open reasoning block.
-pub fn apply_event(transcript: &mut Vec<Entry>, ev: &AgentEvent) -> TranscriptMutation {
-    let at_ms = now_ms();
-    match ev.as_transcript() {
-        Some(body) => {
-            let seq = transcript
-                .iter()
-                .filter_map(|e| e.seq)
-                .max()
-                .unwrap_or(0)
-                .saturating_add(1);
-            hrdr_transcript::apply_event(transcript, &Event { seq, at_ms, body })
+/// Fold a stamped agent event into a transcript through the shared reducer
+/// ([`hrdr_transcript::apply_event`]), using the event's own stamp — no clock
+/// read and no sequence scan. An unstamped canonical event folds through
+/// [`hrdr_transcript::apply_unstamped_event`], keeping `seq` and `first_at_ms`
+/// unset while its wire `time` falls back to the current wall clock. A
+/// bookkeeping event adds no row and still settles an open reasoning block, at
+/// its own time when it carries one.
+pub fn apply_event(transcript: &mut Vec<Entry>, ev: &StampedEvent) -> TranscriptMutation {
+    match (ev.event().as_transcript(), ev.stamp()) {
+        (Some(body), Some(stamp)) => hrdr_transcript::apply_event(
+            transcript,
+            &Event {
+                seq: stamp.seq,
+                at_ms: stamp.at_ms,
+                body,
+            },
+        ),
+        (Some(body), None) => {
+            hrdr_transcript::apply_unstamped_event(transcript, &body, jiff::Timestamp::now())
         }
-        None => TranscriptMutation {
-            earliest_dirty: finish_open_reasoning_at(transcript, Some(at_ms)),
+        (None, _) => TranscriptMutation {
+            earliest_dirty: finish_open_reasoning_at(transcript, Some(event_at_ms(ev))),
         },
     }
 }
@@ -591,6 +598,7 @@ mod tool_display_tests {
 #[cfg(test)]
 mod apply_event_tests {
     use super::*;
+    use crate::StampSource;
 
     #[test]
     fn invisible_events_settle_open_reasoning() {
@@ -614,11 +622,15 @@ mod apply_event_tests {
             AgentEvent::TodoUpdated(Vec::new()),
         ];
 
-        for event in events {
+        for event in &events {
             let mut transcript = Vec::new();
-            apply_event(&mut transcript, &AgentEvent::Reasoning("thought".into()));
+            let source = StampSource::new();
+            apply_event(
+                &mut transcript,
+                &source.stamp(AgentEvent::Reasoning("thought".into())),
+            );
             assert_eq!(
-                apply_event(&mut transcript, &event).earliest_dirty,
+                apply_event(&mut transcript, &StampedEvent::from(event)).earliest_dirty,
                 Some(0),
                 "{event:?} must invalidate the reasoning row it settles"
             );
@@ -641,7 +653,7 @@ mod apply_event_tests {
     fn a_row_less_event_with_nothing_open_changes_nothing() {
         let mut transcript = vec![Entry::user("steer")];
         assert_eq!(
-            apply_event(&mut transcript, &AgentEvent::TurnDone).earliest_dirty,
+            apply_event(&mut transcript, &StampedEvent::from(AgentEvent::TurnDone)).earliest_dirty,
             None
         );
     }

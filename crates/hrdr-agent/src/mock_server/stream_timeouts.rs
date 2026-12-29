@@ -8,7 +8,7 @@ use std::time::Duration;
 /// instead of sitting out a stall.
 async fn run_with_guard<F>(agent: &mut Agent, input: &str, on_event: F) -> anyhow::Result<()>
 where
-    F: FnMut(AgentEvent),
+    F: FnMut(crate::StampedEvent),
 {
     tokio::time::timeout(Duration::from_secs(5), agent.run_input(input, on_event))
         .await
@@ -45,7 +45,7 @@ async fn a_ttfb_timeout_is_retried_and_the_second_attempt_succeeds() {
     let mut agent = Agent::new(cfg).unwrap();
 
     let mut events: Vec<AgentEvent> = Vec::new();
-    run_with_guard(&mut agent, "hello", |ev| events.push(ev))
+    run_with_guard(&mut agent, "hello", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -73,7 +73,7 @@ async fn a_ttfb_timeout_exhausting_the_budget_surfaces_a_clear_error() {
     let mut agent = Agent::new(cfg).unwrap();
 
     let mut events: Vec<AgentEvent> = Vec::new();
-    let err = run_with_guard(&mut agent, "hello", |ev| events.push(ev))
+    let err = run_with_guard(&mut agent, "hello", |ev| events.push(ev.into_event()))
         .await
         .expect_err("one TTFB timeout with max_attempts=1 fails the turn");
 

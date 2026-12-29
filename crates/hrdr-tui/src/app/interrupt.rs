@@ -266,7 +266,7 @@ impl App {
             .registry
             .end_open_tools(hrdr_agent::MAIN_KEY, INTERRUPTED_CALL_REASON)
         {
-            self.forward_agent_event_to_hub(&ev);
+            self.forward_agent_event_to_hub(ev.event());
         }
         let still_running: std::collections::HashSet<String> = self
             .background_tasks

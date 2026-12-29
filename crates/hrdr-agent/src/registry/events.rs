@@ -14,7 +14,7 @@ use super::AgentRegistry;
 /// it ever streamed — `base` keeps cursors stable across that.
 #[derive(Default)]
 pub struct Events {
-    events: std::collections::VecDeque<crate::AgentEvent>,
+    events: std::collections::VecDeque<crate::StampedEvent>,
     /// When each of `events` was recorded, index for index: the moment the
     /// agent did it, which a reader that catches up later cannot know.
     recorded_at: std::collections::VecDeque<std::time::Instant>,
@@ -37,7 +37,7 @@ pub struct Events {
     /// later call's block; it is written right after that call's own `ToolEnd`,
     /// when the parked block is the open one again. See
     /// [`AgentRegistry::record_parked_tool_end`].
-    pub(super) held_parked_ends: Vec<crate::AgentEvent>,
+    pub(super) held_parked_ends: Vec<crate::StampedEvent>,
 }
 
 /// How much of a running call's streamed output [`OpenTool`] keeps: enough to
@@ -120,8 +120,9 @@ pub(crate) fn one_plain_line(text: &str) -> String {
 }
 
 impl Events {
-    pub fn push(&mut self, ev: crate::AgentEvent) {
-        match &ev {
+    pub fn push(&mut self, ev: impl Into<crate::StampedEvent>) {
+        let ev = ev.into();
+        match ev.event() {
             crate::AgentEvent::ToolStart { id, name, .. } => {
                 self.open_tools.push(OpenTool::new(id, name));
             }
@@ -151,16 +152,16 @@ impl Events {
     /// the durable transcript has to write.
     pub(crate) fn push_releasing(
         &mut self,
-        events: Vec<crate::AgentEvent>,
-    ) -> Vec<crate::AgentEvent> {
+        events: Vec<crate::StampedEvent>,
+    ) -> Vec<crate::StampedEvent> {
         let mut written = Vec::with_capacity(events.len());
         for ev in events {
-            let released: Vec<crate::AgentEvent> = match &ev {
+            let released: Vec<crate::StampedEvent> = match ev.event() {
                 crate::AgentEvent::ToolEnd { id, .. } if !self.held_parked_ends.is_empty() => {
                     let (released, held) = std::mem::take(&mut self.held_parked_ends)
                         .into_iter()
                         .partition(
-                            |h| matches!(h, crate::AgentEvent::ToolEnd { id: h, .. } if h == id),
+                            |h| matches!(h.event(), crate::AgentEvent::ToolEnd { id: h, .. } if h == id),
                         );
                     self.held_parked_ends = held;
                     released
@@ -197,7 +198,7 @@ impl Events {
     /// Everything from absolute index `from`, and the cursor to resume at. A
     /// cursor behind what has been compacted away yields what is still held —
     /// never a panic, and never a replay of something already folded in.
-    pub fn since(&self, from: usize) -> (Vec<crate::AgentEvent>, usize) {
+    pub fn since(&self, from: usize) -> (Vec<crate::StampedEvent>, usize) {
         let (timed, next) = self.since_timed(from);
         (timed.into_iter().map(|(ev, _)| ev).collect(), next)
     }
@@ -206,7 +207,7 @@ impl Events {
     pub fn since_timed(
         &self,
         from: usize,
-    ) -> (Vec<(crate::AgentEvent, std::time::Instant)>, usize) {
+    ) -> (Vec<(crate::StampedEvent, std::time::Instant)>, usize) {
         let start = from.saturating_sub(self.base).min(self.events.len());
         let tail = self
             .events

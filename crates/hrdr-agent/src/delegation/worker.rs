@@ -262,6 +262,7 @@ pub(super) async fn spawn_background(
         background_tasks: Default::default(),
         usage: usage_for_live,
         events: registry::event_log(),
+        stamp: sub.stamp_source(),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: TurnStats::default(),
@@ -576,12 +577,12 @@ pub(super) fn spawn_retained_worker(
                             // which drives `record` through `send_prompt` instead. The
                             // `Start`/`End`/`Error` framing stays written directly, from the
                             // spawn scope, around this run.
-                            usage_live.record(live_key, &ev);
-                            let chunk = match ev {
+                            let ev = usage_live.record(live_key, ev);
+                            let chunk = match ev.event() {
                                 AgentEvent::Text(t) => {
-                                    out.push_str(&t);
-                                    final_segment.push_str(&t);
-                                    Some(t)
+                                    out.push_str(t);
+                                    final_segment.push_str(t);
+                                    Some(t.clone())
                                 }
                                 AgentEvent::ToolStart { name, .. } => {
                                     // A new tool call starts a fresh segment — whatever
@@ -785,7 +786,7 @@ pub(super) fn spawn_retained_worker(
                 }
                 live_done.record(
                     live_key,
-                    &AgentEvent::Notice(format!("{ERROR_NOTICE_MARKER}turn crashed: {msg}")),
+                    AgentEvent::Notice(format!("{ERROR_NOTICE_MARKER}turn crashed: {msg}")),
                 );
                 if let Some(ts) = &ts_outer
                     && let Ok(mut t) = ts.lock()

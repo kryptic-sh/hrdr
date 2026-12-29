@@ -23,7 +23,7 @@ async fn agent_run_429_then_200_retry() {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("hello", |ev| events.push(ev))
+        .run_input("hello", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -211,7 +211,7 @@ async fn connect_and_drain_share_one_retry_budget() {
     let mut notices: Vec<String> = Vec::new();
     let err = agent
         .run_input("hello", |ev| {
-            if let AgentEvent::Notice(n) = ev {
+            if let AgentEvent::Notice(n) = ev.into_event() {
                 notices.push(n);
             }
         })
@@ -272,7 +272,7 @@ async fn the_retry_loop_honours_a_server_retry_after() {
     let mut notices: Vec<String> = Vec::new();
     agent
         .run_input("hi", |ev| {
-            if let AgentEvent::Notice(n) = ev {
+            if let AgentEvent::Notice(n) = ev.into_event() {
                 notices.push(n);
             }
         })
@@ -339,7 +339,7 @@ async fn a_context_overflow_compacts_once_without_spending_the_retry_budget() {
     let mut notices: Vec<String> = Vec::new();
     agent
         .run(Mailbox::new(), |ev| {
-            if let AgentEvent::Notice(n) = ev {
+            if let AgentEvent::Notice(n) = ev.into_event() {
                 notices.push(n);
             }
         })
@@ -389,7 +389,7 @@ async fn agent_run_incomplete_stream_then_retry() {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("hello", |ev| events.push(ev))
+        .run_input("hello", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 

@@ -40,7 +40,7 @@ async fn a_todo_update_call_emits_the_whole_list() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("start", |ev| events.push(ev))
+        .run_input("start", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 

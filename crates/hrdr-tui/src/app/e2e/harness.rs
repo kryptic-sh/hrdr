@@ -348,7 +348,7 @@ impl Harness {
     /// test that fabricates an event without a turn behind it has to do both, or it
     /// is exercising a path that does not exist.
     pub(super) fn inject(&mut self, ev: hrdr_agent::AgentEvent) {
-        self.app.registry.record(hrdr_agent::MAIN_KEY, &ev);
+        let ev = self.app.registry.record(hrdr_agent::MAIN_KEY, ev);
         self.app.on_turn_msg(TurnMsg::Event(ev));
     }
 
@@ -600,6 +600,7 @@ pub(super) fn subagent_entry(key: u64, tool_id: String, running: bool) -> hrdr_a
         background_tasks: Default::default(),
         usage: hrdr_agent::AgentUsage::default(),
         events: hrdr_agent::event_log(),
+        stamp: std::sync::Arc::new(hrdr_agent::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: hrdr_agent::TurnStats::default(),

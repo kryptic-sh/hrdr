@@ -48,7 +48,7 @@ async fn agent_run_nudges_once_then_ends_on_pending_todos() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -135,7 +135,7 @@ async fn agent_run_nudges_once_then_ends_on_a_pending_goal() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -206,7 +206,7 @@ async fn agent_run_no_nudge_when_the_goal_is_cleared() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -296,7 +296,7 @@ async fn agent_run_reminds_mid_turn_when_a_goal_is_active() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -399,7 +399,7 @@ async fn agent_run_no_mid_turn_reminder_without_a_goal() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -450,7 +450,7 @@ async fn agent_run_no_mid_turn_reminder_for_a_paused_goal() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -508,7 +508,7 @@ async fn agent_run_goal_tool_call_then_turn_end_nudges_with_the_new_goal() {
     let mut agent = Agent::new(test_cfg(server.base_url(), dir.path())).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("plan the work", |ev| events.push(ev))
+        .run_input("plan the work", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -596,7 +596,9 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
     // Turn 1: set + pause ends cleanly without nudging.
     let mut turn1_events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("set a goal then park it", |ev| turn1_events.push(ev))
+        .run_input("set a goal then park it", |ev| {
+            turn1_events.push(ev.into_event())
+        })
         .await
         .unwrap();
 
@@ -623,7 +625,9 @@ async fn agent_run_goal_pause_suppresses_nudge_and_resume_restores_it() {
     // Turn 2: resume restores the pending-goal nudge.
     let mut turn2_events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("pick the goal back up", |ev| turn2_events.push(ev))
+        .run_input("pick the goal back up", |ev| {
+            turn2_events.push(ev.into_event())
+        })
         .await
         .unwrap();
 
@@ -940,7 +944,7 @@ async fn agent_run_no_nudge_when_todos_all_completed() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -991,7 +995,7 @@ async fn agent_run_no_nudge_when_todos_completed_or_cancelled() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("do the thing", |ev| events.push(ev))
+        .run_input("do the thing", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -1033,6 +1037,7 @@ fn register_background_subagent(agent: &Agent, key: u64, bg_id: u64, dir: &std::
         background_tasks: Default::default(),
         usage: crate::AgentUsage::default(),
         events: crate::event_log(),
+        stamp: std::sync::Arc::new(crate::StampSource::new()),
         reasoning_open: false,
         pending_notices: Vec::new(),
         turn: crate::TurnStats::default(),
@@ -1082,7 +1087,7 @@ async fn agent_run_no_nudge_while_a_background_subagent_is_running() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("review it", |ev| events.push(ev))
+        .run_input("review it", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -1124,7 +1129,7 @@ async fn agent_run_no_goal_nudge_while_a_background_subagent_is_running() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("check status", |ev| events.push(ev))
+        .run_input("check status", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -1186,7 +1191,7 @@ async fn agent_run_no_goal_nudge_while_a_background_shell_command_is_running() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("run the gate", |ev| events.push(ev))
+        .run_input("run the gate", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -1239,7 +1244,7 @@ async fn agent_run_nudges_pending_goals_once_the_background_shell_command_has_fi
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("check the gate", |ev| events.push(ev))
+        .run_input("check the gate", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -1316,7 +1321,7 @@ async fn agent_run_nudges_unfinished_todo_when_subagent_is_settled_and_retained(
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("review it", |ev| events.push(ev))
+        .run_input("review it", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 
@@ -1393,7 +1398,7 @@ async fn agent_run_nudges_pending_goal_when_subagent_is_settled_and_retained() {
 
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("check status", |ev| events.push(ev))
+        .run_input("check status", |ev| events.push(ev.into_event()))
         .await
         .unwrap();
 

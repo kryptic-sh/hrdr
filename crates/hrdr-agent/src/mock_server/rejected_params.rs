@@ -38,7 +38,7 @@ async fn a_turn_drops_a_rejected_parameter_and_retries() {
     let mut events = Vec::new();
 
     agent
-        .run_input("hello", |event| events.push(event))
+        .run_input("hello", |event| events.push(event.into_event()))
         .await
         .expect("the turn survives the rejection");
 
@@ -208,7 +208,7 @@ async fn an_overflow_400_compacts_rather_than_dropping_a_parameter() {
     let mut events = Vec::new();
 
     agent
-        .run_input("hello", |event| events.push(event))
+        .run_input("hello", |event| events.push(event.into_event()))
         .await
         .expect("an overflow 400 is recoverable by compacting");
 
@@ -279,7 +279,7 @@ async fn a_drop_made_by_the_summarizer_is_reported_on_the_next_turn() {
 
     let mut events = Vec::new();
     agent
-        .run_input("carry on", |event| events.push(event))
+        .run_input("carry on", |event| events.push(event.into_event()))
         .await
         .expect("the following turn runs normally");
     assert!(

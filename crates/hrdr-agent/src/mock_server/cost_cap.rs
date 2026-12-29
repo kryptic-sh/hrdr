@@ -12,7 +12,7 @@ async fn max_cost_zero_stops_before_any_model_call() {
     let mut agent = Agent::new(cfg).unwrap();
     let mut events: Vec<AgentEvent> = Vec::new();
     let err = agent
-        .run_input("hi", |ev| events.push(ev))
+        .run_input("hi", |ev| events.push(ev.into_event()))
         .await
         .unwrap_err();
     assert!(
@@ -41,7 +41,7 @@ async fn max_cost_refuses_unpriced_model_by_default() {
     agent.cost_rates = Some((key, None)); // unpriced
     let mut events: Vec<AgentEvent> = Vec::new();
     let err = agent
-        .run_input("hi", |ev| events.push(ev))
+        .run_input("hi", |ev| events.push(ev.into_event()))
         .await
         .unwrap_err();
     assert!(
@@ -76,7 +76,7 @@ async fn allow_unpriced_lets_a_capped_run_proceed_and_marks_it_partial() {
     agent.cost_rates = Some((key, None)); // unpriced, deterministic
     let mut events: Vec<AgentEvent> = Vec::new();
     agent
-        .run_input("hi", |ev| events.push(ev))
+        .run_input("hi", |ev| events.push(ev.into_event()))
         .await
         .expect("the unpriced call proceeds under allow_unpriced");
     assert!(
