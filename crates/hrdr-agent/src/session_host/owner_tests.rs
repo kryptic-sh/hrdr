@@ -1,7 +1,7 @@
 //! Tests for the detached session owner, owner metadata and IPC protocol.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hrdr_tools::local_ipc::Connection;
 use hrdr_tools::mcp::protocol::MAX_MCP_MESSAGE_BYTES;
@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use super::ipc::{self, IpcResponse};
 use super::owner::{
-    OwnerDescriptor, OwnerRequest, find_live_owner, list_live_owners, read_owner_record, run_owner,
+    OwnerDescriptor, OwnerRequest, STALE_FAILURE_AGE, all_records_at, find_live_owner,
+    find_owner_started_by, list_live_owners, read_owner_record, run_owner, take_owner_failure,
+    write_owner_failure,
 };
 use super::types::{
     AskPolicy, Narrowing, Persistence, ResumeOptions, SessionError, SessionId,
@@ -353,5 +355,41 @@ fn resume_owner_reaps_a_stale_lock_and_loads_the_saved_session() {
                 .expect("owner result");
             assert!(!lock_path.exists(), "resumed owner released SessionLock");
         });
+    });
+}
+
+#[test]
+fn fresh_owner_failure_for_exited_pid_survives_owner_scan() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        const DEAD_PID: u32 = 4_294_967_294;
+        assert!(!hrdr_tools::process_alive(DEAD_PID));
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = std::fs::canonicalize(dir.path()).unwrap();
+        let expected = SessionError::Refused("another write-capable session is live".to_string());
+        write_owner_failure(DEAD_PID, &expected);
+
+        assert!(find_owner_started_by(DEAD_PID, &cwd).unwrap().is_none());
+        let _ = list_live_owners(Some(&cwd));
+
+        assert_eq!(take_owner_failure(DEAD_PID), Some(expected));
+        assert_eq!(take_owner_failure(DEAD_PID), None);
+    });
+}
+
+#[test]
+fn stale_owner_failure_for_exited_pid_is_reaped_past_grace_window() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        const DEAD_PID: u32 = 4_294_967_294;
+        assert!(!hrdr_tools::process_alive(DEAD_PID));
+        write_owner_failure(DEAD_PID, &SessionError::Refused("orphaned".to_string()));
+        let path = ipc::owner_directory()
+            .unwrap()
+            .join(format!("fail-{DEAD_PID}.json"));
+        assert!(path.exists(), "write_owner_failure created fail record");
+
+        all_records_at(SystemTime::now() + STALE_FAILURE_AGE + Duration::from_secs(1)).unwrap();
+
+        assert!(!path.exists(), "stale fail record must be reaped");
+        assert_eq!(take_owner_failure(DEAD_PID), None);
     });
 }

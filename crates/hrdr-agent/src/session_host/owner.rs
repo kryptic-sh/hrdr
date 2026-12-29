@@ -33,6 +33,13 @@ pub const DEFAULT_SESSION_LINGER_SECS: u64 = 60;
 const OWNER_RECORD_VERSION: u32 = 1;
 const READ_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
+/// Grace window before a dead owner's `fail-<pid>.json` startup error is
+/// reaped as orphaned. Exceeds the frontend's 30-second ready timeout so an
+/// `all_records` scan never deletes a failure record before
+/// `take_owner_failure` reads it (Windows reports an exited child dead before
+/// `try_wait`, and on Unix a concurrent scan can run between `try_wait` and
+/// `take_owner_failure`).
+pub(super) const STALE_FAILURE_AGE: Duration = Duration::from_secs(60);
 
 /// The request a frontend hands a newly spawned owner over its stdin pipe.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,7 +365,19 @@ pub fn find_live_owner(cwd: &Path, session_id: &SessionId) -> io::Result<Option<
     Ok(None)
 }
 
+fn failure_is_stale(path: &Path, now: SystemTime) -> bool {
+    let Ok(modified) = std::fs::symlink_metadata(path).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    now.duration_since(modified)
+        .is_ok_and(|age| age >= STALE_FAILURE_AGE)
+}
+
 fn all_records() -> io::Result<Vec<(PathBuf, OwnerDescriptor)>> {
+    all_records_at(SystemTime::now())
+}
+
+pub(super) fn all_records_at(now: SystemTime) -> io::Result<Vec<(PathBuf, OwnerDescriptor)>> {
     let directory = ipc::owner_directory()?;
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -374,7 +393,7 @@ fn all_records() -> io::Result<Vec<(PathBuf, OwnerDescriptor)>> {
             .and_then(|name| name.strip_suffix(".json"))
             .and_then(|pid| pid.parse::<u32>().ok())
         {
-            if !process_alive(pid) {
+            if failure_is_stale(&path, now) && !process_alive(pid) {
                 let _ = std::fs::remove_file(&path);
             }
             continue;
