@@ -117,6 +117,17 @@ vendor-doc facts.
   clamped to `MAX_BACKOFF`. The false positives are pinned by
   `retry_after_hint_refuses_numbers_that_are_not_a_delay`.
 
+- **A 400 is a usage limit only when the error itself says so**
+  (`is_spent_account_error`). Anthropic sends one for an empty balance or a
+  spend limit, and Command Code when the credits do not cover the request. A
+  plain bad request can quote words like "billing", a tool's name for one, so
+  only the error code or the start of the message counts there. Known limit:
+  other wordings, a gateway's own prefix before the message included, stay a bad
+  request.
+- **An error object inside a Chat Completions stream is judged as over HTTP.**
+  Its `code` or `status`, where that is a number from 400 to 599, becomes
+  `ChatError::status`; a vendor's own number does not. The Anthropic and Codex
+  streams name no status.
 - **An unrecognized Anthropic `stop_reason` still reports
   `truncated() == false`.** Deliberate: it now raises a notice naming the value
   (`1871631`), and guessing a direction is wrong either way — folding to `stop`

@@ -147,6 +147,22 @@ async fn error_from_response_round_trips_status_kind_and_retry_after() {
             ChatErrorKind::Other,
             None,
         ),
+        (
+            "400 Bad Request",
+            "",
+            r#"{"error":{"message":"Your credit balance is too low to access the API"}}"#,
+            400,
+            ChatErrorKind::UsageLimit,
+            None,
+        ),
+        (
+            "400 Bad Request",
+            "",
+            r#"{"error":{"message":"Invalid schema for function 'billing'"}}"#,
+            400,
+            ChatErrorKind::Other,
+            None,
+        ),
     ] {
         let url = serve_error_once(status_line, extra_headers, body).await;
         let resp = reqwest::Client::new().get(&url).send().await.unwrap();

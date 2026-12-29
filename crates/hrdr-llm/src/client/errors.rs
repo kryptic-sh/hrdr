@@ -66,7 +66,8 @@ pub enum ChatErrorKind {
 /// only as mid-stream bodies and never go through this path).
 #[derive(Debug)]
 pub struct ChatError {
-    /// HTTP status code, if this was an HTTP-level error.
+    /// HTTP status code: the response's, or the one an error object inside a 200
+    /// stream names.
     pub status: Option<u16>,
     /// Server-requested retry delay parsed from the `Retry-After` header, if
     /// present (only meaningful for 429 responses). Clamped to 60 s upstream.
@@ -127,9 +128,11 @@ pub(super) async fn error_and_body_from_response(resp: reqwest::Response) -> (Ch
     let mut kind = classify_status(status_u16);
     // A 429 can be a rate limit (retryable) or a spent quota/billing cap
     // (permanent until the window resets); `classify_status` can only see the
-    // status, so the body decides which. Only the transient set (408/429/5xx)
-    // is even eligible.
-    if kind == ChatErrorKind::Transient && crate::retry::is_usage_limit_text(&text) {
+    // status, so the body decides which. Of the rest only a 400 is eligible, and
+    // by a narrower test: some providers send one for an empty balance.
+    if (kind == ChatErrorKind::Transient && crate::retry::is_usage_limit_text(&text))
+        || (status_u16 == 400 && crate::retry::is_spent_account_refusal(&text))
+    {
         kind = ChatErrorKind::UsageLimit;
     }
     let error = ChatError {
