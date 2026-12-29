@@ -434,10 +434,24 @@ impl AcpClient {
         cwd: &Path,
         mcp_servers: Vec<Value>,
     ) -> Result<SessionLoadResult, AcpError> {
+        self.session_load_with_options(session_id, cwd, mcp_servers, None)
+            .await
+    }
+
+    /// Load an existing ACP session rooted at `cwd` via `session/load`,
+    /// attaching `mcp_servers` and optional protocol extension `_meta`.
+    pub async fn session_load_with_options(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+        meta: Option<Value>,
+    ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionLoadParams {
             session_id: session_id.to_string(),
             cwd: cwd.to_string_lossy().into_owned(),
             mcp_servers,
+            meta,
         };
         let result: Option<SessionLoadResult> = self.call("session/load", &params).await?;
         Ok(result.unwrap_or_default())
@@ -462,10 +476,25 @@ impl AcpClient {
         cwd: &Path,
         mcp_servers: Vec<Value>,
     ) -> Result<SessionLoadResult, AcpError> {
+        self.session_resume_with_options(session_id, cwd, mcp_servers, None)
+            .await
+    }
+
+    /// Resume an existing ACP session rooted at `cwd` via `session/resume`
+    /// without replaying prior history, attaching `mcp_servers` and optional
+    /// protocol extension `_meta`.
+    pub async fn session_resume_with_options(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+        meta: Option<Value>,
+    ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionResumeParams {
             session_id: session_id.to_string(),
             cwd: cwd.to_string_lossy().into_owned(),
             mcp_servers,
+            meta,
         };
         let result: Option<SessionLoadResult> = self.call("session/resume", &params).await?;
         Ok(result.unwrap_or_default())

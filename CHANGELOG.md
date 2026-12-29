@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **ACP client bridge:** `session/load` and `session/resume` now forward the
+  Antigravity `systemPrompt.append` `_meta` hint like `session/new`, non-normal
+  `session/prompt` `stopReason` values (`max_tokens`, `max_turn_requests`,
+  `refusal`, `cancelled` and unknown values) surface as notices, and an agent
+  advertising `promptCapabilities.image: false` gets image blocks stripped from
+  its prompts with a notice instead of receiving them (`crates/hrdr-agent`).
+
 ## [0.39.0] - 2026-12-30
 
 ### Breaking

@@ -380,6 +380,19 @@ impl InitializeResult {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
     }
+
+    /// Whether the agent accepts image content blocks in `session/prompt`.
+    /// Only an explicit `agentCapabilities.promptCapabilities.image: false`
+    /// says it does not; an omitted (or `null`) `promptCapabilities` keeps
+    /// receiving images. This intentionally deviates from the ACP spec, which
+    /// defaults `promptCapabilities` to false, for compatibility with agents
+    /// that omit the field while still accepting images.
+    pub fn supports_image_prompt(&self) -> bool {
+        !matches!(
+            self.agent_capabilities.pointer("/promptCapabilities/image"),
+            Some(Value::Bool(false))
+        )
+    }
 }
 
 /// Parameters for `session/new`.
@@ -462,6 +475,8 @@ pub struct SessionLoadParams {
     pub session_id: String,
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 /// Result of `session/load` and `session/resume`.
@@ -510,6 +525,8 @@ pub struct SessionResumeParams {
     pub session_id: String,
     pub cwd: String,
     pub mcp_servers: Vec<Value>,
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Value>,
 }
 
 /// Parameters for `session/set_model`.
@@ -1027,5 +1044,72 @@ mod tests {
         assert!(!caps(json!({ "auth": { "status": null } })).supports_auth_status());
         assert!(!caps(json!({ "auth": { "status": false } })).supports_auth_status());
         assert!(caps(json!({ "auth": { "status": {} } })).supports_auth_status());
+    }
+
+    #[test]
+    fn session_load_and_resume_params_carry_meta_only_when_present() {
+        let meta = json!({
+            "antigravity": { "systemPrompt": { "append": "use hrdr tools" } }
+        });
+        let load = serde_json::to_value(SessionLoadParams {
+            session_id: "sess-1".to_string(),
+            cwd: "/tmp/project".to_string(),
+            mcp_servers: Vec::new(),
+            meta: Some(meta.clone()),
+        })
+        .expect("serialize SessionLoadParams");
+        assert_eq!(load["_meta"], meta);
+        assert!(load.get("meta").is_none());
+
+        let resume = serde_json::to_value(SessionResumeParams {
+            session_id: "sess-1".to_string(),
+            cwd: "/tmp/project".to_string(),
+            mcp_servers: Vec::new(),
+            meta: Some(meta.clone()),
+        })
+        .expect("serialize SessionResumeParams");
+        assert_eq!(resume["_meta"], meta);
+        assert!(resume.get("meta").is_none());
+
+        let without = serde_json::to_value(SessionLoadParams {
+            session_id: "sess-1".to_string(),
+            cwd: "/tmp/project".to_string(),
+            mcp_servers: Vec::new(),
+            meta: None,
+        })
+        .expect("serialize SessionLoadParams without meta");
+        assert!(
+            without.get("_meta").is_none(),
+            "a session without meta omits the key: {without}"
+        );
+
+        let resume_without = serde_json::to_value(SessionResumeParams {
+            session_id: "sess-1".to_string(),
+            cwd: "/tmp/project".to_string(),
+            mcp_servers: Vec::new(),
+            meta: None,
+        })
+        .expect("serialize SessionResumeParams without meta");
+        assert!(
+            resume_without.get("_meta").is_none(),
+            "a resume without meta omits the key: {resume_without}"
+        );
+    }
+
+    #[test]
+    fn initialize_result_detects_image_prompt_support() {
+        let caps = |v: Value| InitializeResult {
+            agent_capabilities: v,
+            ..Default::default()
+        };
+        assert!(InitializeResult::default().supports_image_prompt());
+        assert!(caps(json!({})).supports_image_prompt());
+        assert!(caps(json!({ "promptCapabilities": {} })).supports_image_prompt());
+        assert!(caps(json!({ "promptCapabilities": { "image": true } })).supports_image_prompt());
+        assert!(
+            caps(json!({ "promptCapabilities": { "image": null } })).supports_image_prompt(),
+            "an agent that omits the flag keeps receiving images"
+        );
+        assert!(!caps(json!({ "promptCapabilities": { "image": false } })).supports_image_prompt());
     }
 }

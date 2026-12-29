@@ -147,7 +147,7 @@ impl Agent {
             }
             mcp_servers.push(entry);
         }
-        let session_new_meta = if init.supports_antigravity_system_prompt_append() {
+        let session_meta = if init.supports_antigravity_system_prompt_append() {
             mcp_bridge.as_ref().map(|bridge| {
                 serde_json::json!({
                     "antigravity": {
@@ -166,10 +166,11 @@ impl Agent {
             Some(saved) if saved.provider == spec.name => {
                 if init.supports_resume_session() {
                     match client
-                        .session_resume_with_mcp(
+                        .session_resume_with_options(
                             &saved.session_id,
                             &self.ctx.cwd,
                             mcp_servers.clone(),
+                            session_meta.clone(),
                         )
                         .await
                     {
@@ -197,10 +198,11 @@ impl Agent {
                     }
                 } else if init.supports_load_session() {
                     match client
-                        .session_load_with_mcp(
+                        .session_load_with_options(
                             &saved.session_id,
                             &self.ctx.cwd,
                             mcp_servers.clone(),
+                            session_meta.clone(),
                         )
                         .await
                     {
@@ -240,7 +242,7 @@ impl Agent {
             Some(resumed) => resumed,
             None => {
                 let created = client
-                    .session_new_with_options(&self.ctx.cwd, mcp_servers, session_new_meta)
+                    .session_new_with_options(&self.ctx.cwd, mcp_servers, session_meta)
                     .await?;
                 let tier = created.acp_tier();
                 (
@@ -276,6 +278,7 @@ impl Agent {
                 reported_cost,
             ))),
             reported_no_cost: false,
+            supports_image_prompt: init.supports_image_prompt(),
             _mcp_bridge: mcp_bridge,
         }));
         Ok((client, session_id, is_new))
@@ -374,7 +377,29 @@ impl Agent {
                 .is_some_and(|session| session.reported_no_cost);
             self.acp_metered_budget_preflight(spec, reported_no_cost, on_event)?;
         }
-        let prompt_blocks = self.acp_prompt(prompt_start, new_session);
+        let mut prompt_blocks = self.acp_prompt(prompt_start, new_session);
+        if !self
+            .acp_session
+            .as_ref()
+            .is_none_or(|session| session.supports_image_prompt)
+        {
+            let before = prompt_blocks.len();
+            prompt_blocks.retain(|block| !matches!(block, acp::ContentBlock::Image { .. }));
+            let dropped = before - prompt_blocks.len();
+            if dropped > 0 {
+                let noun = if dropped == 1 {
+                    "attachment"
+                } else {
+                    "attachments"
+                };
+                on_event(AgentEvent::Notice(format!(
+                    "ACP agent does not advertise image prompt support; omitted {dropped} image {noun}"
+                )));
+                prompt_blocks.push(acp::ContentBlock::text(format!(
+                    "[{dropped} image {noun} omitted: this ACP agent does not advertise image prompt support]"
+                )));
+            }
+        }
         // Marked before the prompt is awaited, so one stopped there (Esc) is not
         // sent twice.
         let carried = self.mark_notes_carried();
@@ -668,6 +693,12 @@ impl Agent {
                 return Err(err.into());
             }
         };
+        if mid_turn_cap_hit.is_none()
+            && let Ok(result) = &prompt_result
+            && let Some(notice) = acp_stop_reason_notice(&result.stop_reason)
+        {
+            on_event(AgentEvent::Notice(notice));
+        }
 
         if let Some(session) = self.acp_session.as_mut() {
             if let Some(mode_id) = latest_mode_id {
@@ -816,5 +847,21 @@ impl Agent {
             rate_limits: None,
             quota: None,
         });
+    }
+}
+
+/// The notice for an ACP `stopReason` that stopped a turn short, or `None` for
+/// a normal completion (`end_turn` or a blank reason). `stop_reason` is
+/// sanitized before it is matched, so format-only characters cannot turn a
+/// normal `end_turn` into a notice or leave a notice with an empty label.
+fn acp_stop_reason_notice(stop_reason: &str) -> Option<String> {
+    let clean = hrdr_tools::sanitize_display_label(stop_reason);
+    match clean.as_str() {
+        "" | "end_turn" => None,
+        "max_tokens" => Some("ACP turn stopped early: max_tokens".to_string()),
+        "max_turn_requests" => Some("ACP turn stopped early: max_turn_requests".to_string()),
+        "refusal" => Some("ACP turn stopped: agent refused the request".to_string()),
+        "cancelled" => Some("ACP turn stopped: cancelled by agent".to_string()),
+        other => Some(format!("ACP turn stopped: {other}")),
     }
 }

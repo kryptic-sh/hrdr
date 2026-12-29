@@ -36,6 +36,12 @@ pub(crate) struct AcpSession {
     /// An earlier metered turn did work but reported no USD cost, so this
     /// session's agent is known not to price its turns.
     pub(crate) reported_no_cost: bool,
+    /// Whether the agent accepts image content blocks in `session/prompt`;
+    /// false only when it explicitly advertised `promptCapabilities.image:
+    /// false`. Agents that omit `promptCapabilities` keep receiving images,
+    /// intentionally deviating from the ACP spec's default-false
+    /// `promptCapabilities` for compatibility.
+    pub(crate) supports_image_prompt: bool,
     pub(crate) _mcp_bridge: Option<super::mcp_bridge::AcpMcpBridge>,
 }
 

@@ -675,6 +675,7 @@ mod tests {
             available_commands: Vec::new(),
             cost: Arc::new(Mutex::new(crate::acp::cost::AcpCostTracker::default())),
             reported_no_cost: false,
+            supports_image_prompt: true,
             _mcp_bridge: None,
         }
     }
