@@ -76,8 +76,7 @@ use trust_gate::{
     trust_gate_mode_for_cli,
 };
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+fn main() -> std::process::ExitCode {
     // Before anything else, including the tracing subscriber and clap: this
     // process may be a confinement wrapper rather than an hrdr session.
     #[cfg(windows)]
@@ -90,19 +89,17 @@ async fn main() -> std::process::ExitCode {
         }));
     }
 
-    std::process::ExitCode::from(run_main().await)
-}
-
-async fn run_main() -> u8 {
+    // Parse the CLI and handle synchronous exits before building the Tokio
+    // runtime so clap's large debug frames do not stack with `Runtime::block_on`
+    // and the async state machine on Windows's 1 MiB default main-thread stack.
     let cli = Cli::parse();
     if matches!(cli.command, Some(Command::Mcp { .. }))
         && let Some(error) =
             mcp_cli::nested_mcp_refusal(std::env::var_os(hrdr_agent::MCP_SESSION_ENV))
     {
         print_error(&error);
-        return run_exit::USAGE;
+        return std::process::ExitCode::from(run_exit::USAGE);
     }
-    let forwarded_config_args = cli.forwarded_config_args();
     // Clap checks `conflicts_with` per subcommand level and then propagates the
     // global flags, so both trust flags across levels — and either flag on the
     // commands that run no session — are refused here as clap's own usage error
@@ -110,44 +107,70 @@ async fn run_main() -> u8 {
     if let Some(error) = trust_flag_usage_error(&cli) {
         error.exit();
     }
-    let is_run = matches!(&cli.command, Some(Command::Run { .. }));
-    let run_json = matches!(&cli.command, Some(Command::Run { json: true, .. }));
-
-    // Diagnostics: the TUI owns the alternate screen, so its subscriber writes
-    // to a rotated state-directory file (and the ring `/errors` reads) instead
-    // of stderr. The headless commands keep the stderr sink unchanged; only the
-    // ring is shared (`logging`).
-    let _log_guard = logging::init(
-        cli.command.is_none() && !cli.build_info && cli.completions.is_none() && !cli.man,
-    );
 
     if cli.build_info {
         println!("version: {}", env!("CARGO_PKG_VERSION"));
         println!("commit: {}", env!("HRDR_BUILD_COMMIT"));
         println!("target: {}", env!("HRDR_BUILD_TARGET"));
         println!("source: {}", env!("HRDR_BUILD_SOURCE_STATE"));
-        return 0;
+        return std::process::ExitCode::SUCCESS;
     }
 
     // Packaging helpers (hidden): emit completions / man page and exit.
     if let Some(shell) = cli.completions {
         use clap::CommandFactory;
         shell.generate(&mut Cli::command());
-        return 0;
+        return std::process::ExitCode::SUCCESS;
     }
     if cli.man {
         use clap::CommandFactory;
         if let Err(error) = clap_mangen::Man::new(Cli::command()).render(&mut std::io::stdout()) {
             print_error(&error);
-            return run_exit::OTHER;
+            return std::process::ExitCode::from(run_exit::OTHER);
         }
-        return 0;
+        return std::process::ExitCode::SUCCESS;
     }
+
+    // Diagnostics: the TUI owns the alternate screen, so its subscriber writes
+    // to a rotated state-directory file (and the ring `/errors` reads) instead
+    // of stderr. The headless commands keep the stderr sink unchanged; only the
+    // ring is shared (`logging`).
+    let _log_guard = logging::init(cli.command.is_none());
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            print_error(&error);
+            return std::process::ExitCode::from(run_exit::OTHER);
+        }
+    };
+    // Box the root and subcommand futures so the debug state machine stays off
+    // the main thread's 1 MiB stack on Windows.
+    std::process::ExitCode::from(runtime.block_on(box_future(|| run_main(cli))))
+}
+
+/// Construct and pin a future inside its own stack frame so debug builds do
+/// not accumulate every subcommand's temporary future inside `run_main`.
+#[inline(never)]
+fn box_future<F>(build: impl FnOnce() -> F) -> std::pin::Pin<Box<F>>
+where
+    F: std::future::Future,
+{
+    Box::pin(build())
+}
+
+async fn run_main(cli: Cli) -> u8 {
+    let forwarded_config_args = cli.forwarded_config_args();
+    let is_run = matches!(&cli.command, Some(Command::Run { .. }));
+    let run_json = matches!(&cli.command, Some(Command::Run { json: true, .. }));
 
     // Central remote-control hub (`hrdr hub`) and cross-harness peer messaging
     // subcommands (`hrdr __peer ...`) run without LLM provider setup.
     if let Some(Command::Hub(args)) = cli.command {
-        return match hub_cli::run(args).await {
+        return match box_future(|| hub_cli::run(args)).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
@@ -156,7 +179,7 @@ async fn run_main() -> u8 {
         };
     }
     if let Some(Command::Peer(args)) = cli.command {
-        return match peer_cli::run(args).await {
+        return match box_future(|| peer_cli::run(args)).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
@@ -165,7 +188,7 @@ async fn run_main() -> u8 {
         };
     }
     if let Some(Command::AcpMcpProxy) = cli.command {
-        return match acp_mcp_proxy::run().await {
+        return match box_future(acp_mcp_proxy::run).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
@@ -571,7 +594,7 @@ async fn run_main() -> u8 {
     // fatal error).
     let interactive = cli.command.is_none();
     let mut refused_startup = None;
-    if let Err(e) = startup_checks(&config, listing).await {
+    if let Err(e) = box_future(|| startup_checks(&config, listing)).await {
         let deliberate = cli.model.is_some() || agent_pins_model;
         match plan_startup_failure(e, listing, interactive, deliberate) {
             // `hrdr models` keeps listing on the model it was asked about.
@@ -668,7 +691,7 @@ async fn run_main() -> u8 {
             if allow_unpriced {
                 config.allow_unpriced = true;
             }
-            match run_headless(config, prompt.join(" "), json, quiet).await {
+            match box_future(|| run_headless(config, prompt.join(" "), json, quiet)).await {
                 Ok(class) => class.code(),
                 Err(failure) => {
                     print_error(&failure.error);
@@ -676,14 +699,14 @@ async fn run_main() -> u8 {
                 }
             }
         }
-        Some(Command::Models) => match list_models(config).await {
+        Some(Command::Models) => match box_future(|| list_models(config)).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
                 run_exit::OTHER
             }
         },
-        Some(Command::Acp) => match acp_cli::run(config, explicit_jail).await {
+        Some(Command::Acp) => match box_future(|| acp_cli::run(config, explicit_jail)).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
@@ -737,11 +760,13 @@ async fn run_main() -> u8 {
             if let Some(secs) = mcp_linger_secs {
                 config.mcp_linger_secs = secs;
             }
-            match mcp_cli::run(mcp_cli::McpOptions {
-                config,
-                max_cost,
-                explicit_jail,
-                global_args: forwarded_config_args,
+            match box_future(|| {
+                mcp_cli::run(mcp_cli::McpOptions {
+                    config,
+                    max_cost,
+                    explicit_jail,
+                    global_args: forwarded_config_args,
+                })
             })
             .await
             {
@@ -752,7 +777,7 @@ async fn run_main() -> u8 {
                 }
             }
         }
-        Some(Command::Session(args)) => match session_cli::run(config, args).await {
+        Some(Command::Session(args)) => match box_future(|| session_cli::run(config, args)).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);
@@ -768,15 +793,17 @@ async fn run_main() -> u8 {
         None => {
             let command = (!cli.input.is_empty()).then(|| cli.input.join(" "));
             let explicit_model = cli.model.is_some();
-            match hrdr_tui::run(
-                config,
-                ui,
-                LOGO_ART,
-                command,
-                refused_startup,
-                launch_overrides,
-                explicit_model,
-            )
+            match box_future(|| {
+                hrdr_tui::run(
+                    config,
+                    ui,
+                    LOGO_ART,
+                    command,
+                    refused_startup,
+                    launch_overrides,
+                    explicit_model,
+                )
+            })
             .await
             {
                 Ok(()) => 0,
@@ -786,5 +813,25 @@ async fn run_main() -> u8 {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Guards only against unboxed subcommand futures re-inflating `run_main`'s
+    /// generator state machine. It does not catch inline `Box::pin(...)` debug
+    /// temporaries (removing `#[inline(never)]` on `box_future`) or synchronous
+    /// `Cli::parse()` stack usage; Windows CI exercises the full 1 MiB startup
+    /// path directly.
+    #[test]
+    fn run_main_future_stays_small_on_the_stack() {
+        let future = run_main(Cli::parse_from(["hrdr", "models"]));
+        let size = std::mem::size_of_val(&future);
+        assert!(
+            size <= 8 * 1024,
+            "run_main future is {size} bytes; keep large subcommand futures boxed"
+        );
     }
 }
