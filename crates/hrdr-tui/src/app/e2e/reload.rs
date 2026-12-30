@@ -155,6 +155,62 @@ async fn a_config_save_reaches_the_loop_through_the_watcher() {
     assert_eq!(h.app.toasts.last_body(), Some(expected.as_str()));
 }
 
+/// A config ping that arrives while the TUI event queue is full is delayed
+/// until the loop drains, not lost: the poller in `hrdr_app::watch_config`
+/// advances its stamp before it pings, so a dropped ping would wait for the
+/// next event or `/reload`. The debounce thread blocks in `blocking_send`
+/// instead.
+#[tokio::test]
+async fn a_full_event_queue_delays_the_config_ping_instead_of_losing_it() {
+    let _home = isolated_data_home();
+    let mut h = Harness::new(vec![]).await;
+    let path = hrdr_agent::config_file_path().unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let before = h.app.cfg.unix_style_paths;
+    let _watch = h.app.start_config_watch();
+    // Let the OS watcher register before touching the file.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    // Fill the queue to capacity, so the ping cannot land when it is sent.
+    for _ in 0..super::super::TUI_EVENT_CAP {
+        h.app
+            .tx
+            .try_send(TurnMsg::PeerReady)
+            .expect("room while filling the queue");
+    }
+    std::fs::write(&path, format!("unix_style_paths = {}\n", !before)).unwrap();
+    // Long enough for the debounce and a poller tick to try the ping while the
+    // queue is still full.
+    tokio::time::sleep(std::time::Duration::from_millis(2800)).await;
+
+    // Draining the queue has to reveal the ping: the old `try_send` dropped it
+    // and the poller already took the new stamp, so nothing would arrive.
+    let wait = async {
+        loop {
+            let msg = h.rx.recv().await.expect("the queue stays open");
+            if matches!(msg, TurnMsg::ConfigChanged) {
+                return msg;
+            }
+        }
+    };
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the config ping was lost while the event queue was full: no \
+                 ConfigChanged arrived after draining the queue \
+                 (unix_style_paths = {}, last toast = {:?})",
+                h.app.cfg.unix_style_paths,
+                h.app.toasts.last_body()
+            )
+        });
+    h.app.on_turn_msg(msg);
+    assert_eq!(
+        h.app.cfg.unix_style_paths, !before,
+        "the delayed ping carries the config change and applies it"
+    );
+}
+
 /// Regression: if a save creates/truncates the config file to 0 bytes and then
 /// writes the new body within the same coarse filesystem mtime tick, a reload
 /// that observed the empty file must NOT prevent the follow-up ping from

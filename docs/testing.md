@@ -336,14 +336,18 @@ considered and declined because a crate nothing here links would be named;
   handler; the watcher-to-loop link is driven by
   `a_config_save_reaches_the_loop_through_the_watcher` (2026-10-20, red without
   the `ConfigChanged` arm or the watcher's ping); a successful reload's notice
-  is asserted (`a_successful_config_reload_applies_it_and_says_so`). The failure
-  test takes its whole expected toast from `reload_checked`, but also requires
-  the literal diagnostic in it (`could not parse config file:` after the styled
-  path, or the `sandbox_writable_roots` message), and `reload_message_tests`
-  pins the prefix — rewording the diagnostic fails it (mutation-checked
-  2026-10-18). Only the TOML parser's own excerpt is unpinned, deliberately:
-  that text is the `toml` crate's. Preserve filesystem identities, Unix literal
-  backslashes, parser excerpts, protocol URIs, and captured shell output.
+  is asserted (`a_successful_config_reload_applies_it_and_says_so`).
+  `a_full_event_queue_delays_the_config_ping_instead_of_losing_it` drives the
+  same link with the TUI event queue held at capacity, requiring the delayed
+  ping to arrive once the queue drains (2026-12-31, red on the old `try_send`).
+  The failure test takes its whole expected toast from `reload_checked`, but
+  also requires the literal diagnostic in it (`could not parse config file:`
+  after the styled path, or the `sandbox_writable_roots` message), and
+  `reload_message_tests` pins the prefix — rewording the diagnostic fails it
+  (mutation-checked 2026-10-18). Only the TOML parser's own excerpt is unpinned,
+  deliberately: that text is the `toml` crate's. Preserve filesystem identities,
+  Unix literal backslashes, parser excerpts, protocol URIs, and captured shell
+  output.
 
 ## Completion identity coverage
 

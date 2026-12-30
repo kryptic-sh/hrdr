@@ -51,10 +51,13 @@ impl App {
             hudr::config::Config::source_paths(hudr::paths::hudr_config_path(None).as_deref());
         hrdr_app::watch_config(
             move || {
-                // Sync watcher callback — can't await. A dropped ping (channel
-                // full) means the change waits for the next event or `/reload`
-                // (docs/backlog/config-ping-lost-when-queue-full.md).
-                let _ = tx.try_send(TurnMsg::ConfigChanged);
+                // `watch_config` calls this from its debounce thread, not an
+                // async runtime one, so blocking on a full queue delays this
+                // ping until the loop drains instead of losing it. The poller
+                // advances its stamp before it pings, so a dropped poller ping
+                // would wait for the next event or `/reload`. A closed receiver
+                // during shutdown returns `Err`, which is fine to ignore.
+                let _ = tx.blocking_send(TurnMsg::ConfigChanged);
             },
             &hudr_files,
         )

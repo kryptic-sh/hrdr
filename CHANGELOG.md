@@ -73,6 +73,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Config hot reload no longer drops its ping on a full TUI event queue.** The
+  `ConfigChanged` callback given to `hrdr_app::watch_config` now blocks the
+  debounce thread until the queue has room, so the pending config change is
+  applied once the loop drains instead of waiting for another event or `/reload`
+  (`crates/hrdr-tui`).
 - **Forked sessions start auto-named.** `Session::fork` clears `named_by_user`,
   so `session_rename` can rename a fork; an explicit name passed to
   `SessionService::fork` still pins it (`crates/hrdr-agent`).

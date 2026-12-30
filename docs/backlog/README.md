@@ -133,7 +133,6 @@
 - [Clipboard: text wins over a picture](clipboard-prefers-image-over-text.md)
 - [`CommandHost` cleanup: test-only default bodies and a dead `show_as_user` branch](command-host-cleanup.md)
 - [The end of a compaction can show up in the next session](compaction-end-after-new.md)
-- [Config ping lost when the queue is full](config-ping-lost-when-queue-full.md)
 - [Ctrl+Enter cannot interrupt a focused sub-agent](ctrl-enter-interrupts-subagent.md)
 - [Detaching a running call: live log routing](detaching-running-call-live-log-routing.md)
 - [Colour codes in command output show as escape characters](escape-codes-in-command-output.md)
