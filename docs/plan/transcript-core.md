@@ -8,10 +8,12 @@ transcript queries into it with a wasm32 check in CI; 2a-2 (2026-12-29) moved
 `Record` and its fold; 2b (2026-12-29) added the stamped core `Event` and
 clock-free reducer; 2c (per-agent `StampSource` and producers), 2d (durable
 record fields, log coalescing and continuation seeding) and 2e
-(`hrdr run --json` stamps) are done (2026-12-29). Remaining slices and their
-order are below; Display Slice A (one wrapper definition with one cleaner) and
-Display Slice B (`Entry::display()` and the TUI, search and export consumers)
-are done (2026-12-30), and neither is a prerequisite for
+(`hrdr run --json` stamps) are done (2026-12-29). Display Slice A (one wrapper
+definition with one cleaner) and Display Slice B (`Entry::display()` and the
+TUI, search and export consumers) are done (2026-12-30); Slice 3 — the shared
+unified activity view model in `hrdr-transcript` and the TUI consuming it — is
+done (2026-12-30). Remaining slices and their order are below; neither display
+Slice A, display Slice B nor Slice 3 is a prerequisite for
 [agent-seam](agent-seam.md) slice 1. [agent-seam](agent-seam.md)'s slice 1
 depends on 2a-2, slices 2b, 2c and 2e; its slice 2 depends on 2d; its hub slices
 need the storage seam (Slice 2 below).
@@ -175,19 +177,20 @@ slice 2.
 
 ### Slice 3 — TUI consumes the shared core
 
-- Replace TUI-local grouping/summary predicates and helpers in
-  `crates/hrdr-tui/src/ui/tool_group.rs` with the core view model and APIs. Keep
-  terminal rendering, layout/wrapping, styles, glyphs, click handling and
-  expansion state in the TUI.
-- Render the unified activity section: thinking blocks and tool calls between
-  chat outputs in one expandable group, summary with aggregate thinking time and
-  tool/file counts, expanded children in original order. Preserve existing tool
-  failure/running marks, edit/replace decisions and keyboard/mouse behavior.
-- Migrate/retain tests proving rendering uses the shared core; add parity cases
-  for multi-thought/multi-tool sections and streaming-to-closed transitions.
-
-**Done when** the TUI has no duplicate transcript grouping/counting logic and
-its rendered transcript behavior is driven by the shared core.
+- Done 2026-12-30. The pure `crates/hrdr-transcript/src/activity.rs` owns the
+  unified activity sections (thinking blocks and groupable tool calls between
+  chat outputs), aggregate thinking time, distinct-path file counts versus tool
+  call counts, running/failed state and the serializable view data; the TUI
+  renders it, keeps layout, styles, navigation, click/pin identities and
+  expansion state, fixes incremental assembly after expanded sections and aligns
+  described-shell clicks with the one-expansion-level section model.
+- The original scope was: replace TUI-local grouping/summary predicates and
+  helpers in `crates/hrdr-tui/src/ui/tool_group.rs` with the core view model and
+  APIs; render the unified activity section with thinking blocks and tool calls
+  in one expandable group; migrate/retain tests proving rendering uses the
+  shared core and add parity cases for multi-thought/multi-tool sections and
+  streaming-to-closed transitions. The TUI has no duplicate transcript
+  grouping/counting logic.
 
 ### Slice 4 — WASM artifact, loader, embedding, CSP and service worker
 

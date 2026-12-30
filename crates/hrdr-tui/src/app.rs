@@ -394,7 +394,7 @@ pub(crate) struct App {
     /// Per-turn watched-file baseline, debounce, and diff tracker.
     file_watch: hrdr_app::FileWatchTracker,
     /// Show every tool result in full (`/verbose on`); per-entry expansion
-    /// overrides this for individual tool groups. Reasoning blocks are
+    /// overrides this for individual activity sections. Reasoning blocks are
     /// controlled separately by [`Self::thinking`].
     pub(crate) verbose: bool,
     /// Show the model's reasoning blocks in full (`/thinking on`); per-entry
@@ -507,11 +507,12 @@ pub(crate) struct App {
     pub(crate) project_instructions: hrdr_agent::ProjectInstructions,
     /// A `/goto` target message number, resolved to a scroll offset at draw.
     pub(crate) pending_goto: Option<usize>,
-    /// A transcript index whose block should be pulled to the top of the
-    /// viewport at the next draw. Set when a tool block is expanded or
-    /// collapsed: the row count changes under the reader, and `scroll_offset` is
-    /// measured from the bottom, so the block would otherwise jump.
-    pub(crate) pending_scroll_entry: Option<usize>,
+    /// A transcript chunk whose block should be pulled to the top of the
+    /// viewport at the next draw. Set when an activity section or thought block
+    /// is expanded or collapsed: the row count changes under the reader, and
+    /// `scroll_offset` is measured from the bottom, so the block would otherwise
+    /// jump.
+    pub(crate) pending_scroll_entry: Option<crate::ui::ChunkTarget>,
     /// The screen row `pending_scroll_entry` was on when clicked. The next draw
     /// keeps that chunk's top on this row (see `draw_chunks`), so expanding or
     /// collapsing a section holds the viewport steady on the line that was
@@ -625,19 +626,19 @@ pub(crate) struct App {
     /// (model options plus the fixed "Chat about this" row) → 0-based row index,
     /// replaced every painted frame and cleared on close or too-small frames.
     pub(crate) ask_hits: Vec<(HitRect, usize)>,
-    /// Clickable screen rects for each visible tool block → the transcript
-    /// entry it toggles, set during draw. A click anywhere on a tool group
-    /// (its summary or any of its rendered calls) toggles the whole group;
-    /// a click on a hidden thought's summary toggles that entry.
-    pub(crate) tool_hits: Vec<(HitRect, usize)>,
-    /// Tool groups the reader opened (keyed by pane and head tool-call id). While a
-    /// group is open its calls render in full below its summary; a click on the
-    /// summary or any of its calls toggles it. Session-lifetime view state —
-    /// never persisted.
+    /// Clickable screen rects for each visible activity chunk → its target,
+    /// set during draw. A click anywhere on an activity section (its summary
+    /// or any of its rendered children) toggles the whole section; a click on a
+    /// folded thought toggles that entry.
+    pub(crate) tool_hits: Vec<(HitRect, crate::ui::ChunkTarget)>,
+    /// Activity sections the reader opened (keyed by pane and head entry id).
+    /// While a section is open its thoughts and calls render in full below its
+    /// summary; a click on the summary or any of its calls toggles it.
+    /// Session-lifetime view state — never persisted.
     pub(crate) tool_groups: HashMap<hrdr_app::PaneId, std::collections::HashSet<EntryId>>,
     /// Entries the reader opened to show their folded detail — a hidden
-    /// thought's body or a described shell call's command — keyed by stable
-    /// entry identity so pruning cannot retarget an open entry.
+    /// thought's body — keyed by stable entry identity so pruning cannot
+    /// retarget an open entry.
     pub(crate) open_entries: std::collections::HashSet<EntryId>,
     /// Process-local namespace for this App's thread-local render-cache entries.
     pub(crate) render_cache_id: u64,

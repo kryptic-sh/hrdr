@@ -317,7 +317,7 @@ impl App {
                     self.row_hits.clear();
                     self.pending_scroll_entry = self
                         .pending_scroll_entry
-                        .map(|idx| idx.saturating_add(prepended_len));
+                        .map(|target| target.shifted(prepended_len));
                     self.skip_scroll_growth_pin = true;
                 }
                 self.invalidate_transcript_view();

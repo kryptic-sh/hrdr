@@ -2,6 +2,7 @@
 //! wheel, drag selection and copying it.
 
 use super::*;
+use crate::ui::ChunkTarget;
 use crossterm::event::{
     MouseButton,
     MouseEvent,
@@ -356,77 +357,88 @@ impl App {
         self.toggle_tool_at(col, row);
     }
 
-    /// Toggle the expansion of the tool block under `(col, row)`, if a click
-    /// landed on one. A click anywhere on a tool group (its summary header or
-    /// any of its rendered calls) toggles the whole group; a click on a
-    /// described shell call toggles its raw command; a click on a folded
-    /// thinking summary opens (or closes) that one thought.
+    /// Toggle the expansion of the chunk under `(col, row)`, if a click
+    /// landed on one. A click anywhere on an activity section (its summary
+    /// header or any of its rendered children) toggles the whole section; a
+    /// click on a folded thought inside it toggles that thought's body.
     fn toggle_tool_at(&mut self, col: u16, row: u16) {
         let rect = self
             .tool_hits
             .iter()
             .find(|(r, _)| r.contains(col, row))
             .copied();
-        let Some((rect, hit)) = rect else { return };
+        let Some((rect, target)) = rect else { return };
         let transcript = self.panes.active_transcript();
-        let Some(entry) = transcript.get(hit) else {
-            return;
-        };
-        // A hidden thought's summary toggles its own expansion, keyed by the
-        // entry's ID (its content hash moves as the text streams, which would
-        // un-key an open thought mid-stream).
-        if let EntryKind::Reasoning { .. } = &entry.kind {
-            let id = entry.id();
-            self.toggle_open_entry(id, hit, rect.y);
-            return;
-        }
-        // A described shell call folds its raw command behind its row: a click
-        // on the call opens or closes that command in place. The group summary
-        // still toggles the whole group.
-        let described_shell = matches!(
-            &entry.kind,
-            EntryKind::Tool { name, args, .. }
-                if name == "shell"
-                    && !hrdr_app::tool_display(name, args, self.unix_style_paths())
-                        .headline
-                        .is_empty()
-        );
-        if described_shell {
-            let summary_rect = crate::ui::tool_group_head(transcript, hit).and_then(|head| {
-                self.tool_hits
-                    .iter()
-                    .find(|(_, i)| *i == head)
-                    .map(|(r, _)| *r)
-            });
-            if summary_rect != Some(rect) {
-                let id = entry.id();
-                self.toggle_open_entry(id, hit, rect.y);
-                return;
+        match target {
+            ChunkTarget::SectionSummary(head) => {
+                let Some(head_entry) = transcript.get(head) else {
+                    return;
+                };
+                let id = head_entry.id();
+                self.toggle_section(id, head, Some(rect.y));
+            }
+            ChunkTarget::Entry(idx) => {
+                let Some(entry) = transcript.get(idx) else {
+                    return;
+                };
+                if matches!(entry.kind, EntryKind::Reasoning { .. }) {
+                    if self.thinking {
+                        return;
+                    }
+                    let head = hrdr_transcript::activity_section_head(transcript, idx);
+                    let manual_open = head
+                        .and_then(|head| transcript.get(head))
+                        .is_some_and(|head_entry| self.active_tool_group_is_open(head_entry.id()));
+                    let thought_only = head
+                        .and_then(|head| hrdr_transcript::activity_section_at(transcript, head))
+                        .is_some_and(|section| !section.has_tools);
+                    if manual_open && thought_only && !self.open_entries.contains(&entry.id()) {
+                        if let Some(head) = head
+                            && let Some(head_entry) = transcript.get(head)
+                        {
+                            let id = head_entry.id();
+                            let pin = self.summary_row(head);
+                            self.toggle_section(id, head, pin);
+                        }
+                        return;
+                    }
+                    let id = entry.id();
+                    self.toggle_open_entry(id, idx, rect.y);
+                    return;
+                }
+                // One expansion level: any click on a grouped tool — a plain
+                // shell call or a described one — folds or fans out the whole
+                // section, keyed by the head entry — not its tool-call id,
+                // which a backend numbering ids per request (llama.cpp's
+                // `call_0`, …) reuses every turn.
+                let Some(head) = hrdr_transcript::activity_section_head(transcript, idx) else {
+                    return;
+                };
+                let Some(head_entry) = transcript.get(head) else {
+                    return;
+                };
+                let id = head_entry.id();
+                // When the summary is scrolled off above the viewport there is
+                // no row to pin it to; collapsing leaves the view where it is
+                // instead of jumping to a child's row.
+                let pin = self.summary_row(head);
+                self.toggle_section(id, head, pin);
             }
         }
-        // One expansion level: any click on a grouped tool — the summary
-        // header or one of its rendered calls — folds or fans out the whole
-        // group, keyed by the group head's entry — not its tool-call id, which a
-        // backend numbering ids per request (llama.cpp's `call_0`, …) reuses
-        // every turn.
-        let Some(head) = crate::ui::tool_group_head(transcript, hit) else {
-            return;
-        };
-        let Some(id) = transcript.get(head).map(Entry::id) else {
-            return;
-        };
-        // `pending_scroll_row` is the screen row the pinned chunk's TOP lands
-        // on (`draw_chunks`' `entry_pin`), so it must be the group summary's
-        // top row — not a clicked child call's row below it. Pinning to a
-        // child row slides the whole view down by that gap when collapsing
-        // while scrolled up. The summary's rect is the first `tool_hits` entry
-        // keyed by `head` (this frame's layout — the same one that produced
-        // the click).
-        let summary_top = self
-            .tool_hits
+    }
+
+    /// The screen row of the activity summary block for `head`, when it is
+    /// visible in the last frame.
+    fn summary_row(&self, head: usize) -> Option<u16> {
+        self.tool_hits
             .iter()
-            .find(|(_, i)| *i == head)
-            .map(|(r, _)| r.y);
+            .find(|(_, target)| *target == ChunkTarget::SectionSummary(head))
+            .map(|(rect, _)| rect.y)
+    }
+
+    /// Fold or fan out the activity section keyed by `id` (the head entry's
+    /// stable identity), pinning its summary block to `pin_row` when known.
+    fn toggle_section(&mut self, id: EntryId, head: usize, pin_row: Option<u16>) {
         let pane = self.panes.active();
         let removed = self
             .tool_groups
@@ -444,17 +456,15 @@ impl App {
             self.tool_groups.entry(pane).or_default().insert(id);
         }
         self.invalidate_transcript_view();
-        // Hold the chunk steady on the screen row it is on now: the group's
-        // height is about to change, and its chunk top is `head`.
-        self.pending_scroll_entry = Some(head);
-        self.pending_scroll_row = Some(summary_top.unwrap_or(rect.y));
+        self.pending_scroll_entry = pin_row.map(|_| ChunkTarget::SectionSummary(head));
+        self.pending_scroll_row = pin_row;
     }
 
     /// Toggle the folded detail of the entry at transcript index `idx`, holding
     /// its block on screen row `row` so the viewport stays put while its height
     /// changes.
     fn toggle_open_entry(&mut self, id: EntryId, idx: usize, row: u16) {
-        self.pending_scroll_entry = Some(idx);
+        self.pending_scroll_entry = Some(ChunkTarget::Entry(idx));
         self.pending_scroll_row = Some(row);
         if !self.open_entries.remove(&id) {
             self.open_entries.insert(id);

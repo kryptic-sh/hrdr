@@ -50,6 +50,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   config option's `current_value` in sync with `acp_modes()`
   (`crates/hrdr-agent`, `crates/hrdr-tui`).
 
+### Changed
+
+- **Unified activity sections in the TUI.** Consecutive thinking blocks and
+  groupable tool calls between chat outputs now render as one expandable
+  activity section: the collapsed summary aggregates thinking time and tool/file
+  activity (distinct paths for `read`/`write`, call counts for everything else),
+  `edit`/`replace` still break sections in full, and expanded children keep
+  their original order. The grouping, summary data and formatting live in the
+  new `hrdr_transcript::activity` view model (serializable for the WASM edge)
+  and the TUI consumes it. Also fixes incremental assembly duplicating expanded
+  section summaries after streamed deltas and gives section summaries and child
+  chunks distinct click/pin identities; clicking a described `shell` call now
+  collapses its section like every other child (`crates/hrdr-transcript`,
+  `crates/hrdr-tui`).
+
 ## [0.39.0] - 2026-12-30
 
 ### Breaking

@@ -13,6 +13,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod activity;
 mod display;
 mod event;
 mod harness;
@@ -21,6 +22,19 @@ mod record;
 mod transcript;
 pub mod wrapper;
 
+pub use activity::{
+    ActivityRole,
+    ActivitySection,
+    ActivitySummary,
+    ActivityToolCount,
+    activity_role,
+    activity_section_at,
+    activity_section_head,
+    activity_sections,
+    human_duration,
+    is_activity_member,
+    is_always_full_tool,
+};
 pub use display::DisplayEntry;
 pub use event::{
     AgentRef,

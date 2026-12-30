@@ -109,6 +109,15 @@ stays with each renderer. "Hub-only" is network-stack state.
   `first_at_ms` to the next event's `at_ms`. A legacy line — without a stamp or
   with log-arrival `at_ms` alone — carries no canonical stamp and folds with
   `took_ms` `None`.
+- **Built (2026-12-30):** the unified activity view model (`activity.rs`) — the
+  `ActivitySection`, `ActivitySummary` and `ActivityToolCount` view types plus
+  `activity_role`, `activity_section_at`, `activity_section_head`,
+  `activity_sections`, `human_duration`, `is_activity_member` and
+  `is_always_full_tool`. It owns the boundaries between thinking/tool activity
+  sections and chat outputs, the absorbed empty entries, aggregate thinking
+  time, distinct-path counts for the built-in file tools versus call counts for
+  other tools, running/failed state and the formatted summary segments; the
+  types are serializable for the WASM edge.
 
 ### `crates/hrdr-agent/src/transcript_log.rs`
 
@@ -143,19 +152,21 @@ stays with each renderer. "Hub-only" is network-stack state.
 
 ### `crates/hrdr-tui`
 
-- **Core:** the grouping and summary rules in `ui/tool_group.rs` —
-  `is_always_full_tool`, `is_groupable_tool`, `group_absorbs`, `tool_group_end`,
-  `tool_group_head`, `tool_action`, `plural` and `tool_group_summary` —
-  `human_duration` in `ui/mod.rs`, and the count of empty assistant turns a
-  group absorbs (message numbering for `/find`). Today a non-empty thought ends
-  a tool group and `edit`/`replace` never join one.
+- **Core (consumed from `hrdr-transcript`, 2026-12-30):** the unified activity
+  sections and their summary rules now live in `activity.rs`; the TUI has no
+  duplicate grouping/counting logic and renders the shared section (summary
+  block, expanded thoughts/tool calls in original order, absorbed empty
+  assistant turns counted for message jumps). `human_duration` moved to the
+  core.
 - **Bespoke:** `thinking_summary_lines` (marks, colours, wrapping, and the live
   "Thinking for Ns" elapsed it computes from the wall clock),
-  `tool_group_summary_block`, `tool_call_block`, `entry_block_kind`,
-  `lighten_block_bg`, the assembly walk, the expansion state
-  (`active_tool_group_is_open`, `tool_groups`, `open_entries`, `/verbose`,
-  `/thinking`), `App::prune_scrollback` (which keeps the leading
-  `Header`/`Notice` intro), and every `App::push_entry` chrome entry.
+  `activity_summary_block` and `tool_call_block` (chunk descriptors and dynamic
+  summary materialization), `entry_block_kind`, `lighten_block_bg`, the assembly
+  walk and incremental suffix restart (with distinct summary/child chunk targets
+  for clicks and scroll pins), the expansion state (`active_tool_group_is_open`,
+  `tool_groups`, `open_entries`, `/verbose`, `/thinking`),
+  `App::prune_scrollback` (which keeps the leading `Header`/`Notice` intro), and
+  every `App::push_entry` chrome entry.
 - **Replaced:** `App::forward_agent_event_to_hub` (`app/hub.rs`), which drops
   `Steered`, `PeerDelivered`, `PeerRelayed`, `TodoUpdated`, `TurnDone` and most
   `Usage` fields.

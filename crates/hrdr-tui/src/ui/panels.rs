@@ -616,7 +616,7 @@ fn panel(
     [Chunk {
         rows: ChunkRows::Ready(Rc::new(render_block(body, width, bg, Some(rule)))),
         logo: false,
-        tool_idx: None,
+        hit_target: None,
         row_hits: hits,
     }]
 }

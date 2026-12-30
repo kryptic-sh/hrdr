@@ -1635,6 +1635,7 @@ dependencies = [
  "hrdr-app",
  "hrdr-editor",
  "hrdr-tools",
+ "hrdr-transcript",
  "hudr",
  "jiff",
  "notify",

@@ -49,6 +49,7 @@ use crate::theme::{
     Theme,
     lighten_block_bg,
 };
+use hrdr_transcript::human_duration;
 
 mod assembly;
 mod modals;
@@ -98,12 +99,9 @@ pub(crate) use status::{
 };
 #[cfg(test)]
 pub(crate) use tool_group::tool_call_id;
-pub(crate) use tool_group::tool_group_head;
 
 #[cfg(test)]
 use status::custom_status_spans;
-#[cfg(test)]
-use tool_group::tool_group_summary;
 
 #[cfg(test)]
 mod tests;
@@ -441,14 +439,40 @@ fn draw_transcript(f: &mut Frame, app: &mut App, area: Rect) -> bool {
     frame.logo_visible
 }
 
+/// Stable identity of a clickable or pinnable transcript chunk.
+///
+/// An activity section's summary block and its first rendered child share a
+/// transcript index (the section head), so the index alone cannot tell them
+/// apart. Keeping the two identities distinct stops a scrolled-off summary
+/// resolving to a child's rect and a pinned child resolving to the summary.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum ChunkTarget {
+    /// An activity section's summary block, keyed by the section head's
+    /// transcript index.
+    SectionSummary(usize),
+    /// A rendered entry block, keyed by its transcript index.
+    Entry(usize),
+}
+
+impl ChunkTarget {
+    /// Shift the target's transcript index by `offset` when older history is
+    /// prepended ahead of it.
+    pub(crate) fn shifted(self, offset: usize) -> Self {
+        match self {
+            Self::SectionSummary(index) => Self::SectionSummary(index.saturating_add(offset)),
+            Self::Entry(index) => Self::Entry(index.saturating_add(offset)),
+        }
+    }
+}
+
 /// What laying the transcript out told the frame: where the reader ended up, how
 /// far there is to scroll, and where a click would land on something.
 struct TranscriptFrame {
     logo_visible: bool,
     scroll_offset: usize,
     max_scroll: usize,
-    /// Visible tool blocks → the transcript index each one toggles.
-    tool_hits: Vec<(HitRect, usize)>,
+    /// Visible tool blocks → the chunk target each one toggles.
+    tool_hits: Vec<(HitRect, ChunkTarget)>,
     /// Visible live-panel rows → what clicking one does.
     row_hits: Vec<(HitRect, RowHit)>,
 }
@@ -462,7 +486,7 @@ fn draw_chunks(
     area: Rect,
     text_area: Rect,
     pending_goto: Option<usize>,
-    pending_entry: Option<usize>,
+    pending_entry: Option<ChunkTarget>,
     pending_row: Option<u16>,
     skip_growth_pin: bool,
 ) -> TranscriptFrame {
@@ -497,8 +521,8 @@ fn draw_chunks(
     // bottom, so the block would otherwise slide by however many rows it gained
     // or lost. Following the newest output is left alone — the bottom is already
     // pinned.
-    let entry_pin: Option<u16> = pending_entry.zip(pending_row).and_then(|(idx, row)| {
-        let at = chunks.iter().position(|c| c.tool_idx == Some(idx))?;
+    let entry_pin: Option<u16> = pending_entry.zip(pending_row).and_then(|(target, row)| {
+        let at = chunks.iter().position(|c| c.hit_target == Some(target))?;
         // The from-top row that puts the chunk's top at screen row `row`.
         (app.scroll_offset > 0).then(|| clamp_u16(cum[at]).saturating_sub(row))
     });
@@ -592,7 +616,9 @@ fn draw_chunks(
                 ));
             }
         }
-        let Some(idx) = c.tool_idx else { continue };
+        let Some(target) = c.hit_target else {
+            continue;
+        };
         let vis_start = cum[i].max(scroll_us);
         let vis_end = cum[i + 1].min(view_end);
         if vis_end > vis_start {
@@ -603,7 +629,7 @@ fn draw_chunks(
                     w: text_area.width,
                     h: (vis_end - vis_start) as u16,
                 },
-                idx,
+                target,
             ));
         }
     }
@@ -1229,8 +1255,9 @@ fn pad_line(
 struct Chunk<'a> {
     rows: ChunkRows<'a>,
     logo: bool,
-    /// Transcript index, when this chunk is a tool call (for click-to-toggle).
-    tool_idx: Option<usize>,
+    /// The click/pin identity when this chunk is a tool, thought or activity
+    /// summary block.
+    hit_target: Option<ChunkTarget>,
     /// What a click on one of this chunk's *body* rows does, by row index
     /// (0 = the first row inside the block's padding). Only the live panels use
     /// this — they ride in the transcript, so their click targets scroll like
@@ -1240,11 +1267,11 @@ struct Chunk<'a> {
 
 impl<'a> Chunk<'a> {
     /// A chunk with nothing clickable in it — every block but the live panels.
-    fn plain(rows: ChunkRows<'a>, tool_idx: Option<usize>) -> Self {
+    fn plain(rows: ChunkRows<'a>, hit_target: Option<ChunkTarget>) -> Self {
         Self {
             rows,
             logo: false,
-            tool_idx,
+            hit_target,
             row_hits: Vec::new(),
         }
     }
@@ -1432,26 +1459,27 @@ fn entry_block_kind(kind: &EntryKind) -> BlockKind {
 }
 
 /// The folded summary of a hidden thought: `{mark} Thinking for 12s` while the
-/// block streams, `{mark} Thought for 1m 32s` once it settles — the same
-/// spinner/check marks a tool group's summary uses, so a hidden thought reads
-/// like a quiet tool call. One line, rebuilt every frame (the mark animates
-/// while streaming) with a stable row structure, so an update never moves
-/// anything else on screen.
+/// block streams, `{mark} Thought for 1m 32s` once it settles, and a settled
+/// `{mark} Thought` when its duration is unknown — the same spinner/check marks
+/// a tool group's summary uses, so a hidden thought reads like a quiet tool
+/// call. One line, rebuilt every frame (the mark animates while streaming) with
+/// a stable row structure, so an update never moves anything else on screen.
 fn thinking_summary_lines(
     entry: &Entry,
     took_ms: Option<u64>,
+    streaming: bool,
     now: jiff::Timestamp,
     frame: &'static str,
     theme: &Theme,
     inner: u16,
 ) -> Vec<Line<'static>> {
-    let (mark, color, text) = match took_ms {
-        Some(ms) => (
+    let (mark, color, text) = match (took_ms, streaming) {
+        (Some(ms), _) => (
             "✓",
             theme.success,
             format!("Thought for {}", human_duration(ms)),
         ),
-        None => (
+        (None, true) => (
             frame,
             theme.warn,
             format!(
@@ -1459,6 +1487,7 @@ fn thinking_summary_lines(
                 human_duration(now.duration_since(entry.time).as_millis().max(0) as u64)
             ),
         ),
+        (None, false) => ("✓", theme.success, "Thought".to_string()),
     };
     wrap_spans(
         vec![
@@ -1470,27 +1499,4 @@ fn thinking_summary_lines(
     .into_iter()
     .map(Line::from)
     .collect()
-}
-
-/// `92_000` ms → `1m 32s`, `9_500` → `9s`, `7_200_000` → `2h` — the compound
-/// form [`hrdr_app::relative_time_since`] uses, for how long a thought took.
-fn human_duration(ms: u64) -> String {
-    let secs = ms.div_ceil(1000);
-    if secs < 60 {
-        format!("{secs}s")
-    } else {
-        let (m, s) = (secs / 60, secs % 60);
-        if m >= 60 {
-            let (h, m) = (m / 60, m % 60);
-            if m > 0 {
-                format!("{h}h {m}m")
-            } else {
-                format!("{h}h")
-            }
-        } else if s > 0 {
-            format!("{m}m {s}s")
-        } else {
-            format!("{m}m")
-        }
-    }
 }

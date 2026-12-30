@@ -92,7 +92,7 @@ mod cache_tests {
     type ChunkSnapshot = (
         Vec<String>,
         usize,
-        Option<usize>,
+        Option<super::ChunkTarget>,
         Vec<(usize, super::RowHit)>,
     );
 
@@ -103,7 +103,7 @@ mod cache_tests {
                 (
                     chunk.rows.rows().iter().map(ToString::to_string).collect(),
                     chunk.rows.height(),
-                    chunk.tool_idx,
+                    chunk.hit_target,
                     chunk.row_hits,
                 )
             })
@@ -696,7 +696,7 @@ mod cache_tests {
                 }),
                 lent: Vec::new(),
                 body_key: (0xfeed, 80, false, false, false),
-                tool_idx: None,
+                hit_target: None,
                 msgs: 0,
             };
             let frame = DynamicFrame {
@@ -1066,8 +1066,10 @@ mod cache_tests {
         for entry in &entries {
             app.transcript_mut().push(entry.clone());
         }
-        let group = app.active_tool_entry("call-1");
-        app.active_tool_groups_mut().insert(group);
+        let head = hrdr_transcript::activity_section_head(app.transcript(), 3)
+            .map(|index| app.transcript()[index].id())
+            .expect("the tool call belongs to an activity section");
+        app.active_tool_groups_mut().insert(head);
 
         let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
         let screen = format!("{:?}", chunk_snapshot(chunks));
@@ -1149,6 +1151,327 @@ mod cache_tests {
         );
     }
 
+    /// A streamed delta after an expanded one-tool activity section must not
+    /// duplicate the section's summary in the preserved assembly prefix.
+    #[test]
+    fn expanded_single_tool_group_and_streamed_deltas_keep_one_summary() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "RESULT-A".into(),
+            ok: true,
+            done: true,
+        }));
+        let head = app.active_tool_entry("a");
+        app.active_tool_groups_mut().insert(head);
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        for delta in ["hel", "lo"] {
+            app.panes.main_mut().apply(&hrdr_agent::StampedEvent::from(
+                hrdr_agent::AgentEvent::Text(delta.to_string()),
+            ));
+            let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+            let rows: Vec<String> = chunks
+                .iter()
+                .flat_map(|chunk| {
+                    chunk
+                        .rows
+                        .rows()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.contains("ran 1 command"))
+                    .count(),
+                1,
+                "one summary after streamed delta {delta:?}: {rows:?}"
+            );
+        }
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+        let screen = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains("hello"),
+            "streamed reply rendered: {screen}"
+        );
+    }
+
+    /// A multi-tool expanded group with an absorbed empty turn before the last
+    /// call must not emit a spurious mid-group summary or duplicate its summary
+    /// when a reply streams in after it.
+    #[test]
+    fn expanded_multi_tool_group_with_absorbed_empty_and_streamed_deltas_keeps_one_summary() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "RESULT-A".into(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::assistant(""));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "b".into(),
+            name: "read".into(),
+            args: r#"{"path":"a.rs"}"#.into(),
+            result: "RESULT-B".into(),
+            ok: true,
+            done: true,
+        }));
+        let head = app.active_tool_entry("a");
+        let head_idx = 0usize;
+        app.active_tool_groups_mut().insert(head);
+        let _ = test_transcript_chunks!(&mut app, 80);
+
+        for delta in ["hel", "lo"] {
+            app.panes.main_mut().apply(&hrdr_agent::StampedEvent::from(
+                hrdr_agent::AgentEvent::Text(delta.to_string()),
+            ));
+            let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+            let snapshot = chunk_snapshot(chunks);
+            let rows: Vec<&String> = snapshot.iter().flat_map(|(rows, ..)| rows).collect();
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.as_str().contains("ran 1 command · read 1 file"))
+                    .count(),
+                1,
+                "one combined summary line for delta {delta:?}: {rows:?}"
+            );
+            assert_eq!(
+                snapshot
+                    .iter()
+                    .filter(|(_, _, target, _)| {
+                        *target == Some(crate::ui::ChunkTarget::SectionSummary(head_idx))
+                    })
+                    .count(),
+                1,
+                "one summary chunk for delta {delta:?}: {snapshot:?}"
+            );
+        }
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let warm = (chunk_snapshot(chunks), msg_at, panel_above);
+        let screen = warm
+            .0
+            .iter()
+            .flat_map(|(rows, ..)| rows)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains("hello"),
+            "streamed reply rendered: {screen}"
+        );
+        clear_transcript_cache();
+        let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
+        let cold = (chunk_snapshot(chunks), msg_at, panel_above);
+        assert_eq!(
+            warm, cold,
+            "warm incremental assembly equals cold assembly after the deltas"
+        );
+    }
+
+    /// A unified activity section collapses thinking and tool calls behind one
+    /// summary and expands its children in original transcript order.
+    #[test]
+    fn unified_activity_section_expands_thoughts_and_tools_in_original_order() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::user("go"));
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "first thought".into(),
+            took_ms: Some(1_500),
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "RESULT-SHELL".into(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "second thought".into(),
+            took_ms: Some(2_500),
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "b".into(),
+            name: "read".into(),
+            args: r#"{"path":"a.rs"}"#.into(),
+            result: "RESULT-READ".into(),
+            ok: true,
+            done: true,
+        }));
+        app.transcript_mut().push(Entry::assistant("answer"));
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let collapsed = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            collapsed.contains("Thought for 4s · ran 1 command · read 1 file"),
+            "aggregate summary: {collapsed}"
+        );
+        for hidden in [
+            "first thought",
+            "second thought",
+            "RESULT-SHELL",
+            "RESULT-READ",
+        ] {
+            assert!(
+                !collapsed.contains(hidden),
+                "{hidden} hidden while collapsed: {collapsed}"
+            );
+        }
+
+        let head = app.transcript()[1].id();
+        app.active_tool_groups_mut().insert(head);
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let rows: Vec<String> = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect();
+        let row_of = |needle: &str| {
+            rows.iter()
+                .position(|row| row.contains(needle))
+                .unwrap_or_else(|| panic!("no row containing {needle:?}: {rows:?}"))
+        };
+        assert!(
+            row_of("Thought for 4s") < row_of("Thought for 2s")
+                && row_of("Thought for 2s") < row_of("✓ shell")
+                && row_of("✓ shell") < row_of("Thought for 3s")
+                && row_of("Thought for 3s") < row_of("✓ read"),
+            "children keep original order: {rows:?}"
+        );
+        assert!(row_of("RESULT-SHELL") < row_of("RESULT-READ"));
+    }
+
+    /// A streaming thought's summary transitions to the settled form when the
+    /// thought closes.
+    #[test]
+    fn streaming_thought_transitions_to_closed_summary() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "thinking".into(),
+            took_ms: None,
+        }));
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let running = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(running.contains("Thinking for"), "{running}");
+        assert!(!running.contains("Thought for"), "{running}");
+
+        if let EntryKind::Reasoning { took_ms, .. } = &mut app.transcript_mut()[0].kind {
+            *took_ms = Some(1_500);
+        }
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let settled = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(settled.contains("Thought for 2s"), "{settled}");
+        assert!(!settled.contains("Thinking for"), "{settled}");
+    }
+
+    /// A section's summary chunk and its first child carry distinct click/pin
+    /// identities even when they share the section head's transcript index.
+    #[test]
+    fn summary_and_child_chunks_have_distinct_hit_targets() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "thinking".into(),
+            took_ms: Some(1_000),
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "done".into(),
+            ok: true,
+            done: true,
+        }));
+        let head = app.transcript()[0].id();
+        app.active_tool_groups_mut().insert(head);
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let targets: Vec<_> = chunks.iter().filter_map(|chunk| chunk.hit_target).collect();
+        assert_eq!(
+            targets,
+            vec![
+                crate::ui::ChunkTarget::SectionSummary(0),
+                crate::ui::ChunkTarget::Entry(0),
+                crate::ui::ChunkTarget::Entry(1),
+            ],
+            "summary and first child are distinct targets"
+        );
+    }
+
+    /// An expanded settled thought with no recorded duration renders its folded
+    /// `Thought` label (no live spinner or clock read) mid-section.
+    #[test]
+    fn expanded_settled_thought_without_duration_renders_thought_label() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        app.transcript_mut().push(Entry::now(EntryKind::Reasoning {
+            text: "legacy thought".into(),
+            took_ms: None,
+        }));
+        app.transcript_mut().push(Entry::now(EntryKind::Tool {
+            id: "a".into(),
+            name: "shell".into(),
+            args: r#"{"command":"ls"}"#.into(),
+            result: "done".into(),
+            ok: true,
+            done: true,
+        }));
+        let head = app.transcript()[0].id();
+        app.active_tool_groups_mut().insert(head);
+        app.invalidate_transcript_view();
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 100);
+        let rows: Vec<String> = chunk_snapshot(chunks)
+            .into_iter()
+            .flat_map(|(rows, ..)| rows)
+            .collect();
+        let screen = rows.join("\n");
+        assert!(
+            rows.iter().any(|row| row.trim() == "✓ Thought"),
+            "the thought child shows the settled Thought label: {screen}"
+        );
+        assert!(
+            !screen.contains("Thinking for"),
+            "no live spinner label for a settled unknown-duration thought: {screen}"
+        );
+        assert!(
+            !SPINNER.iter().any(|mark| screen.contains(*mark)),
+            "no spinner glyph for a settled thought: {screen}"
+        );
+    }
+
     /// A reasoned block opened from its folded summary renders through
     /// `DynamicBody::Reasoning` with wrapper framing stripped, while the entry
     /// keeps its raw text.
@@ -1192,7 +1515,7 @@ mod block_tests {
             body: BodySource::Cached(Rc::new(vec![Line::from(Span::raw("x"))])),
             lent: Vec::new(),
             body_key: (0, 10, false, false, false),
-            tool_idx: None,
+            hit_target: None,
             msgs: 0,
         }
     }
@@ -1322,7 +1645,7 @@ mod block_tests {
         let mut chunks = vec![separator()]; // something already painted
         let mut starts = Vec::new();
         let mut block = test_block(BlockKind::Tool);
-        block.tool_idx = Some(7);
+        block.hit_target = Some(crate::ui::ChunkTarget::Entry(7));
         block.msgs = 2; // a block carrying a borrowed assistant label
         flush(
             &mut chunks,
@@ -1341,9 +1664,13 @@ mod block_tests {
         let tools: Vec<_> = chunks
             .iter()
             .enumerate()
-            .filter_map(|(i, c)| c.tool_idx.map(|idx| (i, idx)))
+            .filter_map(|(i, c)| c.hit_target.map(|target| (i, target)))
             .collect();
-        assert_eq!(tools, vec![(1, 7)], "the tool block is chunk 1");
+        assert_eq!(
+            tools,
+            vec![(1, crate::ui::ChunkTarget::Entry(7))],
+            "the tool block is chunk 1"
+        );
         assert!(chunks[1].rows.height() > 1, "the tool block spans rows");
     }
 }

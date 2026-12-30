@@ -606,11 +606,10 @@ impl super::App {
 
     /// Apply a `/verbose` mode (shared dispatch parses the arg), returning the
     /// status line. `verbose` is the sticky all-on flag for tool results;
-    /// per-entry expansion lives on the tool groups. Off turns `verbose` off
-    /// and clears `tool_groups`, folding every grouped tool expansion back
-    /// behind its summary; `open_entries` is left alone, so a described shell
-    /// call the reader opened stays open (its command is hidden anyway once its
-    /// group folds). Reasoning blocks are controlled separately by `/thinking`.
+    /// per-entry expansion lives on the activity sections. Off turns `verbose`
+    /// off and clears `tool_groups`, folding every opened section back behind
+    /// its summary; `open_entries` (opened thoughts) is left alone. Reasoning
+    /// blocks are controlled separately by `/thinking`.
     pub(super) fn apply_tool_expansion(&mut self, mode: hrdr_app::ExpandMode) -> String {
         match mode {
             hrdr_app::ExpandMode::All => {
@@ -628,8 +627,7 @@ impl super::App {
     /// Apply a `/thinking` toggle (shared dispatch parses the arg), returning
     /// the status line. `thinking` is the sticky all-on flag for reasoning
     /// blocks; off folds the reader's opened thoughts (the reasoning ids in
-    /// `open_entries`) back behind their summaries. A described shell call the
-    /// reader opened is not reasoning state and stays open.
+    /// `open_entries`) back behind their summaries.
     pub(super) fn apply_thinking(&mut self, on: bool) -> String {
         self.thinking = on;
         if on {

@@ -2,8 +2,8 @@
 
 Raised 2026-12-27. Proposed to the owner, not confirmed yet.
 
-**Open, tool summaries** (`tool_group_summary` in
-`crates/hrdr-tui/src/ui/tool_group.rs`):
+**Open, tool summaries** (`ActivitySummary` in
+`crates/hrdr-transcript/src/activity.rs`):
 
 - a long command shows only `running 1 command`, with no name and no time;
 - a command that a guardrail blocked reads `✗ ran 1 command`;

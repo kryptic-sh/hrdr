@@ -80,14 +80,15 @@ pub(super) struct ToolState {
 /// shell calls, the file contents for `write`, the diff for `edit`,
 /// the file contents for `read`, plain output otherwise.
 ///
-/// A grouped tool call has one expansion level: folded behind its group's
-/// summary — the block [`tool_group_summary_block`](super::tool_group::tool_group_summary_block) renders, which is all a
-/// collapsed group shows (a running call's live output only appears once the
-/// group is expanded or `/verbose` is on) — or rendered in full once the group
-/// is expanded. `edit`/`replace` never group and always render in full. A
-/// finished call shows all of its result; a running one shows its live tail
-/// ([`live_tail_rows`], wrapped at `width`, the block's content width) so the
-/// newest output stays visible.
+/// A grouped tool call has one expansion level: folded behind its activity
+/// section's summary — the block
+/// [`activity_summary_block`](super::tool_group::activity_summary_block)
+/// renders, which is all a collapsed section shows (a running call's live output
+/// only appears once the section is expanded or `/verbose` is on) — or rendered
+/// in full once the section is expanded. `edit`/`replace` never group and always
+/// render in full. A finished call shows all of its result; a running one shows
+/// its live tail ([`live_tail_rows`], wrapped at `width`, the block's content
+/// width) so the newest output stays visible.
 pub(super) fn tool_lines(
     theme: &Theme,
     unix_style_paths: bool,

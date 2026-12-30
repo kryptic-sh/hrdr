@@ -1,0 +1,1094 @@
+//! Unified activity sections: runs of thinking blocks and groupable tool calls
+//! between chat outputs, rendered as one expandable section with a collapsed
+//! summary.
+//!
+//! The section boundaries, member ordering, summary data and summary text are
+//! shared by every frontend (the native TUI, the WebAssembly PWA and future
+//! renderers). The core only inspects [`Entry`] values; layout, styling and
+//! expanded/collapsed view state belong to each renderer.
+
+use std::collections::BTreeSet;
+
+use serde::{
+    Deserialize,
+    Serialize,
+};
+
+use crate::DisplayEntry;
+use crate::Entry;
+use crate::EntryKind;
+
+/// Built-in tools that always render in full and break an activity section:
+/// their diff is the point of the call, so they never fold into a summary.
+const ALWAYS_FULL_TOOLS: [&str; 2] = ["edit", "replace"];
+
+/// Tool argument keys carrying a file path, matching the aliases the built-in
+/// file tools accept.
+const FILE_PATH_KEYS: [&str; 7] = [
+    "path",
+    "file_path",
+    "filepath",
+    "file",
+    "filename",
+    "file_name",
+    "path_to_file",
+];
+
+/// Whether `name` is one of the always-full tools (`edit`, `replace`).
+pub fn is_always_full_tool(name: &str) -> bool {
+    ALWAYS_FULL_TOOLS.contains(&name)
+}
+
+/// How one transcript entry relates to activity sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityRole {
+    /// A renderable member of a section: a non-empty thinking block or a
+    /// groupable tool call.
+    Member,
+    /// An invisible entry (an empty assistant turn or an empty thinking block)
+    /// absorbed into the surrounding section without splitting it.
+    Absorbed,
+    /// A visible entry that ends any section: user text, non-empty assistant
+    /// text, notices, stats, `edit`/`replace` calls and the rest.
+    Breaker,
+}
+
+/// The role `entry` plays in an activity section.
+///
+/// Emptiness is judged on the display-cleaned text, so an entry holding only a
+/// wrapper block counts as empty.
+pub fn activity_role(entry: &Entry) -> ActivityRole {
+    match entry.display() {
+        DisplayEntry::Reasoning { text, .. } => {
+            if text.trim().is_empty() {
+                ActivityRole::Absorbed
+            } else {
+                ActivityRole::Member
+            }
+        }
+        DisplayEntry::Tool { name, .. } => {
+            if is_always_full_tool(name) {
+                ActivityRole::Breaker
+            } else {
+                ActivityRole::Member
+            }
+        }
+        DisplayEntry::Assistant(text) => {
+            if text.trim().is_empty() {
+                ActivityRole::Absorbed
+            } else {
+                ActivityRole::Breaker
+            }
+        }
+        _ => ActivityRole::Breaker,
+    }
+}
+
+/// Whether `entry` is a renderable member of an activity section.
+pub fn is_activity_member(entry: &Entry) -> bool {
+    activity_role(entry) == ActivityRole::Member
+}
+
+/// One tool family's contribution to an activity section's summary.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ActivityToolCount {
+    /// The tool name as reported by the call.
+    pub name: String,
+    /// Distinct file paths for a built-in file tool, or call count otherwise.
+    pub count: usize,
+    /// Whether `count` counts distinct file paths rather than calls.
+    pub distinct_paths: bool,
+}
+
+impl ActivityToolCount {
+    /// The summary phrase for this tool family (`ran 2 commands`, `read 1
+    /// file`, `searching for 2 patterns`, or `{name} {count}` for an
+    /// unrecognised tool), using progressive verbs while a call runs.
+    pub fn text(&self, running: bool) -> String {
+        match tool_action(&self.name) {
+            Some((past, progressive, noun, has_for)) => {
+                let verb = if running { progressive } else { past };
+                let noun = plural(noun, self.count);
+                if has_for {
+                    format!("{verb} for {} {noun}", self.count)
+                } else {
+                    format!("{verb} {} {noun}", self.count)
+                }
+            }
+            None => format!("{} {}", self.name, self.count),
+        }
+    }
+}
+
+/// The collapsed summary data for one activity section.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ActivitySummary {
+    /// Sum of the settled `took_ms` durations of the section's thoughts, when
+    /// any thought has timing.
+    pub thought_ms: Option<u64>,
+    /// Whether the section has any thought member, regardless of whether its
+    /// duration is known.
+    pub has_thoughts: bool,
+    /// Whether any thought in the section is still streaming.
+    pub thinking_running: bool,
+    /// Unix milliseconds when the earliest still-open thought opened, for a
+    /// renderer to tick the live `Thinking for Ns` label.
+    pub thinking_since_ms: Option<i64>,
+    /// Per-tool counts in first-seen order.
+    pub tools: Vec<ActivityToolCount>,
+    /// Whether any tool call in the section is still running.
+    pub tools_running: bool,
+    /// Whether any thought or tool call is still running.
+    pub running: bool,
+    /// Whether every settled tool call in the section succeeded; a still-running
+    /// call (which has not reported `ok` yet) does not fail the section.
+    pub all_ok: bool,
+}
+
+impl ActivitySummary {
+    /// The summary's ` · `-joined segments, including the aggregate thinking
+    /// time when there is a thought (or a streaming one). `live_thinking_ms`
+    /// is the elapsed time of the open thought supplied by a renderer that
+    /// reads the wall clock; the core never does.
+    pub fn sections(&self, live_thinking_ms: Option<u64>) -> Vec<String> {
+        let mut sections = Vec::new();
+        if self.thinking_running {
+            let elapsed = self
+                .thought_ms
+                .unwrap_or(0)
+                .saturating_add(live_thinking_ms.unwrap_or(0));
+            sections.push(format!("Thinking for {}", human_duration(elapsed)));
+        } else if let Some(ms) = self.thought_ms {
+            sections.push(format!("Thought for {}", human_duration(ms)));
+        } else if self.has_thoughts {
+            sections.push("Thought".to_string());
+        }
+        sections.extend(self.tool_sections());
+        sections
+    }
+
+    /// Just the tool/file summary segments, without the thinking segment.
+    pub fn tool_sections(&self) -> Vec<String> {
+        self.tools
+            .iter()
+            .map(|tool| tool.text(self.tools_running))
+            .collect()
+    }
+
+    /// The collapsed summary as one line (` · `-joined segments).
+    pub fn text(&self, live_thinking_ms: Option<u64>) -> String {
+        self.sections(live_thinking_ms).join(" · ")
+    }
+}
+
+/// One expandable activity section: consecutive thinking blocks and groupable
+/// tool calls between chat outputs, in original transcript order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivitySection {
+    /// Transcript index of the section's first member; the stable head used to
+    /// key expansion state.
+    pub head: usize,
+    /// Transcript index one past the section's last owned entry.
+    pub end: usize,
+    /// Renderable member indices (thoughts and groupable tool calls) in
+    /// original order.
+    pub members: Vec<usize>,
+    /// Empty assistant turns absorbed by the section (they still count as
+    /// numbered messages for jump targets).
+    pub absorbed_assistants: usize,
+    /// Whether any renderable member is a tool call (rather than only thoughts).
+    pub has_tools: bool,
+    /// The collapsed summary.
+    pub summary: ActivitySummary,
+}
+
+impl ActivitySection {
+    /// The summary's segments, as [`ActivitySummary::sections`].
+    pub fn sections(&self, live_thinking_ms: Option<u64>) -> Vec<String> {
+        self.summary.sections(live_thinking_ms)
+    }
+
+    /// The collapsed summary line, as [`ActivitySummary::text`].
+    pub fn text(&self, live_thinking_ms: Option<u64>) -> String {
+        self.summary.text(live_thinking_ms)
+    }
+
+    /// Whether `index` is a renderable member of this section.
+    pub fn has_member(&self, index: usize) -> bool {
+        self.members.contains(&index)
+    }
+}
+
+/// The activity section containing `index`, if `index` is a member or an
+/// absorbed entry inside one.
+pub fn activity_section_at(transcript: &[Entry], index: usize) -> Option<ActivitySection> {
+    let entry = transcript.get(index)?;
+    if activity_role(entry) == ActivityRole::Breaker {
+        return None;
+    }
+    let mut run_start = index;
+    while run_start > 0 && activity_role(&transcript[run_start - 1]) != ActivityRole::Breaker {
+        run_start -= 1;
+    }
+    let head =
+        (run_start..=index).find(|&i| activity_role(&transcript[i]) == ActivityRole::Member)?;
+    let mut end = head + 1;
+    while end < transcript.len() && activity_role(&transcript[end]) != ActivityRole::Breaker {
+        end += 1;
+    }
+    if index < head || index >= end {
+        return None;
+    }
+    Some(build_section(transcript, head, end))
+}
+
+/// Every activity section in `transcript`, in order.
+pub fn activity_sections(transcript: &[Entry]) -> Vec<ActivitySection> {
+    let mut sections = Vec::new();
+    let mut index = 0;
+    while index < transcript.len() {
+        if activity_role(&transcript[index]) == ActivityRole::Member
+            && let Some(section) = activity_section_at(transcript, index)
+            && section.head == index
+        {
+            index = section.end;
+            sections.push(section);
+            continue;
+        }
+        index += 1;
+    }
+    sections
+}
+
+/// The head index of the activity section the member at `index` belongs to.
+///
+/// Returns `None` when `index` is out of bounds or is not a renderable member
+/// (an `edit`/`replace` call or another breaker has no section head).
+pub fn activity_section_head(transcript: &[Entry], index: usize) -> Option<usize> {
+    let entry = transcript.get(index)?;
+    if activity_role(entry) != ActivityRole::Member {
+        return None;
+    }
+    let mut head = index;
+    let mut cursor = index;
+    while cursor > 0 {
+        cursor -= 1;
+        match activity_role(&transcript[cursor]) {
+            ActivityRole::Member => head = cursor,
+            ActivityRole::Absorbed => {}
+            ActivityRole::Breaker => break,
+        }
+    }
+    Some(head)
+}
+
+fn build_section(transcript: &[Entry], head: usize, end: usize) -> ActivitySection {
+    let mut members = Vec::new();
+    let mut absorbed_assistants = 0usize;
+    let mut thought_ms: Option<u64> = None;
+    let mut has_thoughts = false;
+    let mut thinking_running = false;
+    let mut thinking_since_ms: Option<i64> = None;
+    let mut tools_running = false;
+    let mut all_ok = true;
+    let mut has_tools = false;
+    let mut tools: Vec<ToolAccumulator> = Vec::new();
+    let open_tail = transcript.len().saturating_sub(1);
+
+    for (index, entry) in transcript.iter().enumerate().take(end).skip(head) {
+        match activity_role(entry) {
+            ActivityRole::Member => {
+                members.push(index);
+                match &entry.kind {
+                    EntryKind::Reasoning { took_ms, .. } => {
+                        has_thoughts = true;
+                        match took_ms {
+                            Some(ms) => {
+                                thought_ms = Some(thought_ms.unwrap_or(0).saturating_add(*ms));
+                            }
+                            // A thought with no recorded duration is only still
+                            // streaming when it is the open tail; legacy unstamped
+                            // and restored transcripts legitimately have older
+                            // settled thoughts with `took_ms: None`.
+                            None if index == open_tail => {
+                                thinking_running = true;
+                                let since = entry
+                                    .first_at_ms
+                                    .unwrap_or_else(|| entry.time.as_millisecond());
+                                thinking_since_ms =
+                                    Some(thinking_since_ms.map_or(since, |old| old.min(since)));
+                            }
+                            None => {}
+                        }
+                    }
+                    EntryKind::Tool {
+                        name,
+                        args,
+                        ok,
+                        done,
+                        ..
+                    } => {
+                        has_tools = true;
+                        tools_running |= !done;
+                        if *done {
+                            all_ok &= *ok;
+                        }
+                        accumulate_tool(&mut tools, name, args);
+                    }
+                    _ => {}
+                }
+            }
+            ActivityRole::Absorbed => {
+                if let DisplayEntry::Assistant(text) = entry.display()
+                    && text.trim().is_empty()
+                {
+                    absorbed_assistants += 1;
+                }
+            }
+            ActivityRole::Breaker => {}
+        }
+    }
+
+    let tools = tools
+        .into_iter()
+        .map(|accumulator| accumulator.finish())
+        .collect();
+    ActivitySection {
+        head,
+        end,
+        members,
+        absorbed_assistants,
+        has_tools,
+        summary: ActivitySummary {
+            thought_ms,
+            has_thoughts,
+            thinking_running,
+            thinking_since_ms,
+            tools,
+            tools_running,
+            running: thinking_running || tools_running,
+            all_ok,
+        },
+    }
+}
+
+struct ToolAccumulator {
+    name: String,
+    distinct: bool,
+    paths: BTreeSet<String>,
+    calls_without_path: usize,
+    calls: usize,
+}
+
+fn accumulate_tool(tools: &mut Vec<ToolAccumulator>, name: &str, args: &str) {
+    let index = match tools.iter().position(|tool| tool.name == name) {
+        Some(index) => index,
+        None => {
+            tools.push(ToolAccumulator {
+                name: name.to_string(),
+                distinct: is_file_tool(name),
+                paths: BTreeSet::new(),
+                calls_without_path: 0,
+                calls: 0,
+            });
+            tools.len() - 1
+        }
+    };
+    let entry = &mut tools[index];
+    entry.calls += 1;
+    if entry.distinct {
+        match file_path_arg(name, args) {
+            Some(path) => {
+                entry.paths.insert(path);
+            }
+            None => entry.calls_without_path += 1,
+        }
+    }
+}
+
+impl ToolAccumulator {
+    fn finish(self) -> ActivityToolCount {
+        let count = if self.distinct {
+            self.paths.len() + self.calls_without_path
+        } else {
+            self.calls
+        };
+        ActivityToolCount {
+            name: self.name,
+            count,
+            distinct_paths: self.distinct,
+        }
+    }
+}
+
+/// The built-in file tools whose summary counts distinct paths.
+fn is_file_tool(name: &str) -> bool {
+    matches!(name, "read" | "write")
+}
+
+/// The file path a built-in file tool's arguments name, if any.
+fn file_path_arg(name: &str, args: &str) -> Option<String> {
+    if !is_file_tool(name) {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(args).ok()?;
+    FILE_PATH_KEYS.iter().find_map(|key| {
+        value
+            .get(*key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// The verb phrases for one tool's summary section: `(past, progressive,
+/// noun, has-for)` — "ran 2 commands" once settled, "running 2 commands" while
+/// any call still runs; `has-for` inserts the "for" in "searched for 2
+/// patterns". Unmapped tools fall back to their bare name and count.
+fn tool_action(name: &str) -> Option<(&'static str, &'static str, &'static str, bool)> {
+    match name {
+        "shell" => Some(("ran", "running", "command", false)),
+        "read" => Some(("read", "reading", "file", false)),
+        "write" => Some(("wrote", "writing", "file", false)),
+        // "loaded", not "used": `shell`'s own noun is also `command`, and the
+        // verb is all that keeps "ran 2 commands" and this apart in one summary.
+        "command" => Some(("loaded", "loading", "command", false)),
+        "skill" => Some(("loaded", "loading", "skill", false)),
+        "grep" | "find" => Some(("searched", "searching", "pattern", true)),
+        "ls" | "tree" => Some(("listed", "listing", "directory", false)),
+        _ => None,
+    }
+}
+
+/// The noun pluralized for `n` (1 stays singular; `directory` → `directories`).
+fn plural(noun: &str, n: usize) -> String {
+    if n == 1 {
+        return noun.to_string();
+    }
+    if let Some(stem) = noun.strip_suffix('y') {
+        format!("{stem}ies")
+    } else {
+        format!("{noun}s")
+    }
+}
+
+/// `92_000` ms → `1m 32s`, `9_500` → `10s`, `7_200_000` → `2h` — the compound
+/// form `hrdr_app::relative_time_since` uses, for how long a thought took.
+pub fn human_duration(ms: u64) -> String {
+    let secs = ms.div_ceil(1000);
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        let (m, s) = (secs / 60, secs % 60);
+        if m >= 60 {
+            let (h, m) = (m / 60, m % 60);
+            if m > 0 {
+                format!("{h}h {m}m")
+            } else {
+                format!("{h}h")
+            }
+        } else if s > 0 {
+            format!("{m}m {s}s")
+        } else {
+            format!("{m}m")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::Timestamp;
+
+    fn at(kind: EntryKind) -> Entry {
+        Entry::at(kind, Timestamp::UNIX_EPOCH)
+    }
+
+    fn thought(text: &str, took_ms: Option<u64>) -> Entry {
+        at(EntryKind::Reasoning {
+            text: text.to_string(),
+            took_ms,
+        })
+    }
+
+    fn streaming_thought(text: &str, first_at_ms: i64) -> Entry {
+        let mut entry = thought(text, None);
+        entry.first_at_ms = Some(first_at_ms);
+        entry
+    }
+
+    fn tool(id: &str, name: &str, args: serde_json::Value, ok: bool, done: bool) -> Entry {
+        at(EntryKind::Tool {
+            id: id.to_string(),
+            name: name.to_string(),
+            args: args.to_string(),
+            result: String::new(),
+            ok,
+            done,
+        })
+    }
+
+    fn shell(id: &str, command: &str, ok: bool, done: bool) -> Entry {
+        tool(
+            id,
+            "shell",
+            serde_json::json!({ "command": command }),
+            ok,
+            done,
+        )
+    }
+
+    fn read(id: &str, path: &str) -> Entry {
+        tool(id, "read", serde_json::json!({ "path": path }), true, true)
+    }
+
+    fn write(id: &str, path: &str) -> Entry {
+        tool(
+            id,
+            "write",
+            serde_json::json!({ "path": path, "content": "x" }),
+            true,
+            true,
+        )
+    }
+
+    #[test]
+    fn a_single_thought_is_one_section() {
+        let transcript = vec![
+            Entry::user("hi"),
+            thought("hmm", Some(1_500)),
+            Entry::assistant("done"),
+        ];
+        let sections = activity_sections(&transcript);
+        assert_eq!(sections.len(), 1);
+        let section = &sections[0];
+        assert_eq!(section.head, 1);
+        assert_eq!(section.end, 2);
+        assert_eq!(section.members, vec![1]);
+        assert_eq!(section.summary.thought_ms, Some(1_500));
+        assert!(!section.summary.thinking_running);
+        assert!(!section.summary.running);
+        assert!(section.summary.all_ok);
+        assert_eq!(section.text(None), "Thought for 2s");
+    }
+
+    #[test]
+    fn consecutive_thoughts_aggregate_thinking_time() {
+        let transcript = vec![
+            Entry::user("hi"),
+            thought("first", Some(1_000)),
+            thought("second", Some(2_600)),
+            Entry::assistant("done"),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert_eq!(section.members, vec![1, 2]);
+        assert_eq!(section.summary.thought_ms, Some(3_600));
+        assert_eq!(section.text(None), "Thought for 4s");
+    }
+
+    #[test]
+    fn a_single_tool_and_multiple_tools_summarize_counts() {
+        let single = activity_sections(&[shell("a", "ls", true, true)]);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].text(None), "ran 1 command");
+
+        let many = activity_sections(&[
+            shell("a", "ls", true, true),
+            read("b", "src/a.rs"),
+            read("c", "src/a.rs"),
+            read("d", "src/b.rs"),
+        ]);
+        let section = &many[0];
+        assert_eq!(section.members, vec![0, 1, 2, 3]);
+        assert_eq!(
+            section.summary.tools,
+            vec![
+                ActivityToolCount {
+                    name: "shell".into(),
+                    count: 1,
+                    distinct_paths: false,
+                },
+                ActivityToolCount {
+                    name: "read".into(),
+                    count: 2,
+                    distinct_paths: true,
+                },
+            ]
+        );
+        assert_eq!(section.text(None), "ran 1 command · read 2 files");
+    }
+
+    #[test]
+    fn file_tools_count_distinct_paths_and_other_tools_count_calls() {
+        let transcript = vec![
+            read("r1", "a.rs"),
+            read("r2", "a.rs"),
+            tool(
+                "r3",
+                "read",
+                serde_json::json!({ "file_path": "b.rs" }),
+                true,
+                true,
+            ),
+            write("w1", "a.rs"),
+            write("w2", "a.rs"),
+            shell("s1", "echo 1", true, true),
+            shell("s2", "echo 1", true, true),
+            tool(
+                "g1",
+                "grep",
+                serde_json::json!({ "pattern": "x" }),
+                true,
+                true,
+            ),
+            tool(
+                "f1",
+                "find",
+                serde_json::json!({ "pattern": "x" }),
+                true,
+                true,
+            ),
+            tool("l1", "ls", serde_json::json!({}), true, true),
+            tool("t1", "tree", serde_json::json!({}), true, true),
+            tool(
+                "m1",
+                "mcp__files__stat",
+                serde_json::json!({ "path": "a.rs" }),
+                true,
+                true,
+            ),
+            tool(
+                "m2",
+                "mcp__files__stat",
+                serde_json::json!({ "path": "b.rs" }),
+                true,
+                true,
+            ),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert_eq!(
+            section
+                .summary
+                .tools
+                .iter()
+                .find(|t| t.name == "read")
+                .unwrap()
+                .count,
+            2
+        );
+        assert_eq!(
+            section
+                .summary
+                .tools
+                .iter()
+                .find(|t| t.name == "write")
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(
+            section
+                .summary
+                .tools
+                .iter()
+                .find(|t| t.name == "shell")
+                .unwrap()
+                .count,
+            2
+        );
+        assert_eq!(
+            section
+                .summary
+                .tools
+                .iter()
+                .find(|t| t.name == "grep")
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(
+            section
+                .summary
+                .tools
+                .iter()
+                .find(|t| t.name == "ls")
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(
+            section
+                .summary
+                .tools
+                .iter()
+                .find(|t| t.name == "mcp__files__stat")
+                .unwrap()
+                .count,
+            2,
+            "MCP tools count calls, not paths"
+        );
+        assert_eq!(
+            section.text(None),
+            "read 2 files · wrote 1 file · ran 2 commands · searched for 1 pattern · searched for 1 pattern · listed 1 directory · listed 1 directory · mcp__files__stat 2"
+        );
+    }
+
+    #[test]
+    fn malformed_or_pathless_file_tool_args_fall_back_to_call_counts() {
+        let transcript = vec![
+            tool("r1", "read", serde_json::json!({}), true, true),
+            tool(
+                "r2",
+                "read",
+                serde_json::json!({ "path": "a.rs" }),
+                true,
+                true,
+            ),
+            tool(
+                "r3",
+                "read",
+                serde_json::json!({ "path": "   " }),
+                true,
+                true,
+            ),
+            at(EntryKind::Tool {
+                id: "r4".into(),
+                name: "read".into(),
+                args: "not json".into(),
+                result: String::new(),
+                ok: true,
+                done: true,
+            }),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert_eq!(
+            section.summary.tools[0].count, 4,
+            "one path plus three pathless calls"
+        );
+        assert!(section.summary.tools[0].distinct_paths);
+    }
+
+    #[test]
+    fn interleaved_thoughts_and_tools_form_one_section_in_original_order() {
+        let transcript = vec![
+            Entry::user("go"),
+            thought("plan", Some(1_000)),
+            shell("s1", "ls", true, true),
+            Entry::assistant(""),
+            thought("more", Some(2_000)),
+            read("r1", "a.rs"),
+            shell("s2", "pwd", true, true),
+            Entry::assistant("done"),
+        ];
+        let sections = activity_sections(&transcript);
+        assert_eq!(sections.len(), 1);
+        let section = &sections[0];
+        assert_eq!(section.head, 1);
+        assert_eq!(section.end, 7);
+        assert_eq!(section.members, vec![1, 2, 4, 5, 6]);
+        assert_eq!(section.absorbed_assistants, 1);
+        assert_eq!(section.summary.thought_ms, Some(3_000));
+        assert_eq!(
+            section.text(None),
+            "Thought for 3s · ran 2 commands · read 1 file"
+        );
+    }
+
+    #[test]
+    fn edit_and_replace_break_sections_and_never_become_members() {
+        let transcript = vec![
+            shell("s1", "ls", true, true),
+            thought("before edit", Some(100)),
+            tool(
+                "e1",
+                "edit",
+                serde_json::json!({ "path": "a.rs" }),
+                true,
+                true,
+            ),
+            tool(
+                "r1",
+                "replace",
+                serde_json::json!({ "pattern": "a", "replace": "b" }),
+                true,
+                true,
+            ),
+            shell("s2", "pwd", true, true),
+        ];
+        let sections = activity_sections(&transcript);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].head, 0);
+        assert_eq!(sections[0].end, 2, "thought joins the preceding run");
+        assert_eq!(sections[0].members, vec![0, 1]);
+        assert_eq!(sections[1].head, 4);
+        assert_eq!(sections[1].members, vec![4]);
+        assert_eq!(
+            activity_section_head(&transcript, 2),
+            None,
+            "edit has no section"
+        );
+        assert_eq!(
+            activity_section_head(&transcript, 3),
+            None,
+            "replace has no section"
+        );
+        assert_eq!(activity_section_at(&transcript, 2), None);
+    }
+
+    #[test]
+    fn chat_outputs_and_chrome_break_sections() {
+        let breakers: Vec<Entry> = vec![
+            Entry::user("prompt"),
+            Entry::assistant("reply"),
+            Entry::system("note"),
+            Entry::notice("resume"),
+            Entry::stats("1.2s"),
+            Entry::diff("+a"),
+            Entry::header(),
+        ];
+        for breaker in breakers {
+            let transcript = vec![
+                shell("s1", "ls", true, true),
+                breaker.clone(),
+                shell("s2", "pwd", true, true),
+            ];
+            let sections = activity_sections(&transcript);
+            assert_eq!(
+                sections.len(),
+                2,
+                "{:?} did not break the section",
+                breaker.kind
+            );
+            assert_eq!(sections[0].members, vec![0]);
+            assert_eq!(sections[1].members, vec![2]);
+        }
+    }
+
+    #[test]
+    fn absorbed_empty_entries_do_not_split_a_section() {
+        let wrapper_only = "<session_lists>\n</session_lists>";
+        let transcript = vec![
+            shell("s1", "ls", true, true),
+            Entry::assistant(""),
+            Entry::assistant("   \n"),
+            thought("", None),
+            thought("  \n", None),
+            Entry::assistant(wrapper_only),
+            thought(wrapper_only, None),
+            read("r1", "a.rs"),
+            Entry::assistant(""),
+            shell("s2", "pwd", true, true),
+        ];
+        let sections = activity_sections(&transcript);
+        assert_eq!(sections.len(), 1);
+        let section = &sections[0];
+        assert_eq!(section.head, 0);
+        assert_eq!(section.end, 10);
+        assert_eq!(section.members, vec![0, 7, 9]);
+        assert_eq!(section.absorbed_assistants, 4);
+        assert_eq!(section.text(None), "ran 2 commands · read 1 file");
+    }
+
+    #[test]
+    fn leading_absorbed_entries_belong_to_no_section() {
+        let transcript = vec![
+            Entry::assistant(""),
+            shell("s1", "ls", true, true),
+            Entry::reasoning("  "),
+            shell("s2", "pwd", true, true),
+        ];
+        let sections = activity_sections(&transcript);
+        assert_eq!(sections.len(), 1);
+        let section = &sections[0];
+        assert_eq!(section.head, 1);
+        assert_eq!(section.members, vec![1, 3]);
+        assert_eq!(section.absorbed_assistants, 0);
+        assert_eq!(activity_section_at(&transcript, 0), None);
+        assert_eq!(activity_section_at(&transcript, 2), Some(section.clone()));
+    }
+
+    #[test]
+    fn streaming_and_settled_thoughts_report_aggregate_time() {
+        let mut transcript = vec![streaming_thought("thinking", 1_000)];
+        let section = activity_sections(&transcript)[0].clone();
+        assert!(section.summary.thinking_running);
+        assert!(section.summary.running);
+        assert_eq!(section.summary.thought_ms, None);
+        assert_eq!(section.summary.thinking_since_ms, Some(1_000));
+        assert_eq!(section.text(Some(1_500)), "Thinking for 2s");
+
+        // Settled: the thought's own duration is the summary.
+        if let EntryKind::Reasoning { took_ms, .. } = &mut transcript[0].kind {
+            *took_ms = Some(1_500);
+        }
+        let section = activity_sections(&transcript)[0].clone();
+        assert!(!section.summary.thinking_running);
+        assert!(!section.summary.running);
+        assert_eq!(section.summary.thought_ms, Some(1_500));
+        assert_eq!(section.summary.thinking_since_ms, None);
+        assert_eq!(section.text(Some(9_999)), "Thought for 2s");
+    }
+
+    #[test]
+    fn a_settled_and_a_streaming_thought_aggregate_their_time() {
+        let transcript = vec![
+            thought("first", Some(1_000)),
+            streaming_thought("second", 5_000),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert!(section.summary.thinking_running);
+        assert!(section.summary.running);
+        assert_eq!(section.summary.thought_ms, Some(1_000));
+        assert_eq!(section.summary.thinking_since_ms, Some(5_000));
+        assert_eq!(
+            section.text(Some(2_000)),
+            "Thinking for 3s",
+            "settled time plus the live open thought"
+        );
+    }
+
+    #[test]
+    fn a_settled_thought_without_a_duration_mid_section_is_not_running() {
+        let transcript = vec![
+            Entry::user("go"),
+            thought("legacy thought", None),
+            shell("s1", "ls", true, true),
+            Entry::assistant("done"),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert!(
+            !section.summary.thinking_running,
+            "a settled legacy thought is not still streaming"
+        );
+        assert!(!section.summary.running);
+        assert_eq!(section.summary.thought_ms, None);
+        assert_eq!(section.summary.thinking_since_ms, None);
+        assert_eq!(section.text(None), "Thought · ran 1 command");
+        assert!(
+            !section.text(Some(5_000)).contains("Thinking for"),
+            "no live thinking segment for an unknown-duration settled thought"
+        );
+    }
+
+    #[test]
+    fn a_settled_legacy_thought_only_section_renders_thought() {
+        let thought_only = vec![thought("legacy thought", None), Entry::assistant("reply")];
+        let section = &activity_sections(&thought_only)[0];
+        assert!(!section.summary.thinking_running);
+        assert!(!section.summary.running);
+        assert!(section.summary.has_thoughts);
+        assert_eq!(section.text(None), "Thought");
+        assert_eq!(section.text(Some(5_000)), "Thought");
+        assert!(!section.text(Some(5_000)).contains("Thinking for"));
+    }
+
+    #[test]
+    fn an_unsettled_running_tool_does_not_count_as_failed() {
+        let transcript = vec![Entry::tool_running("a", "shell", r#"{"command":"ls"}"#)];
+        let section = &activity_sections(&transcript)[0];
+        assert!(section.summary.tools_running);
+        assert!(section.summary.running);
+        assert!(
+            section.summary.all_ok,
+            "a running call's default ok: false is not a failure"
+        );
+    }
+
+    #[test]
+    fn a_settled_failure_still_fails_a_section_with_a_running_call() {
+        let transcript = vec![
+            Entry::tool_running("a", "shell", r#"{"command":"ls"}"#),
+            shell("b", "false", false, true),
+        ];
+        let section = &activity_sections(&transcript)[0];
+        assert!(section.summary.tools_running);
+        assert!(section.summary.running);
+        assert!(!section.summary.all_ok);
+    }
+
+    #[test]
+    fn running_and_failed_tool_state_is_preserved() {
+        let mut transcript = vec![shell("a", "ls", true, false), read("b", "a.rs")];
+        let section = &activity_sections(&transcript)[0];
+        assert!(section.summary.tools_running);
+        assert!(section.summary.running);
+        assert!(section.summary.all_ok, "a running call is not failed yet");
+        assert_eq!(section.text(None), "running 1 command · reading 1 file");
+
+        if let EntryKind::Tool { done, .. } = &mut transcript[0].kind {
+            *done = true;
+        }
+        let section = &activity_sections(&transcript)[0];
+        assert!(!section.summary.tools_running);
+        assert!(!section.summary.running);
+        assert_eq!(section.text(None), "ran 1 command · read 1 file");
+
+        if let EntryKind::Tool { ok, .. } = &mut transcript[0].kind {
+            *ok = false;
+        }
+        let section = &activity_sections(&transcript)[0];
+        assert!(!section.summary.all_ok);
+        assert!(!section.summary.running, "a settled failure is not running");
+    }
+
+    #[test]
+    fn a_streaming_thought_marks_the_section_running_without_any_tool() {
+        let transcript = vec![streaming_thought("thinking", 10)];
+        let section = &activity_sections(&transcript)[0];
+        assert!(section.summary.running);
+        assert!(section.summary.all_ok);
+        assert_eq!(section.text(Some(0)), "Thinking for 0s");
+    }
+
+    #[test]
+    fn section_head_resolves_any_member_including_across_absorbed_entries() {
+        let transcript = vec![
+            Entry::assistant("break"),
+            thought("first", Some(1)),
+            Entry::assistant(""),
+            shell("s1", "ls", true, true),
+            read("r1", "a.rs"),
+            Entry::assistant("break"),
+        ];
+        assert_eq!(activity_section_head(&transcript, 1), Some(1));
+        assert_eq!(activity_section_head(&transcript, 3), Some(1));
+        assert_eq!(activity_section_head(&transcript, 4), Some(1));
+        assert_eq!(activity_section_head(&transcript, 0), None);
+        assert_eq!(activity_section_head(&transcript, 2), None);
+        assert_eq!(activity_section_head(&transcript, 5), None);
+        assert_eq!(activity_section_head(&transcript, 99), None);
+        assert_eq!(activity_section_at(&transcript, 3).unwrap().head, 1);
+    }
+
+    #[test]
+    fn sections_serialize_round_trip() {
+        let transcript = vec![
+            thought("thinking", Some(1_200)),
+            shell("s1", "ls", true, true),
+            read("r1", "a.rs"),
+            read("r2", "a.rs"),
+            read("r3", "b.rs"),
+        ];
+        let section = activity_sections(&transcript).remove(0);
+        let json = serde_json::to_string(&section).unwrap();
+        let parsed: ActivitySection = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, section);
+        assert!(json.contains(r#""thought_ms":1200"#), "{json}");
+        assert!(json.contains(r#""distinct_paths":true"#), "{json}");
+        assert!(json.contains(r#""members":[0,1,2,3,4]"#), "{json}");
+    }
+
+    #[test]
+    fn human_duration_formats_compound_units() {
+        assert_eq!(human_duration(0), "0s");
+        assert_eq!(human_duration(500), "1s");
+        assert_eq!(human_duration(9_000), "9s");
+        assert_eq!(human_duration(9_500), "10s");
+        assert_eq!(human_duration(60_000), "1m");
+        assert_eq!(human_duration(92_000), "1m 32s");
+        assert_eq!(human_duration(3_600_000), "1h");
+        assert_eq!(human_duration(5_520_000), "1h 32m");
+    }
+}

@@ -475,7 +475,10 @@ async fn stale_out_of_bounds_hits_are_ignored_without_pinning_scroll() {
         h: 1,
     };
 
-    h.app.tool_hits = vec![(hit_rect, h.app.transcript().len() + 1)];
+    h.app.tool_hits = vec![(
+        hit_rect,
+        crate::ui::ChunkTarget::Entry(h.app.transcript().len() + 1),
+    )];
     h.app.row_hits.clear();
     h.app.pending_scroll_entry = None;
     h.app.pending_scroll_row = None;
@@ -487,7 +490,7 @@ async fn stale_out_of_bounds_hits_are_ignored_without_pinning_scroll() {
 
     // Shifted index landing in-bounds on plain assistant text must not pin scroll either.
     h.app.row_hits.clear();
-    h.app.tool_hits = vec![(hit_rect, 0)];
+    h.app.tool_hits = vec![(hit_rect, crate::ui::ChunkTarget::Entry(0))];
     click_at(&mut h.app, col, row);
     assert_eq!(h.app.pending_scroll_entry, None);
     assert_eq!(h.app.pending_scroll_row, None);
@@ -513,7 +516,7 @@ async fn prune_scrollback_clears_hits_only_when_main_is_active() {
         .app
         .tool_hits
         .iter()
-        .find(|(_, idx)| *idx == 2)
+        .find(|(_, target)| *target == crate::ui::ChunkTarget::Entry(2))
         .copied()
         .expect("call hit");
     let click_col = h.app.transcript_rect.x;

@@ -2,7 +2,6 @@ use super::status::{
     logo_path,
     logo_size,
 };
-use super::tool_group::tool_group_end;
 use super::*;
 
 /// The rendered text of a line, padding included.
@@ -456,13 +455,13 @@ mod block_tests {
         }
     }
 
-    /// The group summary counts the calls and breaks them down by tool name in
-    /// the order they appear, and flags a still-running call (spinner) and a
-    /// failed one (✗) for the header's mark. The wording follows the group's
-    /// state: `ran 2 commands` once settled, `running 2 commands` while any
-    /// call is still going.
+    /// The shared activity summary counts tool calls and breaks them down by
+    /// tool name in the order they appear, and flags a still-running call
+    /// (spinner) and a failed one (✗) for the header's mark. The wording
+    /// follows the section's state: `ran 2 commands` once settled, `running 2
+    /// commands` while any call is still going.
     #[test]
-    fn tool_group_summary_counts_and_flags() {
+    fn activity_summary_counts_and_flags() {
         let entry = |id: &str, name: &str, ok: bool, done: bool| {
             Entry::now(EntryKind::Tool {
                 id: id.into(),
@@ -473,28 +472,33 @@ mod block_tests {
                 done,
             })
         };
-        let (sections, running, all_ok) = tool_group_summary(&[
+        let settled = vec![
             entry("a", "shell", true, true),
             entry("b", "read", true, true),
             entry("c", "shell", false, true),
-        ]);
+        ];
+        let section = hrdr_transcript::activity_section_at(&settled, 0).expect("one section");
         assert_eq!(
-            sections,
+            section.summary.sections(None),
             vec!["ran 2 commands", "read 1 file"],
             "verb phrases in first-seen order, no tool total"
         );
-        assert!(!running, "nothing is unfinished");
-        assert!(!all_ok, "a failed call fails the group");
+        assert!(!section.summary.running, "nothing is unfinished");
+        assert!(!section.summary.all_ok, "a failed call fails the section");
 
-        let (sections, running, _) = tool_group_summary(&[
+        let running = vec![
             entry("a", "shell", true, false),
             entry("b", "read", true, true),
             entry("c", "grep", true, true),
             entry("d", "ls", true, true),
-        ]);
-        assert!(running, "an unfinished call shows the spinner");
+        ];
+        let section = hrdr_transcript::activity_section_at(&running, 0).expect("one section");
+        assert!(
+            section.summary.running,
+            "an unfinished call shows the spinner"
+        );
         assert_eq!(
-            sections,
+            section.summary.sections(None),
             vec![
                 "running 1 command",
                 "reading 1 file",
@@ -505,31 +509,21 @@ mod block_tests {
         );
 
         // A lone command call reads `loaded 1 command`, not a bare tool name.
-        let (sections, ..) = tool_group_summary(&[entry("s", "command", true, true)]);
-        assert_eq!(sections, vec!["loaded 1 command"]);
+        let solo = vec![entry("s", "command", true, true)];
+        let section = hrdr_transcript::activity_section_at(&solo, 0).expect("one section");
+        assert_eq!(section.summary.sections(None), vec!["loaded 1 command"]);
 
         // Pluralization: 2 of each, and `directory` → `directories`.
-        let (sections, ..) = tool_group_summary(&[
+        let plural = vec![
             entry("a", "shell", true, true),
             entry("b", "ls", true, true),
             entry("c", "ls", true, true),
-        ]);
-        assert_eq!(sections, vec!["ran 1 command", "listed 2 directories"]);
-    }
-
-    /// `human_duration` — the thought's length in the folded summary — uses
-    /// the same compound units as `relative_time_since`, rounding up to a
-    /// whole second.
-    #[test]
-    fn human_duration_formats_compound_units() {
-        assert_eq!(human_duration(0), "0s");
-        assert_eq!(human_duration(500), "1s"); // rounds up
-        assert_eq!(human_duration(9_000), "9s");
-        assert_eq!(human_duration(9_500), "10s"); // rounds up
-        assert_eq!(human_duration(60_000), "1m");
-        assert_eq!(human_duration(92_000), "1m 32s");
-        assert_eq!(human_duration(3_600_000), "1h");
-        assert_eq!(human_duration(5_520_000), "1h 32m");
+        ];
+        let section = hrdr_transcript::activity_section_at(&plural, 0).expect("one section");
+        assert_eq!(
+            section.summary.sections(None),
+            vec!["ran 1 command", "listed 2 directories"]
+        );
     }
 
     /// The folded thinking summary reads `{mark} Thinking for 1m 32s` while
@@ -543,7 +537,7 @@ mod block_tests {
             took_ms: Some(92_000),
         });
         let now = jiff::Timestamp::now();
-        let settled = thinking_summary_lines(&entry, Some(92_000), now, "⠋", &theme, 80);
+        let settled = thinking_summary_lines(&entry, Some(92_000), false, now, "⠋", &theme, 80);
         assert_eq!(settled.len(), 1, "one line, however the clock ticks");
         let line = settled[0].to_string();
         assert_eq!(
@@ -552,7 +546,7 @@ mod block_tests {
         );
 
         // While streaming: the loader mark, the progressive verb, no age.
-        let running = thinking_summary_lines(&entry, None, now, "⠋", &theme, 80);
+        let running = thinking_summary_lines(&entry, None, true, now, "⠋", &theme, 80);
         let line = running[0].to_string();
         assert!(
             line.starts_with('⠋'),
@@ -563,10 +557,10 @@ mod block_tests {
     }
 
     /// A tool run spans consecutive collapsible calls AND the invisible entries
-    /// between them — an empty assistant turn (the marker a tool-only turn
-    /// leaves behind) — so a call that arrives after one merges into the group
-    /// already open. A visible entry (an `edit`/`replace` call, a user prompt,
-    /// text, reasoning, stats) ends the run.
+    /// between them — an empty assistant turn or an empty thinking block — so a
+    /// call that arrives after one merges into the section already open. A
+    /// visible entry (`edit`/`replace`, a user prompt, text, stats) ends the
+    /// run; non-empty thinking joins it instead of splitting it.
     #[test]
     fn a_tool_run_spans_calls_and_absorbs_turn_markers() {
         let entry = |id: &str, name: &str| {
@@ -579,40 +573,53 @@ mod block_tests {
                 done: true,
             })
         };
+        let section_end = |t: &[Entry], i: usize| {
+            hrdr_transcript::activity_section_at(t, i).map(|section| section.end)
+        };
         // [shell][read] — one run of two.
         let mut t = vec![entry("a", "shell"), entry("b", "read")];
-        assert_eq!(tool_group_end(&t, 0), 2, "the run spans both calls");
-        assert_eq!(tool_group_end(&t, 1), 2, "a member ends the same run");
+        assert_eq!(section_end(&t, 0), Some(2), "the run spans both calls");
+        assert_eq!(section_end(&t, 1), Some(2), "a member ends the same run");
 
         // [shell][empty assistant turn][read][empty assistant turn][bash]
-        // — the empty turns are invisible, so all five fold into one group.
+        // — the empty turns are invisible, so all five fold into one section.
         t.push(Entry::assistant("")); // a tool-only turn's marker
         t.push(entry("c", "read"));
         t.push(Entry::assistant(""));
         t.push(entry("d", "bash"));
         assert_eq!(
-            tool_group_end(&t, 0),
-            6,
+            section_end(&t, 0),
+            Some(6),
             "empty turn markers merge the runs"
         );
-
-        // [shell][empty assistant][read] is the same span for a member: the
-        // run is the group's, not the call's.
         assert_eq!(
-            tool_group_end(&t, 2),
-            6,
+            section_end(&t, 2),
+            Some(6),
             "a mid-run member ends the same run"
+        );
+
+        // Non-empty thinking joins the same section.
+        t.push(Entry::reasoning("thinking"));
+        t.push(entry("h", "shell"));
+        assert_eq!(
+            section_end(&t, 0),
+            Some(8),
+            "a thought joins the section between calls"
         );
 
         // An `edit`/`replace` call ends the run — it never groups.
         t.push(entry("e", "edit"));
-        assert_eq!(tool_group_end(&t, 0), 6, "edit breaks the group");
-        assert_eq!(tool_group_end(&t, 6), 7, "edit is its own run of one");
+        assert_eq!(section_end(&t, 0), Some(8), "edit breaks the section");
+        assert_eq!(section_end(&t, 8), None, "edit has no section");
         t.push(entry("f", "replace"));
-        assert_eq!(tool_group_end(&t, 7), 8, "replace is its own run of one");
-        // The tool after the edit/replace opens a fresh group.
+        assert_eq!(section_end(&t, 9), None, "replace has no section");
+        // The tool after the edit/replace opens a fresh section.
         t.push(entry("g", "shell"));
-        assert_eq!(tool_group_end(&t, 8), 9, "a fresh group after replace");
+        assert_eq!(
+            section_end(&t, 10),
+            Some(11),
+            "a fresh section after replace"
+        );
     }
 
     /// Loader stats pack into width-bounded lines, breaking between ` · `-joined
@@ -837,8 +844,8 @@ mod block_tests {
     }
 
     #[test]
-    fn tool_group_head_returns_none_for_out_of_bounds_index() {
-        assert_eq!(tool_group_head(&[], 0), None);
+    fn activity_section_head_returns_none_for_out_of_bounds_index() {
+        assert_eq!(hrdr_transcript::activity_section_head(&[], 0), None);
         let one = [Entry::now(EntryKind::Tool {
             id: "a".into(),
             name: "shell".into(),
@@ -847,8 +854,8 @@ mod block_tests {
             ok: true,
             done: true,
         })];
-        assert_eq!(tool_group_head(&one, 0), Some(0));
-        assert_eq!(tool_group_head(&one, 1), None);
-        assert_eq!(tool_group_head(&one, 501), None);
+        assert_eq!(hrdr_transcript::activity_section_head(&one, 0), Some(0));
+        assert_eq!(hrdr_transcript::activity_section_head(&one, 1), None);
+        assert_eq!(hrdr_transcript::activity_section_head(&one, 501), None);
     }
 }

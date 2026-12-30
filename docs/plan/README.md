@@ -128,9 +128,9 @@ features. The backlog's Next list is the work queue.
   progress — design, measurements and decisions are in
   [transcript-core.md](../transcript-core.md); Slice 1 and 2a-1 shipped
   `hrdr-transcript` (entry model/reducer/queries, wasm32 check in CI); 2a-2, 2b,
-  2c, 2d and 2e are done; next is display Slice A (being written now), the
-  storage seam, durable hub format, WASM/PWA consumption and parity guard; its
-  owner calls are decided
+  2c, 2d and 2e are done; Display Slices A and B and Slice 3 (TUI consumes the
+  unified activity view model) are done; next is the storage seam, durable hub
+  format, WASM/PWA consumption and parity guard; its owner calls are decided
 - One session id space and the todo tools — shipped 2026-12-21 — one persisted
   `SessionIds` counter for every id the model or user refers to, seeded on
   resume; one id parser (`parse_id` / `id_arg`); `todo_list` / `todo_create` /
@@ -198,9 +198,10 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
 1. [transcript-core](transcript-core.md): `Record` move (2a-2), stamped core
    `Event` (2b), `StampSource`/producers (2c), durable record fields and
    continuation seeding (2d) and `hrdr run --json` stamps (2e) are done; the
-   storage seam (Slice 2) remains for the hub slices. Display Slice A is not a
-   prerequisite for [agent-seam](agent-seam.md) slice 1; display Slice B is one
-   for [hrdr-acp](hrdr-acp.md) slice 2.
+   storage seam (Slice 2) remains for the hub slices. Display Slices A and B and
+   Slice 3 (TUI consumes the unified activity view model) are done. Slice 3 is
+   not a prerequisite for [agent-seam](agent-seam.md) slice 1; display Slice B
+   is one for [hrdr-acp](hrdr-acp.md) slice 2.
 2. [agent-seam](agent-seam.md) slices 1–2: seam V1 with `hrdr run` (one submit
    function over `InputQueue` inside the host), then save, lock, list, resume,
    fork, close. [messaging-router](messaging-router.md) slice 1 (`MessageRouter`

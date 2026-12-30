@@ -1820,6 +1820,7 @@ dependencies = [
  "hrdr-editor",
  "hrdr-test-support",
  "hrdr-tools",
+ "hrdr-transcript",
  "hudr",
  "jiff",
  "notify",

@@ -9,13 +9,16 @@ use hrdr_agent::{
 };
 
 use hrdr_app::error_display_text;
+use hrdr_transcript::{
+    ActivitySummary,
+    activity_section_at,
+    activity_section_head,
+    is_activity_member,
+};
 
 use super::tool_group::{
-    group_absorbs,
-    is_groupable_tool,
+    activity_summary_block,
     tool_call_block,
-    tool_group_end,
-    tool_group_summary_block,
 };
 use super::tool_render::{
     ToolState,
@@ -228,7 +231,8 @@ pub(super) struct PendingBlock {
     pub(super) lent: Vec<Lent>,
     /// The body's cache key, extended with the chrome hash to key the block.
     pub(super) body_key: BodyKey,
-    pub(super) tool_idx: Option<usize>,
+    /// The chunk's click/pin identity, when it is clickable.
+    pub(super) hit_target: Option<ChunkTarget>,
     /// How many numbered messages start at this block. Usually 1 (or 0 for blocks
     /// that aren't messages); a block carrying a lent assistant label counts that
     /// message too.
@@ -247,12 +251,10 @@ pub(super) enum DynamicBody {
         entry_id: EntryId,
         open: bool,
     },
-    ToolGroup {
+    Activity {
         entry_idx: usize,
         entry_id: EntryId,
-        sections: Rc<Vec<String>>,
-        running: bool,
-        all_ok: bool,
+        summary: Rc<ActivitySummary>,
     },
 }
 
@@ -278,15 +280,13 @@ impl DynamicBody {
                     if entry.id() == *entry_id
                         && matches!(entry.kind, EntryKind::Reasoning { .. })
             ),
-            Self::ToolGroup {
+            Self::Activity {
                 entry_idx,
                 entry_id,
                 ..
             } => matches!(
                 transcript.get(*entry_idx),
-                Some(entry)
-                    if entry.id() == *entry_id
-                        && matches!(entry.kind, EntryKind::Tool { .. })
+                Some(entry) if entry.id() == *entry_id && is_activity_member(entry)
             ),
         }
     }
@@ -405,26 +405,32 @@ fn materialize_dynamic_body(
                     inner,
                 )
             } else {
-                thinking_summary_lines(entry, took_ms, now, frame, &app.theme, inner)
+                let streaming =
+                    took_ms.is_none() && *entry_idx == transcript.len().saturating_sub(1);
+                thinking_summary_lines(entry, took_ms, streaming, now, frame, &app.theme, inner)
             }
         }
-        DynamicBody::ToolGroup {
+        DynamicBody::Activity {
             entry_idx,
             entry_id,
-            sections,
-            running,
-            all_ok,
-        } if matches!(transcript.get(*entry_idx), Some(entry) if entry.id() == *entry_id && matches!(entry.kind, EntryKind::Tool { .. })) =>
+            summary,
+        } if matches!(transcript.get(*entry_idx), Some(entry) if entry.id() == *entry_id && is_activity_member(entry)) =>
         {
-            let (mark, color) = if *running {
+            let live_thinking_ms = summary.thinking_running.then(|| {
+                let now_ms = now.as_millisecond();
+                let since = summary.thinking_since_ms.unwrap_or(now_ms);
+                now_ms.saturating_sub(since).max(0) as u64
+            });
+            let sections = summary.sections(live_thinking_ms);
+            let (mark, color) = if summary.running {
                 (frame, app.theme.warn)
-            } else if *all_ok {
+            } else if summary.all_ok {
                 ("✓", app.theme.success)
             } else {
                 ("✗", app.theme.error)
             };
             let muted = Style::default().fg(app.theme.muted);
-            pack_loader_segments(sections, usize::from(inner))
+            pack_loader_segments(&sections, usize::from(inner))
                 .into_iter()
                 .enumerate()
                 .map(|(i, text)| {
@@ -437,7 +443,7 @@ fn materialize_dynamic_body(
                 })
                 .collect()
         }
-        DynamicBody::Header { .. } | DynamicBody::ToolGroup { .. } => Vec::new(),
+        DynamicBody::Header { .. } | DynamicBody::Activity { .. } => Vec::new(),
     }
 }
 
@@ -474,8 +480,14 @@ fn flush<'a>(
     frame_context: DynamicFrame<'a>,
 ) {
     let Some(block) = pending else { return };
-    let (idx, msgs, tool_idx) = (block.idx, block.msgs, block.tool_idx);
+    let (idx, msgs, hit_target) = (block.idx, block.msgs, block.hit_target);
     let animated = matches!(block.body, BodySource::Dynamic(_));
+    // A live thinking summary re-wraps as the elapsed label grows, so its
+    // height is measured every frame instead of remembered in `lazy_height`.
+    let live_height = matches!(
+        &block.body,
+        BodySource::Dynamic(DynamicBody::Activity { summary, .. }) if summary.thinking_running
+    );
     let dynamic_valid = match (&block.body, frame_context.app) {
         (BodySource::Dynamic(dynamic), Some(app)) => dynamic.matches(app),
         (BodySource::Dynamic(_), None) => false,
@@ -537,8 +549,9 @@ fn flush<'a>(
     let rows = if animated {
         // A stale descriptor cannot use the old measured height: its empty
         // fail-safe rows must remain consistent with the height reported to
-        // viewport and hit-test calculations.
-        if !dynamic_valid {
+        // viewport and hit-test calculations. A live thinking summary is
+        // likewise rebuilt so its changing label cannot leave a stale height.
+        if !dynamic_valid || live_height {
             ChunkRows::Ready(render())
         } else {
             // The header: its rows animate, its height does not. Once we know how
@@ -569,7 +582,7 @@ fn flush<'a>(
     chunks.push(Chunk {
         rows,
         logo: block.kind == BlockKind::Header && dynamic_valid,
-        tool_idx,
+        hit_target,
         row_hits: Vec::new(),
     });
     if separate {
@@ -584,6 +597,59 @@ pub(super) fn separator<'a>() -> Chunk<'a> {
         static SEP: Rc<Vec<Line<'static>>> = Rc::new(vec![Line::raw("")]);
     }
     Chunk::plain(ChunkRows::Ready(SEP.with(Rc::clone)), None)
+}
+
+/// The block for one expanded activity-section member: a thought or a
+/// groupable tool call.
+fn reasoning_block(
+    app: &App,
+    entry: &Entry,
+    idx: usize,
+    width: u16,
+    inner: u16,
+    force_full: bool,
+) -> PendingBlock {
+    let entry_open = app.open_entries.contains(&entry.id());
+    let full = app.thinking || entry_open || force_full;
+    let open = !app.thinking && full;
+    let ck: BodyKey = (entry.content_hash, width, app.verbose, full, entry_open);
+    if app.thinking {
+        let theme = &app.theme;
+        let body = cached_body(app.render_cache_id, idx, ck, || {
+            let DisplayEntry::Reasoning { text, .. } = entry.display() else {
+                unreachable!("only reasoning members render as reasoning blocks");
+            };
+            markdown_lines(
+                &text,
+                &theme.reasoning_md,
+                BlockKind::Reasoning.bg(theme),
+                inner,
+            )
+        });
+        PendingBlock {
+            idx,
+            kind: BlockKind::Reasoning,
+            body: BodySource::Cached(body),
+            lent: Vec::new(),
+            body_key: ck,
+            hit_target: None,
+            msgs: 0,
+        }
+    } else {
+        PendingBlock {
+            idx,
+            kind: BlockKind::Reasoning,
+            body: BodySource::Dynamic(DynamicBody::Reasoning {
+                entry_idx: idx,
+                entry_id: entry.id(),
+                open,
+            }),
+            lent: Vec::new(),
+            body_key: ck,
+            hit_target: Some(ChunkTarget::Entry(idx)),
+            msgs: 0,
+        }
+    }
 }
 
 /// Returns the transcript as a list of rendered blocks, plus the chunk each
@@ -611,129 +677,121 @@ fn assemble_transcript(
     let inner = inner_width(w);
     let mut pending: Option<PendingBlock> = None;
     let transcript = app.panes.active_transcript();
-    // Members of a tool group fold into its summary chunk — running calls
-    // included; they only appear as child items when the group is expanded (a
-    // streaming call expands mid-flight by expanding the group). The span also
-    // covers the invisible entries between the calls (a tool-only turn's empty
-    // assistant label, an empty thinking block), so a new tool call that lands
-    // after them merges into the same group instead of opening a new one.
-    // `group_members_end` is one past the group when one is in progress.
-    let mut group_members_end: Option<usize> = None;
+    // One activity section covers its members (thoughts and groupable tool
+    // calls) and the invisible entries between them; `section_end` is one past
+    // the section while its members are skipped.
+    let mut section_end: Option<usize> = None;
     for (i, entry) in transcript.iter().enumerate().skip(start) {
         #[cfg(test)]
         ASSEMBLY_ENTRY_VISITS.with(|visits| visits.set(visits.get() + 1));
-        if group_members_end.is_some_and(|end| i >= end) {
-            group_members_end = None;
+        if section_end.is_some_and(|end| i >= end) {
+            section_end = None;
         }
-        if group_members_end.is_some_and(|end| i < end) {
+        if section_end.is_some_and(|end| i < end) {
             continue;
         }
-        // Tool groups: collapsible calls — everything but `edit`/`replace`,
-        // which always render and never group — collapse behind one
-        // `{mark} ran 2 commands · read 1 file` summary line, even for a group
-        // of one. The summary renders as its own block on the page, like a
-        // thought or the model's output, and clicking it toggles the calls'
-        // visibility: expanded, every call renders below it as an ordinary
-        // tool block — the same path every tool call uses — and a collapsed
-        // group shows only the summary, even while a call runs (the live
-        // preview is `/verbose` territory). Only an `edit`/`replace` or a
-        // visible entry (a user prompt, rendered text or reasoning, stats, a
-        // notice) breaks a run —
-        // so tool calls that stream in after an invisible turn marker merge
-        // into the group that is already open.
-        if is_groupable_tool(&entry.kind) {
-            let head = i == 0 || !is_groupable_tool(&transcript[i - 1].kind);
-            if head {
-                let end = tool_group_end(transcript, i);
-                let expanded = app.verbose || app.active_tool_group_is_open(entry.id());
-                let tool_bg = BlockKind::Tool.bg(theme);
-                // Absorbed empty-assistant turns still count as messages (for
-                // `/find` jumps to them), landing on the summary block.
-                let mut absorbed = 0usize;
-                for e in &transcript[i..end] {
-                    if let DisplayEntry::Assistant(text) = e.display()
-                        && text.trim().is_empty()
-                    {
-                        absorbed += 1;
+        // Unified activity sections: consecutive thinking blocks and groupable
+        // tool calls between chat outputs collapse behind one summary line,
+        // even for a section of one. The summary renders as its own block on
+        // the page, like a thought or the model's output, and clicking it
+        // toggles the members' visibility: expanded, every thought and call
+        // renders below it in original order; collapsed, the summary stands
+        // alone, even while a call runs (the live preview is `/verbose`
+        // territory). An `edit`/`replace` call or a visible entry (a user
+        // prompt, rendered text, stats, a notice) breaks the section.
+        if is_activity_member(entry) {
+            let Some(section) = activity_section_at(transcript, i) else {
+                continue;
+            };
+            if section.head != i {
+                // A valid suffix restart always begins at a section head or
+                // before it; skip a mid-section member rather than emit a
+                // second summary for the same section.
+                section_end = Some(section.end);
+                continue;
+            }
+            let manual_open = app.active_tool_group_is_open(entry.id());
+            let expanded = app.verbose || manual_open;
+            let has_tools = section.has_tools;
+            let mut visible: Vec<(usize, bool)> = Vec::new();
+            let mut hidden = false;
+            for &j in &section.members {
+                let member = &transcript[j];
+                if matches!(member.kind, EntryKind::Tool { .. }) {
+                    if expanded {
+                        visible.push((j, false));
+                    } else {
+                        hidden = true;
                     }
+                    continue;
                 }
+                let entry_open = app.open_entries.contains(&member.id());
+                let show = expanded || app.thinking || entry_open;
+                if show {
+                    // A section the reader opened shows its thoughts in full
+                    // when it holds only thoughts; a mixed section keeps
+                    // `/thinking`'s fold for them (a thought already opened in
+                    // `open_entries` or under `/thinking on` is full already).
+                    let force_full = manual_open && !has_tools;
+                    visible.push((j, force_full));
+                } else {
+                    hidden = true;
+                }
+            }
+            let summary_needed = has_tools || hidden;
+            let absorbed = section.absorbed_assistants;
+            if summary_needed {
                 finalize_block(
                     &mut blocks,
                     pending.take(),
                     Some(Color::Reset), // the summary reads on the page
                 );
-                // The summary block opens the group; the visible calls follow
-                // it as their own blocks.
-                let members = &transcript[i..end];
-                pending = Some(tool_group_summary_block(app, members, i, w));
-                // Which calls are visible: every call when expanded; otherwise
-                // none — a collapsed group renders only its summary, even while
-                // a call runs (no live preview outside `/verbose`).
-                let visible: Vec<usize> = if expanded {
-                    members
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, m)| is_groupable_tool(&m.kind))
-                        .map(|(j, _)| i + j)
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let no_visible = visible.is_empty();
-                if let Some(summary) = pending.as_mut() {
-                    summary.msgs = absorbed;
-                }
-                for j in visible {
-                    finalize_block(&mut blocks, pending.take(), Some(tool_bg));
-                    pending = Some(tool_call_block(app, &transcript[j], j, w));
-                }
-                if no_visible {
-                    // No calls visible: flush the summary so the absorbed
-                    // turns have a chunk to land on; its follower decides its
-                    // bottom padding — asked the same way the renderer asks
-                    // everywhere (the follower's block background), so a
-                    // tinted follower (a notice, another user prompt) keeps
-                    // the plain blank above it.
-                    let follower_bg = transcript
-                        .get(end)
-                        .map(|e| entry_block_kind(&e.kind).bg(theme));
-                    finalize_block(&mut blocks, pending.take(), follower_bg);
-                }
-                group_members_end = Some(end);
-                continue;
+                let mut summary = activity_summary_block(app, transcript, &section, w);
+                summary.msgs = absorbed;
+                pending = Some(summary);
             }
+            let visible_count = visible.len();
+            let mut first_visible = true;
+            for (member_idx, force_full) in visible {
+                let member = &transcript[member_idx];
+                let child_bg = entry_block_kind(&member.kind).bg(theme);
+                finalize_block(&mut blocks, pending.take(), Some(child_bg));
+                let mut block = if matches!(member.kind, EntryKind::Tool { .. }) {
+                    tool_call_block(app, member, member_idx, w)
+                } else {
+                    reasoning_block(app, member, member_idx, width, inner, force_full)
+                };
+                if first_visible && !summary_needed {
+                    // No summary block to carry the section's absorbed message
+                    // labels; the first visible thought block takes them.
+                    block.msgs += absorbed;
+                }
+                first_visible = false;
+                pending = Some(block);
+            }
+            if summary_needed && visible_count == 0 {
+                // Nothing visible under the summary: flush it so absorbed
+                // turns have a chunk to land on and its follower decides the
+                // bottom padding (the follower's block background), so a
+                // tinted follower keeps the plain blank above it.
+                let follower_bg = transcript
+                    .get(section.end)
+                    .map(|e| entry_block_kind(&e.kind).bg(theme));
+                finalize_block(&mut blocks, pending.take(), follower_bg);
+            }
+            section_end = Some(section.end);
+            continue;
         }
-        // Body cache key shared by all arms (Reasoning skip happens before this).
-        // The header has no content of its own to hash — it reads live session
-        // state — so it hashes what it *displays*. Its rows are never cached, but
-        // its height is, and a header that grew a row (an effort field appearing, a
-        // longer model name wrapping) has to be measured again.
+        // Body cache key shared by all arms. The header has no content of its
+        // own to hash — it reads live session state — so it hashes what it
+        // *displays*. Its rows are never cached, but its height is, and a
+        // header that grew a row (an effort field appearing, a longer model
+        // name wrapping) has to be measured again.
         let base_hash = match entry.kind {
             EntryKind::Header => header_hash(app),
             _ => entry_content_hash(entry),
         };
-        // A hidden thought the reader opened (`open_entries`) renders its full
-        // block — the same rows `/thinking on` shows — so its lazy-height slot
-        // must not collide with the collapsed summary's. The `full_reasoning`
-        // key element doubles as "this reasoning block renders in full":
-        // `thinking` covers every block at once, `reasoning_open` one at a
-        // time. `entry_open` carries a described shell call's opened command
-        // into the key too, so toggling it cannot reuse a stale body.
-        let entry_open = app.open_entries.contains(&entry.id());
-        let reasoning_open = matches!(
-            &entry.kind,
-            EntryKind::Reasoning { .. } if !app.thinking && entry_open
-        );
-        // A hidden thought is always clickable — collapsed, clicking it opens
-        // the block; open, clicking it folds it back.
-        let thinking_hidden = matches!(&entry.kind, EntryKind::Reasoning { .. } if !app.thinking);
-        let ck: BodyKey = (
-            base_hash,
-            width,
-            app.verbose,
-            app.thinking || reasoning_open,
-            entry_open,
-        );
+        let ck: BodyKey = (base_hash, width, app.verbose, app.thinking, false);
         // Every arm produces (kind, header rows, cached body rows) and is then
         // funneled through the one `render_block` call below — no entry paints
         // its own chrome.
@@ -764,8 +822,9 @@ fn assemble_transcript(
                 }
                 continue;
             }
-            // A thinking block with no thought in it renders nothing at all.
-            DisplayEntry::Reasoning { text, .. } if text.trim().is_empty() => continue,
+            // Reasoning entries are activity members or absorbed empties,
+            // handled by the section branch above.
+            DisplayEntry::Reasoning { .. } => continue,
             // A prompt is the user's own text, so it is drawn literally:
             // every character, blank line and leading space stays — markdown
             // markers, angle brackets and asterisks included. Only tabs and
@@ -789,39 +848,8 @@ fn assemble_transcript(
                 });
                 (BlockKind::Assistant, BodySource::Cached(body))
             }
-            // Hidden when `/thinking` is off (the default): the thought folds behind a
-            // one-line summary — `{mark} Thinking for 12s` while it streams,
-            // `{mark} Thought for 1m 32s` once it settles — with the
-            // same spinner/check marks a tool group's summary uses. A click on
-            // it opens the full thought (see `open_entries`). The body is
-            // Animated because the mark and the clock tick every frame, but
-            // its height is stable at any width, so `lazy_height` still places
-            // the viewport without building the block it can't see.
-            DisplayEntry::Reasoning { .. } if !app.thinking => (
-                BlockKind::Reasoning,
-                BodySource::Dynamic(DynamicBody::Reasoning {
-                    entry_idx: i,
-                    entry_id: entry.id(),
-                    open: reasoning_open,
-                }),
-            ),
-            // No `⠹ Thinking` / `Thought: 1.2s` label: the dimmer text already
-            // says it's the model thinking, and the loader above the input shows
-            // that a turn is running. (`took_ms` is still recorded — it's the
-            // only trace of how long the model thought.)
-            DisplayEntry::Reasoning { text, .. } => {
-                // Same markdown pipeline as assistant, in the same colors —
-                // only dimmer, so thoughts read as a quieter version of output.
-                let body = cached_body(app.render_cache_id, i, ck, || {
-                    markdown_lines(
-                        &text,
-                        &theme.reasoning_md,
-                        BlockKind::Reasoning.bg(theme),
-                        inner,
-                    )
-                });
-                (BlockKind::Reasoning, BodySource::Cached(body))
-            }
+            // `edit`/`replace` are always-full breakers: they render here in
+            // full and never join an activity section.
             DisplayEntry::Tool {
                 name,
                 args,
@@ -842,9 +870,8 @@ fn assemble_transcript(
                             done,
                             frame: SPINNER[0],
                             // `/verbose` shows everything, a described shell
-                            // call's raw command included; otherwise its own
-                            // fold decides.
-                            detail_open: app.verbose || entry_open,
+                            // call's raw command included.
+                            detail_open: app.verbose,
                         },
                         inner as usize,
                     )
@@ -923,8 +950,7 @@ fn assemble_transcript(
             body,
             lent: Vec::new(),
             body_key: ck,
-            tool_idx: (matches!(entry.kind, EntryKind::Tool { .. }) || thinking_hidden)
-                .then_some(i),
+            hit_target: None,
             msgs: msg_here,
         });
     }
@@ -997,36 +1023,45 @@ fn suffix_restart(
     }
 
     let mut boundary = dirty;
-    if group_absorbs(&transcript[dirty]) {
-        let mut group_start = dirty;
-        while group_start > 0 && group_absorbs(&transcript[group_start - 1]) {
-            group_start -= 1;
-        }
-        let mut group_end = dirty + 1;
-        while group_end < transcript.len() && group_absorbs(&transcript[group_end]) {
-            group_end += 1;
-        }
-        if let Some(head) =
-            (group_start..group_end).find(|&index| is_groupable_tool(&transcript[index].kind))
-        {
-            boundary = head;
-        }
+    if let Some(section) = activity_section_at(transcript, dirty) {
+        boundary = section.head;
     }
 
     let restart_block = assembly
         .blocks
         .iter()
         .rposition(|finalized| finalized.block.idx < boundary)?;
+    let mut restart_idx = assembly.blocks[restart_block].block.idx;
+    if let Some(head) = activity_section_head(transcript, restart_idx) {
+        restart_idx = head;
+    }
+    // Drop every old block at or after the restart point: a section's summary
+    // and its first child share the head index, so an index-only slice would
+    // leave the old summary in the prefix while re-emitting another one.
+    let mut keep_len = assembly
+        .blocks
+        .partition_point(|finalized| finalized.block.idx < restart_idx);
+    if keep_len > 0 && activity_section_head(transcript, restart_idx) == Some(restart_idx) {
+        // Rebuild the block before the section too, so its follower background
+        // is recomputed if the section's first visible block changes color.
+        restart_idx = assembly.blocks[keep_len - 1].block.idx;
+        if let Some(head) = activity_section_head(transcript, restart_idx) {
+            restart_idx = head;
+        }
+        keep_len = assembly
+            .blocks
+            .partition_point(|finalized| finalized.block.idx < restart_idx);
+    }
     if assembly
         .leading_msgs
         .iter()
-        .any(|&(block, _)| block >= restart_block)
+        .any(|&(block, _)| block >= keep_len)
     {
         return None;
     }
     Some((
-        assembly.blocks[restart_block].block.idx,
-        assembly.blocks[..restart_block].to_vec(),
+        restart_idx,
+        assembly.blocks[..keep_len].to_vec(),
         assembly.leading_msgs.clone(),
     ))
 }

@@ -171,7 +171,7 @@ impl App {
         let head = transcript
             .len()
             .checked_sub(1)
-            .and_then(|last| crate::ui::tool_group_head(transcript, last))
+            .and_then(|last| hrdr_transcript::activity_section_head(transcript, last))
             .map(|head| transcript[head].id());
         if let Some(head) = head {
             self.tool_groups
