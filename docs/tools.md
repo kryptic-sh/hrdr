@@ -338,14 +338,14 @@ break the 1:1 byte-offset recovery), and pi's duplicate-line alignment machinery
   what to do with it. The note takes the one path any input takes, the same busy
   or idle (`InputQueue::submit_note`): an idle agent opens a turn with it, a
   running turn takes it at its next round, or, if it ends without one, the note
-  opens the next turn; either way it is delivered once. It is not listed among
-  the queued messages (`pending_display` leaves `Origin::System` out). It
-  reaches history as a harness note (`Origin::System`, recorded as
+  opens the next turn; either way it is delivered once. It is listed among the
+  queued messages as a special pending entry (`Origin::System`). It reaches
+  history as a harness note (`Origin::System`, recorded as
   `MessageOrigin::Nudge`), not as the user speaking, and a cancel before it is
-  taken drops it while the goal stays set. The goal reminders and the turn-end
-  nudge are unchanged. `pause`, `resume` and `clear` are reserved words, never
-  goal text; there is no `set` subcommand, and `/goal resume` on an active goal
-  says "goal already active".
+  taken leaves it queued for the next turn while the goal stays set. The goal
+  reminders and the turn-end nudge are unchanged. `pause`, `resume` and `clear`
+  are reserved words, never goal text; there is no `set` subcommand, and
+  `/goal resume` on an active goal says "goal already active".
 - **Reminders.** A `pending` goal drives the turn-end nudge and the mid-turn
   reminder (`Agent::active_goal`); a paused one drives neither. Compaction
   carries the goal into the continuation (`render_carried_lists`), or says it is

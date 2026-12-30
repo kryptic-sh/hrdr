@@ -59,8 +59,11 @@ pub use peers::{
     RemotePeerContext,
     SiblingPeer,
 };
-pub use queue::PromptDelivery;
 pub(crate) use queue::pending_display;
+pub use queue::{
+    PendingMessage,
+    PromptDelivery,
+};
 pub(crate) use record::{
     flush_transcript_events,
     record_event_on_entry,

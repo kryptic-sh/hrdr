@@ -478,14 +478,16 @@ impl App {
         }
     }
 
-    /// Remote Cancel: stop an active model turn (discarding queued prompts
-    /// without restoring them into the composer), discard queued pending
-    /// envelopes when no turn is active, let go of a failed turn that waits,
-    /// cancel a running `!command`, and drain pending asks. Emits a transcript
-    /// summary and a `Notice` when anything was stopped or discarded; it is a
-    /// no-op only when nothing is active, queued, or awaiting delivery and no
-    /// failed turn waits (a finished `!command` output still owed to the model
-    /// is discarded and reported).
+    /// Remote Cancel: stop an active model turn (discarding queued user prompts
+    /// without restoring them into the composer). When no turn is active, discard
+    /// queued user envelopes and drop queued commands; special deliveries
+    /// (peers, tool reports, harness notes, orchestrator instructions) stay
+    /// queued in both cases and are reported as kept. Let go of a failed turn
+    /// that waits, cancel a running `!command`, and drain pending asks. Emits a
+    /// transcript summary and a `Notice` when anything was stopped, discarded or
+    /// kept; it is a no-op only when nothing is active, queued, or awaiting
+    /// delivery and no failed turn waits (a finished `!command` output still owed
+    /// to the model is discarded and reported).
     fn cancel_from_hub(&mut self) -> String {
         let mut parts: Vec<String> = Vec::new();
         let model_active = self.running() || self.turn_handle.is_some();
@@ -497,11 +499,8 @@ impl App {
             if outcome.discarded > 0 {
                 parts.push(format!("discarded {} queued message(s)", outcome.discarded));
             }
-            if outcome.peer_count > 0 {
-                parts.push(format!(
-                    "discarded {} queued peer message(s)",
-                    outcome.peer_count
-                ));
+            if outcome.kept_specials > 0 {
+                parts.push(format!("kept {} queued message(s)", outcome.kept_specials));
             }
             if outcome.dropped_commands > 0 {
                 parts.push(format!(
@@ -513,41 +512,28 @@ impl App {
                 parts.push("discarded pending ask prompt".to_string());
             }
         } else {
-            // Read before the drain, which drops them.
-            let dropped_commands = self.queued_commands();
-            let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
-            if dropped_commands > 0 {
+            let drain = self.registry.take_pending_for_cancel(hrdr_agent::MAIN_KEY);
+            if drain.dropped_commands > 0 {
                 self.push_entry(super::Entry::system(format!(
-                    "Dropped {dropped_commands} queued command(s) on cancellation."
+                    "Dropped {} queued command(s) on cancellation.",
+                    drain.dropped_commands
                 )));
-                parts.push(format!("dropped {dropped_commands} queued command(s)"));
+                parts.push(format!(
+                    "dropped {} queued command(s)",
+                    drain.dropped_commands
+                ));
             }
-            if !pending.is_empty() {
-                let peer_count = pending.iter().filter(|e| e.from.is_peer()).count();
-                if peer_count != 0 {
-                    self.push_entry(super::Entry::system(format!(
-                        "Discarded {peer_count} queued peer messages on cancellation."
-                    )));
-                }
-                // A harness note (`/goal <text>`'s) is dropped, not counted as
-                // the user's message.
-                let note_count = pending
-                    .iter()
-                    .filter(|e| e.from == hrdr_agent::Origin::System)
-                    .count();
-                let human_count = pending.len() - peer_count - note_count;
+            let human_count = drain.user.len();
+            if human_count > 0 || drain.kept_specials > 0 {
                 self.push_entry(super::Entry::system(hrdr_app::cancel_message(human_count)));
-                if human_count > 0 {
-                    parts.push(format!("discarded {human_count} queued message(s)"));
-                }
-                if peer_count > 0 {
-                    parts.push(format!("discarded {peer_count} queued peer message(s)"));
-                }
-                if had_ask {
-                    self.drain_asks_cancelled();
-                    parts.push("discarded pending ask prompt".to_string());
-                }
-            } else if had_ask {
+            }
+            if human_count > 0 {
+                parts.push(format!("discarded {human_count} queued message(s)"));
+            }
+            if drain.kept_specials > 0 {
+                parts.push(format!("kept {} queued message(s)", drain.kept_specials));
+            }
+            if had_ask {
                 self.drain_asks_cancelled();
                 parts.push("discarded pending ask prompt".to_string());
             }

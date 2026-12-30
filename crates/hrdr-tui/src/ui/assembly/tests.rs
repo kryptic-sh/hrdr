@@ -440,7 +440,10 @@ mod cache_tests {
         app.panes
             .main_mut()
             .pending
-            .push("queued message".to_string());
+            .push(hrdr_agent::PendingMessage {
+                text: "queued message".to_string(),
+                origin: hrdr_agent::Origin::User,
+            });
         reset_assembly_entry_visits();
         let (chunks, msg_at, panel_above) = test_transcript_chunks!(&mut app, 80);
         assert!(
@@ -567,7 +570,13 @@ mod cache_tests {
         let plain_len = plain_chunks.len();
         drop(plain_chunks);
 
-        app.panes.main_mut().pending.push("queued".to_string());
+        app.panes
+            .main_mut()
+            .pending
+            .push(hrdr_agent::PendingMessage {
+                text: "queued".to_string(),
+                origin: hrdr_agent::Origin::User,
+            });
         let (queued_chunks, _, queued_panel) = test_transcript_chunks!(&mut app, 80);
         assert_eq!(queued_panel, Some(ratatui::style::Color::Reset));
         assert_eq!(
@@ -580,6 +589,116 @@ mod cache_tests {
         app.transcript_mut().clear();
         let (_, _, empty_queued_panel) = test_transcript_chunks!(&mut app, 80);
         assert_eq!(empty_queued_panel, Some(ratatui::style::Color::Reset));
+    }
+
+    /// A pending user message keeps the prompt styling; every special delivery
+    /// (peer, tool report, orchestrator instruction, harness note) takes the
+    /// notice surface with a badge naming its provenance — never the
+    /// user-prompt styling.
+    #[test]
+    fn pending_messages_render_by_origin_not_as_user_prompts() {
+        clear_transcript_cache();
+        let (_tmp, mut app) = test_app();
+        app.transcript_mut().clear();
+        let user_bg = BlockKind::Queued.bg(&app.theme);
+        let command_bg = BlockKind::Command.bg(&app.theme);
+        let warn = app.theme.warn;
+        assert_ne!(
+            user_bg, command_bg,
+            "the fixture must distinguish the user and notice surfaces"
+        );
+
+        let peer_identity = hrdr_agent::PeerIdentity {
+            session_id: "peer-session".into(),
+            session_name: "reviewer".into(),
+            cwd: "repo".into(),
+            agent: "reviewer".into(),
+            machine: None,
+            fingerprint: None,
+            harness: None,
+        };
+        app.panes.main_mut().pending = vec![
+            hrdr_agent::PendingMessage {
+                text: "typed".into(),
+                origin: hrdr_agent::Origin::User,
+            },
+            hrdr_agent::PendingMessage {
+                text: "peer text".into(),
+                origin: hrdr_agent::Origin::Peer(peer_identity, hrdr_agent::PeerKind::MainToMain),
+            },
+            hrdr_agent::PendingMessage {
+                text: "tool text".into(),
+                origin: hrdr_agent::Origin::Tool(7),
+            },
+            hrdr_agent::PendingMessage {
+                text: "orchestrated".into(),
+                origin: hrdr_agent::Origin::Orchestrator,
+            },
+            hrdr_agent::PendingMessage {
+                text: "harness note".into(),
+                origin: hrdr_agent::Origin::System,
+            },
+        ];
+
+        let (chunks, _, _) = test_transcript_chunks!(&mut app, 80);
+        assert_eq!(
+            chunks.len(),
+            10,
+            "five pending blocks, each followed by its separator"
+        );
+        let block = |index: usize| {
+            let rows = chunks[index].rows.rows();
+            let first = rows[0].spans.first().expect("a padded row");
+            let badge_spans: Vec<(String, Option<ratatui::style::Color>)> = rows
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .filter(|span| span.content.trim().starts_with("Queued"))
+                .map(|span| (span.content.to_string(), span.style.bg))
+                .collect();
+            (first.content.to_string(), first.style.bg, badge_spans)
+        };
+
+        // User input: prompt surface, prompt border bar and plain "Queued".
+        let (bar, bg, badges) = block(0);
+        assert_eq!(
+            bar,
+            crate::ui::BORDER_BAR,
+            "the user block keeps its border"
+        );
+        assert_eq!(bg, Some(user_bg), "the user block keeps its prompt surface");
+        assert_eq!(badges, vec![(" Queued ".to_string(), Some(warn))]);
+
+        // Peer delivery: notice surface, no border, provenance badge.
+        let (bar, bg, badges) = block(2);
+        assert_ne!(
+            bar,
+            crate::ui::BORDER_BAR,
+            "a special pending block has no prompt border"
+        );
+        assert_eq!(
+            bg,
+            Some(command_bg),
+            "a peer block takes the notice surface, not the user prompt's"
+        );
+        assert_eq!(badges, vec![(" Queued peer ".to_string(), Some(warn))]);
+
+        // Tool report: notice surface, tool-result badge.
+        let (bar, bg, badges) = block(4);
+        assert_ne!(bar, crate::ui::BORDER_BAR);
+        assert_eq!(bg, Some(command_bg));
+        assert_eq!(
+            badges,
+            vec![(" Queued tool result ".to_string(), Some(warn))]
+        );
+
+        // Orchestrator instruction and harness note: notice surface, plain
+        // "Queued" badge — never the user prompt's surface or border.
+        for index in [6, 8] {
+            let (bar, bg, badges) = block(index);
+            assert_ne!(bar, crate::ui::BORDER_BAR);
+            assert_eq!(bg, Some(command_bg));
+            assert_eq!(badges, vec![(" Queued ".to_string(), Some(warn))]);
+        }
     }
 
     // ── entry_content_hash ─────────────────────────────────────────────────────

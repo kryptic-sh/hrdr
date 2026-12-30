@@ -476,7 +476,9 @@ process.
 
 ### `session_cancel`
 
-Cancel a session's running turn, settling open tools and removing queued input.
+Cancel a session's running turn, settling open tools and removing queued user
+input. Special deliveries (peer messages, tool reports, harness notes,
+orchestrator instructions) stay queued.
 
 ```json
 {
@@ -494,8 +496,9 @@ Cancel a session's running turn, settling open tools and removing queued input.
 
 Result: `{ "cancelled": true, "restored": ["queued text"], "status": "idle" }`.
 Idempotent: cancelling an idle session answers `cancelled: false` and an empty
-`restored` list. `restored` holds the queued message texts the cancel removed
-(the queue may merge consecutive user messages into one entry).
+`restored` list. `restored` holds the queued user message texts the cancel
+removed (the queue may merge consecutive user messages into one entry); special
+deliveries stay queued.
 
 ### `session_list`
 

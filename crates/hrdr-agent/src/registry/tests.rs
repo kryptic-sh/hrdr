@@ -2396,6 +2396,86 @@ fn provenance_queue_display_is_attributed_and_terminal_safe() {
     );
 }
 
+#[test]
+fn pending_messages_carry_the_envelope_origin() {
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    live.enqueue(1, human_message("typed"));
+    live.enqueue(1, peer_envelope("a", "from a peer"));
+    live.enqueue(
+        1,
+        crate::Envelope {
+            from: crate::Origin::Tool(7),
+            body: crate::Steer::plain("tool report"),
+            content_type: None,
+            peer_attachments: Vec::new(),
+        },
+    );
+    live.enqueue(1, crate::Envelope::system("harness note"));
+    live.enqueue(
+        1,
+        crate::Envelope::orchestrator(crate::Steer::plain("orchestrated")),
+    );
+
+    let pending = live.pending_messages(1);
+    assert_eq!(pending.len(), 5);
+    assert!(pending[0].from_user());
+    assert!(!pending[0].is_special());
+    assert_eq!(pending[0].origin, crate::Origin::User);
+    assert_eq!(pending[0].text, "typed");
+    assert!(pending[1].origin.is_peer());
+    assert!(!pending[1].from_user());
+    assert!(pending[1].is_special());
+    assert_eq!(pending[2].origin, crate::Origin::Tool(7));
+    assert!(pending[2].is_special());
+    assert_eq!(pending[2].text, "tool report");
+    assert_eq!(pending[3].origin, crate::Origin::System);
+    assert!(!pending[3].from_user());
+    assert!(pending[3].is_special());
+    assert_eq!(
+        pending[3].text, "harness note",
+        "a harness note is a queued special, shown as itself"
+    );
+    assert_eq!(pending[4].origin, crate::Origin::Orchestrator);
+    assert!(!pending[4].from_user());
+    assert!(pending[4].is_special());
+    assert_eq!(pending[4].text, "orchestrated");
+    assert_eq!(
+        live.pending(1),
+        pending
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn take_pending_for_cancel_keeps_specials_and_counts_drops() {
+    let live = AgentRegistry::new();
+    live.register(entry(1));
+    live.enqueue(1, human_message("typed"));
+    live.enqueue(1, peer_envelope("a", "from a peer"));
+    live.enqueue(1, crate::Envelope::system("harness note"));
+
+    let drain = live.take_pending_for_cancel(1);
+    assert_eq!(drain.user.len(), 1);
+    assert_eq!(drain.user[0].body.sent, "typed");
+    assert_eq!(
+        drain.kept_specials, 2,
+        "the peer and the harness note both stay queued"
+    );
+    assert_eq!(drain.dropped_commands, 0);
+    let kept = live.pending_messages(1);
+    assert_eq!(kept.len(), 2);
+    assert!(kept[0].origin.is_peer());
+    assert_eq!(kept[1].origin, crate::Origin::System);
+    assert_eq!(
+        live.take_pending_for_cancel(999),
+        crate::CancelDrain::default(),
+        "no entry drains nothing"
+    );
+}
+
 /// Merging two queued messages merges their attachments too.
 ///
 /// The merged `sent` text still names every attached file ("Image 1:

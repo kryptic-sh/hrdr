@@ -66,6 +66,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not apply to the parent tree a sub-agent was delegated to edit, and a
   sub-agent that cannot reach that session reports it to its own main agent
   (`crates/hrdr-agent`).
+- **Cancelling a turn keeps non-user deliveries queued.** `CancelDrain` and
+  `take_pending_for_cancel` pop only `Origin::User` envelopes from the agent
+  queue; peer messages, tool reports, orchestrator instructions and harness
+  notes stay queued (held specials are promoted to the queue tail), commands are
+  still dropped, and pending UI rendering shows special entries with provenance
+  labels instead of user-prompt styling. Hub and MCP `session_cancel` replies
+  report kept specials as `kept N queued message(s)` (`crates/hrdr-agent`,
+  `crates/hrdr-tui`, `apps/hrdr`).
 - **Unified activity sections in the TUI.** Consecutive thinking blocks and
   groupable tool calls between chat outputs now render as one expandable
   activity section: the collapsed summary aggregates thinking time and tool/file

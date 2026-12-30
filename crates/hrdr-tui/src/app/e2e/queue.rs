@@ -203,50 +203,118 @@ async fn provenance_queue_recall_skips_peers_and_preserves_their_order() {
     assert!(h.app.pending().is_empty());
 }
 
+/// Cancel returns only the user's queued messages to the composer: peer
+/// messages and tool reports stay queued for the next turn instead of being
+/// discarded or turned into a draft.
 #[tokio::test]
-async fn provenance_queue_cancel_restores_only_humans_and_reports_discarded_peers() {
-    for human in [false, true] {
-        let mut h = Harness::new(vec![]).await;
-        h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
-        {
-            h.app.mailbox.send(queued_peer("peer\u{1b}[2J"));
-            if human {
-                h.app
-                    .mailbox
-                    .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::new(
-                        "expanded",
-                        "human draft",
-                    )));
-            }
-            h.app.mailbox.send(queued_peer("another peer"));
-        }
-        h.app.editor.set_content("typing");
-        h.app.cancel_turn();
-        assert_eq!(
-            h.app.editor.content(),
-            if human {
-                "human draft\ntyping"
-            } else {
-                "typing"
-            }
-        );
-        assert!(
-            h.app.pending().is_empty(),
-            "cancellation drains all provenance"
-        );
-        let notice = h
-            .app
-            .transcript()
-            .iter()
-            .find_map(|entry| match &entry.kind {
-                EntryKind::System(text) if text.contains("Discarded 2 queued peer messages") => {
-                    Some(text)
-                }
-                _ => None,
-            });
-        assert!(notice.is_some(), "peer discards must be visible");
-        assert!(!notice.unwrap().contains('\u{1b}'));
+async fn cancelling_restores_humans_and_keeps_peer_and_tool_messages_queued() {
+    let mut h = Harness::new(vec![]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    {
+        h.app.mailbox.send(queued_peer("peer\u{1b}[2J"));
+        h.app
+            .mailbox
+            .send(hrdr_agent::Envelope::user(hrdr_agent::Steer::new(
+                "expanded",
+                "human draft",
+            )));
+        h.app.mailbox.send(queued_peer("another peer"));
+        h.app.mailbox.send(hrdr_agent::Envelope {
+            from: hrdr_agent::Origin::Tool(7),
+            body: hrdr_agent::Steer::plain("tool report"),
+            content_type: None,
+            peer_attachments: Vec::new(),
+        });
+        h.app
+            .mailbox
+            .send(hrdr_agent::Envelope::system("harness note"));
     }
+    h.app.editor.set_content("typing");
+    h.app.cancel_turn();
+    assert_eq!(
+        h.app.editor.content(),
+        "human draft\ntyping",
+        "only the user's message returns to the composer"
+    );
+
+    let pending = h.app.registry.pending_messages(hrdr_agent::MAIN_KEY);
+    assert_eq!(
+        pending.len(),
+        4,
+        "two peers, the tool report and the harness note all stay queued"
+    );
+    assert!(pending[0].origin.is_peer());
+    assert!(pending[0].is_special() && !pending[0].from_user());
+    assert!(pending[0].text.contains("peer"));
+    assert!(pending[1].origin.is_peer());
+    assert_eq!(pending[2].origin, hrdr_agent::Origin::Tool(7));
+    assert_eq!(pending[2].text, "tool report");
+    assert_eq!(pending[3].origin, hrdr_agent::Origin::System);
+    assert_eq!(pending[3].text, "harness note");
+    assert!(pending[3].is_special());
+    assert_eq!(
+        h.app.pending(),
+        pending
+            .iter()
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>(),
+        "the component's pending list shows the kept specials"
+    );
+    assert_eq!(h.app.registry.pending_peers(hrdr_agent::MAIN_KEY), 2);
+    assert_eq!(h.app.registry.pending_humans(hrdr_agent::MAIN_KEY), 0);
+    assert!(
+        !h.app.transcript().iter().any(|entry| matches!(
+            &entry.kind,
+            EntryKind::System(text) if text.contains("Discarded")
+        )),
+        "no peer is reported discarded on cancellation"
+    );
+}
+
+/// Specials kept through a cancel are what the next turn drains first: the
+/// user's new message joins behind them and the model receives all of them.
+#[tokio::test]
+async fn kept_specials_are_delivered_when_the_next_turn_starts() {
+    let mut h = Harness::new(vec![MockReply::Text("ok".into())]).await;
+    h.app.registry.begin_turn(hrdr_agent::MAIN_KEY);
+    h.app.mailbox.send(queued_peer("kept peer"));
+    h.app.mailbox.send(hrdr_agent::Envelope {
+        from: hrdr_agent::Origin::Tool(7),
+        body: hrdr_agent::Steer::plain("kept tool report"),
+        content_type: None,
+        peer_attachments: Vec::new(),
+    });
+    h.type_str("draft");
+    h.press(KeyCode::Enter);
+    h.app.cancel_turn();
+    h.app.reap_cancelled_turn().await;
+    assert_eq!(h.app.editor.content(), "draft");
+    assert_eq!(h.app.registry.pending_peers(hrdr_agent::MAIN_KEY), 1);
+    assert_eq!(h.app.pending().len(), 2);
+
+    h.app.editor.set_content("");
+    h.submit("next question").await;
+    assert!(
+        h.app.pending().is_empty(),
+        "the kept specials and the new message were drained: {:?}",
+        h.app.pending()
+    );
+    let bodies = h._mock.bodies();
+    let body = bodies.last().expect("the model was called");
+    let peer_at = body
+        .find("kept peer")
+        .expect("the kept peer reached the model");
+    let tool_at = body
+        .find("kept tool report")
+        .expect("the kept tool report reached the model");
+    let user_at = body
+        .find("next question")
+        .expect("the new message reached the model");
+    assert!(
+        peer_at < tool_at && tool_at < user_at,
+        "the kept specials arrive ahead of the new message: {body}"
+    );
+    assert_eq!(user_entries(&h), ["next question"]);
 }
 
 /// `/clear` replaces the conversation and drains the mailbox with it, so an

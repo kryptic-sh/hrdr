@@ -143,10 +143,53 @@ pub enum Origin {
     System,
 }
 
+/// How a queued envelope is handled when the user cancels the current turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueDisposition {
+    /// User-authored input: popped by cancel, then restored to the composer or
+    /// discarded on a remote cancel.
+    UserInput,
+    /// Every other origin — peer messages, tool reports, harness notes and
+    /// orchestrator instructions: stays queued across cancellation and is
+    /// delivered when the next turn starts.
+    Special,
+}
+
+/// What [`Mailbox::take_for_cancel`] took or kept: the user-authored envelopes a
+/// caller restores or discards, plus counts of what stayed queued and what was
+/// dropped.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CancelDrain {
+    /// User-authored envelopes removed from the queue, in original order.
+    pub user: Vec<Envelope>,
+    /// Special envelopes left queued for the next turn.
+    pub kept_specials: usize,
+    /// Held commands dropped with the cancelled turn.
+    pub dropped_commands: usize,
+}
+
 impl Origin {
     /// Whether this is a peer send, which the mailbox never merges.
     pub fn is_peer(&self) -> bool {
         matches!(self, Self::Peer(..))
+    }
+
+    /// Whether this delivery came from the user speaking directly.
+    pub fn is_from_user(&self) -> bool {
+        matches!(self, Self::User)
+    }
+
+    /// How a queued envelope from this origin is handled when the user cancels
+    /// the current turn. Only the user's own input is popped; every other
+    /// origin is a special, harness-generated or handled delivery that stays
+    /// queued for the next turn.
+    pub fn queue_disposition(&self) -> QueueDisposition {
+        match self {
+            Self::User => QueueDisposition::UserInput,
+            Self::Orchestrator | Self::Peer(..) | Self::Tool(_) | Self::System => {
+                QueueDisposition::Special
+            }
+        }
     }
 
     /// Whether this delivery is treated as a user-like instruction (the user
@@ -547,6 +590,43 @@ impl Mailbox {
         }));
         state.bytes = 0;
         taken
+    }
+
+    /// Take what a cancelled turn removes from the queue while keeping every
+    /// special delivery: only [`QueueDisposition::UserInput`] envelopes come
+    /// back for the caller to restore or discard, so a system note, peer
+    /// message, tool report or orchestrator instruction stays queued in its
+    /// original relative order. Kept queue entries stay at the front; kept held
+    /// messages move onto the queue's tail, since the held commands ahead of
+    /// them are dropped. The byte budget is recomputed from what remains.
+    pub fn take_for_cancel(&self) -> CancelDrain {
+        let mut state = self.lock();
+        let mut user = Vec::new();
+        let mut kept = VecDeque::with_capacity(state.queue.len());
+        for envelope in std::mem::take(&mut state.queue) {
+            match envelope.from.queue_disposition() {
+                QueueDisposition::UserInput => user.push(envelope),
+                QueueDisposition::Special => kept.push_back(envelope),
+            }
+        }
+        let mut dropped_commands = 0;
+        for item in std::mem::take(&mut state.held) {
+            match item {
+                Held::Command(_) => dropped_commands += 1,
+                Held::Message(envelope) => match envelope.from.queue_disposition() {
+                    QueueDisposition::UserInput => user.push(*envelope),
+                    QueueDisposition::Special => kept.push_back(*envelope),
+                },
+            }
+        }
+        let kept_specials = kept.len();
+        state.bytes = kept.iter().map(Envelope::len_bytes).sum();
+        state.queue = kept;
+        CancelDrain {
+            user,
+            kept_specials,
+            dropped_commands,
+        }
     }
 
     /// Take the oldest queued envelope, if any.
@@ -1363,6 +1443,213 @@ mod tests {
             )),
             SendStatus::Accepted,
             "take_all releases the byte budget of what it removed"
+        );
+    }
+
+    fn tool_envelope(id: u64, text: impl Into<String>) -> Envelope {
+        Envelope {
+            from: Origin::Tool(id),
+            body: Steer::plain(text),
+            content_type: None,
+            peer_attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn each_origin_maps_to_its_cancel_disposition() {
+        assert_eq!(
+            Origin::User.queue_disposition(),
+            QueueDisposition::UserInput
+        );
+        assert_eq!(
+            Origin::Orchestrator.queue_disposition(),
+            QueueDisposition::Special
+        );
+        assert_eq!(
+            Origin::Peer(peer_identity(), PeerKind::MainToMain).queue_disposition(),
+            QueueDisposition::Special
+        );
+        assert_eq!(
+            Origin::Tool(3).queue_disposition(),
+            QueueDisposition::Special
+        );
+        assert_eq!(
+            Origin::System.queue_disposition(),
+            QueueDisposition::Special
+        );
+
+        assert!(Origin::User.is_from_user());
+        assert!(!Origin::Orchestrator.is_from_user());
+        assert!(!Origin::System.is_from_user());
+        assert!(!Origin::Tool(3).is_from_user());
+        assert!(!Origin::Peer(peer_identity(), PeerKind::MainToMain).is_from_user());
+    }
+
+    /// Cancel pops only the user's own input: every other origin — peer
+    /// messages, tool reports, harness notes and orchestrator instructions —
+    /// stays queued, across both the queue and the held part of the mailbox.
+    #[test]
+    fn cancel_pops_only_user_input_and_keeps_every_special_origin_queued() {
+        let mailbox = Mailbox::new();
+        assert_eq!(
+            mailbox.send(peer_envelope("peer one")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(user_envelope("human one")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(Envelope::system("a harness note")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(tool_envelope(7, "tool report")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(Envelope::orchestrator(Steer::plain("orchestrated"))),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.hold_command(crate::QueuedCommand::Compact {
+                agent: 0,
+                instructions: None,
+            }),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send_in_order(user_envelope("human two")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send_in_order(peer_envelope("peer two")),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send_in_order(Envelope::system("held note")),
+            SendStatus::Accepted
+        );
+        assert_eq!(mailbox.len(), 5, "queue holds the first five envelopes");
+        assert_eq!(mailbox.held_commands(), 1);
+
+        let drain = mailbox.take_for_cancel();
+        let user: Vec<&str> = drain
+            .user
+            .iter()
+            .map(|envelope| envelope.body.sent.as_str())
+            .collect();
+        assert_eq!(
+            user,
+            ["human one", "human two"],
+            "only user input comes back, in original order"
+        );
+        assert_eq!(
+            drain.kept_specials, 6,
+            "two peers, two harness notes, a tool report and an orchestrator instruction stay queued"
+        );
+        assert_eq!(drain.dropped_commands, 1, "the held command is dropped");
+        assert_eq!(mailbox.held_commands(), 0);
+        assert_eq!(mailbox.len(), 6);
+        assert_eq!(drain.kept_specials, mailbox.len());
+
+        let kept: Vec<(Origin, String)> = mailbox
+            .waiting()
+            .into_iter()
+            .map(|envelope| (envelope.from, envelope.body.sent))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![
+                (
+                    Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                    "peer one".to_string()
+                ),
+                (Origin::System, "a harness note".to_string()),
+                (Origin::Tool(7), "tool report".to_string()),
+                (Origin::Orchestrator, "orchestrated".to_string()),
+                (
+                    Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                    "peer two".to_string()
+                ),
+                (Origin::System, "held note".to_string()),
+            ],
+            "every special keeps its order; queue entries stay ahead, held ones move to the tail"
+        );
+
+        assert_eq!(
+            mailbox
+                .take_oldest(|_| true)
+                .expect("the next turn's opener")
+                .body
+                .sent,
+            "peer one",
+            "the oldest kept special opens the next turn"
+        );
+        assert_eq!(
+            mailbox.try_recv().expect("the harness note").from,
+            Origin::System
+        );
+        assert_eq!(
+            mailbox.try_recv().expect("the tool report").from,
+            Origin::Tool(7)
+        );
+        assert_eq!(
+            mailbox
+                .try_recv()
+                .expect("the orchestrator instruction")
+                .from,
+            Origin::Orchestrator
+        );
+        assert_eq!(
+            mailbox
+                .try_recv()
+                .expect("the promoted held peer")
+                .body
+                .sent,
+            "peer two"
+        );
+        assert_eq!(
+            mailbox.try_recv().expect("the promoted held note").from,
+            Origin::System
+        );
+        assert!(mailbox.try_recv().is_none());
+    }
+
+    #[test]
+    fn cancel_recomputes_the_byte_budget_for_kept_specials() {
+        let half = MAX_INBOX_BYTES / 2;
+        let mailbox = Mailbox::new();
+        assert_eq!(
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                half
+            )),
+            SendStatus::Accepted
+        );
+        assert_eq!(
+            mailbox.send(sized_envelope(Origin::User, MAX_INBOX_BYTES - half)),
+            SendStatus::Accepted
+        );
+        let drain = mailbox.take_for_cancel();
+        assert_eq!(drain.user.len(), 1);
+        assert_eq!(drain.kept_specials, 1);
+
+        assert_eq!(
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                half
+            )),
+            SendStatus::Accepted,
+            "the cancelled user message released its bytes"
+        );
+        assert_eq!(
+            mailbox.send(sized_envelope(
+                Origin::Peer(peer_identity(), PeerKind::MainToMain),
+                1
+            )),
+            SendStatus::QueueFull,
+            "the kept special still counts against the byte budget"
         );
     }
 

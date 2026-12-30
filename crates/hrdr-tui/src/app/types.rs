@@ -40,7 +40,10 @@ pub(crate) struct UserShell {
 /// What a model-turn cancellation did, for callers that report or discard the
 /// queued messages instead of restoring them into the composer.
 pub(crate) struct CancelOutcome {
-    pub(crate) peer_count: usize,
+    /// Special deliveries (peers, tool reports, harness notes, orchestrator
+    /// instructions) left queued for the next turn.
+    pub(crate) kept_specials: usize,
+    /// User-authored messages taken off the queue.
     pub(crate) discarded: usize,
     /// Queued commands (`/compact`) dropped with the queue.
     pub(crate) dropped_commands: usize,

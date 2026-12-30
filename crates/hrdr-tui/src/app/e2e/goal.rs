@@ -97,10 +97,16 @@ async fn a_busy_slash_goal_reaches_the_running_turns_next_request_once() {
     );
     assert_eq!(h.app.queued_commands(), 0, "nothing is queued as a command");
     h.render();
-    assert!(
-        h.app.pending().is_empty() && h.app.panes.main().pending.is_empty(),
-        "the waiting note is not listed as a queued message"
+    let pending = h.app.registry.pending_messages(hrdr_agent::MAIN_KEY);
+    assert_eq!(
+        pending.len(),
+        1,
+        "the waiting note is listed as a queued special"
     );
+    assert_eq!(pending[0].text, GOAL_NOTE);
+    assert_eq!(pending[0].origin, hrdr_agent::Origin::System);
+    assert!(pending[0].is_special() && !pending[0].from_user());
+    assert_eq!(h.app.panes.main().pending, pending);
 
     let mut turns_ended = 0;
     let wait = async {
@@ -158,16 +164,20 @@ async fn a_note_left_when_the_turn_ends_without_another_round_opens_the_next_tur
     assert_eq!(occurrences(last, GOAL_NOTE), 1, "delivered once: {last}");
 }
 
-/// Cancelling the turn before its next round drops the note with the
-/// cancelled turn — it never lands in the composer — and the goal stays set.
+/// Cancelling the turn before the note is taken leaves the note queued for the
+/// next turn — it never lands in the composer — and the goal stays set.
 #[tokio::test]
-async fn cancelling_before_the_note_is_taken_drops_it_and_keeps_the_goal() {
+async fn cancelling_keeps_the_note_queued_and_the_goal_set() {
     let mut h = harness_behind_a_running_turn().await;
     h.type_str("/goal keep releases green");
     h.press(KeyCode::Enter);
 
     h.app.cancel_turn();
-    assert!(h.app.pending().is_empty(), "nothing is left queued");
+    let pending = h.app.registry.pending_messages(hrdr_agent::MAIN_KEY);
+    assert_eq!(pending.len(), 1, "the note stays queued");
+    assert_eq!(pending[0].text, GOAL_NOTE);
+    assert_eq!(pending[0].origin, hrdr_agent::Origin::System);
+    assert!(pending[0].is_special());
     assert_eq!(
         h.app.editor.content(),
         "",

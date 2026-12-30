@@ -44,16 +44,19 @@ impl App {
     }
 
     /// Abort the in-flight agent task, returning queued human input to the
-    /// composer and visibly discarding peers. Returns the number of peer
-    /// messages removed from the mailbox. Cancel never starts the next turn.
-    pub(super) fn cancel_turn(&mut self) -> usize {
-        self.cancel_model_turn(true).peer_count
+    /// composer. Only user-authored messages come off the queue; every special
+    /// delivery (peer messages, tool reports, harness notes, orchestrator
+    /// instructions) stays queued for the next turn. Cancel never starts the
+    /// next turn.
+    pub(super) fn cancel_turn(&mut self) -> CancelOutcome {
+        self.cancel_model_turn(true)
     }
 
     /// The model-turn half of cancellation. `restore_queued` puts queued human
     /// prompts back into the composer (the local Esc/Ctrl+C path); when false,
     /// remote hub cancellation discards them without touching the local editor
-    /// or pending attachments.
+    /// or pending attachments. Either way, every non-user special delivery
+    /// stays queued for the next turn.
     pub(super) fn cancel_model_turn(&mut self, restore_queued: bool) -> CancelOutcome {
         // Cancel is kill-only: a `Park` left behind by an interrupt must not
         // turn a later Esc-Esc into a detach.
@@ -78,45 +81,37 @@ impl App {
         // whatever turn came next, minutes later. The composer is the one place
         // they are visible and under the user's control.
         //
-        // A queued command (`/compact`) is dropped with them: it was queued to run
-        // after work the user has just stopped, and the composer has no place for
-        // it among the messages.
+        // Special deliveries — peer messages, tool reports, harness notes and
+        // orchestrator instructions — are not the user's and must not be lost
+        // to a cancel: they stay queued and are delivered when the next turn
+        // starts. Only `Origin::User` input comes off the queue here. A queued
+        // command (`/compact`) is dropped with the cancelled turn: it was queued
+        // to run after work the user has just stopped, and the composer has no
+        // place for it among the messages.
         //
-        // Drain before the abort so a host-owned turn's cancel finds the queue
-        // already empty and cannot steal what goes back to the composer.
-        let dropped_commands = self.queued_commands();
-        let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
+        // Take before the abort so a host-owned turn's cancel finds the queue
+        // already cleared of what belongs to the cancelled turn and cannot steal
+        // what goes back to the composer.
+        let drain = self.registry.take_pending_for_cancel(hrdr_agent::MAIN_KEY);
+        let dropped_commands = drain.dropped_commands;
         self.abort_in_flight_turn(restore_queued);
         self.settle_interrupted_turn();
         self.end_watched_turn();
-        let peer_count = pending
-            .iter()
-            .filter(|envelope| envelope.from.is_peer())
-            .count();
-        if peer_count != 0 {
-            self.push_entry(Entry::system(format!(
-                "Discarded {peer_count} queued peer messages on cancellation."
-            )));
-        }
         if dropped_commands != 0 {
             self.push_entry(Entry::system(format!(
                 "Dropped {dropped_commands} queued command(s) on cancellation."
             )));
         }
-        // A harness note (`/goal <text>`'s) is not the user's to edit: it is
-        // dropped with the cancelled turn, and the goal it announced stays set.
-        let pending: Vec<String> = pending
+        let pending: Vec<String> = drain
+            .user
             .into_iter()
-            .filter(|envelope| {
-                !envelope.from.is_peer() && envelope.from != hrdr_agent::Origin::System
-            })
             .map(|envelope| envelope.body.display)
             .collect();
         let discarded = pending.len();
         if !restore_queued {
             self.push_entry(Entry::system(hrdr_app::cancel_message(discarded)));
             return CancelOutcome {
-                peer_count,
+                kept_specials: drain.kept_specials,
                 discarded,
                 dropped_commands,
             };
@@ -124,7 +119,7 @@ impl App {
         if pending.is_empty() {
             self.push_entry(Entry::system(hrdr_app::cancel_message(0)));
             return CancelOutcome {
-                peer_count,
+                kept_specials: drain.kept_specials,
                 discarded,
                 dropped_commands,
             };
@@ -143,7 +138,7 @@ impl App {
             restored_lines,
         )));
         CancelOutcome {
-            peer_count,
+            kept_specials: drain.kept_specials,
             discarded,
             dropped_commands,
         }
@@ -373,24 +368,16 @@ impl App {
     }
 
     pub(super) fn request_quit_with(&mut self, restore_queued: bool) {
-        if restore_queued {
-            if self.running() || self.turn_handle.is_some() {
-                // The cancel discards every peer message the mailbox holds; on the
-                // way out each is a message the exit report owes its sender. Count
-                // the exact envelopes `cancel_turn` drains, so `shutdown_messaging`
-                // does not count them again and nothing accepted right before the
-                // drain goes uncounted.
-                self.messaging.undelivered_on_exit += self.cancel_turn();
-            }
-        } else if self.running() || self.turn_handle.is_some() {
-            let outcome = self.cancel_model_turn(false);
-            self.messaging.undelivered_on_exit += outcome.peer_count;
-        } else {
-            let pending = self.registry.drain_pending(hrdr_agent::MAIN_KEY);
-            self.messaging.undelivered_on_exit += pending
-                .iter()
-                .filter(|envelope| envelope.from.is_peer())
-                .count();
+        if self.running() || self.turn_handle.is_some() {
+            // Cancelling the turn restores or discards queued human input and
+            // drops held commands; special deliveries (peers included) stay on
+            // the mailbox, so `shutdown_messaging`'s `Messaging::close` counts
+            // them once on the way out.
+            self.cancel_model_turn(restore_queued);
+        } else if !restore_queued {
+            // Remote quit with no active turn: drop the user's queued input and
+            // held commands, keeping special deliveries for the exit count.
+            self.registry.take_pending_for_cancel(hrdr_agent::MAIN_KEY);
         }
         self.should_quit = true;
     }

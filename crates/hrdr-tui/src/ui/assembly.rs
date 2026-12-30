@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use hrdr_agent::{
     ERROR_NOTICE_MARKER,
     EntryId,
+    Origin,
+    PendingMessage,
 };
 
 use hrdr_app::error_display_text;
@@ -1160,25 +1162,38 @@ pub(super) fn transcript_chunks<'a>(
     assembly: &TranscriptAssembly,
     app: &'a App,
     width: u16,
-    queued: Vec<String>,
+    queued: Vec<PendingMessage>,
 ) -> (Vec<Chunk<'a>>, Vec<usize>, Option<Color>) {
     let (mut chunks, msg_at, panel_above) = materialize_transcript(assembly, app, width);
     if !queued.is_empty() {
         let theme = &app.theme;
-        let bg = BlockKind::Queued.bg(theme);
         let badge = Style::default().fg(Color::Black).bg(theme.warn).bold();
         for msg in &queued {
-            // A queued message is the same prompt, shown before its turn:
-            // literal here too, so what is queued reads as what will be sent.
-            let mut body = text_lines(msg, Style::default().fg(theme.md_theme().text));
+            // A user's queued message is the same prompt, shown before its turn:
+            // literal here too, so what is queued reads as what will be sent. A
+            // special delivery is not the user speaking: it takes the notice
+            // surface and never the user-prompt styling. Peer messages and tool
+            // reports label their provenance, while orchestrator instructions
+            // and harness notes use plain "Queued".
+            let (kind, label) = if msg.from_user() {
+                (BlockKind::Queued, " Queued ")
+            } else {
+                let label = match &msg.origin {
+                    Origin::Peer(..) => " Queued peer ",
+                    Origin::Tool(_) => " Queued tool result ",
+                    Origin::User | Origin::Orchestrator | Origin::System => " Queued ",
+                };
+                (BlockKind::Command, label)
+            };
+            let mut body = text_lines(&msg.text, Style::default().fg(theme.md_theme().text));
             body.push(Line::raw(""));
-            body.push(Line::from(Span::styled(" Queued ", badge)));
+            body.push(Line::from(Span::styled(label, badge)));
             chunks.push(Chunk::plain(
                 ChunkRows::Ready(Rc::new(render_block(
                     body,
                     width as usize,
-                    bg,
-                    BlockKind::Queued.border(theme),
+                    kind.bg(theme),
+                    kind.border(theme),
                 ))),
                 None,
             ));

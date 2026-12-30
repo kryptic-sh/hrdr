@@ -1129,8 +1129,8 @@ async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer(
         );
     }
 
-    // Queued-only cancellation discards pending envelopes without restoring them,
-    // counting human and peer messages separately in the Notice.
+    // Queued-only cancellation discards the user's pending messages and keeps
+    // special deliveries (peers) queued, counting each in the Notice.
     let status = h.app.registry.enqueue(
         hrdr_agent::MAIN_KEY,
         hrdr_agent::Envelope::user(hrdr_agent::Steer::plain("orphan queued")),
@@ -1145,7 +1145,12 @@ async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer(
     let req = hub.send(HubCommand::Cancel);
     let (ok, err) = pump_until_hub_ack(&mut h, &mut hub, &req).await;
     assert!(ok, "queued-only cancel acked: {err:?}");
-    assert!(h.app.pending().is_empty());
+    assert_eq!(
+        h.app.pending().len(),
+        1,
+        "the peer stays queued, only the user's message is discarded"
+    );
+    assert_eq!(h.app.registry.pending_peers(hrdr_agent::MAIN_KEY), 1);
     assert_eq!(h.app.editor.content().trim(), "keep draft");
     assert_eq!(h.app.pending_attachments.len(), 1);
     let notice = wait_hub_event(&mut hub, |event| {
@@ -1160,13 +1165,20 @@ async fn hub_cancel_stops_model_and_shell_discards_queue_and_preserves_composer(
         "notice names one discarded human message: {message}"
     );
     assert!(
-        message.contains("discarded 1 queued peer message(s)"),
-        "notice names one discarded peer message: {message}"
+        message.contains("kept 1 queued message(s)"),
+        "notice names the peer left queued: {message}"
+    );
+    assert!(
+        !message.contains("discarded 1 queued peer message(s)"),
+        "the peer stays queued, it is not reported discarded: {message}"
     );
     assert!(
         !message.contains("discarded 2 queued message(s)"),
         "notice must not fold peers into the human count: {message}"
     );
+
+    // Drop the kept peer before the idle no-op check below.
+    assert!(h.app.registry.take_pending(hrdr_agent::MAIN_KEY).is_some());
 
     // Idle Cancel with nothing active or queued is an ok no-op.
     while hub.event_rx.try_recv().is_ok() {}

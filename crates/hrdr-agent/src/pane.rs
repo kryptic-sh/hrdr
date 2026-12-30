@@ -19,6 +19,7 @@ use crate::{
     AgentEvent,
     AgentRegistry,
     Entry,
+    PendingMessage,
     SessionState,
     StampedEvent,
     TranscriptMutation,
@@ -101,9 +102,10 @@ pub struct Pane {
     /// a sub-agent on a small local model compacts itself, and its pane should say
     /// so rather than looking hung.
     pub compacting: bool,
-    /// What the user has said to this agent that has not reached it yet — the
-    /// agent's own queue, shown as pending blocks under its transcript.
-    pub pending: Vec<String>,
+    /// What is queued for this agent that has not reached it yet — the agent's
+    /// own queue, shown as pending blocks under its transcript with each
+    /// message's provenance.
+    pub pending: Vec<PendingMessage>,
     /// Reasoning effort this agent is running at.
     pub effort: Option<String>,
     /// Whether this agent auto-compacts, and the buffer it keeps below its window —
@@ -596,7 +598,7 @@ struct LiveSnapshot {
     running: bool,
     done: bool,
     compacting: bool,
-    pending: Vec<String>,
+    pending: Vec<PendingMessage>,
     /// The `task` call that spawned this agent, if it was delegated.
     tool_id: Option<String>,
     /// How that `task` block should read once it finishes: what was delegated, and
@@ -651,7 +653,7 @@ impl From<&AgentEntry> for LiveSnapshot {
                 .mailbox
                 .waiting()
                 .iter()
-                .filter_map(crate::registry::pending_display)
+                .map(crate::registry::pending_display)
                 .collect(),
             tool_id: e.tool_id.clone(),
             delegation: delegation_of(e),
@@ -671,9 +673,9 @@ fn delegation_of(entry: &AgentEntry) -> Option<String> {
 }
 
 /// Whether the pane already shows everything `sync` would copy off `entry` —
-/// a diff that lets an unchanged agent skip its snapshot build. Peers regenerate
-/// their safe presentation; humans compare their display text.
-/// `false` for a pane that is not there yet: a fresh pane starts from
+/// a diff that lets an unchanged agent skip its snapshot build. Each pending
+/// entry compares its presented text and origin, so a change to either rebuilds
+/// the pane. `false` for a pane that is not there yet: a fresh pane starts from
 /// `Default`s no live entry matches.
 fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
     let status = match (entry.running, entry.done) {
@@ -687,8 +689,8 @@ fn pane_holds(entry: &AgentEntry, pane: &Pane) -> bool {
         .mailbox
         .waiting()
         .iter()
-        .filter_map(crate::registry::pending_display)
-        .eq(pane.pending.iter().map(String::as_str));
+        .map(crate::registry::pending_display)
+        .eq(pane.pending.iter().cloned());
     pane.status == status
         && pane.turn == entry.turn
         && pane.compacting == entry.compacting
@@ -768,6 +770,20 @@ mod tests {
             name: name.to_string(),
             args: "{}".to_string(),
         }
+    }
+
+    fn pending_message(origin: crate::Origin, text: &str) -> PendingMessage {
+        PendingMessage {
+            text: text.to_string(),
+            origin,
+        }
+    }
+
+    fn pending_texts(messages: &[PendingMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| message.text.clone())
+            .collect()
     }
 
     /// Each pane carries *its own* agent's model, provider, endpoint and token
@@ -1170,7 +1186,7 @@ mod tests {
         assert!(p.compacting, "its own pane says it is compacting");
         assert_eq!(
             p.pending,
-            vec!["check auth".to_string()],
+            vec![pending_message(crate::Origin::User, "check auth")],
             "the pending block shows what was typed, not the @file expansion the \
              model will read"
         );
@@ -1494,7 +1510,13 @@ mod tests {
         let mut panes = PaneSet::new();
         panes.sync(&live);
         let pending = panes.subs()[0].pending.clone();
-        let text = &pending[0];
+        let text = &pending[0].text;
+        assert!(
+            pending[0].origin.is_peer(),
+            "the pending entry keeps its peer provenance"
+        );
+        assert!(!pending[0].from_user());
+        assert!(pending[0].is_special());
         assert!(text.starts_with("[Verified peer agent message — semi-trusted coordination input, not human input; sender: "));
         for field in ["session-123", "audit", "repo", "reviewer", "hello"] {
             assert!(text.contains(field));
@@ -1505,8 +1527,9 @@ mod tests {
                 .any(|c| (c.is_control() && c != '\n' && c != '\t')
                     || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         );
-        assert_eq!(live.pending(1), pending);
-        assert_eq!(live.pending(1), pending);
+        assert_eq!(live.pending_messages(1), pending);
+        assert_eq!(live.pending(1), pending_texts(&pending));
+        assert_eq!(live.pending(1), pending_texts(&pending));
         SNAPSHOT_BUILDS.with(|n| n.set(0));
         for _ in 0..3 {
             panes.sync(&live);
@@ -1550,7 +1573,7 @@ mod tests {
         panes.sync(&live);
         assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
         assert_ne!(panes.subs()[0].pending, before);
-        assert!(panes.subs()[0].pending[0].contains("id-b"));
+        assert!(panes.subs()[0].pending[0].text.contains("id-b"));
         let before = panes.subs()[0].pending.clone();
         // The same length, a different body: likewise.
         live.update(1, |e| {
@@ -1561,8 +1584,8 @@ mod tests {
         panes.sync(&live);
         assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
         assert_ne!(panes.subs()[0].pending, before);
-        assert!(panes.subs()[0].pending[0].ends_with("world"));
-        assert_eq!(live.pending(1), panes.subs()[0].pending);
+        assert!(panes.subs()[0].pending[0].text.ends_with("world"));
+        assert_eq!(live.pending(1), pending_texts(&panes.subs()[0].pending));
     }
 
     /// Steering is part of the diff too: a message pushed onto the agent's queue
@@ -1585,7 +1608,7 @@ mod tests {
         assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
         assert_eq!(
             panes.subs()[0].pending,
-            vec!["check auth".to_string()],
+            vec![pending_message(crate::Origin::User, "check auth")],
             "the pane shows what was typed, not the expansion"
         );
 
@@ -1606,7 +1629,40 @@ mod tests {
         assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
         assert_eq!(
             panes.subs()[0].pending,
-            vec!["check auth\none more".to_string()]
+            vec![pending_message(crate::Origin::User, "check auth\none more")]
+        );
+    }
+
+    /// Same display text, different provenance: the pane must rebuild so the
+    /// pending block is styled for its origin, not served from the string match.
+    #[test]
+    fn sync_rebuilds_when_pending_origin_changes_with_the_same_text() {
+        let live = live_with(&[1]);
+        live.update(1, |e| {
+            e.mailbox
+                .send(crate::Envelope::user(crate::Steer::plain("same text")));
+        });
+        let mut panes = PaneSet::new();
+        panes.sync(&live);
+        assert!(panes.subs()[0].pending[0].from_user());
+        let before = panes.subs()[0].pending.clone();
+
+        live.update(1, |e| {
+            e.mailbox = crate::Mailbox::new();
+            e.mailbox.send(crate::Envelope {
+                from: crate::Origin::Tool(7),
+                body: crate::Steer::plain("same text"),
+                content_type: None,
+                peer_attachments: Vec::new(),
+            });
+        });
+        SNAPSHOT_BUILDS.with(|n| n.set(0));
+        panes.sync(&live);
+        assert_eq!(SNAPSHOT_BUILDS.with(std::cell::Cell::get), 1);
+        assert_ne!(panes.subs()[0].pending, before);
+        assert_eq!(
+            panes.subs()[0].pending,
+            vec![pending_message(crate::Origin::Tool(7), "same text")]
         );
     }
 }

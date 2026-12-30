@@ -425,17 +425,14 @@ impl super::App {
         // counted before the cancel or the drain below drops them, and reported
         // after the reset like the peers.
         let dropped_commands = self.queued_commands();
-        let mut discarded_peers = if restore_queued {
-            if self.running() || self.turn_handle.is_some() {
-                self.cancel_turn()
-            } else {
-                0
-            }
-        } else if self.running() || self.turn_handle.is_some() {
-            self.cancel_model_turn(false).peer_count
-        } else {
-            0
-        };
+        if self.running() || self.turn_handle.is_some() {
+            // Cancellation takes the user's queued input and leaves special
+            // deliveries (peers included) queued; the reset's drain below takes
+            // them with the rest of the cleared conversation and counts each
+            // peer once.
+            self.cancel_model_turn(restore_queued);
+        }
+        let mut discarded_peers = 0;
         // The aborted turn may hold the agent a moment longer, which defers
         // `Agent::clear`: until then a watch's unread report would open a turn on
         // the emptied session. The file of the session left still names the

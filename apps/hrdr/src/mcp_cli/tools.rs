@@ -49,7 +49,7 @@ pub(crate) const TOOLS: &[McpToolSpec] = &[
     },
     McpToolSpec {
         name: "session_cancel",
-        description: "Cancel a session's running turn, settling open tools, and return the queued message texts it removed. Idempotent; it does not stop the session, only the turn.",
+        description: "Cancel a session's running turn, settling open tools, and return the queued user message texts it removed. Special deliveries (peer messages, tool reports, harness notes, orchestrator instructions) stay queued. Idempotent; it does not stop the session, only the turn.",
         schema: schema_cancel,
     },
     McpToolSpec {

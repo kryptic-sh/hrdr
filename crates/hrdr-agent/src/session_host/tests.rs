@@ -1190,7 +1190,11 @@ async fn cancel_settles_tools_before_turn_ended_and_restores_only_user_steers() 
     };
     assert_eq!(restored.len(), 1, "only the user steer is restored");
     assert_eq!(restored[0].display, "queued user");
-    assert_eq!(handle.snapshot().queued, 0);
+    assert_eq!(
+        handle.snapshot().queued,
+        2,
+        "the tool report and the harness note stay queued for the next turn"
+    );
 
     let events = wait_for_event(&handle, &mut cursor, |event| {
         matches!(

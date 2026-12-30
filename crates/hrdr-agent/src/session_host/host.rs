@@ -502,7 +502,7 @@ impl SessionHost {
         Ok(())
     }
 
-    /// Cancel `to`'s running turn and drain its queued input.
+    /// Cancel `to`'s running turn and drain its queued user input.
     async fn cancel_command(
         &self,
         to: AgentRef,
@@ -581,11 +581,14 @@ impl SessionHost {
             // order included, for its relaunched turn.
             Vec::new()
         } else {
-            let pending = self.registry.drain_pending(key);
+            // Cancel pops only the user's own input; every special delivery
+            // (peers, tool reports, harness notes, orchestrator instructions)
+            // stays queued for the next turn.
+            let drain = self.registry.take_pending_for_cancel(key);
             if restore_queued {
-                pending
+                drain
+                    .user
                     .into_iter()
-                    .filter(|envelope| envelope.from.delivers_as_user())
                     .map(|envelope| envelope.body)
                     .collect()
             } else {

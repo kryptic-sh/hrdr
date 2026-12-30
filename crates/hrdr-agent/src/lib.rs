@@ -159,6 +159,7 @@ pub use registry::{
     EventLog,
     EventTap,
     MAIN_KEY,
+    PendingMessage,
     PromptDelivery,
     ReleaseOutcome,
     RemotePeerContext,
@@ -272,11 +273,13 @@ pub mod seam;
 pub use seam::{
     Address,
     AgentId,
+    CancelDrain,
     Envelope,
     InProcess,
     Mailbox,
     Origin,
     PeerKind,
+    QueueDisposition,
     Transport,
 };
 pub mod session_tools;

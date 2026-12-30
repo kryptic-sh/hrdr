@@ -6,24 +6,55 @@ use super::AgentRegistry;
 use crate::Mailbox;
 use crate::messaging::SendStatus;
 use crate::router::Refused;
+use crate::seam::{
+    CancelDrain,
+    QueueDisposition,
+};
 use crate::{
     Envelope,
     Origin,
 };
 
-/// Queue presentation preserves peer provenance without exposing terminal
-/// controls. A harness note (`/goal <text>`'s, [`Origin::System`]) is not
-/// listed: it is not a message anyone typed or sent, so it does not show among
-/// the queued ones (`None`).
-pub(crate) fn pending_display(envelope: &Envelope) -> Option<String> {
-    match &envelope.from {
-        Origin::Peer(sender, kind) => Some(crate::peer::presentation(
-            sender,
-            &envelope.body.display,
-            *kind,
-        )),
-        Origin::System => None,
-        _ => Some(envelope.body.display.clone()),
+/// One queued message as the frontend displays it: terminal-safe text and the
+/// provenance that says whether it is the user's own input or a special
+/// delivery (peer message, tool report, harness note, orchestrator
+/// instruction).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMessage {
+    /// Terminal-safe display text (peer provenance included).
+    pub text: String,
+    /// The queued envelope's provenance.
+    pub origin: Origin,
+}
+
+impl PendingMessage {
+    /// Whether this queued message came from the user.
+    pub fn from_user(&self) -> bool {
+        self.origin.is_from_user()
+    }
+
+    /// Whether this queued message is a special delivery that survives
+    /// cancellation.
+    pub fn is_special(&self) -> bool {
+        matches!(self.origin.queue_disposition(), QueueDisposition::Special)
+    }
+}
+
+/// Queue presentation keeps every queued envelope, preserving peer provenance
+/// without exposing terminal controls. A harness note (`/goal <text>`'s,
+/// [`Origin::System`]) is a queued special too: it shows as itself.
+pub(crate) fn pending_display(envelope: &Envelope) -> PendingMessage {
+    let text = match &envelope.from {
+        Origin::Peer(sender, kind) => {
+            crate::peer::presentation(sender, &envelope.body.display, *kind)
+        }
+        Origin::User | Origin::Orchestrator | Origin::Tool(_) | Origin::System => {
+            envelope.body.display.clone()
+        }
+    };
+    PendingMessage {
+        text,
+        origin: envelope.from.clone(),
     }
 }
 
@@ -94,19 +125,27 @@ impl AgentRegistry {
         })
     }
 
-    /// What is still waiting to reach agent `key`, with peers attributed and
-    /// terminal-safe rather than presented as human input. Input held behind a
-    /// queued command is included, after the rest ([`Mailbox::waiting`]).
-    pub fn pending(&self, key: u64) -> Vec<String> {
+    /// What is still waiting to reach agent `key`, with provenance preserved —
+    /// peers attributed and terminal-safe rather than presented as human input.
+    /// Input held behind a queued command is included, after the rest
+    /// ([`Mailbox::waiting`]).
+    pub fn pending_messages(&self, key: u64) -> Vec<PendingMessage> {
         self.with(|v| {
             v.iter().find(|e| e.key == key).map_or_else(Vec::new, |e| {
-                e.mailbox
-                    .waiting()
-                    .iter()
-                    .filter_map(pending_display)
-                    .collect()
+                e.mailbox.waiting().iter().map(pending_display).collect()
             })
         })
+    }
+
+    /// The display text of what is still waiting to reach agent `key`, with
+    /// peers attributed and terminal-safe rather than presented as human input.
+    /// Input held behind a queued command is included, after the rest
+    /// ([`Mailbox::waiting`]).
+    pub fn pending(&self, key: u64) -> Vec<String> {
+        self.pending_messages(key)
+            .into_iter()
+            .map(|message| message.text)
+            .collect()
     }
 
     /// Take the message at the head of agent `key`'s queue, provenance and all.
@@ -140,6 +179,19 @@ impl AgentRegistry {
             v.iter()
                 .find(|e| e.key == key)
                 .map(|e| e.mailbox.drain_all())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Take what a cancelled turn removes from agent `key`'s queue while keeping
+    /// special deliveries (peer messages, tool reports, harness notes,
+    /// orchestrator instructions) queued for the next turn
+    /// ([`Mailbox::take_for_cancel`]).
+    pub fn take_pending_for_cancel(&self, key: u64) -> CancelDrain {
+        self.with(|v| {
+            v.iter()
+                .find(|e| e.key == key)
+                .map(|e| e.mailbox.take_for_cancel())
                 .unwrap_or_default()
         })
     }

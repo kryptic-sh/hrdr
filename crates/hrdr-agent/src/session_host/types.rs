@@ -300,7 +300,7 @@ pub enum CommandAck {
     },
     /// The cancel command ran.
     Cancelled {
-        /// Queued input returned to the caller, in submission order.
+        /// Queued user input returned to the caller, in submission order.
         restored: Vec<Steer>,
     },
     /// An interactive ask was answered.

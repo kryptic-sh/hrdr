@@ -362,9 +362,9 @@ async fn a_busy_session_leaves_peer_messages_on_its_mailbox() {
     sender.close().await;
 }
 
-/// A quit with a turn running counts what that turn's cancel discards: the
-/// count is taken before the cancel drains the mailbox, so `close()` at exit
-/// finds nothing to add.
+/// A quit with a turn running does not discard the peer messages the cancel
+/// leaves queued: they stay on the mailbox, so `close()` at exit counts them
+/// once.
 #[tokio::test]
 async fn a_quit_during_a_turn_counts_the_peer_messages_it_cancels() {
     let _data_home = isolated_data_home();
@@ -383,17 +383,20 @@ async fn a_quit_during_a_turn_counts_the_peer_messages_it_cancels() {
     assert_eq!(h.app.registry.pending_peers(hrdr_agent::MAIN_KEY), 2);
     assert_eq!(h.app.messaging.pending(), 2);
 
-    // The quit cancels the running turn, which takes and discards what the
-    // mailbox held; nothing more is delivered on the way out.
+    // The quit cancels the running turn, which leaves the special peer
+    // deliveries queued; nothing more is delivered on the way out.
     h.app.request_quit();
     h.app.maybe_deliver_peer();
     assert_eq!(
         h.app.messaging.pending(),
-        0,
-        "the cancelled turn took what the mailbox held"
+        2,
+        "the cancelled turn left the peer messages queued"
     );
     h.app.shutdown_messaging().await;
-    assert_eq!(h.app.messaging.undelivered_on_exit, 2);
+    assert_eq!(
+        h.app.messaging.undelivered_on_exit, 2,
+        "the closing mailbox counts them once"
+    );
     assert!(
         find(&sender, &id).await.is_none(),
         "the exiting session leaves discovery"

@@ -571,15 +571,19 @@ The in-session paths:
   (`InputQueue::submit_note`, the same admission as `submit`), as a harness note
   (`Envelope::system`, `Origin::System`): it opens a turn on an idle agent and
   is taken at the next round boundary of a running one, never merges with the
-  user's messages, is never taken back by Up, and a cancel drops it rather than
-  handing it back. `deliver_user_message` records it as a nudge
-  (`MessageOrigin::Nudge`), with no hook, recall or `Steered` row. Held messages
-  count against the mailbox's bounds, show as pending after the queued ones
-  (`Mailbox::waiting`), are what Up takes back first, and are handed back by a
-  cancel; a cancel drops the queued commands and says how many
+  user's messages, and is never taken back by Up. A cancel leaves it queued for
+  the next turn rather than dropping or handing it back. `deliver_user_message`
+  records it as a nudge (`MessageOrigin::Nudge`), with no hook, recall or
+  `Steered` row. Held messages count against the mailbox's bounds, show as
+  pending after the queued ones (`Mailbox::waiting`), and are what Up takes back
+  first. A cancel returns only `Origin::User` envelopes to the caller (the
+  composer, or discarded on a remote cancel); peers, tool reports, harness notes
+  and orchestrator instructions stay queued, with held specials promoted onto
+  the queue's tail. A cancel drops the queued commands and says how many
   (`Dropped N queued command(s) on cancellation.`); the hub's Cancel names them
-  in its reply (`dropped N queued command(s)`), and `/clear` drops them too and
-  says `Dropped N queued command(s) with the cleared conversation.` These three
+  in its reply (`dropped N queued command(s)`) and names kept specials as
+  `kept N queued message(s)`; `/clear` drops them too and says
+  `Dropped N queued command(s) with the cleared conversation.` These three
   behaviours (the cancel drop, no merge across a command, peers skipping the
   hold, below) are provisional: see the [backlog](backlog/input-queue.md). Peer
   deliveries bypass the hold: they go onto the queue, so a peer message arriving

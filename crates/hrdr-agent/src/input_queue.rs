@@ -246,10 +246,10 @@ mod tests {
     }
 
     /// A harness note goes the way a message does — a turn takes it from the
-    /// queue — but it is not listed among the queued messages, and it never
-    /// merges with the user's.
+    /// queue — and it is listed among the queued specials, never merging with
+    /// the user's messages.
     #[test]
-    fn a_pending_note_is_queued_but_not_listed_as_a_message() {
+    fn a_pending_note_is_listed_as_a_special_and_never_merges() {
         let live = idle_main();
         live.begin_turn(MAIN_KEY);
         let queue = live.input_queue(MAIN_KEY);
@@ -266,7 +266,17 @@ mod tests {
             ],
             "on the queue, unmerged"
         );
-        assert_eq!(live.pending(MAIN_KEY), vec!["typed".to_string()]);
+        assert_eq!(
+            live.pending(MAIN_KEY),
+            vec![
+                "typed".to_string(),
+                "The user set the goal: ship".to_string()
+            ]
+        );
+        let pending = live.pending_messages(MAIN_KEY);
+        assert!(pending[0].from_user());
+        assert_eq!(pending[1].origin, Origin::System);
+        assert!(pending[1].is_special());
     }
 
     #[test]

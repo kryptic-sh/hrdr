@@ -191,13 +191,16 @@ sessions use `HubChildRegistration` / `ChildRegister` / `ChildRetire` /
   permissive token-file modes warn.
 - **Commands and capabilities.** `HubCommand` is `Prompt`, `Cancel` and
   `AskReply`; per-session `HubCapabilities` are enforced server-side before
-  dispatch. Remote `Cancel` stops the active model turn, discards queued input
-  without restoring it to the local composer, cancels a running `!` user-shell
-  command and stops a failed turn from being tried again. The notice it answers
-  with names each. There is no guardrail approval endpoint or PWA approval bar;
-  approvals flow through the `ask` path (`AskPrompt`/`AskReply`). The server
-  caps connected sessions and children, times out idle node connections
-  (`node_idle_timeout`), and bounds event fields/frames/queues.
+  dispatch. Remote `Cancel` stops the active model turn, discards queued user
+  input without restoring it to the local composer, keeps special deliveries
+  (peers, tool reports, harness notes, orchestrator instructions) queued, drops
+  queued commands, cancels a running `!` user-shell command and stops a failed
+  turn from being tried again. The notice it answers with names each, including
+  `kept N queued message(s)` for specials left queued. There is no guardrail
+  approval endpoint or PWA approval bar; approvals flow through the `ask` path
+  (`AskPrompt`/`AskReply`). The server caps connected sessions and children,
+  times out idle node connections (`node_idle_timeout`), and bounds event
+  fields/frames/queues.
 - **A failed turn that waits.** While a
   [failed turn waits](providers.md#starting-a-failed-turn-again), the session's
   idle `StatusUpdate` has a `detail` such as
