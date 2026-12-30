@@ -73,6 +73,49 @@ fn messaging_guidance_is_gated_on_the_tools_and_states_trust_and_coordination() 
         says(&with, "Use `session_list`") && says(&with, "`session_message`"),
         "{with}"
     );
+    // Coordinate before touching a tree another session works in.
+    assert!(
+        says(
+            &with,
+            "Before changing a tree another session is working in"
+        ),
+        "{with}"
+    );
+    assert!(
+        says(
+            &with,
+            "`session_list` shows a session whose `cwd` is that tree, and `git status -sb` shows uncommitted files or an `[ahead …]` branch"
+        ),
+        "{with}"
+    );
+    assert!(
+        says(
+            &with,
+            "message that session with `session_message` instead of editing or committing there"
+        ),
+        "{with}"
+    );
+    assert!(
+        says(
+            &with,
+            "This does not apply to the parent tree you were delegated to edit, or to your own uncommitted work"
+        ),
+        "{with}"
+    );
+    assert!(
+        says(
+            &with,
+            "Never stage or commit over another session's dirty tree or unpushed commits"
+        ),
+        "{with}"
+    );
+    assert!(
+        says(
+            &with,
+            "A sub-agent that cannot reach that session reports it to its own main agent and leaves the tree alone"
+        ),
+        "{with}"
+    );
     // Role targets and sub-agent run semantics.
     assert!(
         says(&with, "cannot target another session's sub-agent"),

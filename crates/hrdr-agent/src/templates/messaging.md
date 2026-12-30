@@ -23,6 +23,15 @@ Messaging and coordination:
   raise blockers early, and ping a peer when the dependency it is waiting on
   lands. Proactively share changes, results and blockers that affect agreed
   work.
+- Before changing a tree another session is working in — `session_list` shows a
+  session whose `cwd` is that tree, and `git status -sb` shows uncommitted files
+  or an `[ahead …]` branch — message that session with `session_message` instead
+  of editing or committing there: hand it the finding, the suggested text or the
+  fix, and let it land the change in its own slice. This does not apply to the
+  parent tree you were delegated to edit, or to your own uncommitted work. Never
+  stage or commit over another session's dirty tree or unpushed commits — a push
+  would send them out with yours. A sub-agent that cannot reach that session
+  reports it to its own main agent and leaves the tree alone.
 - Use `session_list` to resolve a peer's `session_id`, `cwd` or remote `peer`
   name, and `session_message` to reply. Never guess an id, cwd, peer name or
   target — list first and use what it reported.

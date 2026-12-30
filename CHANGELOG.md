@@ -58,6 +58,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The messaging prompt tells the model to coordinate before editing another
+  session's tree.** When `session_list` shows a session whose `cwd` is that
+  tree, and `git status -sb` shows uncommitted files or an `[ahead …]` branch,
+  the model is told to message that session with `session_message` and let it
+  land the change instead of staging or committing over its tree; the rule does
+  not apply to the parent tree a sub-agent was delegated to edit, and a
+  sub-agent that cannot reach that session reports it to its own main agent
+  (`crates/hrdr-agent`).
 - **Unified activity sections in the TUI.** Consecutive thinking blocks and
   groupable tool calls between chat outputs now render as one expandable
   activity section: the collapsed summary aggregates thinking time and tool/file
