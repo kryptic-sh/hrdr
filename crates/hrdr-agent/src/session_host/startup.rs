@@ -173,6 +173,7 @@ pub(super) async fn start_session(
         open_lock: minted.open_lock,
         session_id_reservation: minted.reservation,
         persistence: spec.persistence,
+        wait_for_subagents: spec.wait_for_subagents,
         ask_policy: service.ask_policy,
         trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,
@@ -232,6 +233,7 @@ pub(super) async fn start_restored(
         open_lock: Some(open_lock),
         session_id_reservation: None,
         persistence: Persistence::Save,
+        wait_for_subagents: false,
         ask_policy: service.ask_policy,
         trusted: matches!(trust, TrustMode::Trusted),
         live_hosts,
@@ -250,6 +252,7 @@ struct BuildHostParams {
     open_lock: Option<SessionLock>,
     session_id_reservation: Option<crate::Reservation>,
     persistence: Persistence,
+    wait_for_subagents: bool,
     ask_policy: AskPolicy,
     trusted: bool,
     live_hosts: LiveHosts,
@@ -311,7 +314,7 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
     };
     params.stored_state.read_only = policy.read_only;
     agent.set_session_id(id.as_str().to_string());
-    if matches!(params.persistence, Persistence::Ephemeral) {
+    if params.wait_for_subagents || matches!(params.persistence, Persistence::Ephemeral) {
         agent.set_after_turn_end(hrdr_tools::AfterTurnEnd::WaitedFor);
     }
     let registry = agent.registry();
@@ -382,6 +385,7 @@ async fn build_host(mut params: BuildHostParams) -> Result<Arc<SessionHost>, Ses
         session_open_lock: params.open_lock,
         session_id_reservation: params.session_id_reservation,
         persistence: params.persistence,
+        wait_for_subagents: params.wait_for_subagents,
         idle_nudge_timeout_secs,
         profile,
         naming,

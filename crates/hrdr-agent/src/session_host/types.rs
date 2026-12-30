@@ -150,6 +150,10 @@ pub struct SessionSpec {
     /// Frontend capability narrowing for this session; it can only remove
     /// capability, never add any.
     pub narrowing: Narrowing,
+    /// Whether the host waits for delegated sub-agents and background work
+    /// after a turn ends and starts delivery turns for owed reports.
+    #[serde(default)]
+    pub wait_for_subagents: bool,
 }
 
 /// Optional narrow-only changes applied when resuming a saved session.

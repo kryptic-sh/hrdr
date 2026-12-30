@@ -86,6 +86,7 @@ pub(super) struct HostParts {
     pub(super) session_open_lock: Option<crate::SessionLock>,
     pub(super) session_id_reservation: Option<crate::Reservation>,
     pub(super) persistence: Persistence,
+    pub(super) wait_for_subagents: bool,
     pub(super) idle_nudge_timeout_secs: Option<u64>,
     pub(super) profile: Option<String>,
     pub(super) naming: SessionNaming,
@@ -152,6 +153,7 @@ pub(super) struct SessionHost {
     pub(super) ask: AskBroker,
     pub(super) live_hosts: Weak<Mutex<HashMap<LiveKey, Arc<SessionHost>>>>,
     pub(super) persistence: Persistence,
+    pub(super) wait_for_subagents: bool,
     pub(super) idle_nudge_timeout_secs: Option<u64>,
     pub(super) profile: Option<String>,
     pub(super) naming: SessionNaming,
@@ -191,6 +193,7 @@ impl SessionHost {
             ask: parts.ask,
             live_hosts: Arc::downgrade(&parts.live_hosts),
             persistence: parts.persistence,
+            wait_for_subagents: parts.wait_for_subagents,
             idle_nudge_timeout_secs: parts.idle_nudge_timeout_secs,
             profile: parts.profile,
             naming: parts.naming,
@@ -532,7 +535,8 @@ impl SessionHost {
                 start_wait = !state.closed
                     && !failed
                     && matches!(agent, AgentRef::Main)
-                    && matches!(self.persistence, Persistence::Ephemeral);
+                    && (self.wait_for_subagents
+                        || matches!(self.persistence, Persistence::Ephemeral));
             }
             if start_wait {
                 waiting = wait::prepare_locked(self, &mut state);

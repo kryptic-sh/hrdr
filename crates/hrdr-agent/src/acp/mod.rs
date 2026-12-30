@@ -8,6 +8,7 @@ pub(crate) mod cost;
 pub(crate) mod mcp_bridge;
 pub mod protocol;
 pub mod quota;
+pub mod server;
 pub(crate) mod session;
 pub mod stdio;
 pub(crate) mod tools;
@@ -393,9 +394,19 @@ impl AcpClient {
 
     /// Perform the ACP `initialize` handshake.
     pub async fn initialize(&self) -> Result<InitializeResult, AcpError> {
+        self.initialize_with_capabilities(&ClientCapabilities::default())
+            .await
+    }
+
+    /// Perform the ACP `initialize` handshake advertising
+    /// `client_capabilities` to the agent.
+    pub async fn initialize_with_capabilities(
+        &self,
+        client_capabilities: &ClientCapabilities,
+    ) -> Result<InitializeResult, AcpError> {
         let params = InitializeParams {
             protocol_version: ACP_PROTOCOL_VERSION,
-            client_capabilities: json!({}),
+            client_capabilities: serde_json::to_value(client_capabilities)?,
             client_info: ClientInfo {
                 name: "hrdr".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -783,6 +794,17 @@ impl AcpClient {
         let frame = json!({
             "jsonrpc": "2.0",
             "method": "session/cancel",
+            "params": params,
+        });
+        write_json_line_shared(&self.writer, &frame).await
+    }
+
+    /// Send an ACP request-cancel notification for `request_id`.
+    pub async fn cancel_request(&self, request_id: Value) -> Result<(), AcpError> {
+        let params = CancelRequestParams { request_id };
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": METHOD_CANCEL_REQUEST,
             "params": params,
         });
         write_json_line_shared(&self.writer, &frame).await

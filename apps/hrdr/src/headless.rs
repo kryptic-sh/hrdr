@@ -150,6 +150,7 @@ pub(crate) async fn run_headless(
             profile: None,
             persistence: Persistence::Ephemeral,
             narrowing: hrdr_tools::Narrowing::default(),
+            wait_for_subagents: false,
         })
         .await
     {

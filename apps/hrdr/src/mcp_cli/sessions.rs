@@ -107,6 +107,7 @@ async fn session_start(state: &Arc<ServerState>, arguments: Value) -> Result<Val
         profile: agent,
         persistence: Persistence::Save,
         narrowing,
+        wait_for_subagents: false,
     };
     let _control = state.control.lock().await;
     check_session_cap(state).await?;

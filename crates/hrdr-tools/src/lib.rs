@@ -366,8 +366,12 @@ pub struct Narrowing {
     /// Run read-only: the registry keeps only read-only tools (plus a shell
     /// confined by the read sandbox) and the session cannot write.
     pub read_only: bool,
-    /// Refuse detached background work (`shell` with `background: true`).
+    /// Refuse detached background work (`shell` with `background: true`) and
+    /// `agent` delegation.
     pub no_background: bool,
+    /// Refuse detached `shell` background commands only, leaving `agent`
+    /// delegation allowed.
+    pub no_background_shell: bool,
     /// Refuse repeating background watches (`shell` with `type: "watch"`).
     pub no_watches: bool,
     /// Disable cross-session messaging tools and transport.
@@ -380,6 +384,7 @@ impl Narrowing {
         Self {
             read_only: self.read_only || other.read_only,
             no_background: self.no_background || other.no_background,
+            no_background_shell: self.no_background_shell || other.no_background_shell,
             no_watches: self.no_watches || other.no_watches,
             no_messaging: self.no_messaging || other.no_messaging,
         }
@@ -405,8 +410,8 @@ pub fn is_messaging_tool(name: &str) -> bool {
 
 /// Enforce a session's [`Narrowing`] against a tool call before the tool runs:
 /// cross-session messaging tools under `no_messaging`, `agent` under
-/// `no_background`, and shell `background`/watch/repeat calls under
-/// `no_background`/`no_watches`.
+/// `no_background`, and shell `background` calls under `no_background` or
+/// `no_background_shell`, and watch/repeat calls under `no_watches`.
 ///
 /// # Errors
 ///
@@ -421,25 +426,23 @@ pub fn check_narrowing(
             "cross-session messaging is disabled in this session: `{tool_name}` is not available"
         );
     }
-    if narrowing.no_background {
-        match tool_name {
-            "agent" => bail!(
-                "sub-agent delegation is disabled in this session: `agent` always spawns \
-                 background sub-agents"
-            ),
-            "shell"
-                if args
-                    .get("background")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false) =>
-            {
-                bail!(
-                    "background commands are disabled in this session; run the command in the \
-                     foreground with a `timeout_secs` that covers the wait"
-                );
-            }
-            _ => {}
-        }
+    if narrowing.no_background && tool_name == "agent" {
+        bail!(
+            "sub-agent delegation is disabled in this session: `agent` always spawns background \
+             sub-agents"
+        );
+    }
+    if (narrowing.no_background || narrowing.no_background_shell)
+        && tool_name == "shell"
+        && args
+            .get("background")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    {
+        bail!(
+            "background commands are disabled in this session; run the command in the foreground \
+             with a `timeout_secs` that covers the wait"
+        );
     }
     if narrowing.no_watches
         && tool_name == "shell"
@@ -1265,6 +1268,50 @@ pub fn unix_now() -> u64 {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn narrowing_no_background_shell_refuses_only_shell_background() {
+        let narrowing = Narrowing {
+            no_background_shell: true,
+            ..Default::default()
+        };
+        assert!(check_narrowing("agent", &serde_json::json!({"prompt": "x"}), &narrowing).is_ok());
+        assert!(
+            check_narrowing(
+                "shell",
+                &serde_json::json!({"command": "echo fg"}),
+                &narrowing
+            )
+            .is_ok()
+        );
+        let err = check_narrowing(
+            "shell",
+            &serde_json::json!({"command": "echo bg", "background": true}),
+            &narrowing,
+        )
+        .expect_err("background shell is refused");
+        assert!(
+            err.to_string().contains("background commands are disabled"),
+            "{err}"
+        );
+        let legacy = Narrowing {
+            no_background: true,
+            ..Default::default()
+        };
+        assert!(
+            check_narrowing("agent", &serde_json::json!({"prompt": "x"}), &legacy).is_err(),
+            "no_background still refuses agent delegation"
+        );
+        assert!(
+            check_narrowing(
+                "shell",
+                &serde_json::json!({"command": "echo bg", "background": true}),
+                &legacy,
+            )
+            .is_err()
+        );
+        assert!(Narrowing::default().merge(narrowing).no_background_shell);
+    }
 
     #[test]
     fn root_command_run_remains_the_shell_result() {

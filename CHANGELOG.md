@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **`hrdr acp` ACP v1 agent server:** a stdio ACP v1 server over the session
+  seam with `initialize` (protocol version 1, initial capabilities,
+  `authMethods: []`), `session/new` (absolute `cwd` and trust-gate validation,
+  saved sessions with opaque session ids, client `mcpServers` refused with
+  `-32602`), `session/prompt` (text and `resource_link` blocks, incrementally
+  streamed `agent_message_chunk` / `agent_thought_chunk` updates with
+  display-clean text and ACP `stopReason`), `session/cancel` and
+  `$/cancel_request`. Stdout carries JSON-RPC only; diagnostics stay on stderr.
+  See [docs/acp-agent.md](docs/acp-agent.md) (`crates/hrdr-agent`, `apps/hrdr`).
 - **ACP client bridge:** `session/load` and `session/resume` now forward the
   Antigravity `systemPrompt.append` `_meta` hint like `session/new`, non-normal
   `session/prompt` `stopReason` values (`max_tokens`, `max_turn_requests`,

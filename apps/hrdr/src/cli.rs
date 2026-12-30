@@ -481,6 +481,8 @@ pub(super) enum Command {
     /// List available models, as `provider://model`, across every provider this
     /// machine is set up for.
     Models,
+    /// Run an ACP (Agent Client Protocol) v1 agent server over stdio.
+    Acp,
     /// Run a stdio MCP (Model Context Protocol) server exposing hrdr sessions
     /// as tools.
     Mcp {

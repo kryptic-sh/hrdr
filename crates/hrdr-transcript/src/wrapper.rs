@@ -157,6 +157,15 @@ pub fn strip_for_display(text: &str) -> Cow<'_, str> {
     strip_with_cap(text, MAX_STRIP_DEPTH)
 }
 
+/// Whether a complete line (with or without its trailing newline) starts a
+/// wrapper block opening line.
+pub fn opens_wrapper_block(line: &str) -> bool {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.starts_with(UNTRUSTED_OPEN_PREFIX)
+        || line.starts_with(VERIFIED_OPEN_PREFIX)
+        || line == SESSION_LISTS_OPEN_LINE
+}
+
 fn strip_with_cap(text: &str, max_depth: usize) -> Cow<'_, str> {
     let mut ops = Vec::new();
     scan(text, &mut ops, max_depth);

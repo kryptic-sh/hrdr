@@ -82,6 +82,7 @@ fn spec(cwd: &Path, name: Option<&str>) -> SessionSpec {
         profile: None,
         persistence: Persistence::Save,
         narrowing: Narrowing::default(),
+        wait_for_subagents: false,
     }
 }
 

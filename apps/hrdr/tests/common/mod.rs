@@ -78,6 +78,14 @@ pub enum Chat {
         release: std::sync::mpsc::Receiver<()>,
         lines: Vec<String>,
     },
+    /// Stream `first` as SSE events, hold the connection open until `release`,
+    /// then stream `rest` — so a test can observe an update before the stream
+    /// finishes.
+    PartialGated {
+        first: Vec<String>,
+        release: std::sync::mpsc::Receiver<()>,
+        rest: Vec<String>,
+    },
     /// Answer only a chat request whose JSON body satisfies the predicate, leaving
     /// the other scripted chats for the matching requests. Consumed once matched.
     When {
@@ -241,6 +249,31 @@ fn handle(mut stream: TcpStream, queue: &Mutex<VecDeque<Chat>>, chat_bodies: &Mu
                 let _ = arrived.send(());
                 let _ = release.recv_timeout(std::time::Duration::from_secs(120));
                 write_sse(&mut stream, &lines);
+            }
+            Some(Chat::PartialGated {
+                first,
+                release,
+                rest,
+            }) => {
+                let mut body = String::from(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                );
+                for line in &first {
+                    body.push_str("data: ");
+                    body.push_str(line);
+                    body.push_str("\n\n");
+                }
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+                let _ = release.recv_timeout(std::time::Duration::from_secs(120));
+                let mut tail = String::new();
+                for line in &rest {
+                    tail.push_str("data: ");
+                    tail.push_str(line);
+                    tail.push_str("\n\n");
+                }
+                let _ = stream.write_all(tail.as_bytes());
+                let _ = stream.flush();
             }
             Some(Chat::Drop) => { /* write nothing: connection resets */ }
             Some(Chat::Status(code)) => write_status(&mut stream, code),

@@ -41,6 +41,9 @@ pub(crate) enum TrustGateMode<'a> {
     /// time instead of asking or refusing up front; the process cwd only takes
     /// the `--trust`/`--trust-always` flags.
     Mcp,
+    /// `hrdr acp`: checks trust per session's working directory at `session/new`
+    /// instead of asking or refusing up front.
+    Acp,
     /// `hrdr __session serve`: one detached owner built by `hrdr mcp`; trust is
     /// decided per session by the frontend that spawned it.
     Session,
@@ -59,6 +62,7 @@ pub(crate) fn trust_gate_mode<'a>(
         Some(Command::Run { .. }) => TrustGateMode::Run { explicit_jail },
         Some(Command::Models) => TrustGateMode::Models,
         Some(Command::Mcp { .. }) => TrustGateMode::Mcp,
+        Some(Command::Acp) => TrustGateMode::Acp,
         Some(Command::Session(_)) => TrustGateMode::Session,
         Some(Command::Hub(_)) | Some(Command::Peer(_)) | Some(Command::AcpMcpProxy) => {
             unreachable!("handled before provider setup")
@@ -258,7 +262,7 @@ fn trust_gate_with(
             eprintln!("{notice}");
             TrustGate::Jail
         }
-        TrustGateMode::Mcp | TrustGateMode::Session => TrustGate::Proceed,
+        TrustGateMode::Mcp | TrustGateMode::Acp | TrustGateMode::Session => TrustGate::Proceed,
         TrustGateMode::Run { explicit_jail } => {
             if explicit_jail {
                 let notice = jail_notice(cwd, unix_style_paths);
@@ -438,6 +442,8 @@ mod tests {
                 explicit_jail: false,
             },
             TrustGateMode::Models,
+            TrustGateMode::Mcp,
+            TrustGateMode::Acp,
         ] {
             let dir = tempfile::tempdir().unwrap();
             let g = trust_gate_with(
@@ -466,6 +472,8 @@ mod tests {
                 explicit_jail: false,
             },
             TrustGateMode::Models,
+            TrustGateMode::Mcp,
+            TrustGateMode::Acp,
         ] {
             let mut calls = 0;
             let g = trust_gate_with(

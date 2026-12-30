@@ -1,0 +1,760 @@
+//! ACP session lifecycle: `session/new`, `session/prompt`, `session/cancel`
+//! and the per-session prompt/cancel state over [`SessionHandle`].
+
+use std::collections::HashMap;
+use std::path::{
+    Path,
+    PathBuf,
+};
+use std::sync::{
+    Arc,
+    Mutex,
+    PoisonError,
+};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{
+    Value,
+    json,
+};
+
+use super::translate::{
+    OutgoingUpdate,
+    UpdateTranslator,
+    prompt_text,
+    stop_reason,
+};
+use super::{
+    RpcError,
+    ServerState,
+};
+use crate::acp::{
+    SessionNewResult,
+    SessionPromptParams,
+    StopReason,
+};
+use crate::session_host::TurnOutcome;
+use crate::{
+    AgentRef,
+    CommandAck,
+    Narrowing,
+    Persistence,
+    SessionCommand,
+    SessionError,
+    SessionEventBody,
+    SessionHandle,
+    SessionSpec,
+    SessionStatus,
+    Steer,
+    TrustMode,
+};
+
+/// How long one `SessionHandle::wait` call parks before the prompt loop checks
+/// cancellation state again.
+const PROMPT_WAIT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Parameters accepted by `session/new`. Extra ACP fields such as
+/// `additionalDirectories` or `systemPrompt` are ignored.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SessionNewRequest {
+    pub(super) cwd: String,
+    #[serde(default)]
+    pub(super) mcp_servers: Vec<Value>,
+}
+
+/// One ACP session and its in-flight prompt/cancel state.
+pub(super) struct AcpSession {
+    pub(super) id: String,
+    pub(super) handle: SessionHandle,
+    prompt_state: Mutex<PromptState>,
+}
+
+#[derive(Default)]
+struct PromptState {
+    active: bool,
+    submitted: bool,
+    cancel_requested: bool,
+    cancel_before_submit: bool,
+}
+
+impl AcpSession {
+    fn new(handle: SessionHandle, id: String) -> Self {
+        Self {
+            id,
+            handle,
+            prompt_state: Mutex::new(PromptState::default()),
+        }
+    }
+
+    /// Mark a prompt active unless another one already is.
+    fn try_begin_prompt(&self) -> bool {
+        let mut state = self
+            .prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.active {
+            return false;
+        }
+        state.active = true;
+        state.submitted = false;
+        state.cancel_requested = false;
+        state.cancel_before_submit = false;
+        true
+    }
+
+    fn finish_prompt(&self) {
+        let mut state = self
+            .prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.active = false;
+        state.submitted = false;
+        state.cancel_requested = false;
+        state.cancel_before_submit = false;
+    }
+
+    /// Record a client cancel request while a prompt is active.
+    pub(super) fn request_cancel(&self) {
+        let mut state = self
+            .prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.active {
+            state.cancel_requested = true;
+            if !state.submitted {
+                state.cancel_before_submit = true;
+            }
+        }
+    }
+
+    fn mark_submitted(&self) {
+        let mut state = self
+            .prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.active {
+            state.submitted = true;
+        }
+    }
+
+    fn take_cancel_before_submit(&self) -> bool {
+        let mut state = self
+            .prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut state.cancel_before_submit)
+    }
+
+    fn is_cancel_requested(&self) -> bool {
+        self.prompt_state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancel_requested
+    }
+}
+
+/// Marks a prompt active for its whole lifetime, including the response write.
+pub(super) struct PromptGuard {
+    session: Arc<AcpSession>,
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        self.session.finish_prompt();
+    }
+}
+
+/// Begin a prompt turn on `session`, refusing a concurrent prompt.
+pub(super) fn begin_prompt(session: &Arc<AcpSession>) -> Option<PromptGuard> {
+    session.try_begin_prompt().then(|| PromptGuard {
+        session: Arc::clone(session),
+    })
+}
+
+/// Sessions this server process has started, keyed by ACP session id.
+#[derive(Default)]
+pub(super) struct SessionStore {
+    sessions: Mutex<HashMap<String, Arc<AcpSession>>>,
+}
+
+impl SessionStore {
+    /// Register a newly started handle under a fresh opaque ACP session id.
+    pub(super) fn insert(&self, handle: SessionHandle) -> Arc<AcpSession> {
+        let session = Arc::new(AcpSession::new(handle, mint_acp_session_id()));
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.id.clone(), Arc::clone(&session));
+        session
+    }
+
+    /// Look up an ACP session by id.
+    pub(super) fn get(&self, id: &str) -> Option<Arc<AcpSession>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+}
+
+/// Start a saved session for `session/new` and return its result.
+pub(super) async fn create_session(
+    state: &Arc<ServerState>,
+    request: SessionNewRequest,
+) -> Result<Value, RpcError> {
+    if !request.mcp_servers.is_empty() {
+        return Err(RpcError::invalid_params(
+            "client-provided mcpServers are not supported; configure MCP servers in hrdr's \
+             config.toml",
+        ));
+    }
+    let cwd = resolve_session_cwd(&request.cwd)?;
+    let trust = trust_for_cwd(&cwd, state.confined_launch)?;
+    let handle = state
+        .service
+        .start_with_trust(
+            SessionSpec {
+                cwd,
+                model: None,
+                name: None,
+                profile: None,
+                persistence: Persistence::Save,
+                narrowing: Narrowing {
+                    no_background_shell: true,
+                    no_watches: true,
+                    no_messaging: true,
+                    ..Default::default()
+                },
+                wait_for_subagents: true,
+            },
+            trust,
+        )
+        .await
+        .map_err(session_error_to_rpc)?;
+    let session = state.sessions.insert(handle);
+    let result = SessionNewResult {
+        session_id: session.id.clone(),
+        ..Default::default()
+    };
+    serde_json::to_value(result)
+        .map_err(|error| RpcError::internal(format!("failed to encode session/new: {error}")))
+}
+
+/// Submit a prompt and stream its `session/update`s until the turn settles.
+pub(super) async fn run_prompt(
+    state: &Arc<ServerState>,
+    session: &AcpSession,
+    params: SessionPromptParams,
+) -> Result<Value, RpcError> {
+    let text = prompt_text(&params.prompt).map_err(RpcError::invalid_params)?;
+    if session.is_cancel_requested() {
+        return Ok(prompt_result(StopReason::Cancelled));
+    }
+    let handle = &session.handle;
+    let mut cursor = handle.snapshot().event_head;
+    match handle
+        .command(SessionCommand::Submit {
+            to: AgentRef::Main,
+            steer: Steer::plain(text),
+        })
+        .await
+        .map_err(session_error_to_rpc)?
+    {
+        CommandAck::Accepted { .. } => {
+            session.mark_submitted();
+            if session.take_cancel_before_submit() {
+                let _ = handle
+                    .command(SessionCommand::Cancel {
+                        to: AgentRef::Main,
+                        restore_queued: false,
+                    })
+                    .await;
+            }
+        }
+        CommandAck::Refused(error) => return Err(session_error_to_rpc(error)),
+        CommandAck::Cancelled { .. } => return Ok(prompt_result(StopReason::Cancelled)),
+    }
+
+    let mut translator = UpdateTranslator::new();
+    let mut final_reason: Option<StopReason> = None;
+    loop {
+        if let Some(reason) = final_reason {
+            let snapshot = handle.snapshot();
+            if matches!(snapshot.status, SessionStatus::Idle) && snapshot.event_head <= cursor {
+                return Ok(prompt_result(reason));
+            }
+        }
+        if final_reason.is_some() && session.is_cancel_requested() {
+            return Ok(prompt_result(StopReason::Cancelled));
+        }
+        let page = match handle.wait(cursor, PROMPT_WAIT_TIMEOUT).await {
+            Ok(page) => page,
+            Err(SessionError::Closed) => {
+                return match final_reason {
+                    Some(reason) => Ok(prompt_result(reason)),
+                    None => Err(session_error_to_rpc(SessionError::Closed)),
+                };
+            }
+            Err(error) => return Err(session_error_to_rpc(error)),
+        };
+        cursor = page.next;
+        for event in page.events {
+            match event.body {
+                SessionEventBody::Record {
+                    agent: AgentRef::Main,
+                    record,
+                } => {
+                    for update in translator.push_record(&record) {
+                        send_update(state, &session.id, &update).await?;
+                    }
+                }
+                SessionEventBody::TurnEnded {
+                    agent: AgentRef::Main,
+                    outcome,
+                } => {
+                    for update in translator.flush() {
+                        send_update(state, &session.id, &update).await?;
+                    }
+                    match outcome {
+                        TurnOutcome::Cancelled => {
+                            return Ok(prompt_result(StopReason::Cancelled));
+                        }
+                        TurnOutcome::Failed { message, .. } => {
+                            return Err(RpcError::internal(format!("prompt failed: {message}")));
+                        }
+                        outcome @ TurnOutcome::Ended(_) => {
+                            let reason = stop_reason(&outcome).map_err(RpcError::internal)?;
+                            if !matches!(final_reason, Some(StopReason::MaxTurnRequests)) {
+                                final_reason = Some(reason);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Mark cancellation synchronously and return the session to cancel.
+pub(super) fn begin_cancel(
+    state: &Arc<ServerState>,
+    session_id: &str,
+) -> Result<Arc<AcpSession>, RpcError> {
+    let Some(session) = state.sessions.get(session_id) else {
+        return Err(RpcError::invalid_params(format!(
+            "unknown sessionId {session_id:?}"
+        )));
+    };
+    session.request_cancel();
+    Ok(session)
+}
+
+/// Dispatch `session/cancel`'s host command off the stdin read loop.
+pub(super) fn spawn_cancel_command(session: Arc<AcpSession>) {
+    let handle = session.handle.clone();
+    tokio::spawn(async move {
+        let _ = handle
+            .command(SessionCommand::Cancel {
+                to: AgentRef::Main,
+                restore_queued: false,
+            })
+            .await;
+    });
+}
+
+fn mint_acp_session_id() -> String {
+    use rand::RngExt as _;
+    use std::fmt::Write as _;
+
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    let mut id = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
+fn prompt_result(reason: StopReason) -> Value {
+    json!({ "stopReason": reason.as_str() })
+}
+
+async fn send_update(
+    state: &Arc<ServerState>,
+    session_id: &str,
+    update: &OutgoingUpdate,
+) -> Result<(), RpcError> {
+    state
+        .send_checked(&update.notification(session_id))
+        .await
+        .map_err(|error| RpcError::internal(format!("failed to write session/update: {error}")))
+}
+
+fn resolve_session_cwd(raw: &str) -> Result<PathBuf, RpcError> {
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err(RpcError::invalid_params(format!(
+            "session/new cwd must be an absolute path, got {raw:?}"
+        )));
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|error| {
+        RpcError::invalid_params(format!(
+            "session/new cwd {raw:?} cannot be resolved: {error}"
+        ))
+    })?;
+    if !canonical.is_dir() {
+        return Err(RpcError::invalid_params(format!(
+            "session/new cwd {raw:?} is not a directory"
+        )));
+    }
+    Ok(canonical)
+}
+
+fn trust_for_cwd(cwd: &Path, confined_launch: bool) -> Result<TrustMode, RpcError> {
+    if crate::trust::is_trusted_for_session(cwd) {
+        return Ok(TrustMode::Trusted);
+    }
+    if confined_launch {
+        return Ok(TrustMode::Untrusted);
+    }
+    Err(RpcError::invalid_params(format!(
+        "{} is not a trusted directory — run `cd {} && hrdr --trust-always` to trust it, launch \
+         `hrdr acp` there with `--trust-always` (or `--trust` for that process), or launch \
+         `hrdr acp --sandbox jail` to open untrusted directories confined",
+        cwd.display(),
+        cwd.display()
+    )))
+}
+
+fn session_error_to_rpc(error: SessionError) -> RpcError {
+    match error {
+        SessionError::Untrusted | SessionError::Config(_) => {
+            RpcError::invalid_params(error.to_string())
+        }
+        other => RpcError::internal(format!("session error: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hrdr_tools::mcp::protocol::JSONRPC_INVALID_PARAMS;
+
+    #[test]
+    fn a_relative_cwd_is_refused_with_invalid_params() {
+        let error = resolve_session_cwd("relative/path").expect_err("relative cwd is refused");
+        assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+        assert!(error.message.contains("absolute"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_cwd_that_is_not_a_directory_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "x").expect("write file");
+        let error = resolve_session_cwd(&file.to_string_lossy()).expect_err("a file is refused");
+        assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+        assert!(
+            error.message.contains("not a directory"),
+            "{}",
+            error.message
+        );
+
+        let missing = dir.path().join("missing");
+        let error =
+            resolve_session_cwd(&missing.to_string_lossy()).expect_err("missing is refused");
+        assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+        assert!(
+            error.message.contains("cannot be resolved"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_trusted_cwd_proceeds_and_an_untrusted_one_requires_a_confined_launch() {
+        hrdr_test_support::with_test_env(|_| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let error = trust_for_cwd(dir.path(), false).expect_err("untrusted refuses");
+            assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+            assert!(
+                error.message.contains("is not a trusted directory"),
+                "{}",
+                error.message
+            );
+            assert!(
+                error.message.contains("--trust-always"),
+                "{}",
+                error.message
+            );
+            assert_eq!(
+                trust_for_cwd(dir.path(), true).expect("confined launch opens untrusted"),
+                TrustMode::Untrusted
+            );
+
+            crate::trust::trust(dir.path(), true).expect("record trust");
+            assert_eq!(
+                trust_for_cwd(dir.path(), false).expect("trusted opens normally"),
+                TrustMode::Trusted
+            );
+        });
+    }
+
+    #[test]
+    fn a_client_mcp_server_list_is_refused_before_any_session_starts() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let service = Arc::new(crate::SessionService::new(crate::SessionServiceConfig {
+            config: crate::AgentConfig::default(),
+            trust: TrustMode::Trusted,
+            ask_policy: crate::AskPolicy::FailClosed,
+        }));
+        let writer: crate::acp::SharedWriter =
+            Arc::new(tokio::sync::Mutex::new(Box::new(tokio::io::sink())));
+        let state = Arc::new(ServerState {
+            service,
+            confined_launch: false,
+            writer,
+            sessions: SessionStore::default(),
+            in_flight: Mutex::new(HashMap::new()),
+            tasks: Mutex::new(Vec::new()),
+        });
+        let error = runtime
+            .block_on(create_session(
+                &state,
+                SessionNewRequest {
+                    cwd: "relative".to_string(),
+                    mcp_servers: vec![json!({ "name": "client-server" })],
+                },
+            ))
+            .expect_err("client mcpServers are refused");
+        assert_eq!(error.code, JSONRPC_INVALID_PARAMS);
+        assert!(error.message.contains("mcpServers"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn run_prompt_waits_for_a_delegated_subagent_report_turn() {
+        use crate::mock_server::{
+            MockResp,
+            MockServer,
+            stop_chunk,
+            test_cfg,
+            text_chunk,
+        };
+        use tokio::io::{
+            AsyncBufReadExt,
+            BufReader,
+        };
+
+        fn stage_response() -> MockResp {
+            MockResp::Sse(vec![
+                text_chunk("stage", "stage done"),
+                stop_chunk("stage"),
+                "[DONE]".to_string(),
+            ])
+        }
+
+        let agent_args = json!({
+            "prompt": "subtask-marker",
+            "description": "probe"
+        })
+        .to_string();
+        let (main2_tx, main2_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let hook_bodies = Arc::clone(&bodies);
+        let hook = move |_idx: usize, body: &str| {
+            hook_bodies
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(body.to_string());
+            let rx = (body.contains("subtask-marker") && !body.contains("delegate-please"))
+                .then(|| {
+                    release_rx
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                })
+                .flatten();
+            if let Some(rx) = rx {
+                let _ = rx.recv_timeout(Duration::from_secs(20));
+            }
+            if body.contains("delegate-please") && body.contains("subtask-marker") {
+                let _ = main2_tx.send(());
+            }
+        };
+        let tool_call = MockResp::Sse(vec![
+            json!({
+                "id": "delegate",
+                "choices": [{"index": 0, "delta": {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                                    "function": {"name": "agent", "arguments": ""}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "delegate",
+                "choices": [{"index": 0, "delta": {
+                    "tool_calls": [{"index": 0, "function": {"arguments": agent_args}}]
+                }, "finish_reason": null}]
+            })
+            .to_string(),
+            json!({
+                "id": "delegate",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]
+            })
+            .to_string(),
+            "[DONE]".to_string(),
+        ]);
+        let server = MockServer::start_with_body_hook(
+            vec![
+                tool_call,
+                stage_response(),
+                stage_response(),
+                MockResp::Sse(vec![
+                    text_chunk("delivery", "delivery complete"),
+                    stop_chunk("delivery"),
+                    "[DONE]".to_string(),
+                ]),
+            ],
+            hook,
+        )
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_cfg(server.base_url(), dir.path());
+        cfg.context_window = Some(8192);
+        cfg.subagents = true;
+        let service = Arc::new(crate::SessionService::new(crate::SessionServiceConfig {
+            config: cfg,
+            trust: TrustMode::Trusted,
+            ask_policy: crate::AskPolicy::FailClosed,
+        }));
+        crate::trust::trust_for_process(dir.path());
+        let (writer, reader) = tokio::io::duplex(128 * 1024);
+        let shared: crate::acp::SharedWriter = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
+        let state = Arc::new(ServerState {
+            service: Arc::clone(&service),
+            confined_launch: false,
+            writer: shared,
+            sessions: SessionStore::default(),
+            in_flight: Mutex::new(HashMap::new()),
+            tasks: Mutex::new(Vec::new()),
+        });
+        let created = create_session(
+            &state,
+            SessionNewRequest {
+                cwd: dir.path().to_string_lossy().into_owned(),
+                mcp_servers: Vec::new(),
+            },
+        )
+        .await
+        .expect("session/new creates a session");
+        let session_id = created["sessionId"]
+            .as_str()
+            .expect("session/new returns an id")
+            .to_string();
+        let session = state.sessions.get(&session_id).expect("session stored");
+        let updates = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let update_sink = Arc::clone(&updates);
+        let reader_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    update_sink
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(value);
+                }
+            }
+        });
+        let state_for = Arc::clone(&state);
+        let session_for = Arc::clone(&session);
+        let prompt_task = tokio::spawn(async move {
+            run_prompt(
+                &state_for,
+                &session_for,
+                SessionPromptParams {
+                    session_id,
+                    prompt: vec![crate::acp::ContentBlock::text("delegate-please")],
+                },
+            )
+            .await
+        });
+        tokio::task::spawn_blocking(move || main2_rx.recv_timeout(Duration::from_secs(20)))
+            .await
+            .expect("main2 watcher")
+            .expect("main turn's second model request arrived");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let snapshot = session.handle.snapshot();
+            if matches!(snapshot.last_turn, Some(TurnOutcome::Ended(_))) {
+                assert!(
+                    matches!(snapshot.status, SessionStatus::Waiting { .. }),
+                    "main turn ended without waiting on sub-agent work: {snapshot:?}; bodies={:?}",
+                    bodies
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .iter()
+                        .map(|body| (
+                            body.len(),
+                            body.contains("delegate-please"),
+                            body.contains("subtask-marker"),
+                            body.contains("stage done")
+                        ))
+                        .collect::<Vec<_>>()
+                );
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the main turn did not settle: {snapshot:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = release_tx.send(());
+        let result = tokio::time::timeout(Duration::from_secs(30), prompt_task)
+            .await
+            .expect("prompt settles")
+            .expect("prompt task")
+            .expect("run_prompt");
+        assert_eq!(result["stopReason"], json!("end_turn"));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let seen = updates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|value| {
+                    value["params"]["update"]["content"]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("delivery complete"))
+                });
+            if seen {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "delivery update missing before the prompt returned: {:?}",
+                *updates.lock().unwrap_or_else(PoisonError::into_inner)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let bodies = bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(bodies.len(), 4, "{bodies:?}");
+        reader_task.abort();
+        let _ = service.shutdown().await;
+    }
+}

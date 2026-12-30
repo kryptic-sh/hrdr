@@ -182,10 +182,11 @@ features. The backlog's Next list is the work queue.
   calls, detached session owner, trust/policy/cost/two-writer safety, shared MCP
   protocol module including `hrdr __peer mcp`, and the coder/reviewer first-use
   proof; details in [mcp-server.md](../mcp-server.md)
-- [`hrdr acp` (ACP server)](hrdr-acp.md) — planned — ACP v1 stable translator
-  over the [agent-seam](agent-seam.md) seam, v1 methods/notifications mapped to
-  `SessionCommand`/`SessionHandle`, capability-gated updates, `AskQueue`
-  permissions and refusal policy, persisted sessions and child sessions
+- [`hrdr acp` (ACP server)](hrdr-acp.md) — in progress — ACP v1 stable
+  translator over the [agent-seam](agent-seam.md) seam, v1 methods/notifications
+  mapped to `SessionCommand`/`SessionHandle`, capability-gated updates,
+  `AskQueue` permissions and refusal policy, persisted sessions and child
+  sessions
 
 ## Build order
 

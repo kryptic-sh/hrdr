@@ -19,6 +19,7 @@
 #[cfg(test)]
 extern crate hrdr_test_support;
 
+mod acp_cli;
 mod acp_mcp_proxy;
 mod chrome;
 mod cli;
@@ -315,10 +316,11 @@ async fn run_main() -> u8 {
         config.project_trusted = false;
     }
     // `hrdr mcp` checks trust per session working directory at tool-call time;
-    // its own launch directory only contributes `--trust`/`--trust-always` to
-    // the process trust set, so an untrusted launch directory must not supply
-    // project agent files to the base config.
-    if matches!(cli.command, Some(Command::Mcp { .. }))
+    // `hrdr acp` checks it per `session/new` cwd. Their own launch directory
+    // only contributes `--trust`/`--trust-always` to the process trust set, so an
+    // untrusted launch directory must not supply project agent files to the base
+    // config.
+    if matches!(cli.command, Some(Command::Mcp { .. } | Command::Acp))
         && !hrdr_agent::trust::is_trusted_for_session(&config.cwd)
     {
         config.project_trusted = false;
@@ -675,6 +677,13 @@ async fn run_main() -> u8 {
             }
         }
         Some(Command::Models) => match list_models(config).await {
+            Ok(()) => 0,
+            Err(error) => {
+                print_error(&error);
+                run_exit::OTHER
+            }
+        },
+        Some(Command::Acp) => match acp_cli::run(config, explicit_jail).await {
             Ok(()) => 0,
             Err(error) => {
                 print_error(&error);

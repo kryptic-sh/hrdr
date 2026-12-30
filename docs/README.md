@@ -35,6 +35,8 @@ plans and open work are linked at the end of this index.
 - [mcp.md](mcp.md): Connecting Model Context Protocol servers and their tools.
 - [mcp-server.md](mcp-server.md): `hrdr mcp` stdio MCP server, its nine session
   tools, protocol details, safety notes and the coder/reviewer workflow.
+- [acp-agent.md](acp-agent.md): `hrdr acp` ACP v1 stdio agent server: methods,
+  capabilities, trust rules and logging.
 - [provider-setup.md](provider-setup.md): Model endpoints, provider presets,
   credentials, and ACP agents.
 - [tui-guide.md](tui-guide.md): TUI input, keybindings, slash commands, themes,

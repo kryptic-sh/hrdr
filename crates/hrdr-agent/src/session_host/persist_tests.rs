@@ -43,6 +43,7 @@ fn saved_spec(cwd: &std::path::Path, name: Option<&str>, profile: Option<&str>) 
         profile: profile.map(str::to_string),
         persistence: Persistence::Save,
         narrowing: Narrowing::default(),
+        wait_for_subagents: false,
     }
 }
 

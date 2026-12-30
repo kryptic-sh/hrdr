@@ -59,6 +59,7 @@ fn ephemeral_spec(cwd: &Path) -> SessionSpec {
         profile: None,
         persistence: Persistence::Ephemeral,
         narrowing: Narrowing::default(),
+        wait_for_subagents: false,
     }
 }
 
@@ -854,7 +855,7 @@ fn ephemeral_session_keeps_a_configured_child_transcript_dir_and_writes_no_sessi
 }
 
 #[test]
-fn ephemeral_session_sets_waited_for_and_saved_session_does_not() {
+fn ephemeral_and_opt_in_saved_sessions_set_waited_for_and_plain_saved_does_not() {
     hrdr_test_support::with_test_env(|_tmp| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -884,6 +885,7 @@ fn ephemeral_session_sets_waited_for_and_saved_session_does_not() {
                     profile: None,
                     persistence: Persistence::Save,
                     narrowing: Narrowing::default(),
+                    wait_for_subagents: false,
                 })
                 .await
                 .expect("saved session starts");
@@ -892,6 +894,26 @@ fn ephemeral_session_sets_waited_for_and_saved_session_does_not() {
                 hrdr_tools::AfterTurnEnd::NotWoken
             );
             saved.close().await.expect("close succeeds");
+
+            let waiting_dir = tempfile::tempdir().unwrap();
+            let waiting_service = service(config_for(server.base_url(), waiting_dir.path()));
+            let waiting = waiting_service
+                .start(SessionSpec {
+                    cwd: waiting_dir.path().to_path_buf(),
+                    model: None,
+                    name: None,
+                    profile: None,
+                    persistence: Persistence::Save,
+                    narrowing: Narrowing::default(),
+                    wait_for_subagents: true,
+                })
+                .await
+                .expect("waiting saved session starts");
+            assert_eq!(
+                waiting.inner.agent.lock().await.after_turn_end(),
+                hrdr_tools::AfterTurnEnd::WaitedFor
+            );
+            waiting.close().await.expect("close succeeds");
         });
     });
 }
@@ -1067,6 +1089,7 @@ async fn an_unknown_spec_model_is_a_config_error() {
         profile: None,
         persistence: Persistence::Ephemeral,
         narrowing: Narrowing::default(),
+        wait_for_subagents: false,
     };
     match service.start(spec).await {
         Err(SessionError::Config(message)) => {

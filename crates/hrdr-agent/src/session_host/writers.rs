@@ -331,6 +331,7 @@ mod tests {
                     read_only,
                     ..Default::default()
                 },
+                wait_for_subagents: false,
             },
             trust: TrustMode::Trusted,
             max_cost: None,

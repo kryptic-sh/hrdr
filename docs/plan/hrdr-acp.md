@@ -1,7 +1,7 @@
 # `hrdr acp` (ACP server)
 
-Status: **planned** (owner, 2026-12-26). `hrdr acp` is an ACP v1 stable agent
-over stdio, a thin translator over [agent-seam](agent-seam.md)'s
+Status: **in progress** (owner, 2026-12-26). `hrdr acp` is an ACP v1 stable
+agent over stdio, a thin translator over [agent-seam](agent-seam.md)'s
 `SessionService` / `SessionHandle`. It does not create a second session host;
 `acp/server/*` only maps ACP methods, updates and permissions onto the seam. ACP
 v2 preview is out of scope. Sessions are saved (`Persistence::Save`) so they can
@@ -77,16 +77,16 @@ loads it: `SessionSpec.profile` is persisted in `SessionState`
 persisted profile only when narrower and keeps a persisted `read_only`, so no
 load can widen what `hrdr mcp` started.
 
-1. **Shared ACP v1 wire and transport (refactor, no behaviour change).**
-   `crates/hrdr-agent/src/acp/protocol.rs` (split into `acp/protocol/` if
-   needed), new `acp/stdio.rs`, `acp/mod.rs`. Add missing v1 server
-   request/response/update/capability types and golden serde tests against the
-   schema shapes. **Done:** the golden serde tests pass and the existing client
-   tests stay green. **Depends:** nothing from [agent-seam](agent-seam.md)
-   beyond slice 1's types (wire only); the shared MCP bounded line reader
-   (`crates/hrdr-tools/src/mcp/protocol.rs`; see
+1. **Shared ACP v1 wire and transport (refactor, no behaviour change).** —
+   **done** (2026-12-30). `crates/hrdr-agent/src/acp/protocol.rs` (split into
+   `acp/protocol/` if needed), new `acp/stdio.rs`, `acp/mod.rs`. Add missing v1
+   server request/response/update/capability types and golden serde tests
+   against the schema shapes. **Done:** the golden serde tests pass and the
+   existing client tests stay green. **Depends:** nothing from
+   [agent-seam](agent-seam.md) beyond slice 1's types (wire only); the shared
+   MCP bounded line reader (`crates/hrdr-tools/src/mcp/protocol.rs`; see
    [mcp-server.md](../mcp-server.md)).
-2. **Minimal `hrdr acp` server on the seam.**
+2. **Minimal `hrdr acp` server on the seam.** — **done** (2026-12-30).
    `apps/hrdr/src/{cli,main,acp_cli}.rs`,
    `acp/server/{mod,rpc,capabilities,session,translate}.rs`,
    `apps/hrdr/tests/acp_server.rs`, `docs/acp-agent.md`. `initialize`,
