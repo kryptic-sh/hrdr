@@ -9,6 +9,7 @@
 ## Next
 
 - [One session seam](../plan/agent-seam.md)
+- [Nurture: babysitting tool and layered skills](../plan/nurture.md)
 - [Hub restart or Reset duplicates historical events](hub-restart-reset-duplicate-events.md)
 - [One unified message router](unified-message-router.md)
 - [One typed input queue for slash commands and the owner's ordering rules](input-queue.md)

@@ -187,6 +187,13 @@ features. The backlog's Next list is the work queue.
   mapped to `SessionCommand`/`SessionHandle`, capability-gated updates,
   `AskQueue` permissions and refusal policy, persisted sessions and child
   sessions
+- [Nurture: babysitting tool and layered skills](nurture.md) — planned — native
+  `nurture` GitHub watch tool suite (issues, PRs, whole repos and orgs;
+  persisted cursors/ETags, self-ignoring events, `gh` auth,
+  session-seam/background-watch integration) plus a built-in layered `nurture`
+  skill bundle and playbooks; designed alongside agent-seam, messaging-router,
+  transcript-core and hub-tui-parity, the org-rules refactors, and the shared
+  watch-identity refactor
 
 ## Build order
 
@@ -227,3 +234,8 @@ The order — the seam, then `hrdr mcp`, then `hrdr acp` — is the owner's of
    [transcript-core](transcript-core.md)'s display Slice B, and can run beside
    its slices 4 and 5; its cross-load test waits for `hrdr mcp`'s saved
    sessions.
+6. [Nurture](nurture.md): slices 0–1 can start alongside the work above (slice 0
+   is the shared watch-identity/outcome refactor); slice 2 waits for slice 0 and
+   migrates its host-owned clear/close with [agent-seam](agent-seam.md) slice
+   4.4; slice 4 waits for the built-in skill extraction prerequisite and
+   slice 1.
