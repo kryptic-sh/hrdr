@@ -120,7 +120,6 @@
 ## Sessions and persistence
 
 - [Run state split across overlapping fields](background-task-state-enums.md)
-- [A fork starts auto-named](fork-starts-auto-named.md)
 - [A parked call's cancelled end can land in the next session's log](parked-call-cancelled-end-next-session-log.md)
 - [A session switch can drop the queued save of the session left](queued-save-dropped-on-session-switch.md)
 - [A sub-agent refused at the last moment can leave a file](refused-spawn-leftovers.md)

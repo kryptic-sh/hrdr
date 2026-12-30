@@ -912,11 +912,12 @@ impl Session {
     /// file and its `.{id}.open.lock` are left entirely untouched.
     ///
     /// The copy is renamed `"{orig} (fork)"` (falling back to a plain base when
-    /// the source has no name), given a fresh collision-free id, and persisted via
-    /// the ordinary new-session save path ([`crate::save_session`]) — so it lands
-    /// with BOTH its file written AND its own `.{id}.open.lock` held. The returned
-    /// [`SessionLock`] is exactly the guard a first save mints; the caller holds it
-    /// for as long as the fork stays active.
+    /// the source has no name), its `named_by_user` pin is cleared so the fork
+    /// starts auto-named, it is given a fresh collision-free id, and it is
+    /// persisted via the ordinary new-session save path ([`crate::save_session`])
+    /// — so it lands with BOTH its file written AND its own `.{id}.open.lock`
+    /// held. The returned [`SessionLock`] is exactly the guard a first save mints;
+    /// the caller holds it for as long as the fork stays active.
     ///
     /// The source's display transcript (its sibling `<id>.jsonl`) is copied to the
     /// fork's jsonl too, so the copy opens with the same conversation on screen.
@@ -947,6 +948,9 @@ impl Session {
         // Force the new-session save path to mint a fresh id + open-lock, and file
         // the copy under this window's cwd.
         state.name = format!("{base} (fork)");
+        // A fork starts auto-named (owner decision): it does not inherit the
+        // source's `named_by_user` pin, so `session_rename` can rename it.
+        state.named_by_user = false;
         state.id = None;
         // A fork is a new conversation on the hub too: its own id from here on.
         state.hub_id = None;

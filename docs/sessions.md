@@ -439,14 +439,14 @@ that was still working, which a resume treats as settled at the resume.
 
 - **The initial session name is not model-generated.** It is the working
   directory's basename by default, or the first user turn under
-  `session_naming = "msg"`; `rename_session` is the only model-controlled naming
+  `session_naming = "msg"`; `session_rename` is the only model-controlled naming
   path. Generating the initial name with a separate model request was considered
   and is not built; if it is wanted, it can reuse the same tool after the first
   turn.
-- **A fork starts auto-named** (owner, 2026-12-21). A fork of a user-named
-  session does not inherit `named_by_user`, so `rename_session` can rename it.
-  Not built yet: `Session::fork` names the copy `<name> (fork)` but still copies
-  the pin ([backlog item](backlog/fork-starts-auto-named.md)).
+- **A fork starts auto-named** (owner, 2026-12-21). `Session::fork` names the
+  copy `<name> (fork)` and clears `named_by_user`, so the fork does not inherit
+  the source's pin and `session_rename` can rename it. A non-blank explicit name
+  passed to `SessionService::fork` pins the fork (`named_by_user = true`).
 
 ### Session naming
 

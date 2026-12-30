@@ -500,6 +500,66 @@ fn fork_creates_an_independent_session_with_history_and_its_own_lock() {
     });
 }
 
+/// A fork's pin follows its name: an explicit non-blank name passed to
+/// `SessionService::fork` pins the fork, while a nameless fork is named after
+/// its source and starts auto-named.
+#[test]
+fn a_nameless_fork_starts_auto_named_and_an_explicit_name_pins_it() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let cwd_str = dir.path().display().to_string();
+            // A saved source session the forks read: user-named, so it carries
+            // the pin a fork must not inherit.
+            save_minimal_session(
+                &cfg,
+                dir.path(),
+                "source",
+                "source",
+                crate::SessionUsage::default(),
+            );
+            let service = service(cfg);
+            let source_id = SessionId::new("source");
+
+            let pinned = service
+                .fork(&source_id, dir.path(), Some("forked name".to_string()))
+                .await
+                .expect("named fork succeeds");
+            let pinned_id = pinned.snapshot().id.clone();
+            let pinned_path = crate::session_file_path(&cwd_str, pinned_id.as_str());
+            let pinned_saved = crate::Session::load_path(&pinned_path, true)
+                .expect("the explicitly named fork's file loads");
+            assert_eq!(pinned_saved.state.name, "forked name");
+            assert!(
+                pinned_saved.state.named_by_user,
+                "an explicit fork name pins the fork"
+            );
+
+            let unnamed = service
+                .fork(&source_id, dir.path(), None)
+                .await
+                .expect("nameless fork succeeds");
+            let unnamed_id = unnamed.snapshot().id.clone();
+            let unnamed_path = crate::session_file_path(&cwd_str, unnamed_id.as_str());
+            let saved = crate::Session::load_path(&unnamed_path, true)
+                .expect("the auto-named fork's file loads");
+            assert_eq!(
+                saved.state.name, "source (fork)",
+                "a nameless fork is named after the source"
+            );
+            assert!(
+                !saved.state.named_by_user,
+                "a fork with no explicit name starts auto-named"
+            );
+
+            unnamed.close().await.expect("unnamed fork closes");
+            pinned.close().await.expect("pinned fork closes");
+        });
+    });
+}
+
 #[test]
 fn resume_rechecks_trust_both_ways() {
     hrdr_test_support::with_test_env(|_tmp| {

@@ -23,7 +23,8 @@ impl SessionService {
     /// already live — here or in another process — forks without disturbing it.
     /// The fork's display history is copied alongside its state. Trust and the
     /// persisted profile follow the same narrowing rules as [`Self::resume`].
-    /// When `name` is given it replaces the derived `"<source> (fork)"` name.
+    /// A non-blank `name` replaces the derived `"<source> (fork)"` name and
+    /// pins the fork (`named_by_user = true`).
     ///
     /// # Errors
     ///

@@ -67,6 +67,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Forked sessions start auto-named.** `Session::fork` clears `named_by_user`,
+  so `session_rename` can rename a fork; an explicit name passed to
+  `SessionService::fork` still pins it (`crates/hrdr-agent`).
 - **Released sub-agents no longer return on resume:** `agent_release` now marks
   the persisted `PersistedSubagentRun` `released: true` (written only when true,
   read as `false` when absent), keeping the transcript on disk, and every resume

@@ -951,8 +951,9 @@ fn fork_copies_content_into_a_new_locked_session_leaving_the_source_alone() {
         let cwd = cwd.to_str().unwrap().to_string();
         let sdir = session_dir(&cwd);
 
-        // A source session with real content.
+        // A source session with real content, pinned by a user rename.
         let mut src = state("Orig", &cwd);
+        src.named_by_user = true;
         src.messages = vec![Message::user("keep me"), Message::assistant("sure")];
         Session::new(src).save("orig", true).unwrap();
         let source_path = session_file_path(&cwd, "orig");
@@ -1007,6 +1008,12 @@ fn fork_copies_content_into_a_new_locked_session_leaving_the_source_alone() {
             forked.state.transcript
         );
         assert_eq!(forked.state.id.as_deref(), Some(new_id.as_str()));
+        // A fork starts auto-named: it does not inherit the source's pin, so
+        // `session_rename` can rename it.
+        assert!(
+            !forked.state.named_by_user,
+            "a fork starts auto-named rather than inheriting the source's pin"
+        );
 
         // The fork holds its OWN open-lock, and a fresh open of it is Busy.
         assert!(
@@ -1024,6 +1031,10 @@ fn fork_copies_content_into_a_new_locked_session_leaving_the_source_alone() {
         let reloaded = Session::load_path(&source_path, true).unwrap();
         assert_eq!(reloaded.state.name, "Orig", "source file not renamed");
         assert_eq!(reloaded.state.messages.len(), 2, "source content unchanged");
+        assert!(
+            reloaded.state.named_by_user,
+            "the source keeps its user-named pin"
+        );
 
         drop(fork_lock);
         // Once the fork lock is released, the fork opens cleanly.
