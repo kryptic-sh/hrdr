@@ -65,10 +65,14 @@ impl TaskReleaseTool {
         }
 
         let entry_info = self.live.with(|entries| {
-            entries
-                .iter()
-                .find(|e| e.bg_id == Some(id))
-                .map(|e| (e.key, e.label.clone(), e.agent.clone()))
+            entries.iter().find(|e| e.bg_id == Some(id)).map(|e| {
+                let identity = e.transcript_dir.clone().zip(
+                    e.transcript_stem
+                        .as_ref()
+                        .map(|stem| stem.as_str().to_string()),
+                );
+                (e.key, e.label.clone(), e.agent.clone(), identity)
+            })
         });
         // The worker is aborted below, which drops its end-of-run stamp, so a
         // released run's persisted pointer is stamped here, unless its settle
@@ -77,14 +81,15 @@ impl TaskReleaseTool {
         let finished_at = row
             .and_then(|t| t.finished_at)
             .unwrap_or_else(std::time::SystemTime::now);
-        if let Some((key, entry_label, agent)) = entry_info {
+        if let Some((key, entry_label, agent, identity)) = entry_info {
             match self.live.release(key, row_owed) {
                 crate::ReleaseOutcome::Released => {
                     tasks.retain(|t| t.id != id);
                     if let Some(pos) = handles.iter().position(|(hid, _)| *hid == id) {
                         to_abort.push(handles.remove(pos).1);
                     }
-                    self.live.finish_subagent_run(id, finished_at);
+                    self.live
+                        .mark_subagent_released(id, identity.as_ref(), finished_at);
                     released.extend(agent);
                     return SingleRelease::Released {
                         label: row_label.or(Some(entry_label)),
@@ -101,7 +106,7 @@ impl TaskReleaseTool {
             if let Some(pos) = handles.iter().position(|(hid, _)| *hid == id) {
                 to_abort.push(handles.remove(pos).1);
             }
-            self.live.finish_subagent_run(id, finished_at);
+            self.live.mark_subagent_released(id, None, finished_at);
             SingleRelease::Released { label: row_label }
         } else {
             SingleRelease::AlreadyGone

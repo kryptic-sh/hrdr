@@ -458,6 +458,7 @@ pub(super) fn write_settled_subagent_fixture(
         builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
+        released: false,
     };
     let saved = record.load(true).unwrap().expect("fixture snapshot loads");
     (record, saved)
@@ -804,6 +805,43 @@ async fn a_restored_subagent_continues_above_its_persisted_sequence() {
         next.stamp().expect("stamped").seq,
         38,
         "the restored sub-agent continues above persisted sequence 37"
+    );
+}
+
+/// A record `agent_release` marked released never comes back as a live
+/// sub-agent, even when a caller tries to restore it directly.
+#[tokio::test]
+async fn restore_subagent_run_skips_a_released_record() {
+    let work = tempfile::tempdir().unwrap();
+    let sub_dir = work.path().join("subagents");
+    let base_url = "http://127.0.0.1:9/v1";
+    let parent_cfg = AgentConfig {
+        base_url: base_url.to_string(),
+        model: "local://m".parse().unwrap(),
+        cwd: work.path().to_path_buf(),
+        sandbox: hrdr_tools::SandboxMode::Write,
+        ..Default::default()
+    };
+    let (mut record, saved) = write_settled_subagent_fixture(
+        &sub_dir,
+        "000-explore",
+        work.path(),
+        base_url,
+        7,
+        "inspect auth",
+        "found bug in auth.rs",
+    );
+    record.released = true;
+    let parent = Agent::new(parent_cfg.clone()).unwrap();
+    let before = parent.registry.with(|v| v.len());
+    let restored = parent
+        .restore_subagent_run(&parent_cfg, &record, &saved, Some(&sub_dir))
+        .expect("a released record is skipped, not an error");
+    assert!(restored.is_none(), "a released run is not restored");
+    assert_eq!(
+        parent.registry.with(|v| v.len()),
+        before,
+        "no live entry was registered"
     );
 }
 

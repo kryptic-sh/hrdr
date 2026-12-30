@@ -159,6 +159,7 @@ async fn sub_agents_compaction_with_its_end_unhandled(
                 builtin_prisoner: Some(false),
                 unix_style_paths: true,
                 finished_at: None,
+                released: false,
             },
             history: Vec::new(),
             rebuild_error: None,

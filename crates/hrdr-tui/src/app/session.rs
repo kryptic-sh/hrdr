@@ -191,7 +191,13 @@ impl super::App {
     /// refuses a pointer for a run it still has live, so adopting the same session
     /// twice shows the same rows rather than two of each.
     pub(super) fn restore_subagent_rows(&self) {
-        let runs = self.state().subagent_runs.clone();
+        let runs: Vec<_> = self
+            .state()
+            .subagent_runs
+            .iter()
+            .filter(|run| !run.released)
+            .cloned()
+            .collect();
         // The view-only rows and any live rebuilt restored runs from the
         // session just left are not this one's.
         self.registry.clear_restored();

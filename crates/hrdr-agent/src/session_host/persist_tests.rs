@@ -824,6 +824,76 @@ fn save_minimal_session(
 }
 
 #[test]
+fn resume_skips_released_subagent_runs_but_restores_unreleased_ones() {
+    hrdr_test_support::with_test_env(|_tmp| {
+        block_on(async {
+            let server = empty_server().await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config_for(server.base_url(), dir.path());
+            let cwd = dir.path().display().to_string();
+            let sub_dir = crate::child_transcript_dir(&cwd, "released-runs");
+            let kept = crate::PersistedSubagentRun {
+                spawn_bg_id: 11,
+                label: "kept run".to_string(),
+                transcript_dir: sub_dir.clone(),
+                transcript_stem: "000-kept".to_string(),
+                model: cfg.model.clone(),
+                base_url: cfg.base_url.clone(),
+                cwd: dir.path().to_path_buf(),
+                ..Default::default()
+            };
+            let released = crate::PersistedSubagentRun {
+                spawn_bg_id: 12,
+                label: "released run".to_string(),
+                transcript_dir: sub_dir,
+                transcript_stem: "001-released".to_string(),
+                released: true,
+                ..kept.clone()
+            };
+            let path = crate::session_file_path(&cwd, "released-runs");
+            std::fs::create_dir_all(path.parent().expect("session file has a parent"))
+                .expect("session dir creates");
+            let state = crate::SessionState {
+                name: "released runs".to_string(),
+                named_by_user: true,
+                model: cfg.model.clone(),
+                base_url: cfg.base_url.clone(),
+                cwd,
+                messages: vec![crate::Message::user("hi")],
+                subagent_runs: vec![kept, released],
+                ..Default::default()
+            };
+            crate::Session::new(state)
+                .save("released-runs", true)
+                .expect("session file saves");
+
+            let service = service(cfg);
+            let handle = service
+                .resume(
+                    &SessionId::new("released-runs"),
+                    dir.path(),
+                    ResumeOptions::default(),
+                )
+                .await
+                .expect("resume succeeds");
+            let restored_labels: Vec<String> = handle.inner.registry.with(|entries| {
+                entries
+                    .iter()
+                    .filter(|e| e.restored.is_some())
+                    .map(|e| e.label.clone())
+                    .collect()
+            });
+            assert_eq!(
+                restored_labels,
+                vec!["kept run".to_string()],
+                "only the unreleased run is restored after resume"
+            );
+            handle.close().await.expect("close succeeds");
+        });
+    });
+}
+
+#[test]
 fn usage_survives_resume_and_close_without_a_new_turn() {
     hrdr_test_support::with_test_env(|_tmp| {
         block_on(async {

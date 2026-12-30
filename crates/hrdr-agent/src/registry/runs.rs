@@ -317,6 +317,36 @@ impl AgentRegistry {
         self.with_spawned_run(spawn_bg_id, |run| run.finished_at = None);
     }
 
+    /// Mark a run released, so a resumed session skips it instead of restoring
+    /// it as a row. Stamps `finished_at` when it has none, exactly as
+    /// [`Self::finish_subagent_run`] does, since the release aborts the worker
+    /// whose end-of-run stamp never lands.
+    ///
+    /// With `identity` the durable `(transcript_dir, transcript_stem)` names
+    /// the record, which also covers a run restored from an earlier process and
+    /// released again; without it only a run this process spawned is matched by
+    /// `spawn_bg_id`, as for [`Self::finish_subagent_run`].
+    pub fn mark_subagent_released(
+        &self,
+        spawn_bg_id: u64,
+        identity: Option<&(std::path::PathBuf, String)>,
+        at: std::time::SystemTime,
+    ) {
+        let spawned = self.spawned_runs.lock().unwrap_or_else(|p| p.into_inner());
+        let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(run) = runs.iter_mut().find(|r| match identity {
+            Some((dir, stem)) => &r.transcript_dir == dir && r.transcript_stem == *stem,
+            None => {
+                r.spawn_bg_id == spawn_bg_id
+                    && spawned.contains(&(r.transcript_dir.clone(), r.transcript_stem.clone()))
+            }
+        }) else {
+            return;
+        };
+        run.finished_at.get_or_insert(at);
+        run.released = true;
+    }
+
     /// Apply `f` to the record of run `spawn_bg_id`, if this process spawned it.
     fn with_spawned_run(&self, spawn_bg_id: u64, f: impl FnOnce(&mut crate::PersistedSubagentRun)) {
         let spawned = self.spawned_runs.lock().unwrap_or_else(|p| p.into_inner());

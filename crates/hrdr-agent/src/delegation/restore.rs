@@ -234,8 +234,9 @@ impl Agent {
     ///
     /// Returns `Ok(None)` when a live entry for `(record.transcript_dir,
     /// record.transcript_stem)` already exists in this agent's registry
-    /// (idempotent adopt). Returns `Ok(Some((live_key, bg_id)))` when newly
-    /// registered.
+    /// (idempotent adopt), or when the record was explicitly released
+    /// ([`PersistedSubagentRun::released`]). Returns `Ok(Some((live_key, bg_id)))`
+    /// when newly registered.
     pub fn restore_subagent_run(
         &self,
         parent_cfg: &AgentConfig,
@@ -243,6 +244,9 @@ impl Agent {
         saved: &crate::Session,
         target_transcript_dir: Option<&std::path::Path>,
     ) -> std::result::Result<Option<(u64, u64)>, String> {
+        if record.released {
+            return Ok(None);
+        }
         let parent_now = hrdr_tools::canonicalize_nearest(&self.ctx.cwd);
         if parent_now != self.ctx.resolved_cwd {
             let parent_now_shown = hrdr_tools::plain_spelling(&parent_now);

@@ -189,6 +189,12 @@ pub struct PersistedSubagentRun {
     /// or after a crash, which is what tells a resumed session the run was
     /// interrupted.
     pub finished_at: Option<SystemTime>,
+    /// Whether `agent_release` explicitly released this run, ending its live
+    /// state while leaving its transcript on disk. A resume skips a released
+    /// run rather than restoring it into the panel; the transcript remains on
+    /// disk. Absent in files written before the field, and reads as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub released: bool,
 }
 
 impl Default for PersistedSubagentRun {
@@ -208,6 +214,7 @@ impl Default for PersistedSubagentRun {
             builtin_prisoner: None,
             unix_style_paths: true,
             finished_at: None,
+            released: false,
         }
     }
 }

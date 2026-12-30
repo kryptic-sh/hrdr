@@ -101,8 +101,9 @@ impl Agent {
     /// follow-up or release its live state with `agent_release`.
     const SUBAGENT_RETENTION_REMINDER: &'static str = "\n\n[Keep this sub-agent only while you \
          still need it: it answers `session_message` with `target`: `task#<id>` until its \
-         retention window ends. Release it with `agent_release` when the follow-up work is \
-         done — a retained agent keeps its context alive.]";
+         retention window ends. Release it with `agent_release` as soon as its slice and any \
+         review are done and no follow-up is needed — don't let finished sub-agents pile up; \
+         a retained agent keeps its context alive.]";
 
     /// Deliver any background report that is owed and unread (`task` with
     /// `background: true`, detached `shell` commands, and detached tool calls

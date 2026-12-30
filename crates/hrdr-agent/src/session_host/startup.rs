@@ -452,7 +452,12 @@ fn restore_subagent_rows(
     id: &SessionId,
     state: &SessionState,
 ) {
-    let runs = state.subagent_runs.clone();
+    let runs: Vec<_> = state
+        .subagent_runs
+        .iter()
+        .filter(|run| !run.released)
+        .cloned()
+        .collect();
     registry.clear_restored();
     agent.prune_stale_restored_runs(&runs);
     if runs.is_empty() {

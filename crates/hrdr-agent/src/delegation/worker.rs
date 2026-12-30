@@ -328,6 +328,7 @@ pub(super) async fn spawn_background(
             builtin_prisoner: Some(builtin_prisoner),
             unix_style_paths: snapshot.unix_style_paths,
             finished_at: None,
+            released: false,
         });
     }
     // The run's opening message, whole: the brief plus whatever images or PDFs

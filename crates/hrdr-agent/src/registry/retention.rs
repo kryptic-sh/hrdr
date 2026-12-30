@@ -448,7 +448,10 @@ impl AgentRegistry {
     /// transcript handle, and retention bookkeeping) is dropped outside the
     /// entries lock, any lingering [`Self::await_steer`] wait is woken so its
     /// worker exits promptly, and the transcript file on disk, persisted run
-    /// pointer, and session cost totals remain untouched.
+    /// pointer, and session cost totals remain untouched. This method leaves the
+    /// persisted run pointer alone; `agent_release` (`TaskReleaseTool`) then
+    /// marks that record `released: true` via [`Self::mark_subagent_released`]
+    /// so a resume skips it.
     pub fn release(&self, key: u64, report_owed: bool) -> ReleaseOutcome {
         let removed = self.with(|v| {
             let Some(pos) = v.iter().position(|e| e.key == key) else {

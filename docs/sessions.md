@@ -164,6 +164,11 @@ The durable contract every writer of session files has to match
   it resolves and narrows the active config. Removing the profile from config or
   letting it become wider on resume can therefore still widen a session that was
   narrowed only by that profile.
+- **Released sub-agent runs stay released across a resume** (2026-12-30).
+  `agent_release` sets `released: true` on the persisted `PersistedSubagentRun`
+  (omitted when false), and `restore_subagent_rows` in the TUI and session host
+  and `Agent::restore_subagent_run` skip released records, while the record and
+  its transcript remain on disk.
 - **Transcript:** the sibling `<id>.jsonl` (`session_transcript_path`), one
   `transcript_log::Record` per line, tagged by `t` in snake case, plus the
   optional canonical line stamp (`seq`, `at_ms`). Written by `TranscriptLog`:

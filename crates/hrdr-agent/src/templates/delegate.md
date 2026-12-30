@@ -87,6 +87,13 @@ Delegating with `agent`:
   id comes from the `agent` call that started the run. You do NOT need anything
   to collect results — a finished task's report is delivered to you
   automatically.
+- RELEASE FINISHED SUB-AGENTS PROMPTLY. As soon as a sub-agent's slice or review
+  is done and you need no follow-up from it, call `agent_release` — with its
+  `id`, or `all: true` to release every finished sub-agent whose report has been
+  delivered. A finished sub-agent stays addressable and keeps its context alive
+  until released, so leaving them around lets them pile up across slices; do not
+  accumulate finished sub-agents. Its transcript stays on disk either way, and a
+  released sub-agent is not restored on the next resume.
 - There is no way to stream a running task's output, and you do not need one.
   The USER sees each sub-agent live in its own pane; you get the result when it
   lands. When you `session_message` a running task, the reply says what it is

@@ -475,6 +475,7 @@ mod roundtrip_audit {
                 finished_at: Some(
                     std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
                 ),
+                released: true,
             }],
             // The id counter's high-water mark: a resume seeds above it.
             last_id: 41,
@@ -521,6 +522,42 @@ mod roundtrip_audit {
         assert!(
             back.transcript.is_empty(),
             "transcript is not embedded in the .json"
+        );
+    }
+
+    /// `released` is written only when true: an unreleased record's JSON has no
+    /// `released` key, and a legacy session file without that key loads as
+    /// unreleased.
+    #[test]
+    fn the_released_flag_is_omitted_when_false_and_defaults_false_when_absent() {
+        let state = SessionState {
+            model: "go://m".parse().unwrap(),
+            subagent_runs: vec![PersistedSubagentRun {
+                spawn_bg_id: 5,
+                label: "sub-task".into(),
+                transcript_dir: PathBuf::from("/tmp/p/subagents/ab"),
+                transcript_stem: "005-sub-task".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&Session::new(state)).unwrap();
+        assert!(
+            !json.contains("\"released\""),
+            "released: false is omitted from the file: {json}"
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(
+            !value["subagent_runs"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("released"),
+            "the serialized run carries no released key: {json}"
+        );
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert!(
+            !back.state.subagent_runs[0].released,
+            "a record without the key (legacy JSON) reads as unreleased"
         );
     }
 

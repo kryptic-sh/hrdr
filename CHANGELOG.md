@@ -65,6 +65,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   collapses its section like every other child (`crates/hrdr-transcript`,
   `crates/hrdr-tui`).
 
+### Fixed
+
+- **Released sub-agents no longer return on resume:** `agent_release` now marks
+  the persisted `PersistedSubagentRun` `released: true` (written only when true,
+  read as `false` when absent), keeping the transcript on disk, and every resume
+  path (`restore_subagent_rows` in the TUI and session host,
+  `Agent::restore_subagent_run`) skips released runs so they never come back
+  into the restored panel or run list. The delegation prompt and the delivered
+  sub-agent report reminder now tell the model to release finished sub-agents
+  promptly and not accumulate them across slices (`crates/hrdr-agent`,
+  `crates/hrdr-tui`).
+
 ## [0.39.0] - 2026-12-30
 
 ### Breaking

@@ -618,3 +618,110 @@ async fn a_released_run_gets_finished_at_from_when_it_settled() {
         "the released run's record says when it settled"
     );
 }
+
+/// `agent_release` marks the persisted run `released: true` so a resume skips
+/// it, while its transcript file on disk is left untouched.
+#[tokio::test]
+async fn agent_release_marks_the_persisted_run_released_and_keeps_its_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = AgentRegistry::new();
+    let sub_dir = dir.path().join("subagents");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let jsonl = sub_dir.join("012-sub-task.jsonl");
+    let transcript = "{\"t\":\"text\",\"chunk\":\"kept\"}\n";
+    std::fs::write(&jsonl, transcript).unwrap();
+    live.record_subagent_run(crate::PersistedSubagentRun {
+        spawn_bg_id: 12,
+        label: "sub-task".to_string(),
+        transcript_dir: sub_dir.clone(),
+        transcript_stem: "012-sub-task".to_string(),
+        ..Default::default()
+    });
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    ctx.background_tasks
+        .lock()
+        .unwrap()
+        .push(hrdr_tools::BackgroundTask {
+            id: 12,
+            kind: hrdr_tools::BackgroundKind::Task,
+            label: "sub-task".to_string(),
+            done: true,
+            delivered: true,
+            result: Some("the report".to_string()),
+            ..Default::default()
+        });
+
+    TaskReleaseTool {
+        bg_handles: bg_handles(),
+        live: live.clone(),
+    }
+    .execute(serde_json::json!({"id": 12}), &ctx)
+    .await
+    .expect("a finished, delivered run releases");
+
+    let runs = live.subagent_runs();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].released, "the released run is marked released");
+    assert!(jsonl.exists(), "the transcript on disk remains");
+    assert_eq!(
+        std::fs::read_to_string(&jsonl).unwrap(),
+        transcript,
+        "the transcript bytes are untouched"
+    );
+}
+
+/// A persisted record adopted from an earlier process — its `spawn_bg_id` is
+/// not the live entry's `bg_id` — is released through the live entry's
+/// transcript identity, marking it `released: true` while the transcript stays
+/// on disk.
+#[tokio::test]
+async fn agent_release_marks_a_restored_run_by_its_transcript_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = AgentRegistry::new();
+    let sub_dir = dir.path().join("subagents");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let jsonl = sub_dir.join("099-restored.jsonl");
+    let transcript = "{\"t\":\"text\",\"chunk\":\"restored\"}\n";
+    std::fs::write(&jsonl, transcript).unwrap();
+    live.set_subagent_runs(vec![crate::PersistedSubagentRun {
+        spawn_bg_id: 7,
+        label: "restored".to_string(),
+        transcript_dir: sub_dir.clone(),
+        transcript_stem: "099-restored".to_string(),
+        ..Default::default()
+    }]);
+
+    let ctx = hrdr_tools::ToolContext::new(dir.path());
+    let handles = bg_handles();
+    let key = super::recorded_default_tests::register_bg_subagent(
+        &live, &ctx, &handles, 42, "restored", false, true,
+    );
+    live.update(key, |e| {
+        e.transcript_dir = Some(sub_dir.clone());
+        e.transcript_stem = Some(crate::SubagentId::new("099-restored"));
+    });
+
+    TaskReleaseTool {
+        bg_handles: Arc::clone(&handles),
+        live: live.clone(),
+    }
+    .execute(serde_json::json!({"id": 42}), &ctx)
+    .await
+    .expect("a finished, delivered run releases");
+
+    let runs = live.subagent_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].spawn_bg_id, 7,
+        "the persisted record is the one kept"
+    );
+    assert!(
+        runs[0].released,
+        "the released record is marked by its transcript identity"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&jsonl).unwrap(),
+        transcript,
+        "the transcript on disk is untouched"
+    );
+}

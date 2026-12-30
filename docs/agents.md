@@ -80,6 +80,16 @@ background commands it started running; `/clear`, `/new` and a clean exit still
 reach them. Taking the sub-agent away stops them at once: `agent_cancel`,
 `agent_release`, and a resume that drops a restored sub-agent.
 
+## Releasing a sub-agent
+
+`agent_release` ends a finished sub-agent's live state on demand: it drops the
+live `Agent`, mailbox, background row and retention bookkeeping, leaving its
+transcript in `(transcript_dir, transcript_stem)` on disk untouched, and marks
+the persisted `PersistedSubagentRun` `released: true` (written only when true,
+read as `false` when absent). A resume skips released runs, so they never come
+back into the restored sub-agent list or panel, while unreleased finished runs
+restore as before. The record and transcript stay in the session's history.
+
 ## Steer-then-cancel in one tool batch
 
 - **Steer-then-cancel in one tool batch can lose a prompt it reported

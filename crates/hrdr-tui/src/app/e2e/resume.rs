@@ -1146,6 +1146,7 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         builtin_prisoner: Some(false),
         unix_style_paths: true,
         finished_at: Some(std::time::SystemTime::now()),
+        released: false,
     };
     let mut session_a = hrdr_app::Session::load_path(&path_a, true).unwrap();
     session_a.state.subagent_runs = vec![run];
@@ -1226,6 +1227,78 @@ async fn switching_sessions_drops_live_rebuilt_restored_subagents() {
         b.app.agent.lock().await.bg_handle_count(),
         0,
         "stale worker handle must be aborted and removed from bg_handles"
+    );
+}
+
+/// A run `agent_release` released stays gone across a resume: only the
+/// unreleased run comes back into the panel, while the released run's record
+/// and transcript stay on disk.
+#[tokio::test]
+async fn released_subagent_runs_are_not_restored_on_resume() {
+    let _data_home = isolated_data_home();
+
+    let mut a = Harness::new(vec![MockReply::Text("ready".to_string())]).await;
+    a.submit("hello").await;
+    a.save_drain().await;
+    let id = a
+        .app
+        .state()
+        .id
+        .clone()
+        .expect("the turn autosaved a session");
+    let cwd = a.app.current_cwd();
+    let path = hrdr_app::session_file_path(&cwd, &id);
+    a.app.active_lock = None;
+
+    let dir = hrdr_app::child_transcript_dir(&cwd, &id);
+    std::fs::create_dir_all(&dir).unwrap();
+    for stem in ["000-kept", "001-released"] {
+        std::fs::write(
+            dir.join(format!("{stem}.jsonl")),
+            format!(
+                "{{\"t\":\"start\",\"model\":\"model\",\"label\":\"{stem}\",\"prompt\":\"go\"}}\n\
+                 {{\"t\":\"text\",\"chunk\":\"done {stem}\"}}\n"
+            ),
+        )
+        .unwrap();
+    }
+    let kept = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 3,
+        label: "kept".to_string(),
+        transcript_dir: dir.clone(),
+        transcript_stem: "000-kept".to_string(),
+        ..Default::default()
+    };
+    let released = hrdr_agent::PersistedSubagentRun {
+        spawn_bg_id: 4,
+        label: "released".to_string(),
+        transcript_dir: dir.clone(),
+        transcript_stem: "001-released".to_string(),
+        released: true,
+        ..kept.clone()
+    };
+    let mut session = hrdr_app::Session::load_path(&path, true).unwrap();
+    session.state.subagent_runs = vec![kept, released];
+    session.save_to_path(&path, true).unwrap();
+
+    let mut b = Harness::new(vec![]).await;
+    b.app.resume_locked_path(id, &path);
+    b.app.sync_panes();
+    let rows: Vec<String> = b
+        .app
+        .panes
+        .subs()
+        .iter()
+        .map(|p| p.title().to_string())
+        .collect();
+    assert_eq!(
+        rows,
+        vec!["kept".to_string()],
+        "only the unreleased run comes back after resume"
+    );
+    assert!(
+        dir.join("001-released.jsonl").exists(),
+        "the released run's transcript stays on disk"
     );
 }
 
