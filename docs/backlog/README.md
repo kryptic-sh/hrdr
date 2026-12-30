@@ -66,6 +66,7 @@
 
 ## Messaging and transcript
 
+- [Message queue: track user origin and keep non-user messages across cancel](queue-origin-and-non-user-messages.md)
 - [Steer naming and the two wire formats](steer-naming-and-wire-formats.md)
 
 ## Performance and research
@@ -138,6 +139,7 @@
 - [Colour codes in command output show as escape characters](escape-codes-in-command-output.md)
 - [Durable session-scoped error/warning panel (`F2` + `/errors`)](durable-error-warning-panel.md)
 - [hudr status row: compatibility shapes, a row that grows, and a panicking runner](hudr-status-row.md)
+- [Peer session messages need clearer rendering and sent/received colours](peer-message-rendering-and-colours.md)
 - [The single `turn_handle` slot: a main turn over a sub-agent compaction, and per-pane cancellation](single-turn-handle.md)
 - [`/temp` and `/effort` report before their queued change has run](temp-effort-report-before-change.md)
 - [Clickable-target hover as a background change, with clickable scrollbar](tui-hover-and-clickable-scrollbar.md)
@@ -165,6 +167,7 @@
 
 - [Agent identity awareness: tell the model its `provider://model`, and report the spawned sub-agent's model](agent-identity-awareness.md)
 - [`ask` tool follow-ups](ask-tool-followups.md)
+- [The CI gate command is cut at a `|` inside quotes](gate-command-split-at-quoted-pipe.md)
 - [gatr: say which hrdr session a job belongs to, and name job sizes](gatr-session-and-sizes.md)
 - [Goal re-set cadence: avoid full-text re-sets to bump a counter](goal-reset-cadence-minor.md)
 - [`grep` still reads each file under the cap whole](grep-reads-under-cap-files-whole.md)
@@ -174,6 +177,8 @@
 - [Main-agent tool to switch the model on a sub-agent](subagent-model-switch-tool.md)
 - [Tool renames and splitting messaging tools by destination](tool-renames-and-messaging-split.md)
 - [The truncated-output notice names a tool most sessions lack](truncation-notice-names-grep-tool.md)
+- [Project cargo aliases (`cargo fmtv`) are invisible to the check classifier](verify-cargo-alias-format.md)
+- [The verification ledger keeps only the strongest check in a chained command](verify-ledger-chained-checks.md)
 
 ## Parked
 
