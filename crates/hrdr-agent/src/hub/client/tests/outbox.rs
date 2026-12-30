@@ -36,16 +36,7 @@ async fn hub_client_bounds_oversized_events_before_enqueue() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-bound"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.send_event(HubEvent::TextDelta {
         text: "x".repeat(HUB_EVENT_TEXT_MAX_BYTES * 4),
     });
@@ -296,16 +287,7 @@ async fn events_queued_during_reconnect_backoff_arrive_after_connect() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-replay"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.send_event(HubEvent::TextDelta {
         text: "before-disconnect".to_string(),
     });
@@ -382,16 +364,7 @@ async fn oversized_tool_end_is_truncated_once_and_connect_succeeds() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-tool-end"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.send_event(HubEvent::ToolEnd {
         id: "tool-1".to_string(),
         name: "shell".to_string(),
@@ -534,16 +507,7 @@ async fn poison_replay_event_is_skipped_while_later_events_deliver() {
     assert_eq!(metrics.outbox_events, 1, "poison event is removed");
     assert_eq!(metrics.reconnect_attempts, 1);
     // The client can replay its events before it has read that it was accepted.
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("client should connect again");
+    wait_until_connected(&handle).await;
     let _ = release_tx.send(());
     timeout(HANG_TIMEOUT, server)
         .await
@@ -723,16 +687,7 @@ async fn command_ack_interleaves_with_multi_event_outbox_flush() {
     });
 
     let mut handle = HubClient::start(node_key, config, sample_registration("sess-interleave"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     let cmd = timeout(HANG_TIMEOUT, handle.recv_command())
         .await
         .expect("command delivered")

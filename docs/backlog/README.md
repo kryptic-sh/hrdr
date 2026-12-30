@@ -152,7 +152,6 @@
 
 ## Testing and flakes
 
-- [The hub client's tests repeat one waiting loop](hub-client-test-wait-helper.md)
 - [Leak guard gaps: Windows `disallowed-methods` tripwire and empty `hrdr-scratch-<pid>-*` dirs](leak-guard-gaps.md)
 - [macOS end-to-end tests for the strict Seatbelt profile](macos-seatbelt-e2e-tests.md)
 - [The model-switch e2e window tracks the prompt's size by hand](model-switch-e2e-window-derived.md)

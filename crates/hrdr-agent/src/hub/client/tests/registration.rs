@@ -36,16 +36,7 @@ async fn live_registration_update_is_sent_while_connected() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-live-reg"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     let mut updated = sample_registration("sess-live-reg");
     updated.session_name = "renamed".to_string();
     updated.model = "gpt-5-mini".to_string();
@@ -203,16 +194,7 @@ async fn reconnect_sends_latest_registration_snapshot_queued_during_backoff() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-reconnect"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     let _ = first_seen_tx.send(());
     timeout(HANG_TIMEOUT, async {
         loop {
@@ -271,16 +253,7 @@ async fn identical_registration_update_emits_no_duplicate_register() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-dedupe"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     // Identical to the registration already sent: must not emit a frame.
     handle.update_registration(sample_registration("sess-dedupe"));
     let mut renamed = sample_registration("sess-dedupe");
@@ -331,16 +304,7 @@ async fn registration_update_is_sent_before_event_for_new_session() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-order-old"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     // Old-session event is dropped by the session switch; the new-session
     // event must follow the new Register frame.
     handle.send_event(HubEvent::TextDelta {
@@ -514,16 +478,7 @@ async fn rapid_session_flip_restarts_new_epoch_at_seq_one_with_register_first() 
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-flip"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.send_event(HubEvent::TextDelta {
         text: "old-epoch".to_string(),
     });
@@ -621,16 +576,7 @@ async fn events_never_precede_their_registration_under_concurrent_updates() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-race-0"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     for i in 0..100usize {
         let id = format!("sess-race-{}", i % 5);
         let mut reg = sample_registration(&id);

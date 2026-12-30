@@ -86,16 +86,7 @@ async fn client_reconnect_orders_child_register_before_replayed_child_events() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-child-order"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
 
     handle.register_child(sample_child("sub-1"));
     let child1 = timeout(HANG_TIMEOUT, child1_seen_rx)
@@ -256,16 +247,7 @@ async fn client_retires_child_removed_while_offline_on_reconnect() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-retire-offline"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.register_child(sample_child("sub-retire"));
     handle.send_event(HubEvent::TextDelta {
         text: "queued-before-drop".to_string(),
@@ -358,16 +340,7 @@ async fn client_session_switch_clears_children_without_replaying_old_child_event
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-switch-old"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.register_child(sample_child("sub-old"));
     handle.send_child_event(
         "sub-old",
@@ -704,16 +677,7 @@ async fn client_reconnect_reregisters_unchanged_child_before_replayed_events() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-child-same"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     handle.register_child(sample_child("sub-keep"));
     handle.send_child_event(
         "sub-keep",
@@ -804,16 +768,7 @@ async fn client_child_registered_after_connect_is_sent_as_live_update() {
     });
 
     let handle = HubClient::start(node_key, config, sample_registration("sess-live-child"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
     timeout(HANG_TIMEOUT, sync_complete_rx)
         .await
         .expect("initial empty child sync completes")

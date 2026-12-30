@@ -25,6 +25,19 @@ mod registration;
 /// `HUB_HEARTBEAT_INTERVAL`.
 const HANG_TIMEOUT: Duration = Duration::from_secs(30);
 
+async fn wait_until_connected(handle: &HubClientHandle) {
+    timeout(HANG_TIMEOUT, async {
+        loop {
+            if handle.status() == HubConnectionStatus::Connected {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("hub client should connect");
+}
+
 fn sample_registration(session_id: &str) -> HubSessionRegistration {
     HubSessionRegistration {
         session_id: session_id.to_string(),

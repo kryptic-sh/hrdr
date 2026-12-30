@@ -134,16 +134,7 @@ async fn hub_client_connects_over_noise_ik_streams_events_and_dedupes_signed_com
     let mut handle = HubClient::start(node_key, config, sample_registration("sess-alpha"));
 
     // Wait briefly for Connected status.
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
 
     handle.send_event(HubEvent::TextDelta {
         text: "hello hub".to_string(),
@@ -267,16 +258,7 @@ async fn hub_client_acks_only_when_called_and_drop_sends_one_failure_ack() {
     });
 
     let mut handle = HubClient::start(node_key, config, sample_registration("sess-ack"));
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("hub client should connect");
+    wait_until_connected(&handle).await;
 
     let first = timeout(HANG_TIMEOUT, handle.recv_command())
         .await
@@ -648,16 +630,7 @@ async fn hub_client_acceptance_resets_attempt_and_backoff_before_next_rejection(
         .await
         .expect("third connection")
         .expect("connection time");
-    timeout(HANG_TIMEOUT, async {
-        loop {
-            if handle.status() == HubConnectionStatus::Connected {
-                break;
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("third connection should be accepted");
+    wait_until_connected(&handle).await;
     assert_eq!(handle.metrics().reconnect_attempts, 2);
 
     let first_delay = second_accepted.saturating_duration_since(first_rejected);
