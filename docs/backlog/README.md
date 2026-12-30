@@ -90,7 +90,6 @@
 - [Full ACP support for every ACP provider](full-acp-provider-support.md)
 - [Grok (xAI) provider and `grok-acp` preset](grok-xai-provider-and-grok-acp.md)
 - [Live-provider smoke tests: image/PDF and head-only summarization left](live-provider-smoke-tests.md)
-- [`list_provider_models` has no caller in the workspace](list-provider-models-has-no-caller.md)
 - [Native `gemini://` API-key provider](native-gemini-provider.md)
 - [OAuth refresh-save failure is silent; drop unused re-exports](oauth-refresh-save-warning-and-reexport-removal.md)
 - [Read OpenCode Go's usage route](opencode-go-usage-route.md)

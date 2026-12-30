@@ -129,7 +129,6 @@ mod models;
 mod provider_catalog;
 pub use provider_catalog::{
     cached_models as cached_provider_models,
-    list_provider_models,
     refresh_all as refresh_models,
     refresh_provider,
     refresh_providers,

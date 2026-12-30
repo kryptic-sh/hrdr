@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- **API:** `hrdr_agent::list_provider_models` and its re-export are removed; the
+  private `list_models` fetcher remains and the workspace had no caller
+  (`crates/hrdr-agent`).
+
 ### Added
 
 - **`hrdr acp` ACP v1 agent server:** a stdio ACP v1 server over the session

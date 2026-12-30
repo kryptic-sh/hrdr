@@ -160,10 +160,7 @@ impl ResolvedModel {
     /// not enough (a `[providers.*]` entry pointed at the Codex URL is `Custom` —
     /// it never earns the account's credentials).
     ///
-    /// The conjunction itself lives in [`is_codex_oauth`](crate::is_codex_oauth) —
-    /// the one definition every call site (`Agent::refresh_oauth_if_needed`,
-    /// `oauth::coordinated_oauth_access`, `list_provider_models`, the
-    /// `has_oauth_credentials` gating) now goes through.
+    /// The conjunction itself lives in [`is_codex_oauth`](crate::is_codex_oauth).
     pub fn is_codex_oauth(&self) -> bool {
         is_codex_oauth(self.kind, &self.base_url)
     }
